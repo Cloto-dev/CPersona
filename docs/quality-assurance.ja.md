@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/quality-assurance.md@blob:8f5fd4f2a2ed1591f75702e165fbce7cbe1c91d5 -->
+<!-- i18n-source: docs/quality-assurance.md@blob:570023133e15a180b0d06b26d73785b0cd892983 -->
 
 # 品質保証 { #quality-assurance }
 
