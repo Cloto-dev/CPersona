@@ -398,7 +398,7 @@ effective = min(base, max_count)
   window the same way: the block reservation (two), up to three time-cue seats
   when a cue is given, the two far seats when they are on, its keyword seat (every
   call since 2.6.12, before that only under a `mode`) and, for `pro`, two more
-  block places (below). Held items can
+  block places, eight extra keyword places and eight depth places (below). Held items can
   therefore follow the window with the block arm off.
 - The unconfigured default is **ten items** from 2.6.0: the count at which the
   recommended configuration was measured with a reader on a pack of a real

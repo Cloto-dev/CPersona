@@ -18,7 +18,7 @@ own similarity floor is dropped: a far record is a whole record, the population 
 floor was set for (decision F). Equal cosines go by scan position.
 
 **How it is admitted** is recall's business (`memory_handlers`): after the block
-reservation, the best ranked records the answer does not already hold take the
+reservation, and after the keyword seat when the call asks for one, the best ranked records the answer does not already hold take the
 places, except one an ordinary arm reached and the gate or autocut refused. Only the
 seated rows' payloads are read (invariant 5): `ranked` reads ids and vectors,
 `seat_rows` reads the text of the few it seats.

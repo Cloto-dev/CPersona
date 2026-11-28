@@ -257,7 +257,8 @@ RECALL_DEPTH_FLOOR = max(0, _parse_int("CPERSONA_RECALL_DEPTH_FLOOR", 0))
 RECALL_PROPAGATION_SEAT = _parse_bool("CPERSONA_RECALL_PROPAGATION_SEAT", False)
 
 # 2.6.2: far seats (docs/BINARY_COARSE_SEARCH_DESIGN.md §5, cpersona/far_seats.py).
-# Two places held after the block reservation for records past the scan window
+# Two places held after the block reservation (and after the keyword seat when the
+# call asks for one) for records past the scan window
 # that the coarse search finds by meaning. Off by default: off, the far scan does
 # not run and the recall is the one it was before, bit for bit. On, a recall may
 # return up to two more rows, and they displace none of the rows it returned.
