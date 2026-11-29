@@ -14108,6 +14108,21 @@
       "note": "Found while the 2.6.18a2 fixes ran in CI: the mutation-proof shards that stop at a caught calibration mutation hung on GitHub's x86_64 runners, and under x86_64 emulation the run hung in cleanup after the failed calibration's recall.",
       "fix_note": "_Beside.settle() waits for an arm and drops its outcome; _recall_rrf and _recall_rsf call it on the keyword arm when the vector search raises, then re-raise. tests/test_2618a2_bug923.py::test_bug_924_a_failed_vector_arm_leaves_no_keyword_read_running slows the keyword arm and requires no task to be left running when the recall raises; dropping the settle() call fails it with the keyword arm still pending.",
       "fixed_in": "2.6.18a2"
+    },
+    {
+      "id": "bug-926",
+      "summary": "(MEDIUM) In a large store, most records have no semantic path to a recall. The vector arm ranks only the newest CPERSONA_MAX_MEMORIES rows (10,000), the reach past it and the far seats are off by default, and the block arm, the only other arm that ranks by meaning, examines at most 250,000 block rows read in primary key order, so it sees the records with the smallest ids. On a 100,000-record corpus of real-length memories (3,480,069 blocks, one agent) the block arm examines records 1 to 7,588 (7.6%), and about 82,000 records (ids 7,589 to 90,000) can be returned only through the keyword arms. The cap and its order are documented as a bound against an unbounded scan, not as a claim about which rows survive; what is not stated is that, together with the window, they leave most of a large store unreachable by meaning.",
+      "severity": "MEDIUM",
+      "discovered": "2026-11-29T00:00:00Z",
+      "version": "2.6.18",
+      "file": "cpersona/blocks.py",
+      "pattern": "^BLOCK_EXAMINED_CAP = 250_000$",
+      "expected": "present",
+      "status": "open",
+      "category": "silent-degradation",
+      "fix_sketch": "Give the records outside the vector window a semantic path that does not depend on their primary key: for example, restrict the block scan to the records a coarse search over the whole store ranks highest, partition the block index so a query probes the nearest partitions, or state the limit where the window and the cap are documented and report it when a store outgrows it. Measure reach against store size before choosing.",
+      "note": "Counted on a read-only copy of the 100,000-record latency corpus by replaying the cap in primary key order with the per-record share of 64 (blocks.py:1123-1128, :1236-1253; config.py:136-151 for the window, :194 for the reach, :264 for the far seats). A store within the window, as most current deployments are, is not affected.",
+      "routing": "2.7, design"
     }
   ]
 }
