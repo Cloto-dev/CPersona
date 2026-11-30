@@ -183,7 +183,7 @@ jobs:
     # in both themes and both layouts, and none scrolls sideways at 1024 px. A
     # review of the pages found text below 4.5:1 and an aria attribute on <body>
     # that no unit test could see; the colour tokens are also pinned by
-    # tests/test_dashboard_contrast.py, this job checks the rendered result. The
+    # tests/test_design_tokens.py, this job checks the rendered result. The
     # script plants a low-contrast paragraph on the first page and fails unless
     # axe reports it, so an axe that never ran cannot pass as clean.
     if: github.event_name != 'schedule'  # locked/pinned — see lint

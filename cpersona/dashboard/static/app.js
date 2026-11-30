@@ -1379,8 +1379,8 @@ function startGraph(G, lens) {
   // Agents' own hues: light marks on the night ground, darker ones on the light; and
   // the similarity lines a touch fainter on the light ground, where dark ink weighs more.
   const AGENT_L = dark ? [80, 42] : [52, 30], LINE_GAIN = dark ? 1 : 0.9;
-  // The page's own stack: its Japanese faces draw "…" as centred dots.
-  const FONT = 'system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif';
+  // The page's own stack (tokens.css): its Japanese faces draw "…" as centred dots.
+  const FONT = css("--font-sans");
   const hsl = (h, sat, l, a = 1) => `hsla(${((h % 360) + 360) % 360},${sat}%,${l}%,${a})`;
   // Ids that differ in one character hash to nearby values, so a colour mixes the hash
   // once more (murmur3's finaliser) before using it.

@@ -1,51 +1,69 @@
-/* The project's look, as the website (cpersona.cloto.dev) states it in its
- * design record: a black header, a white ground, Hanken Grotesk for Latin text
- * and the reader's system face for Japanese, and type, rules and links in black
- * and white with no accent colour. The theme's defaults (indigo, Roboto from
- * Google Fonts, a light grey 300-weight title) made the documentation look like
- * a different product from the page that links to it.
+/* The project's look, which the dashboard set first and every surface now takes
+ * from one file: neutral greys in four steps and one line colour, the accent
+ * only on what can be acted on or is selected, and the system's own fonts.
+ * The values are not set here. stylesheets/tokens.css is the dashboard's
+ * cpersona/dashboard/static/tokens.css, added to the build by
+ * scripts/docs_tokens.py and loaded before this file; this file maps the
+ * theme's variables onto its names. Both schemes come out of the same mapping,
+ * because tokens.css switches its values on the scheme attribute the theme puts
+ * on <body>. tests/test_design_tokens.py checks that no colour is written here
+ * directly, and the contrast of each text colour on the page.
  *
- * mkdocs.yml sets primary and accent to "custom"; the values come from here.
- * The dark scheme keeps the theme's slate ground and takes the same black
- * header, with light links.
+ * The header and the footer sit on the recessed step, as the dashboard's strip
+ * and side panel do, with one line between them and the page; the page is the
+ * base step; cards are raised; code sits on the recessed step.
  */
-@font-face {
-  font-family: "Hanken Grotesk";
-  src: url("../assets/cpersona/fonts/HankenGrotesk-Variable.woff2") format("woff2");
-  font-weight: 100 900;
-  font-display: swap;
-}
-
 :root {
-  --md-text-font: "Hanken Grotesk";
+  --md-text-font: var(--font-sans);
 }
 
 :root > * {
-  --md-primary-fg-color: #000;
-  --md-primary-fg-color--light: #1d1d1f;
-  --md-primary-fg-color--dark: #000;
-  --md-primary-bg-color: #fff;
-  --md-primary-bg-color--light: rgba(255, 255, 255, 0.72);
-  --md-accent-fg-color: #000;
-  --md-accent-fg-color--transparent: rgba(0, 0, 0, 0.08);
-  --md-accent-bg-color: #fff;
-  --md-typeset-a-color: #1d1d1f;
+  --md-primary-fg-color: var(--recessed);
+  --md-primary-fg-color--light: var(--recessed);
+  --md-primary-fg-color--dark: var(--recessed);
+  --md-primary-bg-color: var(--text);
+  --md-primary-bg-color--light: var(--muted);
+  --md-accent-fg-color: var(--accent);
+  --md-accent-fg-color--transparent: var(--accent-soft);
+  --md-accent-bg-color: var(--on-accent);
+  --md-default-bg-color: var(--base);
+  --md-default-fg-color: var(--text);
+  --md-default-fg-color--light: var(--muted);
+  --md-default-fg-color--lighter: var(--faint);
+  --md-default-fg-color--lightest: var(--line);
+  --md-typeset-color: var(--text);
+  --md-typeset-a-color: var(--accent);
+  --md-code-bg-color: var(--recessed);
+  --md-code-fg-color: var(--text);
+  --md-footer-bg-color: var(--recessed);
+  --md-footer-bg-color--dark: var(--recessed);
+  --md-footer-fg-color: var(--text);
+  --md-footer-fg-color--light: var(--muted);
+  --md-footer-fg-color--lighter: var(--faint);
 }
 
-[data-md-color-scheme="slate"] {
-  --md-accent-fg-color: #fff;
-  --md-accent-fg-color--transparent: rgba(255, 255, 255, 0.12);
-  --md-typeset-a-color: #f4f4f4;
+/* One line under the header instead of the theme's shadow, and one over the footer. */
+.md-header,
+.md-header--shadow {
+  border-bottom: 1px solid var(--line);
+  box-shadow: none;
+}
+.md-footer,
+.md-footer-meta {
+  border-top: 1px solid var(--line);
 }
 
-/* The theme darkens the search field against the header colour, which on
- * black leaves no field at all; lighten it instead. */
+/* The theme darkens the search field against the header colour, which on the
+ * recessed step leaves almost no field; draw it as a raised field with a line. */
 @media screen and (min-width: 60em) {
-  .md-search__input {
-    background-color: rgba(255, 255, 255, 0.14);
-  }
+  .md-search__input,
   .md-search__input:hover {
-    background-color: rgba(255, 255, 255, 0.2);
+    background-color: var(--raised);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .md-search__input::placeholder,
+  .md-search__icon {
+    color: var(--faint);
   }
 }
 
@@ -84,7 +102,7 @@
   letter-spacing: -0.01em;
 }
 
-/* With no accent colour, a link in running text is told apart by its underline. */
+/* A link in running text is in the accent and keeps its underline, so that colour is not the only sign. */
 .md-typeset a {
   text-decoration: underline;
   text-decoration-thickness: 1px;
@@ -102,10 +120,21 @@
   font-weight: 600;
 }
 
-/* Square corners, like the website's tiles. */
+/* Cards are raised, with the line colour and an 8 px corner, and no shadow. */
 .md-typeset .grid.cards > ul > li,
 .md-typeset .grid > .card {
-  border-radius: 0;
+  border-color: var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: none;
+}
+.md-typeset pre > code,
+.md-typeset .highlight {
+  border-radius: 6px;
+}
+.md-typeset .admonition,
+.md-typeset details {
+  border-radius: 8px;
 }
 
 /* Between 60em and 76.25em the theme hides the left sidebar and lets the text
@@ -118,49 +147,20 @@
   }
 }
 
-/* Sidebar sub-category labels, one step dimmer than the theme's default.
+/* Sidebar sub-category labels, one step quieter than the page links.
  *
  * The nav groups pages by what the reader came to do, so the group labels are
- * signposts rather than destinations. mkdocs-material already treats the
- * top-level section that way (--md-default-fg-color--light) but leaves a
- * nested sub-section at the ordinary link weight, which made the sub-sections
- * the brightest thing in the sidebar once the nav grew a third level. That is
- * the one level this file changes:
- *
- *   level                    selector                        before -> after
- *   top-level section        .md-nav__item--section > label   .54/.56 (theme)
- *   nested sub-section       .md-nav__item--nested > label    .87/.82 -> .58/.60
- *   page links (untouched)   .md-nav__link                    .87/.82
- *
- * The top level is deliberately NOT overridden here, and an earlier revision
- * of this file that took it to .46/.48 was reverted. Measured against both
- * palettes: WCAG AA for text this size (under 18.66px bold / 24px) wants
- * 4.5:1, which needs alpha >= 0.535, and .46/.48 gives 3.47:1 light and
- * 3.72:1 dark. The theme's own .54/.56 sits just above that line at 4.59:1 and
- * 4.91:1 — it is tuned to the threshold, not chosen loosely, so moving it down
- * "a little" leaves compliance. The exception in WCAG 1.4.3 for inactive user
- * interface components does not rescue it: that covers disabled controls, not
- * a static heading that carries structure, even though these labels do carry
- * pointer-events: none. Reading the value from the theme rather than pinning a
- * compliant number of our own also means a future palette change carries this
- * along instead of silently stranding it.
- *
- * The sub-section value that remains is checked the same way: .58 is 5.32:1 on
- * white and .60 is 5.16:1 on the slate ground, both clear of the line.
- *
- * The two schemes carry separate values because the palettes are not mirror
- * images — light lays black over white, slate lays a near-white hue over dark,
- * and an alpha that reads as "one step back" on one is not the same number on
- * the other. `[data-md-color-scheme="slate"]` matches the attribute the theme
- * puts on <body>, so the toggle keeps working without a media query.
+ * signposts rather than destinations. The theme draws the top-level section in
+ * --md-default-fg-color--light (the muted token) but leaves a nested
+ * sub-section at the ordinary link weight, which made the sub-sections the
+ * brightest thing in the sidebar once the nav grew a third level. They take the
+ * faint token here. Not the dashboard's label token: that one is tuned to the
+ * recessed side panel it sits on there, and on this page's base step it falls
+ * just short of 4.5:1 in the dark scheme. tests/test_design_tokens.py checks
+ * the faint token against the page's surfaces in both schemes.
  */
-
-:root {
-  --cp-nav-subcategory-color: rgba(0, 0, 0, 0.58);
-}
-
-[data-md-color-scheme="slate"] {
-  --cp-nav-subcategory-color: hsla(var(--md-hue), 15%, 90%, 0.60);
+:root > * {
+  --cp-nav-subcategory-color: var(--faint);
 }
 
 /* Scoped to the primary sidebar: the table of contents on the right is built
@@ -263,10 +263,11 @@
   @keyframes cp-lang-note-in { from { opacity: 0; } }
 }
 
-/* A notice from the CPersona project (javascripts/notice.js), drawn like the website's notice tiles: a grey
- * ground, square corners, no colour of its own. It sits under the table of contents or at the end of the page. */
+/* A notice from the CPersona project (javascripts/notice.js): the recessed step with an 8 px corner, no
+ * colour of its own. It sits under the table of contents or at the end of the page. */
 .cp-notice {
   margin: 1.6rem 0 0;
+  border-radius: 8px;
   padding: 0.7rem 0.8rem;
   background: var(--md-code-bg-color);
   color: var(--md-default-fg-color);

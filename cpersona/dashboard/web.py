@@ -49,6 +49,7 @@ FORWARD_SECONDS = 60
 _STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/tokens.css": ("tokens.css", "text/css; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     # What installing the page as an app needs: the manifest, a service worker that
     # keeps nothing, and the icons. They carry no data, so they need no token.
