@@ -756,22 +756,30 @@ def run_relay() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s: %(message)s", stream=sys.stderr)
     connection = connection_id()
-    try:
-        service = ensure(connection=connection)
-    except ServiceError as e:
-        # The client is waiting for answers on stdout; give it the reason as the
-        # error of every request rather than a process that exits without one.
-        logger.error("%s", e)
-        asyncio.run(proxy_stdio.refuse_all(str(e)))
-        return
     target = proxy_stdio.Target(
-        url=service.url,
-        token=service.token,
+        url="",
+        token="",
         headers={CONNECTION_HEADER: connection},
         recover=_recoverer(connection),
         trust_env=False,
     )
-    asyncio.run(_relay(target, connection, heartbeat_secs(service.idle_minutes)))
+    try:
+        service = ensure(connection=connection)
+    except ServiceError as e:
+        # The client is waiting for answers on stdout, and a process that exits
+        # without one shows up as a server that failed to start, with the reason
+        # in a log the person may never open. The relay runs without a service
+        # instead: each request asks for one again (the service may have ended or
+        # answered since), and one that still finds none is answered with why.
+        logger.error("%s", e)
+        from cpersona import config
+
+        # The service this relay finds has this relay's settings, its idle period among them.
+        interval = heartbeat_secs(config.SERVICE_IDLE_MINUTES)
+    else:
+        target.url, target.token = service.url, service.token
+        interval = heartbeat_secs(service.idle_minutes)
+    asyncio.run(_relay(target, connection, interval))
 
 
 #: What a request is answered with when the service it was for had stopped and a
@@ -783,7 +791,8 @@ RESTARTED = (
 
 
 def _recoverer(connection: str):
-    """The coroutine the relay awaits once when nothing listens at the service's address.
+    """The coroutine the relay awaits once when nothing listens at the service's address,
+    and before each message while it has no service at all.
 
     It finds or starts the service and points the target at it. It returns None when
     the service it found is the one this relay was using, so the request can go
@@ -794,13 +803,29 @@ def _recoverer(connection: str):
     with: another relay, or another message of this one, may have started it
     first, and then this recovery did not start it but the state is gone all the
     same.
+
+    ``sent_with=None`` is a relay that has had no service yet: the service found is
+    the first this client uses, so there is no state to lose and the message goes
+    to it. Each such message looks once rather than waiting for a service that is
+    busy or ending; the relay's first attempt already waited.
     """
     import asyncio
 
     lock = asyncio.Lock()
 
-    async def recover(target, sent_with: str) -> str | None:
+    async def recover(target, sent_with: str | None) -> str | None:
         async with lock:
+            if sent_with is None:
+                if target.url:
+                    return None  # another message of this client found it first
+                try:
+                    service = await asyncio.to_thread(ensure, connection=connection, patient=False)
+                except ServiceError as e:
+                    logger.error("%s", e)
+                    return str(e)
+                target.url, target.token = service.url, service.token
+                logger.info("found the CPersona service (pid %d)", service.pid)
+                return None
             try:
                 service = await asyncio.to_thread(ensure, connection=connection)
             except ServiceError as e:
@@ -826,6 +851,8 @@ async def _relay(target, connection: str, interval: float | None = HEARTBEAT_SEC
         # not see its service stop under it (and lose its in-process state).
         while True:
             await asyncio.sleep(interval)
+            if not target.url:
+                continue  # no service yet: the next request asks for one
             port = int(target.url.rsplit(":", 1)[1].split("/", 1)[0])
             await asyncio.to_thread(instance, port, target.token, connection)
 

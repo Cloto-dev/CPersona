@@ -49,7 +49,9 @@ class Target:
     ``recover``, awaited once when nothing listens at ``url``, with the token the
     failed message was sent with. It points ``url`` / ``token`` at the service it
     finds and returns None when the message can go again there, or returns what the
-    client is told instead (the message is then not sent).
+    client is told instead (the message is then not sent). An empty ``url`` is a
+    relay that has no service yet: ``recover`` is awaited with ``None`` before each
+    message is sent, until it finds one.
 
     ``trust_env`` is whether the HTTP client takes a proxy from ``HTTP_PROXY`` /
     ``ALL_PROXY`` or the system settings. A remote server may well be reached
@@ -262,6 +264,13 @@ async def _forward(
                 headers["Mcp-Session-Id"] = session["id"]
             return headers
 
+        if not target.url and target.recover is not None:
+            # No service yet: the relay's first attempt found none. Each message
+            # asks again, and one that still finds none is answered with why.
+            refusal = await target.recover(target, None)
+            if refusal is not None:
+                out_queue.put_nowait(_ErrorFor(line, refusal))
+                return
         try:
             # The token this message is sent with: another message's recovery may
             # point the target at a new service before this one's recovery runs.
@@ -395,20 +404,6 @@ async def main(target: Target | None = None):
     finally:
         out_queue.put_nowait(None)
         await writer
-
-
-async def refuse_all(reason: str):
-    """Answer every request on stdin with ``reason`` until the client closes it.
-
-    For a relay that has nothing to forward to: a client that launched a server
-    waits for answers, and a process that exits without one shows up as a server
-    that failed to start, with the reason only in a log the person may never open.
-    """
-    queue: asyncio.Queue = asyncio.Queue()
-    loop = asyncio.get_running_loop()
-    threading.Thread(target=_read_stdin_lines, args=(queue, loop), daemon=True).start()
-    while (line := await queue.get()) is not None:
-        _write_error(line, reason)
 
 
 def _write_stdout(message: str):

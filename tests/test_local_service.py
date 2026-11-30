@@ -433,6 +433,69 @@ async def test_a_remote_target_is_not_retried():
     assert isinstance(out.get_nowait(), proxy_stdio._ErrorFor)
 
 
+@pytest.mark.asyncio
+async def test_a_relay_without_a_service_asks_again_with_each_request(monkeypatch):
+    # Its first attempt found none (a busy service, say). Each request asks once
+    # more, without the long wait; one that still finds none is answered with why,
+    # and the first service found is used without telling the client it was
+    # replaced: it never had one.
+    attempts = [service.ServiceError("the reason it could not be had"), _found(started=True)]
+    asked = []
+
+    def ensure(**kwargs):
+        asked.append(kwargs)
+        found = attempts.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    client, out = _Client(fail_first=0), asyncio.Queue()
+    target = proxy_stdio.Target(url="", token="", headers={service.CONNECTION_HEADER: "c1"}, recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert client.urls == []
+    assert out.get_nowait().message == "the reason it could not be had"
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target)
+    assert client.urls == [("http://127.0.0.1:2/mcp/", "Bearer new", "c1")]
+    assert isinstance(out.get_nowait(), list)
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":3,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 2 and isinstance(out.get_nowait(), list)
+    assert asked == [{"connection": "c1", "patient": False}] * 2
+
+
+@pytest.mark.asyncio
+async def test_two_requests_of_a_relay_without_a_service_find_it_once(monkeypatch):
+    # The second request asks while the first one's search is still running, so it
+    # waits for it; it then uses the service the first one found.
+    asked, entered, both_asking = [], [], threading.Event()
+
+    def ensure(**kwargs):
+        asked.append(kwargs)
+        both_asking.wait(5)  # the order is fixed here, not left to the scheduler
+        return _found(started=True)
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    recover = service._recoverer("c1")
+
+    async def recover_counted(target, sent_with):
+        entered.append(sent_with)
+        if len(entered) == 2:
+            both_asking.set()
+        return await recover(target, sent_with)
+
+    target = proxy_stdio.Target(url="", token="", recover=recover_counted)
+    client, out = _Client(fail_first=0), asyncio.Queue()
+    await asyncio.wait_for(
+        asyncio.gather(
+            proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target),
+            proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target),
+        ),
+        10,
+    )
+    assert entered == [None, None] and both_asking.is_set()
+    assert len(asked) == 1 and [url[0] for url in client.urls] == ["http://127.0.0.1:2/mcp/"] * 2
+
+
 def _found(started, url="http://127.0.0.1:2/mcp/", token="new"):
     return service.Service("k", url, token, 4242, started)
 
@@ -1343,11 +1406,47 @@ def test_the_relay_names_its_connection_and_skips_the_proxy(monkeypatch):
     monkeypatch.setattr(service, "_relay", relay)
     service.run_relay()
     target = relayed["target"]
+    assert (target.url, target.token) == ("http://127.0.0.1:2/mcp/", "t")
     assert asked["connection"] == relayed["connection"]
     assert server._CONNECTION_NAME.fullmatch(asked["connection"])
     assert target.headers == {service.CONNECTION_HEADER: asked["connection"]}
     assert target.trust_env is False and target.recover is not None
     assert relayed["interval"] == 120.0
+
+
+def test_a_relay_whose_first_attempt_failed_still_relays(monkeypatch):
+    relayed = {}
+
+    def ensure(**kwargs):
+        raise service.ServiceError("busy")
+
+    async def relay(target, connection, interval):
+        relayed.update(target=target, connection=connection, interval=interval)
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    monkeypatch.setattr(service, "_relay", relay)
+    monkeypatch.setattr(config, "SERVICE_IDLE_MINUTES", 4)
+    service.run_relay()
+    target = relayed["target"]
+    assert (target.url, target.token) == ("", "") and target.recover is not None
+    assert target.headers == {service.CONNECTION_HEADER: relayed["connection"]} and target.trust_env is False
+    # The idle period of the service it will find, which has this relay's settings.
+    assert relayed["interval"] == 120.0
+
+
+def test_the_heartbeat_waits_for_a_service(monkeypatch):
+    calls = []
+    monkeypatch.setattr(service, "instance", lambda port, token, connection: calls.append((port, token)))
+
+    async def client_open(target):
+        await asyncio.sleep(0.2)
+        assert calls == []
+        target.url, target.token = "http://127.0.0.1:4321/mcp/", "t"  # a request found one
+        await asyncio.sleep(0.2)
+
+    monkeypatch.setattr(proxy_stdio, "main", client_open)
+    asyncio.run(service._relay(proxy_stdio.Target(url="", token=""), "c1", 0.02))
+    assert calls and set(calls) == {(4321, "t")}
 
 
 @pytest.mark.parametrize(("idle", "interval"), [(None, 300.0), (0, None), (1, 30.0), (4, 120.0), (10, 300.0), (30, 300.0)])
@@ -1381,7 +1480,7 @@ def test_a_service_directory_that_cannot_be_made_is_reported_to_the_client(isola
     try:
         done = subprocess.run(
             [sys.executable, "-c", "from cpersona import service; service.run_relay()"],
-            input=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}}) + "\n",
+            input="".join(json.dumps({"jsonrpc": "2.0", "id": n, "method": "initialize", "params": {}}) + "\n" for n in (7, 8)),
             env=isolated | {"CPERSONA_SERVICE_DIR": str(services)},
             capture_output=True,
             text=True,
@@ -1390,6 +1489,8 @@ def test_a_service_directory_that_cannot_be_made_is_reported_to_the_client(isola
     finally:
         locked.chmod(0o700)
     assert done.stdout.strip(), f"the client was given no answer; the relay said: {done.stderr[-500:]}"
-    reply = json.loads(done.stdout.splitlines()[0])
-    assert reply["id"] == 7
-    assert str(services) in reply["error"]["message"] and "Permission denied" in reply["error"]["message"]
+    replies = [json.loads(line) for line in done.stdout.splitlines()]
+    # Every request asks for a service again, and each is told why there is none.
+    assert sorted(reply["id"] for reply in replies) == [7, 8]
+    for reply in replies:
+        assert str(services) in reply["error"]["message"] and "Permission denied" in reply["error"]["message"]
