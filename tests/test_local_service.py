@@ -457,12 +457,27 @@ async def test_a_request_is_not_resent_to_a_service_started_anew(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_request_is_resent_to_a_service_that_was_already_running(monkeypatch):
-    monkeypatch.setattr(service, "ensure", lambda **_: _found(started=False))
+    # The same service (same token): nothing it held for this connection was lost.
+    monkeypatch.setattr(service, "ensure", lambda **_: _found(started=False, token="same"))
+    client, out = _Client(fail_first=1), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="same", recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert [url[:2] for url in client.urls] == [("http://127.0.0.1:1/mcp/", "Bearer same"), ("http://127.0.0.1:2/mcp/", "Bearer same")]
+    assert isinstance(out.get_nowait(), list)
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_not_resent_to_a_service_another_relay_started(monkeypatch):
+    # Another relay of the same store restarted the service first, so this relay
+    # finds it running rather than starting it. It is still a new process, without
+    # this connection's no-persist pause; its token says so.
+    monkeypatch.setattr(service, "ensure", lambda **_: _found(started=False, token="new"))
     client, out = _Client(fail_first=1), asyncio.Queue()
     target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
     await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
-    assert [url[:2] for url in client.urls] == [("http://127.0.0.1:1/mcp/", "Bearer old"), ("http://127.0.0.1:2/mcp/", "Bearer new")]
-    assert isinstance(out.get_nowait(), list)
+    assert len(client.urls) == 1
+    assert out.get_nowait().message == service.RESTARTED
+    assert (target.url, target.token) == ("http://127.0.0.1:2/mcp/", "new")
 
 
 @pytest.mark.asyncio

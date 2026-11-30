@@ -653,10 +653,12 @@ def _recoverer(connection: str):
     """The coroutine the relay awaits once when nothing listens at the service's address.
 
     It finds or starts the service and points the target at it. It returns None when
-    the service it found was already running, so the request can go again, and
-    otherwise what the client is told instead: that a new service was started, whose
-    memory holds none of the state the old one had for this connection, or why no
-    service could be had.
+    the service it found is the one this relay was using, so the request can go
+    again, and otherwise what the client is told instead: that the service is a new
+    one, whose memory holds none of the state the old one had for this connection,
+    or why no service could be had. A new one is told by its token, which every
+    service draws afresh: another relay may have started it first, and then this
+    relay did not start it but the state is gone all the same.
     """
     import asyncio
 
@@ -664,6 +666,7 @@ def _recoverer(connection: str):
 
     async def recover(target) -> str | None:
         async with lock:
+            previous = target.token
             try:
                 service = await asyncio.to_thread(ensure, connection=connection)
             except ServiceError as e:
@@ -672,6 +675,7 @@ def _recoverer(connection: str):
             target.url, target.token = service.url, service.token
             if service.started:
                 logger.info("started the CPersona service again (pid %d)", service.pid)
+            if service.started or service.token != previous:
                 return RESTARTED
             return None
 
