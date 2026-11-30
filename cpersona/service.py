@@ -210,10 +210,21 @@ def log_path(key: str) -> str:
 
 
 def _read_info(key: str) -> dict | None:
+    """The record of the service for ``key``, or None when there is none to use.
+
+    The record carries the token a relay sends its client's messages with, so it
+    is used only when it is this user's own private regular file
+    (``fileperms.read_private``): one that is not would choose for whoever placed
+    it where the messages go. A refused record counts as no record, and the next
+    start replaces it.
+    """
+    path = _info_path(key)
     try:
-        with open(_info_path(key), encoding="utf-8") as fh:
-            info = json.load(fh)
-    except (OSError, ValueError):
+        info = json.loads(fileperms.read_private(path))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        logger.warning("not using the service record %s: %s", path, e)
         return None
     return info if isinstance(info, dict) and isinstance(info.get("port"), int) else None
 

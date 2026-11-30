@@ -16,7 +16,7 @@ import time
 import httpx
 import pytest
 
-from cpersona import config, entry, health, proxy_stdio, server, service, session
+from cpersona import config, entry, fileperms, health, proxy_stdio, server, service, session
 
 # --- which service a client uses ---------------------------------------------------
 
@@ -550,3 +550,41 @@ def test_clients_of_one_store_share_one_service(isolated):
     # A stopping or stopped service is not reused: the next client gets a new one.
     third = service.ensure(isolated)
     assert third.started and third.pid != first.pid
+
+
+# --- the service records ------------------------------------------------------------
+
+
+def _record(env, port, *, pid=None, token="t", salt="s"):
+    """Write the record a started service would have, for ``env``'s store."""
+    key = service.service_key(service.store_path(env))
+    fileperms.makedirs_private(service.service_dir())
+    service._write_info(key, {"key": key, "port": port, "pid": os.getpid() if pid is None else pid, "token": token, "salt": salt})
+    return key
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_a_service_record_that_is_not_a_private_file_is_refused(isolated, tmp_path):
+    key = _record(isolated, 1)
+    path = service._info_path(key)
+    assert service._read_info(key)["port"] == 1
+    os.chmod(path, 0o644)
+    assert service._read_info(key) is None
+    os.chmod(path, 0o600)
+    planted = tmp_path / "planted.json"
+    planted.write_text(json.dumps({"port": 2, "token": "theirs"}))
+    os.chmod(planted, 0o600)
+    os.remove(path)
+    os.symlink(planted, path)
+    assert service._read_info(key) is None
+
+
+def test_the_permissions_check_covers_the_service_records(isolated, monkeypatch):
+    key = _record(isolated, 1)
+    with open(service.log_path(key), "w") as fh:
+        fh.write("started\n")
+    monkeypatch.setattr(config, "DB_PATH", isolated["CPERSONA_DB_PATH"])
+    owned = {p.path: p.kind for p in fileperms.owned_paths()}
+    assert owned[service._info_path(key)] == "file"
+    assert owned[service.log_path(key)] == "file"
+    assert owned[service.service_dir()] == "dir"
