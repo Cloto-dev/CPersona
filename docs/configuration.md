@@ -384,6 +384,14 @@ web page therefore cannot reach the server by pointing its own host name at
 name, such as a container's service name, needs `CPERSONA_AUTH_TOKEN` or an
 ACL file.
 
+**With authentication, a request from a web page on another site is refused
+too.** With `CPERSONA_AUTH_TOKEN` or an ACL file the `Host` header is not
+checked, so a deployment behind a proxy or a tunnel keeps its public name. A
+request whose `Origin` is none of the claude.ai origins the CORS policy admits,
+a loopback address, or the host the request was sent to is refused with 403,
+even with a valid token, as the MCP transport requires of every connection. A
+client that is not a browser sends no `Origin` and is not affected.
+
 Setting `CPERSONA_ACL_FILE` satisfies the same requirement a different way.
 Every request must then resolve to a named client, so the single-token check
 does not apply.
