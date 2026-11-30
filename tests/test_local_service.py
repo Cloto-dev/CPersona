@@ -489,13 +489,20 @@ async def test_two_requests_that_fail_together_are_both_told_of_the_new_service(
     # no-persist pause is gone for both.
     found = iter([_found(started=True, token="new"), _found(started=False, token="new")])
     monkeypatch.setattr(service, "ensure", lambda **_: next(found))
-    first_recovered = asyncio.Event()
+    second_sent, first_recovered = asyncio.Event(), asyncio.Event()
     posts = []
 
     class Client:
+        # The order is fixed by events, not left to the scheduler: both requests
+        # go to the old service, the first fails, and the second fails only once
+        # the first's recovery is over.
         async def post(self, url, content, headers):
-            posts.append((url, headers.get("Authorization"), json.loads(content)["id"]))
-            if json.loads(content)["id"] == 2 and len(posts) == 2:
+            request = json.loads(content)["id"]
+            posts.append((url, headers.get("Authorization"), request))
+            if request == 1:
+                await second_sent.wait()
+            elif len(posts) == 2:
+                second_sent.set()
                 await first_recovered.wait()
             raise httpx.ConnectError("refused")
 
