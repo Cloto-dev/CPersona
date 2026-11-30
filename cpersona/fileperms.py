@@ -339,4 +339,16 @@ def owned_paths() -> list[OwnedPath]:
     directory = os.path.dirname(db)
     if directory:
         out.append(OwnedPath(directory, "dir", "the files above"))
+    # The local services' records (service.py): each holds the token that reaches a
+    # service, and through it that service's store; the logs hold what the services
+    # wrote. Named by pattern, since a record is named for a store and a version.
+    from cpersona import service
+
+    services = service.service_dir()
+    for pattern, holds in (
+        ("*.json", "the token that reaches a local service and its store"),
+        ("*.log", "what a local service wrote to its log"),
+    ):
+        out += [OwnedPath(p, "file", holds) for p in sorted(_glob.glob(os.path.join(_glob.escape(services), pattern)))]
+    out.append(OwnedPath(services, "dir", "the local services' records and logs"))
     return out

@@ -286,6 +286,32 @@ def test_without_a_session_key_the_suggestion_is_said_once_per_process(window):
     assert coarse_notice.notice(100, window, "", False) is None
 
 
+def test_each_connection_of_the_local_service_hears_the_suggestion_once(window):
+    """Each client of one service has a connection bucket, as each stdio process was
+    its own: the first connection told must not silence the others."""
+    from cpersona import session
+
+    def bucket(name):
+        token = session.CONNECTION.set(name)
+        try:
+            return session.resolve_session_key("")
+        finally:
+            session.CONNECTION.reset(token)
+
+    coarse_notice.reset()
+    first, second = bucket("aaaa1111"), bucket("bbbb2222")
+    assert coarse_notice.notice(100, window, *first) is not None
+    assert coarse_notice._told(*first) and not coarse_notice._told(*second)
+    assert coarse_notice.notice(100, window, *first) is None
+    assert coarse_notice.notice(100, window, *second) is not None
+    assert coarse_notice.notice(100, window, *second) is None
+    # A keyless caller with no connection keeps its once per process.
+    assert not coarse_notice._told("", False)
+    assert coarse_notice.notice(100, window, "", False) is not None
+    assert coarse_notice.notice(100, window, "", False) is None
+    coarse_notice.reset()
+
+
 def test_the_suggestion_is_for_auto_only(window, monkeypatch):
     """An operator who set the mode chose; the suggestion is for the default."""
     for mode in ("on", "off"):

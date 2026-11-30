@@ -1,0 +1,1135 @@
+"""The local service (docs/LOCAL_SERVICE_DESIGN.md): what decides which service a
+client uses, the service's door, the connection bucket, the idle stop, the relay's
+recovery and the command's choice of what to run.
+
+One test starts real services in subprocesses (``test_clients_of_one_store_share
+one_service``); the rest drive the pieces directly.
+"""
+
+import asyncio
+import contextlib
+import http.server
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import httpx
+import pytest
+
+from cpersona import config, entry, fileperms, health, proxy_stdio, server, service, session
+
+# --- which service a client uses ---------------------------------------------------
+
+
+def test_store_settings_leave_out_connection_settings_and_other_variables(tmp_path):
+    env = {
+        "CPERSONA_DB_PATH": str(tmp_path / "a.db"),
+        "CPERSONA_MAX_MEMORIES": "5",
+        "EMBEDDING_MODE": "http",
+        "CPERSONA_AUTH_TOKEN": "t",
+        "CPERSONA_TRANSPORT": "stdio",
+        "CPERSONA_PROXY_MAX_INFLIGHT": "4",
+        "HOME": "/home/x",
+        "PATH": "/bin",
+    }
+    settings = service.store_settings(env)
+    assert set(settings) == {"CPERSONA_DB_PATH", "CPERSONA_MAX_MEMORIES", "EMBEDDING_MODE"}
+
+
+def test_relative_paths_are_compared_as_the_files_they_name(tmp_path, monkeypatch):
+    # Same text, different working directory: a different file, so a different setting.
+    (tmp_path / "one").mkdir()
+    (tmp_path / "two").mkdir()
+    env = {"CPERSONA_DB_PATH": "x.db", "CPERSONA_ACL_FILE": "acl.json"}
+    monkeypatch.chdir(tmp_path / "one")
+    first = service.store_settings(env)
+    monkeypatch.chdir(tmp_path / "two")
+    second = service.store_settings(env)
+    assert first["CPERSONA_DB_PATH"] == str(tmp_path / "one" / "x.db")
+    assert service.differing_settings(first, second) == ["CPERSONA_ACL_FILE", "CPERSONA_DB_PATH"]
+
+
+def test_the_default_store_is_the_relative_default_made_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert service.store_path({}) == str(tmp_path / "data" / "cpersona.db")
+
+
+def test_a_mismatch_names_settings_and_never_carries_a_value():
+    salt = "s"
+    a = service.settings_digest({"EMBEDDING_API_KEY": "secret-one", "CPERSONA_X": "1"}, salt)
+    b = service.settings_digest({"EMBEDDING_API_KEY": "secret-two", "CPERSONA_X": "1"}, salt)
+    assert service.differing_settings(a, b) == ["EMBEDDING_API_KEY"]
+    assert "secret" not in json.dumps(a)
+    # A setting one side has and the other lacks is a difference too.
+    assert service.differing_settings(a, {"CPERSONA_X": a["CPERSONA_X"]}) == ["EMBEDDING_API_KEY"]
+
+
+def test_the_digest_is_keyed_by_the_service_salt():
+    settings = {"EMBEDDING_API_KEY": "k"}
+    assert service.settings_digest(settings, "a") != service.settings_digest(settings, "b")
+    assert service.settings_digest(settings, "a") == service.settings_digest(settings, "a")
+
+
+def test_versions_and_stores_keep_separate_services():
+    assert service.service_key("/a.db", "2.7.0") != service.service_key("/a.db", "2.7.1")
+    assert service.service_key("/a.db", "2.7.0") != service.service_key("/b.db", "2.7.0")
+    assert service.service_key("/a.db", "2.7.0") == service.service_key("/a.db", "2.7.0")
+
+
+@pytest.mark.parametrize(("value", "on"), [("", True), ("on", True), ("off", False), ("OFF", False), ("0", False), ("false", False)])
+def test_the_in_process_escape(monkeypatch, value, on):
+    monkeypatch.setenv("CPERSONA_LOCAL_SERVICE", value)
+    assert service.enabled() is on
+
+
+@pytest.mark.parametrize("name", [":memory:", "file:x.db", "file:x.db?mode=rwc"])
+def test_a_store_that_is_not_a_path_is_kept_as_given_and_served_in_process(tmp_path, monkeypatch, name):
+    # Not <cwd>/:memory:, and not a file: name turned into a path. A private
+    # in-memory store shared by every client would show each the others' memories.
+    monkeypatch.chdir(tmp_path)
+    assert service.store_path({"CPERSONA_DB_PATH": name}) == name
+    assert service.store_settings({"CPERSONA_DB_PATH": name})["CPERSONA_DB_PATH"] == name
+    assert service.enabled({"CPERSONA_DB_PATH": name}) is False
+    assert service.enabled({"CPERSONA_DB_PATH": "x.db"}) is True
+    assert service.enabled({}) is True
+
+
+def test_an_empty_setting_is_the_setting_unset(tmp_path):
+    store = {"CPERSONA_DB_PATH": str(tmp_path / "a.db")}
+    unset = service.store_settings(store)
+    empty = service.store_settings(store | {"CPERSONA_EXPORT_DIR": "", "CPERSONA_MAX_MEMORIES": ""})
+    assert empty == unset
+    assert service.differing_settings(service.settings_digest(empty, "s"), service.settings_digest(unset, "s")) == []
+    # Unless config reads "" as a value of its own rather than as the default
+    # (config.EMBEDDING_API_URL and config.EMBEDDING_MODEL).
+    for name in ("EMBEDDING_API_URL", "EMBEDDING_MODEL"):
+        assert service.differing_settings(service.store_settings(store | {name: ""}), unset) == [name]
+
+
+# --- the connection bucket ----------------------------------------------------------
+
+
+def test_a_keyless_caller_lands_in_its_connection_bucket():
+    token = session.CONNECTION.set("abc123")
+    try:
+        assert session.resolve_session_key("") == ("connection:abc123", False)
+        assert session.resolve_session_key(session.TRANSPORT_KEY) == ("connection:abc123", False)
+        # A declared key still wins.
+        assert session.resolve_session_key("mine") == ("mine", True)
+    finally:
+        session.CONNECTION.reset(token)
+    assert session.resolve_session_key("") == (session.TRANSPORT_KEY, False)
+
+
+def test_a_keyless_pause_on_one_connection_leaves_another_writing():
+    def pause_on(name):
+        token = session.CONNECTION.set(name)
+        try:
+            key, declared = session.resolve_session_key("")
+            session.pause_for(key, declared, 60)
+        finally:
+            session.CONNECTION.reset(token)
+
+    def paused_on(name):
+        token = session.CONNECTION.set(name)
+        try:
+            key, declared = session.resolve_session_key("")
+            return session.pause_status_for(key, declared)["paused"]
+        finally:
+            session.CONNECTION.reset(token)
+
+    pause_on("aaaa1111")
+    try:
+        assert paused_on("aaaa1111") is True
+        assert paused_on("bbbb2222") is False
+    finally:
+        token = session.CONNECTION.set("aaaa1111")
+        session.resume_for(*session.resolve_session_key(""))
+        session.CONNECTION.reset(token)
+
+
+def test_the_full_advisory_reaches_each_connection_once(monkeypatch):
+    monkeypatch.setattr(health, "_state", health.FAULT)
+    monkeypatch.setattr(health, "_severity", "fault")
+    monkeypatch.setattr(health, "_advisory_emitted", False)
+    monkeypatch.setattr(health, "_told_sessions", {})
+    monkeypatch.setattr(config, "DEGRADED_ADVISORY_ENABLED", True)
+    first = health.maybe_advisory("connection:aaaa1111", False)
+    again = health.maybe_advisory("connection:aaaa1111", False)
+    other = health.maybe_advisory("connection:bbbb2222", False)
+    assert first["runbook"] != again["runbook"]
+    assert other["runbook"] == first["runbook"]
+
+
+# --- the service's door -------------------------------------------------------------
+
+TOKEN = "service-token"
+PORT = 48999
+
+
+def _service_app(stopping=lambda: False):
+    seen = {}
+    activity = server._Activity()
+
+    async def endpoint(scope, receive, send):
+        seen["connection"] = session.CONNECTION.get()
+        seen["principal"] = server.acl.current_principal() if server.acl.is_active() else None
+        seen["in_flight"] = activity.in_flight
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+
+    stopped = []
+    app = server._build_local_service_app(TOKEN, PORT, endpoint, lifespan, activity, lambda: stopped.append(1), stopping)
+    return app, seen, activity, stopped
+
+
+async def _call(app, path="/mcp/", method="POST", headers=None, host=f"127.0.0.1:{PORT}"):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=f"http://{host}") as client:
+        return await client.request(method, path, headers={"host": host, **(headers or {})})
+
+
+def _auth(**extra):
+    return {"Authorization": f"Bearer {TOKEN}", **extra}
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_the_token_never_reaches_the_endpoint():
+    app, seen, _, _ = _service_app()
+    for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": f"Basic {TOKEN}"}):
+        response = await _call(app, headers=headers)
+        assert response.status_code == 401
+    assert seen == {}
+
+
+@pytest.mark.asyncio
+async def test_a_request_naming_another_host_is_refused():
+    # A page that rebinds its own name to 127.0.0.1 sends its name as Host.
+    app, seen, _, _ = _service_app()
+    response = await _call(app, headers=_auth(), host=f"attacker.example:{PORT}")
+    assert response.status_code == 401
+    response = await _call(app, headers=_auth(), host="127.0.0.1:1")
+    assert response.status_code == 401
+    assert seen == {}
+
+
+@pytest.mark.asyncio
+async def test_a_request_from_a_web_page_on_another_site_is_refused():
+    # The HTTP transport's Origin check, made with the token present.
+    app, seen, _, _ = _service_app()
+    for origin in ("https://attacker.example", "http://attacker.example:48999", "null"):
+        response = await _call(app, headers=_auth(Origin=origin))
+        assert response.status_code == 403, origin
+    assert seen == {}
+    response = await _call(app, headers=_auth(Origin=f"http://127.0.0.1:{PORT}"))
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_every_request_counts_as_use():
+    # The heartbeat is a request to /api/v1/instance: if a request did not move the
+    # last use, an open but quiet client would see its service stop under it.
+    app, _, activity, _ = _service_app()
+    for path, method in (("/mcp/", "POST"), ("/api/v1/instance", "GET")):
+        activity.last -= 1000
+        before = time.monotonic()
+        response = await _call(app, path=path, method=method, headers=_auth())
+        assert response.status_code == 200
+        assert activity.last >= before, path
+        assert activity.idle_for() < 5
+
+
+@pytest.mark.asyncio
+async def test_the_connection_name_becomes_the_bucket_and_a_malformed_one_is_ignored():
+    app, seen, activity, _ = _service_app()
+    response = await _call(app, headers=_auth(**{service.CONNECTION_HEADER: "0123abcd0123abcd"}))
+    assert response.status_code == 200
+    assert seen["connection"] == "0123abcd0123abcd"
+    assert seen["in_flight"] == 1 and activity.in_flight == 0
+    await _call(app, headers=_auth(**{service.CONNECTION_HEADER: "not a name!"}))
+    assert seen["connection"] is None
+    assert session.CONNECTION.get() is None
+
+
+@pytest.mark.asyncio
+async def test_only_listed_paths_reach_anything():
+    app, seen, _, _ = _service_app()
+    response = await _call(app, path="/anything", headers=_auth())
+    assert response.status_code == 404
+    assert seen == {}
+
+
+@pytest.mark.asyncio
+async def test_with_an_acl_every_request_is_the_local_principal(monkeypatch):
+    principal = server.acl.Principal(server.acl.LOCAL_CLIENT_ID)
+    monkeypatch.setattr(server.acl, "is_active", lambda: True)
+    holder = {}
+    monkeypatch.setattr(server.acl, "set_principal", lambda p: holder.setdefault("p", p) and "tok")
+    monkeypatch.setattr(server.acl, "reset_principal", lambda t: holder.setdefault("reset", t))
+    monkeypatch.setattr(server.acl, "current_principal", lambda: holder.get("p"), raising=False)
+    app, seen, _, _ = _service_app()
+    await _call(app, headers=_auth())
+    assert holder["p"] == principal
+    assert holder["reset"] == "tok"
+
+
+@pytest.mark.asyncio
+async def test_instance_answers_who_it_is_and_refuses_while_stopping(monkeypatch):
+    monkeypatch.setenv("CPERSONA_SERVICE_KEY", "k1")
+    monkeypatch.setenv("CPERSONA_SERVICE_SETTINGS", json.dumps({"CPERSONA_X": "h"}))
+    app, _, _, _ = _service_app()
+    body = (await _call(app, path="/api/v1/instance", method="GET", headers=_auth())).json()
+    assert body["service"] == "cpersona" and body["key"] == "k1" and body["settings"] == {"CPERSONA_X": "h"}
+    assert body["version"] == server.__version__
+    app, _, _, _ = _service_app(stopping=lambda: True)
+    response = await _call(app, path="/api/v1/instance", method="GET", headers=_auth())
+    assert response.status_code == 503 and "key" not in response.json()
+
+
+@pytest.mark.asyncio
+async def test_stop_asks_the_server_to_exit():
+    app, _, _, stopped = _service_app()
+    assert (await _call(app, path="/api/v1/stop", headers=_auth())).status_code == 200
+    assert stopped == [1]
+    assert (await _call(app, path="/api/v1/stop", method="GET", headers=_auth())).status_code == 405
+
+
+# --- the idle stop ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_service_stops_once_idle_and_not_before():
+    activity = server._Activity()
+    stopped = []
+    activity.last -= 10
+    await asyncio.wait_for(server._idle_watch(activity, lambda: stopped.append(1), 5, interval=0.01), 1)
+    assert stopped == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_request_in_progress_or_a_recent_one_keeps_it_running():
+    activity = server._Activity()
+    stopped = []
+    activity.last -= 10
+    activity.in_flight = 1
+    watch = asyncio.create_task(server._idle_watch(activity, lambda: stopped.append(1), 5, interval=0.01))
+    await asyncio.sleep(0.05)
+    assert stopped == []
+    activity.in_flight = 0
+    activity.last = __import__("time").monotonic()
+    await asyncio.sleep(0.05)
+    assert stopped == []
+    watch.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await watch
+
+
+@pytest.mark.asyncio
+async def test_zero_never_stops():
+    activity = server._Activity()
+    activity.last -= 10_000
+    stopped = []
+    await asyncio.wait_for(server._idle_watch(activity, lambda: stopped.append(1), 0, interval=0.01), 1)
+    assert stopped == []
+
+
+# --- the relay's recovery -----------------------------------------------------------
+
+
+class _Client:
+    def __init__(self, fail_first):
+        self.fail_first = fail_first
+        self.urls = []
+
+    async def post(self, url, content, headers):
+        self.urls.append((url, headers.get("Authorization"), headers.get(service.CONNECTION_HEADER)))
+        if len(self.urls) <= self.fail_first:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+
+@pytest.mark.asyncio
+async def test_a_message_recovery_clears_is_sent_again_to_the_service_found():
+    client = _Client(fail_first=1)
+    out = asyncio.Queue()
+
+    async def recover(target, sent_with):
+        target.url, target.token = "http://127.0.0.1:2/mcp/", "new"
+        return None
+
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", headers={service.CONNECTION_HEADER: "c1"}, recover=recover)
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert client.urls == [("http://127.0.0.1:1/mcp/", "Bearer old", "c1"), ("http://127.0.0.1:2/mcp/", "Bearer new", "c1")]
+    assert isinstance(out.get_nowait(), list)
+
+
+@pytest.mark.asyncio
+async def test_recovery_is_tried_once_and_a_failure_is_reported():
+    client = _Client(fail_first=5)
+    out = asyncio.Queue()
+    calls = []
+
+    async def recover(target, sent_with):
+        calls.append(1)
+        return None
+
+    target = proxy_stdio.Target(url="u", token="t", recover=recover)
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert calls == [1] and len(client.urls) == 2
+    assert isinstance(out.get_nowait(), proxy_stdio._ErrorFor)
+
+    client, out, calls = _Client(fail_first=1), asyncio.Queue(), []
+
+    async def cannot(target, sent_with):
+        calls.append(1)
+        return "the reason recovery gives"
+
+    target = proxy_stdio.Target(url="u", token="t", recover=cannot)
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 1
+    error = out.get_nowait()
+    assert isinstance(error, proxy_stdio._ErrorFor) and error.message == "the reason recovery gives"
+
+
+class _TimesOut(_Client):
+    async def post(self, url, content, headers):
+        self.urls.append(url)
+        raise httpx.ReadTimeout("no answer")
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_may_have_been_sent_is_never_sent_again():
+    # A timeout or a dropped answer may follow a call that ran: sending it again
+    # could store a memory twice. Only "nothing listens" is retried.
+    client = _TimesOut(fail_first=0)
+    out = asyncio.Queue()
+    calls = []
+
+    async def recover(target, sent_with):
+        calls.append(1)
+        return None
+
+    target = proxy_stdio.Target(url="u", token="t", recover=recover)
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert client.urls == ["u"] and calls == []
+    assert isinstance(out.get_nowait(), proxy_stdio._ErrorFor)
+
+
+@pytest.mark.asyncio
+async def test_a_remote_target_is_not_retried():
+    client = _Client(fail_first=1)
+    out = asyncio.Queue()
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, proxy_stdio.Target(url="u", token=""))
+    assert len(client.urls) == 1
+    assert isinstance(out.get_nowait(), proxy_stdio._ErrorFor)
+
+
+def _found(started, url="http://127.0.0.1:2/mcp/", token="new"):
+    return service.Service("k", url, token, 4242, started)
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_not_resent_to_a_service_started_anew(monkeypatch):
+    # A new service holds none of the in-memory state the old one had for this
+    # connection (a keyless no-persist pause), so the client is told before
+    # anything more is sent; the next request goes to the new service.
+    monkeypatch.setattr(service, "ensure", lambda **_: _found(started=True))
+    client, out = _Client(fail_first=1), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 1
+    error = out.get_nowait()
+    assert isinstance(error, proxy_stdio._ErrorFor) and error.message == service.RESTARTED
+    assert "no-persist pause" in error.message and "not sent" in error.message
+    assert (target.url, target.token) == ("http://127.0.0.1:2/mcp/", "new")
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target)
+    assert client.urls[1][:2] == ("http://127.0.0.1:2/mcp/", "Bearer new")
+    assert isinstance(out.get_nowait(), list)
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_resent_to_a_service_that_was_already_running(monkeypatch):
+    # The same service (same token): nothing it held for this connection was lost.
+    monkeypatch.setattr(service, "ensure", lambda **_: _found(started=False, token="same"))
+    client, out = _Client(fail_first=1), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="same", recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert [url[:2] for url in client.urls] == [("http://127.0.0.1:1/mcp/", "Bearer same"), ("http://127.0.0.1:2/mcp/", "Bearer same")]
+    assert isinstance(out.get_nowait(), list)
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_not_resent_to_a_service_another_relay_started(monkeypatch):
+    # Another relay of the same store restarted the service first, so this relay
+    # finds it running rather than starting it. It is still a new process, without
+    # this connection's no-persist pause; its token says so.
+    monkeypatch.setattr(service, "ensure", lambda **_: _found(started=False, token="new"))
+    client, out = _Client(fail_first=1), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 1
+    assert out.get_nowait().message == service.RESTARTED
+    assert (target.url, target.token) == ("http://127.0.0.1:2/mcp/", "new")
+
+
+@pytest.mark.asyncio
+async def test_two_requests_that_fail_together_are_both_told_of_the_new_service(monkeypatch):
+    # Both were sent to the old service. The second one's failure comes back only
+    # after the first one's recovery has started the new service and pointed the
+    # target at it, so the target already carries the new token when the second
+    # recovers. Neither may run on the new service unannounced: the old service's
+    # no-persist pause is gone for both.
+    found = iter([_found(started=True, token="new"), _found(started=False, token="new")])
+    monkeypatch.setattr(service, "ensure", lambda **_: next(found))
+    second_sent, first_recovered = asyncio.Event(), asyncio.Event()
+    posts = []
+
+    class Client:
+        # The order is fixed by events, not left to the scheduler: both requests
+        # go to the old service, the first fails, and the second fails only once
+        # the first's recovery is over.
+        async def post(self, url, content, headers):
+            request = json.loads(content)["id"]
+            posts.append((url, headers.get("Authorization"), request))
+            if request == 1:
+                await second_sent.wait()
+            elif len(posts) == 2:
+                second_sent.set()
+                await first_recovered.wait()
+            raise httpx.ConnectError("refused")
+
+    recover = service._recoverer("c1")
+
+    async def recover_then_mark(target, sent_with):
+        try:
+            return await recover(target, sent_with)
+        finally:
+            first_recovered.set()
+
+    out = asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=recover_then_mark)
+    await asyncio.wait_for(
+        asyncio.gather(
+            proxy_stdio._forward(Client(), b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target),
+            proxy_stdio._forward(Client(), b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target),
+        ),
+        5,
+    )
+    assert posts == [("http://127.0.0.1:1/mcp/", "Bearer old", 1), ("http://127.0.0.1:1/mcp/", "Bearer old", 2)]
+    answers = [out.get_nowait(), out.get_nowait()]
+    assert [a.message for a in answers] == [service.RESTARTED, service.RESTARTED]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("record", "stops"),
+    [(None, True), ({"token": "someone-else"}, True), ({"token": "mine"}, False)],
+)
+async def test_a_service_that_was_never_recorded_stops(monkeypatch, tmp_path, record, stops):
+    # A relay killed while it waited for the service it started leaves that service
+    # unrecorded; it must not stay on as a second writer nobody can find.
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    if record is not None:
+        service._write_info("k", {"port": 1, "pid": 1, **record})
+    stopped = []
+    await asyncio.wait_for(server._record_watch("k", "mine", lambda: stopped.append(1), grace=0.01), 2)
+    assert stopped == ([1] if stops else [])
+
+
+def test_a_removed_working_directory_is_reported_as_a_service_error(monkeypatch, tmp_path):
+    # A relative store path is resolved against the working directory; with that
+    # directory gone, the relay still answers its client with the reason.
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    with pytest.raises(service.ServiceError):
+        service.ensure({"CPERSONA_DB_PATH": "data/cpersona.db"}, connection="c1")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_recovery_tells_the_client_why(monkeypatch):
+    reason = "the CPersona service for /a.db is running with other settings: CPERSONA_MAX_MEMORIES differ."
+
+    def refuse(**_):
+        raise service.SettingsMismatch(reason)
+
+    monkeypatch.setattr(service, "ensure", refuse)
+    client, out = _Client(fail_first=1), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 1
+    error = out.get_nowait()
+    assert reason in error.message and "ConnectError" not in error.message
+
+
+# --- the command --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({}, "relay"),
+        ({"CPERSONA_TRANSPORT": "stdio"}, "relay"),
+        ({"CPERSONA_LOCAL_SERVICE": "off"}, "serve"),
+        ({"CPERSONA_TRANSPORT": "streamable-http"}, "serve"),
+        ({"CPERSONA_TRANSPORT": "local-service"}, "serve"),
+        ({"CPERSONA_DB_PATH": ":memory:"}, "serve"),
+    ],
+)
+def test_the_command_relays_only_a_stdio_launch(monkeypatch, env, expected):
+    for name in ("CPERSONA_TRANSPORT", "CPERSONA_LOCAL_SERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    ran = []
+    monkeypatch.setattr(sys, "argv", ["cpersona"])
+    monkeypatch.setattr(service, "run_relay", lambda: ran.append("relay"))
+    monkeypatch.setattr(server, "serve", lambda: ran.append("serve"))
+    entry.run()
+    assert ran == [expected]
+
+
+def test_the_local_service_counts_as_serving_the_local_user(monkeypatch):
+    for name, local in (("stdio", True), ("local-service", True), ("streamable-http", False)):
+        monkeypatch.setenv("CPERSONA_TRANSPORT", name)
+        assert config.serves_local_user() is local
+        assert config.shared_transport() is (name == "streamable-http")
+    config.validate_transport()
+
+
+def test_the_local_service_will_not_start_without_its_token(monkeypatch):
+    monkeypatch.setenv("CPERSONA_TRANSPORT", "local-service")
+    monkeypatch.delenv("CPERSONA_SERVICE_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="CPERSONA_SERVICE_TOKEN"):
+        server._preflight_http_auth()
+    monkeypatch.setenv("CPERSONA_SERVICE_TOKEN", "t")
+    server._preflight_http_auth()
+
+
+# --- the Windows launcher -----------------------------------------------------------
+
+
+@pytest.fixture
+def windows_spawn(monkeypatch, tmp_path):
+    """Run _spawn's Windows branch here, with subprocess.run recorded instead of run."""
+    for name, value in (("DETACHED_PROCESS", 0x8), ("CREATE_NEW_PROCESS_GROUP", 0x200), ("CREATE_NO_WINDOW", 0x08000000)):
+        monkeypatch.setattr(service.subprocess, name, value, raising=False)
+    monkeypatch.setattr(service.os, "name", "nt")
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(kwargs)
+        behaviour = calls_behaviour[0]
+        if isinstance(behaviour, BaseException):
+            raise behaviour
+        return service.subprocess.CompletedProcess(args, 0, stdout=behaviour, stderr="")
+
+    calls_behaviour = ["4242\n"]
+    monkeypatch.setattr(service.subprocess, "run", run)
+    return calls, calls_behaviour, str(tmp_path / "s.log")
+
+
+def test_the_windows_launcher_does_not_inherit_the_relay_stdin(windows_spawn):
+    # Restarting a service runs while the relay's reader thread has a read pending on
+    # its stdin; a launcher that inherits that pipe waited on it at startup on Windows.
+    calls, _, log = windows_spawn
+    assert service._spawn({}, log).pid == 4242
+    assert calls[0]["stdin"] is service.subprocess.DEVNULL
+    assert calls[0]["creationflags"] & service._CREATE_BREAKAWAY_FROM_JOB
+
+
+def test_a_launcher_that_hangs_or_fails_is_a_service_error(windows_spawn):
+    calls, behaviour, log = windows_spawn
+    behaviour[0] = service.subprocess.TimeoutExpired("python", 60)
+    with pytest.raises(service.ServiceError, match="launcher failed"):
+        service._spawn({}, log)
+    behaviour[0] = "not a pid"
+    with pytest.raises(service.ServiceError, match="launcher failed"):
+        service._spawn({}, log)
+
+
+# --- real services ------------------------------------------------------------------
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path / "svc"))
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(service.SETTING_PREFIXES)
+    } | {
+        "CPERSONA_SERVICE_DIR": str(tmp_path / "svc"),
+        "CPERSONA_DB_PATH": str(tmp_path / "a.db"),
+        "EMBEDDING_MODE": "none",
+        "CPERSONA_DASHBOARD_STORES": "false",
+        "CPERSONA_UPDATE_CHECK": "false",
+    }
+    yield env
+    service.stop()
+
+
+def test_clients_of_one_store_share_one_service(isolated):
+    first = service.ensure(isolated)
+    assert first.started
+    second = service.ensure(isolated)
+    assert (second.key, second.url, second.pid, second.started) == (first.key, first.url, first.pid, False)
+    info = json.loads((open(os.path.join(isolated["CPERSONA_SERVICE_DIR"], f"{first.key}.json")).read()))
+    if os.name != "nt":
+        assert oct(os.stat(os.path.join(isolated["CPERSONA_SERVICE_DIR"], f"{first.key}.json")).st_mode & 0o777) == "0o600"
+    assert info["token"] == first.token
+
+    with pytest.raises(service.SettingsMismatch, match="CPERSONA_MAX_MEMORIES") as caught:
+        service.ensure(isolated | {"CPERSONA_MAX_MEMORIES": "7"})
+    assert "7" not in str(caught.value).replace(isolated["CPERSONA_DB_PATH"], "")
+
+    assert service.stop(first.key) == [first.key]
+    # A stopping or stopped service is not reused: the next client gets a new one.
+    third = service.ensure(isolated)
+    assert third.started and third.pid != first.pid
+
+
+# --- the service records ------------------------------------------------------------
+
+
+def _record(env, port, *, pid=None, token="t", salt="s"):
+    """Write the record a started service would have, for ``env``'s store."""
+    key = service.service_key(service.store_path(env))
+    fileperms.makedirs_private(service.service_dir())
+    service._write_info(key, {"key": key, "port": port, "pid": os.getpid() if pid is None else pid, "token": token, "salt": salt})
+    return key
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_a_service_record_that_is_not_a_private_file_is_refused(isolated, tmp_path):
+    key = _record(isolated, 1)
+    path = service._info_path(key)
+    assert service._read_info(key)["port"] == 1
+    os.chmod(path, 0o644)
+    assert service._read_info(key) is None
+    os.chmod(path, 0o600)
+    planted = tmp_path / "planted.json"
+    planted.write_text(json.dumps({"port": 2, "token": "theirs"}))
+    os.chmod(planted, 0o600)
+    os.remove(path)
+    os.symlink(planted, path)
+    assert service._read_info(key) is None
+
+
+def test_the_permissions_check_covers_the_service_records(isolated, monkeypatch):
+    key = _record(isolated, 1)
+    with open(service.log_path(key), "w") as fh:
+        fh.write("started\n")
+    monkeypatch.setattr(config, "DB_PATH", isolated["CPERSONA_DB_PATH"])
+    owned = {p.path: p.kind for p in fileperms.owned_paths()}
+    assert owned[service._info_path(key)] == "file"
+    assert owned[service.log_path(key)] == "file"
+    assert owned[service.service_dir()] == "dir"
+
+
+# --- finding or starting a service, with stand-ins ----------------------------------
+
+
+class _Listener:
+    """A loopback HTTP server answering every request with ``body``; it records them.
+
+    ``delay_first`` holds the first answer back that long, as a service busy with
+    something else would.
+    """
+
+    def __init__(self, body, delay_first=0.0):
+        self.requests = []
+        listener = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                listener.requests.append((self.command, self.path, dict(self.headers)))
+                if len(listener.requests) == 1 and delay_first:
+                    time.sleep(delay_first)
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class _Proxy:
+    """A port that counts the connections made to it and closes each unanswered."""
+
+    def __init__(self):
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.sock.settimeout(0.05)
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.connections = 0
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._done.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self.connections += 1
+            conn.close()
+
+    def close(self):
+        self._done.set()
+        self._thread.join(2)
+        self.sock.close()
+
+
+@pytest.fixture
+def proxied(monkeypatch):
+    proxy = _Proxy()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, proxy.url)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    yield proxy
+    proxy.close()
+
+
+def _answer_for(env, key, salt="s"):
+    """What the service for ``env``'s store answers /api/v1/instance with."""
+    return {"service": "cpersona", "key": key, "settings": service.settings_digest(service.store_settings(env), salt), "idle_minutes": 30}
+
+
+@pytest.fixture
+def no_spawn(monkeypatch):
+    """Record each start a test does not expect and refuse it."""
+    spawned = []
+
+    def spawn(env, log):
+        spawned.append(env)
+        raise OSError("a start this test does not expect")
+
+    monkeypatch.setattr(service, "_spawn", spawn)
+    return spawned
+
+
+@pytest.fixture
+def stand_in(monkeypatch):
+    """Run ``python -c <code>`` as the service and keep each child started, ended at teardown."""
+    children = []
+    real_spawn = service._spawn
+
+    def use(code):
+        monkeypatch.setattr(service, "_service_argv", lambda: [sys.executable, "-c", code])
+
+    def spawn(env, log):
+        child = real_spawn(env, log)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(service, "_spawn", spawn)
+    yield use, children
+    for child in children:
+        if child.proc is not None and child.proc.poll() is None:
+            child.proc.kill()
+            child.proc.wait(5)
+
+
+# A service as far as a relay can tell: it answers /api/v1/instance as the service it
+# was started as, and stops when asked.
+_STAND_IN = r"""
+import http.server, json, os, threading
+answer = {
+    "service": "cpersona",
+    "key": os.environ["CPERSONA_SERVICE_KEY"],
+    "settings": json.loads(os.environ["CPERSONA_SERVICE_SETTINGS"]),
+    "idle_minutes": 1,
+}
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = json.dumps(answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_POST(self):
+        self.do_GET()
+        threading.Thread(target=self.server.shutdown).start()
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(os.environ["CPERSONA_HTTP_PORT"])), Handler).serve_forever()
+"""
+
+
+def test_a_started_service_is_recorded_with_its_idle_period(isolated, stand_in):
+    use, children = stand_in
+    use(_STAND_IN)
+    first = service.ensure(isolated)
+    assert first.started and first.idle_minutes == 1 and first.pid == children[0].pid
+    again = service.ensure(isolated)
+    assert (again.started, again.url, again.idle_minutes) == (False, first.url, 1)
+    assert len(children) == 1
+
+
+def test_a_service_that_exits_at_once_is_reported_promptly(isolated, stand_in, monkeypatch):
+    # The child is a zombie until it is reaped, and os.kill(pid, 0) succeeds on a
+    # zombie: asked that way, a service that failed at startup was waited for
+    # until the deadline.
+    use, _ = stand_in
+    use("print('the stand-in could not open its store'); raise SystemExit(3)")
+    monkeypatch.setattr(service, "START_TIMEOUT_SECS", 10.0)
+    began = time.monotonic()
+    with pytest.raises(service.ServiceError, match="did not start") as caught:
+        service.ensure(isolated)
+    assert time.monotonic() - began < 5
+    assert "the stand-in could not open its store" in str(caught.value)
+
+
+def test_a_service_that_never_answers_is_ended_at_the_deadline(isolated, stand_in, monkeypatch):
+    # It was never recorded: left running it would hold the store, and no relay
+    # could find it or stop it.
+    use, children = stand_in
+    use("import time; time.sleep(30)")
+    monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.5)
+    with pytest.raises(service.ServiceError, match="did not start"):
+        service.ensure(isolated)
+    assert children[0].proc.poll() is not None
+
+
+def test_a_service_that_could_not_be_recorded_is_ended(isolated, stand_in, monkeypatch):
+    use, children = stand_in
+    use(_STAND_IN)
+
+    def unwritable(key, info):
+        raise PermissionError(13, "Permission denied", service._info_path(key))
+
+    monkeypatch.setattr(service, "_write_info", unwritable)
+    with pytest.raises(service.ServiceError, match="could not use its directory"):
+        service.ensure(isolated)
+    assert children[0].proc.poll() is not None
+
+
+def test_a_recorded_service_that_is_slow_to_answer_is_not_started_twice(isolated, no_spawn, monkeypatch):
+    # A port that takes the connection and never answers, and a recorded process
+    # that is there: a second service now would be a second writer on the store.
+    monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
+    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 0.4)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        _record(isolated, silent.getsockname()[1])
+        with pytest.raises(service.ServiceError, match="running but did not answer") as caught:
+            service.ensure(isolated)
+    assert no_spawn == []
+    assert f"process {os.getpid()}" in str(caught.value)
+
+
+def test_a_slow_service_that_answers_in_the_end_is_used(isolated, no_spawn, monkeypatch):
+    monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
+    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 10.0)
+    key = service.service_key(service.store_path(isolated))
+    listener = _Listener(_answer_for(isolated, key), delay_first=0.6)
+    try:
+        _record(isolated, listener.port)
+        found = service.ensure(isolated)
+    finally:
+        listener.close()
+    assert (found.started, found.url) == (False, f"http://127.0.0.1:{listener.port}/mcp/")
+    assert no_spawn == []
+
+
+def test_a_slow_port_whose_recorded_process_is_gone_is_not_waited_for(isolated, no_spawn, monkeypatch):
+    monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
+    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 30.0)
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True, check=True)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        _record(isolated, silent.getsockname()[1], pid=int(gone.stdout))
+        began = time.monotonic()
+        with pytest.raises(service.ServiceError, match="could not be started"):
+            service.ensure(isolated)
+    assert len(no_spawn) == 1 and time.monotonic() - began < 5
+
+
+def test_a_service_answering_with_another_key_is_not_used(isolated, no_spawn):
+    # A port can be taken by another service after the recorded one stopped.
+    key = service.service_key(service.store_path(isolated))
+    listener = _Listener(_answer_for(isolated, key) | {"key": "0" * 16})
+    try:
+        _record(isolated, listener.port)
+        with pytest.raises(service.ServiceError, match="could not be started"):
+            service.ensure(isolated)
+    finally:
+        listener.close()
+    assert len(no_spawn) == 1
+
+
+def test_one_relay_at_a_time_finds_or_starts_a_service(isolated):
+    # Two relays that both found nothing would start two services on one store.
+    held, release, order = threading.Event(), threading.Event(), []
+
+    def first():
+        with service._locked("k"):
+            order.append("first in")
+            held.set()
+            release.wait(5)
+            order.append("first out")
+
+    def second():
+        with service._locked("k"):
+            order.append("second in")
+
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    try:
+        threads[0].start()
+        assert held.wait(5)
+        threads[1].start()
+        time.sleep(0.3)
+        assert order == ["first in"]
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(5)
+    assert order == ["first in", "first out", "second in"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX sessions")
+def test_a_service_runs_in_a_session_of_its_own(tmp_path, monkeypatch):
+    # Outside the client's session, so a terminal that closes or a client that
+    # signals its process group does not take the shared service with it.
+    monkeypatch.setattr(service, "_service_argv", lambda: [sys.executable, "-c", "import os; print('leader', os.getsid(0) == os.getpid())"])
+    log = tmp_path / "s.log"
+    child = service._spawn(dict(os.environ), str(log))
+    assert child.proc.wait(10) == 0
+    assert log.read_text().strip() == "leader True"
+
+
+def test_loopback_calls_never_go_through_a_configured_proxy(isolated, proxied):
+    # The service's token, and through the relay every message, would reach it.
+    key = service.service_key(service.store_path(isolated))
+    listener = _Listener(_answer_for(isolated, key))
+    try:
+        found = service.instance(listener.port, "t")
+        assert found is not None and found["key"] == key
+        _record(isolated, listener.port)
+        assert service.stop() == [key]
+        local = proxy_stdio.Target(url=f"http://127.0.0.1:{listener.port}/mcp/", token="t", trust_env=False)
+
+        async def post():
+            async with proxy_stdio.http_client(local) as client:
+                return await client.post(local.url, content=b"{}")
+
+        assert asyncio.run(post()).status_code == 200
+    finally:
+        listener.close()
+    assert [request[:2] for request in listener.requests] == [
+        ("GET", "/api/v1/instance"),
+        ("GET", "/api/v1/instance"),
+        ("POST", "/api/v1/stop"),
+        ("POST", "/mcp/"),
+    ]
+    assert proxied.connections == 0
+
+
+def test_a_remote_server_is_still_reached_through_the_configured_proxy(proxied):
+    listener = _Listener({})
+    remote = proxy_stdio.Target(url=f"http://127.0.0.1:{listener.port}/mcp", token="")
+    assert proxy_stdio._default_target().trust_env is True
+
+    async def post():
+        async with proxy_stdio.http_client(remote) as client:
+            return await client.post(remote.url, content=b"{}")
+
+    try:
+        with pytest.raises(httpx.HTTPError):
+            asyncio.run(post())
+    finally:
+        listener.close()
+    assert listener.requests == [] and proxied.connections == 1
+
+
+# --- the relay ----------------------------------------------------------------------
+
+
+def test_the_relay_names_its_connection_and_skips_the_proxy(monkeypatch):
+    asked, relayed = {}, {}
+
+    def ensure(**kwargs):
+        asked.update(kwargs)
+        return service.Service("k", "http://127.0.0.1:2/mcp/", "t", 4242, False, idle_minutes=4)
+
+    async def relay(target, connection, interval):
+        relayed.update(target=target, connection=connection, interval=interval)
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    monkeypatch.setattr(service, "_relay", relay)
+    service.run_relay()
+    target = relayed["target"]
+    assert asked["connection"] == relayed["connection"]
+    assert server._CONNECTION_NAME.fullmatch(asked["connection"])
+    assert target.headers == {service.CONNECTION_HEADER: asked["connection"]}
+    assert target.trust_env is False and target.recover is not None
+    assert relayed["interval"] == 120.0
+
+
+@pytest.mark.parametrize(("idle", "interval"), [(None, 300.0), (0, None), (1, 30.0), (4, 120.0), (10, 300.0), (30, 300.0)])
+def test_the_heartbeat_falls_inside_the_idle_period(idle, interval):
+    assert service.heartbeat_secs(idle) == interval
+
+
+@pytest.mark.parametrize(("interval", "beats"), [(0.02, True), (None, False)])
+def test_the_relay_beats_while_its_client_is_open(monkeypatch, interval, beats):
+    calls = []
+    monkeypatch.setattr(service, "instance", lambda port, token, connection: calls.append((port, token, connection)))
+
+    async def client_open(target):
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setattr(proxy_stdio, "main", client_open)
+    target = proxy_stdio.Target(url="http://127.0.0.1:4321/mcp/", token="t")
+    asyncio.run(service._relay(target, "c1", interval))
+    if beats:
+        assert len(calls) >= 3 and set(calls) == {(4321, "t", "c1")}
+    else:
+        assert calls == []
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a directory this user cannot write")
+def test_a_service_directory_that_cannot_be_made_is_reported_to_the_client(isolated, tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    services = locked / "services"
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", "from cpersona import service; service.run_relay()"],
+            input=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}}) + "\n",
+            env=isolated | {"CPERSONA_SERVICE_DIR": str(services)},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        locked.chmod(0o700)
+    assert done.stdout.strip(), f"the client was given no answer; the relay said: {done.stderr[-500:]}"
+    reply = json.loads(done.stdout.splitlines()[0])
+    assert reply["id"] == 7
+    assert str(services) in reply["error"]["message"] and "Permission denied" in reply["error"]["message"]

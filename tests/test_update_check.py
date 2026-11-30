@@ -487,6 +487,32 @@ async def test_a_keyless_caller_is_told_once_per_process(monkeypatch):
     assert update_check.notice("cpersona:transport", False) is None
 
 
+def _connection_bucket(name: str) -> tuple[str, bool]:
+    """The bucket a keyless caller of the local service resolves to on ``name``."""
+    from cpersona import session
+
+    token = session.CONNECTION.set(name)
+    try:
+        return session.resolve_session_key("")
+    finally:
+        session.CONNECTION.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_each_connection_of_the_local_service_is_told_once(monkeypatch):
+    """Each client of one service has a connection bucket, as each stdio process was
+    its own: the first connection told must not silence the others."""
+    await _seed_newer(monkeypatch)
+    first, second = _connection_bucket("aaaa1111"), _connection_bucket("bbbb2222")
+    assert update_check.notice(*first) is not None
+    assert update_check.notice(*first) is None
+    assert update_check.notice(*second) is not None
+    assert update_check.notice(*second) is None
+    # A keyless caller with no connection keeps its once per process.
+    assert update_check.notice("", False) is not None
+    assert update_check.notice("", False) is None
+
+
 @pytest.mark.asyncio
 async def test_the_told_set_is_bounded(monkeypatch):
     """A client that rotates keys must not grow this without limit; eviction

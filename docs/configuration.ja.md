@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:5b30784462d78af16b0b401a01ffd551e958cd46 -->
+<!-- i18n-source: docs/configuration.md@blob:8cbc7121f36146388a7c23a422b5fbe2f461dfcc -->
 
 # 設定リファレンス
 
@@ -208,6 +208,17 @@
 |----------|---------|-------------|
 | `CPERSONA_OPERATING_CONTEXT` | *(未設定)* | `off` (大文字小文字を問わない) で、ファイルの有無にかかわらず機能を止めます。それ以外の値では有効のままです |
 | `CPERSONA_OPERATING_CONTEXT_PATH` | `~/.cpersona/` の `operating-context.toml` | 読むファイル。`~` は展開されます |
+
+## 手元のサービス { #the-local-service }
+
+2.7 から、stdio で `cpersona` を起動したクライアントは、同じマシンで記録先ごとに 1 つ動く
+サーバーへ中継されます。サーバーは最初に使われた時に起動し、使われなくなると止まります。
+
+| 変数 | 既定値 | 説明 |
+|----------|---------|-------------|
+| `CPERSONA_LOCAL_SERVICE` | *(未設定)* | `off` にすると、2.7 より前と同じく、stdio で起動したプロセスが自分でクライアントに応えます。プレリリースの間にサービスの問題を報告するためのもので、2.7.0b1 で消します |
+| `CPERSONA_SERVICE_IDLE_MINUTES` | `30` | 要求も接続しているクライアントも無い状態が何分続いたらサービスを止めるか。`0` にすると `cpersona service stop` まで動き続けます |
+| `CPERSONA_SERVICE_DIR` | `~/.cpersona/` の中の `services` | サービスを、トークンとログと一緒に記録する場所 (所有者だけが読める) |
 
 ## リモート (HTTP) トランスポート { #remote-http-transport }
 

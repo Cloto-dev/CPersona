@@ -63,8 +63,15 @@ def local_vector_search() -> bool:
     return not vector.remote_arm_armed(vector.VECTOR_SEARCH_MODE)
 
 
+def _keyed(session_key: str, declared: bool) -> bool:
+    # A keyless caller of the local service still has a bucket of its own (its
+    # connection's, session.CONNECTION), so it is told once per connection, as each
+    # stdio process was.
+    return declared or session_key.startswith("connection:")
+
+
 def _told(session_key: str, declared: bool) -> bool:
-    return session_key in _told_sessions if declared else _notice_emitted
+    return session_key in _told_sessions if _keyed(session_key, declared) else _notice_emitted
 
 
 async def scope_notice(
@@ -123,7 +130,7 @@ def notice(records: int, window: int, session_key: str = "", declared: bool = Fa
         return None
     if _index_usable():
         return None
-    if declared:
+    if _keyed(session_key, declared):
         if session_key in _told_sessions:
             return None
         _remember_told(session_key)

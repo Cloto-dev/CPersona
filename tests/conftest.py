@@ -40,6 +40,10 @@ os.environ["CPERSONA_OPERATING_CONTEXT"] = "off"
 # A server the suite starts notes its database for the dashboard; that note goes to a
 # scratch file, never into a developer's ~/.cpersona/stores.json.
 os.environ["CPERSONA_DASHBOARD_STORES_PATH"] = os.path.join(tempfile.mkdtemp(), "stores.json")
+# The local services' records hold the tokens that reach the services a developer's
+# clients use, and the permissions check names (and can narrow) every record there.
+# The suite reads and writes a scratch directory instead of ~/.cpersona/services.
+os.environ["CPERSONA_SERVICE_DIR"] = tempfile.mkdtemp()
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
