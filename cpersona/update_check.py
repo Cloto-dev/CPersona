@@ -647,7 +647,10 @@ def notice(session_key: str = "", declared: bool = False) -> dict | None:
     verdict = _verdict
     if not verdict or not verdict.get("kind"):
         return None
-    if declared:
+    # A keyless caller of the local service still has a bucket of its own (its
+    # connection's, session.CONNECTION), so it is told once per connection, as each
+    # stdio process was.
+    if declared or session_key.startswith("connection:"):
         if session_key in _told_sessions:
             return None
         _remember_told(session_key)
