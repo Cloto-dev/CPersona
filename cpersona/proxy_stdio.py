@@ -46,10 +46,10 @@ class Target:
     The module-level ``REMOTE_URL`` / ``AUTH_TOKEN`` describe a remote server and
     are the default. The local service relay (cpersona/service.py) passes its own:
     the service's loopback address and token, the connection header, and
-    ``recover``, awaited once when nothing listens at ``url``. It points ``url`` /
-    ``token`` at the service it finds and returns None when the message can go
-    again there, or returns what the client is told instead (the message is then
-    not sent).
+    ``recover``, awaited once when nothing listens at ``url``, with the token the
+    failed message was sent with. It points ``url`` / ``token`` at the service it
+    finds and returns None when the message can go again there, or returns what the
+    client is told instead (the message is then not sent).
 
     ``trust_env`` is whether the HTTP client takes a proxy from ``HTTP_PROXY`` /
     ``ALL_PROXY`` or the system settings. A remote server may well be reached
@@ -60,7 +60,7 @@ class Target:
     url: str
     token: str
     headers: dict = field(default_factory=dict)
-    recover: Callable[["Target"], Awaitable[str | None]] | None = None
+    recover: Callable[["Target", str], Awaitable[str | None]] | None = None
     trust_env: bool = True
 
 
@@ -263,6 +263,9 @@ async def _forward(
             return headers
 
         try:
+            # The token this message is sent with: another message's recovery may
+            # point the target at a new service before this one's recovery runs.
+            sent_with = target.token
             try:
                 response = await client.post(target.url, content=line, headers=headers_now())
             except httpx.ConnectError:
@@ -274,7 +277,7 @@ async def _forward(
                 # old one had for this client, which the client is told first.
                 if target.recover is None:
                     raise
-                refusal = await target.recover(target)
+                refusal = await target.recover(target, sent_with)
                 if refusal is not None:
                     out_queue.put_nowait(_ErrorFor(line, refusal))
                     return

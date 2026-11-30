@@ -6890,7 +6890,7 @@ MUTATIONS += [
         tests=('tests/test_local_service.py',),
         target="local service — a request is not resent to a service another relay started",
         file='cpersona/service.py',
-        find='            if service.started or service.token != previous:\n',
+        find='            if service.started or service.token != sent_with:\n',
         replace='            if service.started:\n',
         breaks="a request runs on a service another relay restarted, without this client's no-persist pause, and the client is not told",
         expect='test_local_service.py::test_a_request_is_not_resent_to_a_service_another_relay_started',

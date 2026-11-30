@@ -459,10 +459,13 @@ def ensure(environ: dict[str, str] | None = None, *, connection: str | None = No
     directory included.
     """
     env = dict(os.environ if environ is None else environ)
-    store = store_path(env)
-    key = service_key(store)
-    settings = store_settings(env)
+    store = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
     try:
+        # Inside the try: resolving a relative path reads the working directory,
+        # which raises when that directory has been removed.
+        store = store_path(env)
+        key = service_key(store)
+        settings = store_settings(env)
         with _locked(key):
             running = _running(key, store, settings, connection)
             return running if running is not None else _start(key, store, settings, env, connection)
@@ -657,16 +660,17 @@ def _recoverer(connection: str):
     again, and otherwise what the client is told instead: that the service is a new
     one, whose memory holds none of the state the old one had for this connection,
     or why no service could be had. A new one is told by its token, which every
-    service draws afresh: another relay may have started it first, and then this
-    relay did not start it but the state is gone all the same.
+    service draws afresh, compared with the token the failed message was sent
+    with: another relay, or another message of this one, may have started it
+    first, and then this recovery did not start it but the state is gone all the
+    same.
     """
     import asyncio
 
     lock = asyncio.Lock()
 
-    async def recover(target) -> str | None:
+    async def recover(target, sent_with: str) -> str | None:
         async with lock:
-            previous = target.token
             try:
                 service = await asyncio.to_thread(ensure, connection=connection)
             except ServiceError as e:
@@ -675,7 +679,7 @@ def _recoverer(connection: str):
             target.url, target.token = service.url, service.token
             if service.started:
                 logger.info("started the CPersona service again (pid %d)", service.pid)
-            if service.started or service.token != previous:
+            if service.started or service.token != sent_with:
                 return RESTARTED
             return None
 

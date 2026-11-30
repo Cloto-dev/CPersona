@@ -361,7 +361,7 @@ async def test_a_message_recovery_clears_is_sent_again_to_the_service_found():
     client = _Client(fail_first=1)
     out = asyncio.Queue()
 
-    async def recover(target):
+    async def recover(target, sent_with):
         target.url, target.token = "http://127.0.0.1:2/mcp/", "new"
         return None
 
@@ -377,7 +377,7 @@ async def test_recovery_is_tried_once_and_a_failure_is_reported():
     out = asyncio.Queue()
     calls = []
 
-    async def recover(target):
+    async def recover(target, sent_with):
         calls.append(1)
         return None
 
@@ -388,7 +388,7 @@ async def test_recovery_is_tried_once_and_a_failure_is_reported():
 
     client, out, calls = _Client(fail_first=1), asyncio.Queue(), []
 
-    async def cannot(target):
+    async def cannot(target, sent_with):
         calls.append(1)
         return "the reason recovery gives"
 
@@ -413,7 +413,7 @@ async def test_a_message_that_may_have_been_sent_is_never_sent_again():
     out = asyncio.Queue()
     calls = []
 
-    async def recover(target):
+    async def recover(target, sent_with):
         calls.append(1)
         return None
 
@@ -478,6 +478,52 @@ async def test_a_request_is_not_resent_to_a_service_another_relay_started(monkey
     assert len(client.urls) == 1
     assert out.get_nowait().message == service.RESTARTED
     assert (target.url, target.token) == ("http://127.0.0.1:2/mcp/", "new")
+
+
+@pytest.mark.asyncio
+async def test_two_requests_that_fail_together_are_both_told_of_the_new_service(monkeypatch):
+    # Both were sent to the old service. The first one's recovery starts the new
+    # service; the second's then finds it running, with the token the target already
+    # carries. Neither may run there unannounced: the old service's no-persist pause
+    # is gone for both.
+    found = iter([_found(started=True, token="new"), _found(started=False, token="new")])
+    monkeypatch.setattr(service, "ensure", lambda **_: next(found))
+    client, out = _Client(fail_first=2), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    await asyncio.gather(
+        proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target),
+        proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target),
+    )
+    assert [url[:2] for url in client.urls] == [("http://127.0.0.1:1/mcp/", "Bearer old")] * 2
+    answers = [out.get_nowait(), out.get_nowait()]
+    assert [a.message for a in answers] == [service.RESTARTED, service.RESTARTED]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("record", "stops"),
+    [(None, True), ({"token": "someone-else"}, True), ({"token": "mine"}, False)],
+)
+async def test_a_service_that_was_never_recorded_stops(monkeypatch, tmp_path, record, stops):
+    # A relay killed while it waited for the service it started leaves that service
+    # unrecorded; it must not stay on as a second writer nobody can find.
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    if record is not None:
+        service._write_info("k", {"port": 1, "pid": 1, **record})
+    stopped = []
+    await asyncio.wait_for(server._record_watch("k", "mine", lambda: stopped.append(1), grace=0.01), 2)
+    assert stopped == ([1] if stops else [])
+
+
+def test_a_removed_working_directory_is_reported_as_a_service_error(monkeypatch, tmp_path):
+    # A relative store path is resolved against the working directory; with that
+    # directory gone, the relay still answers its client with the reason.
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    with pytest.raises(service.ServiceError):
+        service.ensure({"CPERSONA_DB_PATH": "data/cpersona.db"}, connection="c1")
 
 
 @pytest.mark.asyncio

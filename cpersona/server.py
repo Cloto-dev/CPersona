@@ -4493,6 +4493,24 @@ async def _idle_watch(activity: _Activity, stop, limit: float, interval: float =
             return
 
 
+async def _record_watch(key: str, token: str, stop, grace: float) -> None:
+    """Stop the service if, ``grace`` seconds after it started, its record does not
+    name it.
+
+    The relay that starts a service records it once it answers, and ends it if
+    starting fails. A relay killed by a signal while it waits does neither, and the
+    service would run unrecorded: no relay finds it, `cpersona service stop` does
+    not list it, and the next relay starts a second writer on the same store. Its
+    token is the service's own, so a record naming another token is another
+    service's.
+    """
+    await asyncio.sleep(grace)
+    info = service._read_info(key)
+    if info is None or info.get("token") != token:
+        logger.warning("Local service was never recorded as the service for its store; stopping")
+        stop()
+
+
 async def _run_local_service():
     """Run the local service that stdio clients relay to (cpersona/service.py)."""
     import contextlib
@@ -4519,13 +4537,19 @@ async def _run_local_service():
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         async with session_manager.run():
             watch = asyncio.create_task(_idle_watch(activity, stop, config.SERVICE_IDLE_MINUTES * 60.0))
+            recorded = asyncio.create_task(
+                _record_watch(
+                    os.environ.get("CPERSONA_SERVICE_KEY", ""), token, stop, service.START_TIMEOUT_SECS + 30.0
+                )
+            )
             logger.info("CPersona local service ready on 127.0.0.1:%d (pid %d)", port, os.getpid())
             try:
                 yield
             finally:
-                watch.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await watch
+                for task in (watch, recorded):
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
 
     app = _build_local_service_app(
         token, port, mcp_endpoint, lifespan, activity, stop, lambda: holder.get("stopping", False)
