@@ -107,33 +107,65 @@ def service_dir() -> str:
     return os.path.expanduser(os.environ.get("CPERSONA_SERVICE_DIR") or DEFAULT_DIR)
 
 
-def enabled() -> bool:
-    """False when ``CPERSONA_LOCAL_SERVICE=off`` keeps the stdio process serving
-    its client itself (until 2.7.0b1, for reporting problems with the service)."""
-    return os.environ.get("CPERSONA_LOCAL_SERVICE", "").strip().lower() not in ("off", "false", "0")
+def _not_a_path(value: str) -> bool:
+    # ":memory:" names no file, and a "file:" name is not resolved here: the
+    # database is opened without URI handling, so it is not clear what it names.
+    return value == ":memory:" or value.startswith("file:")
+
+
+def enabled(environ: dict[str, str] | None = None) -> bool:
+    """Whether a stdio launch relays to the local service rather than serving its
+    client itself.
+
+    Not when ``CPERSONA_LOCAL_SERVICE=off`` asks for the in-process server (until
+    2.7.0b1, for reporting problems with the service), and not for a store that
+    is not named by a path. ``:memory:`` is a store private to its client that
+    ends with it; one service shared by every such client would show each the
+    others' memories and keep them after the clients close. A ``file:`` name
+    cannot be made absolute without deciding what it names, so two clients that
+    open different files with it could not be told apart.
+    """
+    env = os.environ if environ is None else environ
+    if env.get("CPERSONA_LOCAL_SERVICE", "").strip().lower() in ("off", "false", "0"):
+        return False
+    return not _not_a_path(env.get("CPERSONA_DB_PATH") or "")
 
 
 def _absolute(name: str, value: str) -> str:
     # A relative path means a different file from a different working directory,
     # so the same text in two clients' settings is not the same setting.
-    if value and name.endswith(("_PATH", "_FILE", "_DIR")) and not value.startswith("file:") and value != ":memory:":
+    if value and name.endswith(("_PATH", "_FILE", "_DIR")) and not _not_a_path(value):
         return os.path.abspath(os.path.expanduser(value))
     return value
 
 
 def store_path(environ: dict[str, str] | None = None) -> str:
-    """The absolute path of the database a client with ``environ`` opens."""
+    """The absolute path of the database a client with ``environ`` opens
+    (``:memory:`` and a ``file:`` name as given)."""
     env = os.environ if environ is None else environ
-    return os.path.abspath(env.get("CPERSONA_DB_PATH") or "data/cpersona.db")
+    path = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
+    return path if _not_a_path(path) else os.path.abspath(path)
+
+
+#: Settings read with a default that is not empty, so that set to "" they are not
+#: the same as unset (config.py). Every other setting reads "" as unset.
+EMPTY_IS_A_VALUE = frozenset({"EMBEDDING_API_URL", "EMBEDDING_MODEL"})
 
 
 def store_settings(environ: dict[str, str] | None = None) -> dict[str, str]:
-    """The settings that belong to the store, by name, with paths made absolute."""
+    """The settings that belong to the store, by name, with paths made absolute.
+
+    A setting set to "" is left out, as config.py reads it as unset: a client that
+    names a setting with no value and one that does not name it are configured
+    alike and use the same service.
+    """
     env = os.environ if environ is None else environ
     settings = {
         name: _absolute(name, value)
         for name, value in env.items()
-        if name.startswith(SETTING_PREFIXES) and name not in CONNECTION_SETTINGS
+        if name.startswith(SETTING_PREFIXES)
+        and name not in CONNECTION_SETTINGS
+        and (value != "" or name in EMPTY_IS_A_VALUE)
     }
     settings["CPERSONA_DB_PATH"] = store_path(env)
     return settings

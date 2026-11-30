@@ -82,6 +82,30 @@ def test_the_in_process_escape(monkeypatch, value, on):
     assert service.enabled() is on
 
 
+@pytest.mark.parametrize("name", [":memory:", "file:x.db", "file:x.db?mode=rwc"])
+def test_a_store_that_is_not_a_path_is_kept_as_given_and_served_in_process(tmp_path, monkeypatch, name):
+    # Not <cwd>/:memory:, and not a file: name turned into a path. A private
+    # in-memory store shared by every client would show each the others' memories.
+    monkeypatch.chdir(tmp_path)
+    assert service.store_path({"CPERSONA_DB_PATH": name}) == name
+    assert service.store_settings({"CPERSONA_DB_PATH": name})["CPERSONA_DB_PATH"] == name
+    assert service.enabled({"CPERSONA_DB_PATH": name}) is False
+    assert service.enabled({"CPERSONA_DB_PATH": "x.db"}) is True
+    assert service.enabled({}) is True
+
+
+def test_an_empty_setting_is_the_setting_unset(tmp_path):
+    store = {"CPERSONA_DB_PATH": str(tmp_path / "a.db")}
+    unset = service.store_settings(store)
+    empty = service.store_settings(store | {"CPERSONA_EXPORT_DIR": "", "CPERSONA_MAX_MEMORIES": ""})
+    assert empty == unset
+    assert service.differing_settings(service.settings_digest(empty, "s"), service.settings_digest(unset, "s")) == []
+    # Unless config reads "" as a value of its own rather than as the default
+    # (config.EMBEDDING_API_URL and config.EMBEDDING_MODEL).
+    for name in ("EMBEDDING_API_URL", "EMBEDDING_MODEL"):
+        assert service.differing_settings(service.store_settings(store | {name: ""}), unset) == [name]
+
+
 # --- the connection bucket ----------------------------------------------------------
 
 
@@ -414,6 +438,7 @@ async def test_a_remote_target_is_not_retried():
         ({"CPERSONA_LOCAL_SERVICE": "off"}, "serve"),
         ({"CPERSONA_TRANSPORT": "streamable-http"}, "serve"),
         ({"CPERSONA_TRANSPORT": "local-service"}, "serve"),
+        ({"CPERSONA_DB_PATH": ":memory:"}, "serve"),
     ],
 )
 def test_the_command_relays_only_a_stdio_launch(monkeypatch, env, expected):
