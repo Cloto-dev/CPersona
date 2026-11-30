@@ -16,12 +16,16 @@ edit_uri: edit/master/docs/
 theme:
   name: material
   custom_dir: overrides
-  # The project's look, as the website (cpersona.cloto.dev) has it: the same
-  # mark, Hanken Grotesk served from this site instead of Roboto from Google
-  # Fonts, a black header, and type in black and white with no accent colour.
-  # The colours and the type are set in stylesheets/extra.css; "custom" tells
-  # the theme to take them from there.
-  logo: assets/cpersona/logo.svg
+  # The project's look, which the dashboard set first: the system's own fonts
+  # instead of Roboto from Google Fonts, neutral greys in four steps and one
+  # line colour, and the accent only on what can be acted on or is selected.
+  # The values come from the dashboard's tokens.css (the docs_tokens hook below
+  # adds it to the build); stylesheets/extra.css maps the theme's variables onto
+  # them, and "custom" tells the theme to take its colours from there. The mark
+  # is an icon rather than an image so that it is drawn in the header's own text
+  # colour in either scheme: overrides/.icons/cpersona/logo.svg.
+  icon:
+    logo: cpersona/logo
   favicon: assets/cpersona/favicon.svg
   font: false
   palette:
@@ -172,6 +176,7 @@ plugins:
 # verbatim. scripts/check-version-selector.py reads the assembled tree and is
 # what makes that red, because nothing in a build can notice it.
 hooks:
+  - scripts/docs_tokens.py
   - scripts/docs_version.py
   - scripts/docs_search_rank.py
   - scripts/docs_ja_lines.py
@@ -211,6 +216,7 @@ extra:
   doc_site_root: !ENV [CPERSONA_DOC_SITE_ROOT, ""]
 
 extra_css:
+  - stylesheets/tokens.css
   - stylesheets/extra.css
 
 # Equations in the research notes. MathJax is fetched from unpkg at view time,

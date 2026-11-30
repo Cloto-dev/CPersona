@@ -1,11 +1,12 @@
-"""The documentation serves its own typeface and mark, with the typeface's licence beside it.
+"""The documentation loads no web font and draws its own mark.
 
-mkdocs.yml turns the theme's Google Fonts off (`font: false`) and points the
-logo and favicon at files under docs/assets/cpersona/. stylesheets/extra.css
-loads Hanken Grotesk from the same tree. A path that stops resolving would not
-fail the build: the browser falls back to a system face, or shows a broken
-image, and every gate stays green. The SIL Open Font License also requires the
-licence to travel with the font file.
+mkdocs.yml turns the theme's Google Fonts off (`font: false`); the text is set in
+the system's own faces, named once in the project's design tokens
+(tests/test_design_tokens.py). The mark is a theme icon, overrides/.icons/
+cpersona/logo.svg, so that the theme inlines it and it is drawn in the header's
+text colour in either scheme; the favicon is a file under docs/assets/cpersona/.
+A path that stops resolving would not fail the build: the header falls back to
+the theme's default icon, or the tab shows none, and every gate stays green.
 """
 
 from __future__ import annotations
@@ -26,30 +27,42 @@ def test_google_fonts_are_off():
     assert re.search(r"^\s+font:\s*false\s*$", _theme(), re.M), "mkdocs.yml: theme.font must be false"
 
 
-def test_the_logo_and_favicon_exist():
+LOGO = REPO_ROOT / "overrides" / ".icons" / "cpersona" / "logo.svg"
+
+
+def test_the_mark_and_favicon_exist():
     theme = _theme()
-    for key in ("logo", "favicon"):
-        m = re.search(rf"^\s+{key}:\s*(\S+)\s*$", theme, re.M)
-        assert m, f"mkdocs.yml: theme.{key} is not set"
-        assert (DOCS / m.group(1)).is_file(), f"theme.{key} points at docs/{m.group(1)}, which does not exist"
+    # An image logo is drawn with an <img>, which cannot take the header's colour.
+    assert not re.search(r"^  logo:", theme, re.M), "mkdocs.yml: theme.logo would replace the inlined icon"
+    assert re.search(r"^  icon:\n    logo: cpersona/logo$", theme, re.M), "mkdocs.yml: theme.icon.logo is not cpersona/logo"
+    assert LOGO.is_file(), f"theme.icon.logo resolves to {LOGO}, which does not exist"
+    m = re.search(r"^\s+favicon:\s*(\S+)\s*$", theme, re.M)
+    assert m, "mkdocs.yml: theme.favicon is not set"
+    assert (DOCS / m.group(1)).is_file(), f"theme.favicon points at docs/{m.group(1)}, which does not exist"
 
 
-def test_the_typeface_resolves_and_carries_its_licence():
-    css_path = DOCS / "stylesheets" / "extra.css"
-    css = css_path.read_text(encoding="utf-8")
-    urls = re.findall(r"@font-face\s*\{[^}]*url\(\"?([^\")]+)\"?\)", css)
-    assert urls, "extra.css loads no typeface"
-    for url in urls:
-        font = (css_path.parent / url).resolve()
-        assert font.is_file(), f"extra.css loads {url}, which does not exist"
-        assert (font.parent / "OFL.txt").is_file(), f"{font.name} is served without its licence (OFL.txt) beside it"
+def test_the_mark_takes_the_headers_text_colour():
+    svg = LOGO.read_text(encoding="utf-8")
+    strokes = re.findall(r'stroke="([^"]+)"', svg)
+    assert strokes == ["currentColor"], strokes
+    assert "fill=\"none\"" in svg
+
+
+def test_no_web_font_is_loaded():
+    for sheet in (DOCS / "stylesheets").glob("*.css"):
+        css = sheet.read_text(encoding="utf-8")
+        assert "@font-face" not in css and "@import" not in css, sheet.name
+    assert not list(DOCS.rglob("*.woff*")), "a font file is still published with the documentation"
 
 
 def test_the_palette_takes_the_colours_from_the_stylesheet():
     theme = _theme()
     assert theme.count("primary: custom") == 2 and theme.count("accent: custom") == 2
     css = (DOCS / "stylesheets" / "extra.css").read_text(encoding="utf-8")
-    assert "--md-primary-fg-color: #000;" in css
+    # The header sits on the recessed step and its text and links are the tokens'.
+    for mapping in ("--md-primary-fg-color: var(--recessed);", "--md-primary-bg-color: var(--text);",
+                    "--md-default-bg-color: var(--base);", "--md-typeset-a-color: var(--accent);"):
+        assert mapping in css, mapping
 
 
 def _arc_extent(svg: str) -> tuple[float, float, float, float]:
@@ -81,8 +94,9 @@ def _arc_extent(svg: str) -> tuple[float, float, float, float]:
 
 
 def test_the_mark_is_centred():
-    for name in ("logo.svg", "favicon.svg"):
-        svg = (DOCS / "assets" / "cpersona" / name).read_text(encoding="utf-8")
+    for path in (LOGO, DOCS / "assets" / "cpersona" / "favicon.svg"):
+        name = path.name
+        svg = path.read_text(encoding="utf-8")
         size = float(re.search(r'viewBox="0 0 ([\d.]+) [\d.]+"', svg).group(1))
         left, right, top, bottom = _arc_extent(svg)
         assert abs((left + right) / 2 - size / 2) < 0.1, f"{name}: the C sits {size / 2 - (left + right) / 2:.2f} units left of centre"

@@ -39,6 +39,8 @@ on:
       - "scripts/docs_search_rank.py"
       - "scripts/docs_ja_lines.py"
       - "scripts/docs_by_language.py"
+      - "scripts/docs_tokens.py"
+      - "cpersona/dashboard/static/tokens.css"
       # The banner on each page names the line the build is for, and it is
       # derived from the version stated here. A bump within a line rebuilds
       # to the same bytes; the bump that moves the branch to the next line is
@@ -80,6 +82,8 @@ on:
       - "scripts/docs_search_rank.py"
       - "scripts/docs_ja_lines.py"
       - "scripts/docs_by_language.py"
+      - "scripts/docs_tokens.py"
+      - "cpersona/dashboard/static/tokens.css"
       # The banner on each page names the line the build is for, and it is
       # derived from the version stated here. A bump within a line rebuilds
       # to the same bytes; the bump that moves the branch to the next line is
