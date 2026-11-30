@@ -296,6 +296,18 @@ async def test_instance_answers_who_it_is_and_refuses_while_stopping(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_message_that_arrives_while_stopping_is_not_run():
+    # The relay takes the 503 as a message that was not read and sends it to the
+    # next service; run here, it would land in a service on its way out.
+    app, seen, _, _ = _service_app(stopping=lambda: True)
+    response = await _call(app, headers=_auth())
+    assert response.status_code == 503 and response.json() == {"service": "cpersona", "stopping": True}
+    assert seen == {}
+    app, seen, _, _ = _service_app()
+    assert (await _call(app, headers=_auth())).status_code == 200 and "connection" in seen
+
+
+@pytest.mark.asyncio
 async def test_stop_asks_the_server_to_exit():
     app, _, _, stopped = _service_app()
     assert (await _call(app, path="/api/v1/stop", headers=_auth())).status_code == 200
@@ -431,6 +443,68 @@ async def test_a_remote_target_is_not_retried():
     await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, proxy_stdio.Target(url="u", token=""))
     assert len(client.urls) == 1
     assert isinstance(out.get_nowait(), proxy_stdio._ErrorFor)
+
+
+class _Answers(_Client):
+    """Answers the first ``len(statuses)`` posts with those statuses, then 200."""
+
+    def __init__(self, *statuses):
+        super().__init__(fail_first=0)
+        self.statuses = list(statuses)
+
+    async def post(self, url, content, headers):
+        self.urls.append((url, headers.get("Authorization"), headers.get(service.CONNECTION_HEADER)))
+        if self.statuses:
+            return httpx.Response(self.statuses.pop(0), json={"error": "x"})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 503])
+async def test_a_message_the_local_service_refused_unread_is_recovered(status):
+    # 401: the token is not the service's (its port is another program's now);
+    # 503: the service is stopping. Nothing ran, so recovery's rules apply: the
+    # same service takes the message again.
+    client, out, calls = _Answers(status), asyncio.Queue(), []
+
+    async def recover(target, sent_with):
+        calls.append(sent_with)
+        target.url = "http://127.0.0.1:2/mcp/"
+        return None
+
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=recover)
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert calls == ["old"]
+    assert [url[0] for url in client.urls] == ["http://127.0.0.1:1/mcp/", "http://127.0.0.1:2/mcp/"]
+    assert isinstance(out.get_nowait(), list)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_message_is_not_resent_to_a_replaced_service(monkeypatch):
+    monkeypatch.setattr(service, "ensure", lambda **_: _found(started=True))
+    client, out = _Answers(401), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 1
+    assert out.get_nowait().message == service.RESTARTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("relay", "status"), [("remote", 401), ("remote", 503), ("local", 500), ("local", 404)])
+async def test_only_the_local_relay_recovers_and_only_an_unread_message(relay, status):
+    # A remote server's 401 or 503 is that server's answer, and a 500 may follow a
+    # call that ran: none is sent again.
+    calls = []
+
+    async def recover(target, sent_with):
+        calls.append(sent_with)
+        return None
+
+    target = proxy_stdio.Target(url="u", token="t", recover=recover if relay == "local" else None)
+    client, out = _Answers(status), asyncio.Queue()
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 1 and calls == []
+    assert out.get_nowait().message.startswith(f"Remote returned HTTP {status}")
 
 
 @pytest.mark.asyncio

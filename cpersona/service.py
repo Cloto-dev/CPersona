@@ -791,8 +791,9 @@ RESTARTED = (
 
 
 def _recoverer(connection: str):
-    """The coroutine the relay awaits once when nothing listens at the service's address,
-    and before each message while it has no service at all.
+    """The coroutine the relay awaits once when its service did not take a message
+    (nothing listens at its address, or what answers there refused the message
+    unread), and before each message while it has no service at all.
 
     It finds or starts the service and points the target at it. It returns None when
     the service it found is the one this relay was using, so the request can go

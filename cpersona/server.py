@@ -4464,11 +4464,19 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
         stop()
         return JSONResponse({"stopping": True})
 
+    async def mcp(scope, receive, send):
+        if stopping():
+            # A service on its way out runs nothing more: the relay takes this
+            # answer as a message that was not read, and sends it to the next service.
+            await JSONResponse({"service": "cpersona", "stopping": True}, status_code=503)(scope, receive, send)
+            return
+        await mcp_endpoint(scope, receive, send)
+
     return Starlette(
         routes=[
             Route("/api/v1/instance", instance, methods=["GET"]),
             Route("/api/v1/stop", stop_service, methods=["POST"]),
-            Mount("/mcp", app=mcp_endpoint),
+            Mount("/mcp", app=mcp),
         ],
         middleware=[
             Middleware(RequestBodyBudgetMiddleware),
