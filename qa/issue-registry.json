@@ -14138,6 +14138,20 @@
       "fix_sketch": "Give the records outside the vector window a semantic path that does not depend on their primary key: for example, restrict the block scan to the records a coarse search over the whole store ranks highest, partition the block index so a query probes the nearest partitions, or state the limit where the window and the cap are documented and report it when a store outgrows it. Measure reach against store size before choosing.",
       "note": "Counted on a read-only copy of the 100,000-record latency corpus by replaying the cap in primary key order with the per-record share of 64 (blocks.py:1123-1128, :1236-1253; config.py:136-151 for the window, :194 for the reach, :264 for the far seats). A store within the window, as most current deployments are, is not affected.",
       "routing": "2.7, design"
+    },
+    {
+      "id": "bug-927",
+      "summary": "(LOW) With credentials configured, the streamable-HTTP transport does not validate the Origin header. The MCP transport specification (2025-11-25, basic/transports) requires a server to validate Origin on all incoming connections and to answer 403 when it is present and invalid. BearerTokenMiddleware checked Host and Origin only when no credential was configured (bug-919); in token mode and ACL mode a request carrying an Origin from any other site reached the tools when its bearer credential was valid. A browser page cannot add the bearer header on its own, so the exposure needs a page that already holds a credential, but the server did not meet the transport's requirement.",
+      "severity": "LOW",
+      "discovered": "2026-11-30T00:00:00Z",
+      "version": "2.6.18",
+      "file": "cpersona/server.py",
+      "pattern": "# bug-927: the transport requires the Origin check with credentials too\\.",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "note": "Found while reviewing an encryption design against the MCP transport specification. The bug-919 test test_bug_919_check_applies_only_without_credentials had pinned an authenticated request with a foreign Origin as served; its stated purpose was the public host name behind a proxy, so it was split: the Host allowance stays pinned, and the foreign Origin is pinned as refused.",
+      "fix_note": "With CPERSONA_AUTH_TOKEN or an ACL file, BearerTokenMiddleware now refuses a request whose Origin is present and is none of the CORS-admitted claude.ai origins, a loopback address, or the host the request was sent to (403), before the credential is checked, so a valid token does not admit another site. Host is still not checked with credentials, so deployments behind a proxy or tunnel keep their public names, and a client that sends no Origin is served. The allowed origins reuse the existing CORS list rather than a new setting. Rejected: passing TransportSecuritySettings to the SDK session manager, which would also check Host and refuse public host names, and would cover only the MCP mount."
     }
   ]
 }
