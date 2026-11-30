@@ -42,6 +42,7 @@ import json
 import logging
 import os
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -83,7 +84,12 @@ CONNECTION_HEADER = "X-CPersona-Connection"
 
 #: How long a relay waits for a service it started to answer.
 START_TIMEOUT_SECS = 60.0
-#: How often a relay tells the service its client is still there.
+#: How long one look at a recorded service waits for its answer.
+PROBE_TIMEOUT_SECS = 2.0
+#: How long a relay waits for a recorded service that is running but slow to answer
+#: before it gives up, rather than start a second service on the same store.
+BUSY_WAIT_SECS = 30.0
+#: The longest a relay waits between telling the service its client is still there.
 HEARTBEAT_SECS = 300.0
 #: A log larger than this is started afresh when a service starts.
 LOG_MAX_BYTES = 5 * 1024 * 1024
@@ -199,6 +205,7 @@ class Service:
     token: str
     pid: int
     started: bool  # True when this call started it
+    idle_minutes: int | None = None  # what the service said; None when it did not
 
 
 def _info_path(key: str) -> str:
@@ -237,26 +244,50 @@ def _write_info(key: str, info: dict) -> None:
     os.replace(tmp, path)
 
 
-def instance(port: int, token: str, connection: str | None = None, timeout: float = 2.0) -> dict | None:
-    """What the service on ``port`` says it is, or None when nothing answers as one.
+#: What :func:`_probe` found on a port.
+ANSWERED, ABSENT, BUSY = "answered", "absent", "busy"
 
-    A process id alone is not trusted: after a restart of the machine the same
-    number can belong to anything, and a port can be taken by another program.
+
+def _probe(port: int, token: str, connection: str | None = None, timeout: float | None = None) -> tuple[str, dict | None]:
+    """What is on ``port``: ``(ANSWERED, body)`` for a CPersona service that answered,
+    ``(BUSY, None)`` when the connection was not answered in time, and
+    ``(ABSENT, None)`` for anything else -- nothing listening, or an answer that is
+    not that of a running CPersona service.
+
+    ``trust_env=False``: the request goes to this machine, and a proxy named by
+    ``HTTP_PROXY`` / ``ALL_PROXY`` or the system settings would otherwise receive
+    the service's token.
     """
     headers = {"Authorization": f"Bearer {token}"}
     if connection:
         headers[CONNECTION_HEADER] = connection
     try:
-        response = httpx.get(f"http://127.0.0.1:{port}/api/v1/instance", headers=headers, timeout=timeout)
+        response = httpx.get(
+            f"http://127.0.0.1:{port}/api/v1/instance",
+            headers=headers,
+            timeout=PROBE_TIMEOUT_SECS if timeout is None else timeout,
+            trust_env=False,
+        )
+    except httpx.TimeoutException:
+        return BUSY, None
     except httpx.HTTPError:
-        return None
+        return ABSENT, None
     if response.status_code != 200:
-        return None
+        return ABSENT, None
     try:
         body = response.json()
     except ValueError:
-        return None
-    return body if isinstance(body, dict) and body.get("service") == "cpersona" else None
+        return ABSENT, None
+    return (ANSWERED, body) if isinstance(body, dict) and body.get("service") == "cpersona" else (ABSENT, None)
+
+
+def instance(port: int, token: str, connection: str | None = None, timeout: float | None = None) -> dict | None:
+    """What the service on ``port`` says it is, or None when nothing answers as one.
+
+    A process id alone is not trusted: after a restart of the machine the same
+    number can belong to anything, and a port can be taken by another program.
+    """
+    return _probe(port, token, connection, timeout)[1]
 
 
 def _free_port() -> int:
@@ -288,8 +319,48 @@ def _locked(key: str):
         os.close(fd)
 
 
-def _spawn(env: dict[str, str], log: str) -> int:
-    """Start ``python -m cpersona`` detached from the client; return its process id."""
+def _service_argv() -> list[str]:
+    """The command a service runs. Tests replace it with a stand-in."""
+    return [sys.executable, "-m", "cpersona"]
+
+
+@dataclass(frozen=True)
+class _Child:
+    """A service process this relay started."""
+
+    pid: int
+    # POSIX: the process itself. Windows starts it through a launcher that exits
+    # at once, so there is only the number.
+    proc: subprocess.Popen | None = None
+
+    def alive(self) -> bool:
+        if self.proc is not None:
+            # Asked of the process, not of the number: one that exited stays a
+            # zombie until it is reaped, and os.kill(pid, 0) succeeds on a zombie,
+            # so a service that failed to start looked alive until the deadline.
+            return self.proc.poll() is None
+        return _alive(self.pid)
+
+    def end(self) -> None:
+        """Stop it. For a service that was never recorded, which no relay could
+        find or stop and which would hold the store with nobody using it."""
+        if self.proc is not None:
+            with contextlib.suppress(OSError):
+                self.proc.terminate()  # does nothing once it has exited and been reaped
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    self.proc.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.proc.wait(5)
+        elif _alive(self.pid):
+            with contextlib.suppress(OSError):
+                os.kill(self.pid, signal.SIGTERM)  # TerminateProcess on Windows
+
+
+def _spawn(env: dict[str, str], log: str) -> _Child:
+    """Start the service (``python -m cpersona``) detached from the client."""
     with contextlib.suppress(OSError):
         if os.path.getsize(log) > LOG_MAX_BYTES:
             os.remove(log)
@@ -297,20 +368,20 @@ def _spawn(env: dict[str, str], log: str) -> int:
     try:
         if os.name != "nt":
             proc = subprocess.Popen(
-                [sys.executable, "-m", "cpersona"],
+                _service_argv(),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-            return proc.pid
+            return _Child(proc.pid, proc)
         flags = (
             subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_BREAKAWAY_FROM_JOB
         )
         launcher = (
             "import subprocess,sys;"
-            "p=subprocess.Popen([sys.executable,'-m','cpersona'],stdin=subprocess.DEVNULL,"
+            f"p=subprocess.Popen({_service_argv()!r},stdin=subprocess.DEVNULL,"
             f"stdout=open({log!r},'a',encoding='utf-8'),stderr=subprocess.STDOUT,creationflags={flags});"
             "print(p.pid)"
         )
@@ -332,7 +403,7 @@ def _spawn(env: dict[str, str], log: str) -> int:
         except (OSError, subprocess.SubprocessError) as e:
             raise ServiceError(f"the service launcher failed: {type(e).__name__}: {e}") from None
         try:
-            return int(done.stdout.strip())
+            return _Child(int(done.stdout.strip()))
         except ValueError:
             raise ServiceError(f"the service launcher failed: {done.stderr.strip()[-300:]}") from None
     finally:
@@ -340,7 +411,11 @@ def _spawn(env: dict[str, str], log: str) -> int:
 
 
 def _alive(pid: int) -> bool:
-    """Whether the process started for the service is still there to wait for."""
+    """Whether the process with this number is still there to wait for."""
+    if pid <= 0:
+        # 0 and negative numbers name process groups to os.kill, which would answer
+        # for this process's own group.
+        return False
     if os.name == "nt":
         import ctypes
 
@@ -371,57 +446,95 @@ def _log_tail(key: str, lines: int = 8) -> str:
         return ""
 
 
+def _idle_minutes(seen: dict) -> int | None:
+    value = seen.get("idle_minutes")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def ensure(environ: dict[str, str] | None = None, *, connection: str | None = None) -> Service:
     """Find the service for this client's store, starting one if none answers.
 
     Raises :class:`SettingsMismatch` when the running service has other settings,
-    and :class:`ServiceError` when one cannot be started.
+    and :class:`ServiceError` when one cannot be found or started, the service
+    directory included.
     """
     env = dict(os.environ if environ is None else environ)
     store = store_path(env)
     key = service_key(store)
     settings = store_settings(env)
-    with _locked(key):
-        info = _read_info(key)
-        if info is not None:
-            seen = instance(info["port"], info.get("token", ""), connection)
-            if seen is not None and seen.get("key") == key:
-                mine = settings_digest(settings, str(info.get("salt", "")))
-                theirs = seen.get("settings") or {}
-                different = differing_settings(mine, theirs)
-                if different:
-                    raise SettingsMismatch(
-                        f"the CPersona service for {store} is running with other settings: "
-                        f"{', '.join(different)} differ. Give this client the same settings as the "
-                        "others that use this store, or close those clients and let the service stop "
-                        "(it stops when it has been idle; `cpersona service stop` stops it now)."
-                    )
-                return Service(key, f"http://127.0.0.1:{info['port']}/mcp/", info["token"], int(info.get("pid", 0)), False)
-        port, token, salt = _free_port(), secrets.token_urlsafe(32), secrets.token_hex(16)
-        mine = settings_digest(settings, salt)
-        child = dict(env)
-        child.update(
-            {
-                "CPERSONA_TRANSPORT": "local-service",
-                "CPERSONA_HTTP_HOST": "127.0.0.1",
-                "CPERSONA_HTTP_PORT": str(port),
-                "CPERSONA_SERVICE_TOKEN": token,
-                "CPERSONA_SERVICE_KEY": key,
-                "CPERSONA_SERVICE_SETTINGS": json.dumps(mine, sort_keys=True),
-                "CPERSONA_DB_PATH": store,
-            }
+    try:
+        with _locked(key):
+            running = _running(key, store, settings, connection)
+            return running if running is not None else _start(key, store, settings, env, connection)
+    except OSError as e:
+        # An unwritable or missing directory, a record that cannot be written, or
+        # a lock that was not granted in time: the relay reports these to its
+        # client as it reports a service that would not start.
+        raise ServiceError(
+            f"the CPersona service for {store} could not use its directory {service_dir()}: {e}"
+        ) from None
+
+
+def _running(key: str, store: str, settings: dict[str, str], connection: str | None) -> Service | None:
+    """The recorded service for ``key`` if it answers as that service, else None."""
+    info = _read_info(key)
+    if info is None:
+        return None
+    port, token, pid = info["port"], str(info.get("token", "")), info.get("pid")
+    pid = pid if isinstance(pid, int) else 0
+    state, seen = _probe(port, token, connection)
+    if state == BUSY and _alive(pid):
+        # The recorded process is there and something holds its port without
+        # answering: the service, most likely, busy or on a machine that is. A
+        # second service started now would be a second writer on the store.
+        state, seen = _probe(port, token, connection, timeout=BUSY_WAIT_SECS)
+        if state == BUSY:
+            raise ServiceError(
+                f"the CPersona service for {store} (process {pid}, port {port}) is running but did not "
+                f"answer within {BUSY_WAIT_SECS:.0f} seconds, so another was not started: two would "
+                f"both write the store. Try again once it answers, or end process {pid}."
+            )
+    if state != ANSWERED or seen is None or seen.get("key") != key:
+        return None
+    mine = settings_digest(settings, str(info.get("salt", "")))
+    different = differing_settings(mine, seen.get("settings") or {})
+    if different:
+        raise SettingsMismatch(
+            f"the CPersona service for {store} is running with other settings: "
+            f"{', '.join(different)} differ. Give this client the same settings as the "
+            "others that use this store, or close those clients and let the service stop "
+            "(it stops when it has been idle; `cpersona service stop` stops it now)."
         )
-        child.pop("CPERSONA_AUTH_TOKEN", None)
-        try:
-            pid = _spawn(child, log_path(key))
-        except OSError as e:
-            raise ServiceError(f"the CPersona service for {store} could not be started: {e}") from None
+    return Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid, False, _idle_minutes(seen))
+
+
+def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], connection: str | None) -> Service:
+    """Start the service for ``key``, wait for it to answer, and record it."""
+    port, token, salt = _free_port(), secrets.token_urlsafe(32), secrets.token_hex(16)
+    child = dict(env)
+    child.update(
+        {
+            "CPERSONA_TRANSPORT": "local-service",
+            "CPERSONA_HTTP_HOST": "127.0.0.1",
+            "CPERSONA_HTTP_PORT": str(port),
+            "CPERSONA_SERVICE_TOKEN": token,
+            "CPERSONA_SERVICE_KEY": key,
+            "CPERSONA_SERVICE_SETTINGS": json.dumps(settings_digest(settings, salt), sort_keys=True),
+            "CPERSONA_DB_PATH": store,
+        }
+    )
+    child.pop("CPERSONA_AUTH_TOKEN", None)
+    try:
+        started = _spawn(child, log_path(key))
+    except OSError as e:
+        raise ServiceError(f"the CPersona service for {store} could not be started: {e}") from None
+    try:
         deadline = time.monotonic() + START_TIMEOUT_SECS
         while True:
-            seen = instance(port, token, connection, timeout=1.0)
-            if seen is not None and seen.get("key") == key:
+            state, seen = _probe(port, token, connection, timeout=1.0)
+            if state == ANSWERED and seen is not None and seen.get("key") == key:
                 break
-            if not _alive(pid) or time.monotonic() > deadline:
+            if not started.alive() or time.monotonic() > deadline:
                 tail = _log_tail(key)
                 raise ServiceError(
                     f"the CPersona service for {store} did not start (log: {log_path(key)})"
@@ -434,14 +547,19 @@ def ensure(environ: dict[str, str] | None = None, *, connection: str | None = No
                 "key": key,
                 "store": store,
                 "port": port,
-                "pid": pid,
+                "pid": started.pid,
                 "token": token,
                 "salt": salt,
                 "version": __version__,
                 "started_at": time.time(),
             },
         )
-        return Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid, True)
+    except BaseException:
+        # Not recorded, so no relay would find it and nothing would stop it, while
+        # it holds the store: a second writer for the next relay that starts one.
+        started.end()
+        raise
+    return Service(key, f"http://127.0.0.1:{port}/mcp/", token, started.pid, True, _idle_minutes(seen))
 
 
 def known_services() -> list[dict]:
@@ -473,6 +591,7 @@ def stop(key: str | None = None) -> list[str]:
                     f"http://127.0.0.1:{info['port']}/api/v1/stop",
                     headers={"Authorization": f"Bearer {info.get('token', '')}"},
                     timeout=2.0,
+                    trust_env=False,  # to this machine, never through a proxy
                 )
             asked.append(row["key"])
     return asked
@@ -480,6 +599,20 @@ def stop(key: str | None = None) -> list[str]:
 
 def connection_id() -> str:
     return uuid.uuid4().hex
+
+
+def heartbeat_secs(idle_minutes: int | None) -> float | None:
+    """How often a relay tells its service the client is still there; None for never.
+
+    Half the service's idle period, so a beat always falls inside it, and never
+    longer than :data:`HEARTBEAT_SECS`. A service that does not stop when idle (0)
+    needs none, and one that did not say gets the longest interval.
+    """
+    if idle_minutes is None:
+        return HEARTBEAT_SECS
+    if idle_minutes <= 0:
+        return None
+    return min(HEARTBEAT_SECS, idle_minutes * 60.0 / 2)
 
 
 def run_relay() -> None:
@@ -503,32 +636,49 @@ def run_relay() -> None:
         token=service.token,
         headers={CONNECTION_HEADER: connection},
         recover=_recoverer(connection),
+        trust_env=False,
     )
-    asyncio.run(_relay(target, connection))
+    asyncio.run(_relay(target, connection, heartbeat_secs(service.idle_minutes)))
+
+
+#: What a request is answered with when the service it was for had stopped and a
+#: new one was started for it.
+RESTARTED = (
+    "The local CPersona service had stopped and was started again, so in-memory session "
+    "state such as a no-persist pause was lost. This request was not sent; it can be sent again."
+)
 
 
 def _recoverer(connection: str):
-    """A coroutine factory the relay calls once when the service stops answering."""
+    """The coroutine the relay awaits once when nothing listens at the service's address.
+
+    It finds or starts the service and points the target at it. It returns None when
+    the service it found was already running, so the request can go again, and
+    otherwise what the client is told instead: that a new service was started, whose
+    memory holds none of the state the old one had for this connection, or why no
+    service could be had.
+    """
     import asyncio
 
     lock = asyncio.Lock()
 
-    async def recover(target) -> bool:
+    async def recover(target) -> str | None:
         async with lock:
             try:
                 service = await asyncio.to_thread(ensure, connection=connection)
             except ServiceError as e:
                 logger.error("%s", e)
-                return False
+                return f"The local CPersona service stopped and could not be started again: {e}"
             target.url, target.token = service.url, service.token
             if service.started:
                 logger.info("started the CPersona service again (pid %d)", service.pid)
-            return True
+                return RESTARTED
+            return None
 
     return recover
 
 
-async def _relay(target, connection: str) -> None:
+async def _relay(target, connection: str, interval: float | None = HEARTBEAT_SECS) -> None:
     import asyncio
 
     from cpersona import proxy_stdio
@@ -537,14 +687,15 @@ async def _relay(target, connection: str) -> None:
         # Connected clients count as use, so a client that is open but quiet does
         # not see its service stop under it (and lose its in-process state).
         while True:
-            await asyncio.sleep(HEARTBEAT_SECS)
+            await asyncio.sleep(interval)
             port = int(target.url.rsplit(":", 1)[1].split("/", 1)[0])
             await asyncio.to_thread(instance, port, target.token, connection)
 
-    beat = asyncio.create_task(heartbeat())
+    beat = asyncio.create_task(heartbeat()) if interval else None
     try:
         await proxy_stdio.main(target)
     finally:
-        beat.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await beat
+        if beat is not None:
+            beat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beat

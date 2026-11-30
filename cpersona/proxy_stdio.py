@@ -46,14 +46,22 @@ class Target:
     The module-level ``REMOTE_URL`` / ``AUTH_TOKEN`` describe a remote server and
     are the default. The local service relay (cpersona/service.py) passes its own:
     the service's loopback address and token, the connection header, and
-    ``recover``, awaited once when the service does not answer. It returns True
-    when it found or started a service and updated ``url`` / ``token``.
+    ``recover``, awaited once when nothing listens at ``url``. It points ``url`` /
+    ``token`` at the service it finds and returns None when the message can go
+    again there, or returns what the client is told instead (the message is then
+    not sent).
+
+    ``trust_env`` is whether the HTTP client takes a proxy from ``HTTP_PROXY`` /
+    ``ALL_PROXY`` or the system settings. A remote server may well be reached
+    through one; the local service is on this machine, and a proxy would receive
+    its token and every message.
     """
 
     url: str
     token: str
     headers: dict = field(default_factory=dict)
-    recover: Callable[["Target"], Awaitable[bool]] | None = None
+    recover: Callable[["Target"], Awaitable[str | None]] | None = None
+    trust_env: bool = True
 
 
 def _default_target() -> Target:
@@ -261,9 +269,15 @@ async def _forward(
                 # Nothing listens: the local service stopped (idle, crashed, or the
                 # machine slept through its idle period). Nothing was sent, so the
                 # message can go again once a service answers -- once, so a service
-                # that cannot start reports instead of looping.
-                if target.recover is None or not await target.recover(target):
+                # that cannot start reports instead of looping. Not when recovery
+                # says otherwise: a service started anew holds none of the state the
+                # old one had for this client, which the client is told first.
+                if target.recover is None:
                     raise
+                refusal = await target.recover(target)
+                if refusal is not None:
+                    out_queue.put_nowait(_ErrorFor(line, refusal))
+                    return
                 response = await client.post(target.url, content=line, headers=headers_now())
         except (httpx.TransportError, httpx.HTTPError) as e:
             # bug-051: catch the whole transport/HTTP hierarchy, not just
@@ -324,6 +338,11 @@ async def _forward(
             slots.release()
 
 
+def http_client(target: Target) -> httpx.AsyncClient:
+    """The client the bridge forwards ``target``'s messages with."""
+    return httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=300.0), trust_env=target.trust_env)
+
+
 async def main(target: Target | None = None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s: %(message)s", stream=sys.stderr)
     if target is None:
@@ -349,7 +368,7 @@ async def main(target: Target | None = None):
     in_flight: set[asyncio.Task] = set()
 
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=300.0)) as client:
+        async with http_client(target) as client:
             while True:
                 line = await queue.get()
                 if line is None:
