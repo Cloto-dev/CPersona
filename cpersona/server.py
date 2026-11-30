@@ -4371,7 +4371,8 @@ class LocalServiceMiddleware:
     Every request carries the service's token, which only the owner's relays can
     read (the service directory is owner-only). The Host header must name the
     loopback address, so a web page that rebinds a name of its own to 127.0.0.1
-    cannot reach the service through the person's browser. The relay's connection
+    cannot reach the service through the person's browser, and an Origin header
+    must not name another site (the HTTP transport's check). The relay's connection
     name becomes the bucket of callers that declare no session key, and with an
     ACL configured every request is the reserved "local" principal, as the stdio
     process it replaces was.
@@ -4401,6 +4402,13 @@ class LocalServiceMiddleware:
             from starlette.responses import JSONResponse
 
             await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+            return
+        # The Origin check the HTTP transport makes with credentials, as the MCP
+        # transport asks of a server: a web page on another site is refused even
+        # if the token ever reached it.
+        refusal = _foreign_origin_refusal(headers)
+        if refusal is not None:
+            await refusal(scope, receive, send)
             return
         name = headers.get(service.CONNECTION_HEADER.lower(), "")
         connection_token = session.CONNECTION.set(name if _CONNECTION_NAME.fullmatch(name) else None)

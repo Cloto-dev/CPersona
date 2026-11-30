@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import sys
+import time
 
 import httpx
 import pytest
@@ -190,6 +191,32 @@ async def test_a_request_naming_another_host_is_refused():
     response = await _call(app, headers=_auth(), host="127.0.0.1:1")
     assert response.status_code == 401
     assert seen == {}
+
+
+@pytest.mark.asyncio
+async def test_a_request_from_a_web_page_on_another_site_is_refused():
+    # The HTTP transport's Origin check, made with the token present.
+    app, seen, _, _ = _service_app()
+    for origin in ("https://attacker.example", "http://attacker.example:48999", "null"):
+        response = await _call(app, headers=_auth(Origin=origin))
+        assert response.status_code == 403, origin
+    assert seen == {}
+    response = await _call(app, headers=_auth(Origin=f"http://127.0.0.1:{PORT}"))
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_every_request_counts_as_use():
+    # The heartbeat is a request to /api/v1/instance: if a request did not move the
+    # last use, an open but quiet client would see its service stop under it.
+    app, _, activity, _ = _service_app()
+    for path, method in (("/mcp/", "POST"), ("/api/v1/instance", "GET")):
+        activity.last -= 1000
+        before = time.monotonic()
+        response = await _call(app, path=path, method=method, headers=_auth())
+        assert response.status_code == 200
+        assert activity.last >= before, path
+        assert activity.idle_for() < 5
 
 
 @pytest.mark.asyncio
