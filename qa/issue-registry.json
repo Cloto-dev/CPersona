@@ -14110,6 +14110,21 @@
       "fixed_in": "2.6.18a2"
     },
     {
+      "id": "bug-925",
+      "summary": "(LOW) The reliable recall page's sentence that defines held_places as every place the candidate recall can hold beside its answer lists the block reservation, the time-cue seats, the far seats, the keyword seat and pro's two block places, and leaves out pro's eight extra keyword places and eight depth places. Both are held places: reconstruct counts them in its ceiling (cpersona/reconstruct.py, MODE_EXTRA_KEYWORD_SEATS and MODE_DEPTH_SEATS in the sum checked by check_reconstruct_count), and the same page describes them further down in its pro section. A reader who takes the sentence as the complete list expects pro to add two held places, where it adds eighteen (two block places, eight extra keyword places and eight depth places). The far seats' module docstring and its setting's comment also say the far seats follow the block reservation, while recall seats the keyword seat, when the call asks for one, before them.",
+      "severity": "LOW",
+      "discovered": "2026-11-29T00:00:00Z",
+      "version": "2.6.18",
+      "file": "docs/RELIABLE_RECALL_2_6.md",
+      "pattern": "block places, eight extra keyword places and eight depth places \\(below\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_sketch": "Name the eight extra keyword places and the eight depth places in the held_places sentence, mirror it in the Japanese page, and say in the far seats' docstring and setting comment that the keyword seat, when asked for, comes before them.",
+      "note": "Found by an inventory of the held places on 2026-11-29; confirmed by reading the code and the page.",
+      "fix_note": "Documentation and comments only, after 2.6.18: the held_places sentence (English and Japanese) now names pro's eight extra keyword places and eight depth places, and the far seats' docstring and setting comment place them after the keyword seat when the call asks for one. No behaviour changes."
+    },
+    {
       "id": "bug-926",
       "summary": "(MEDIUM) In a large store, most records have no semantic path to a recall. The vector arm ranks only the newest CPERSONA_MAX_MEMORIES rows (10,000), the reach past it and the far seats are off by default, and the block arm, the only other arm that ranks by meaning, examines at most 250,000 block rows read in primary key order, so it sees the records with the smallest ids. On a 100,000-record corpus of real-length memories (3,480,069 blocks, one agent) the block arm examines records 1 to 7,588 (7.6%), and about 82,000 records (ids 7,589 to 90,000) can be returned only through the keyword arms. The cap and its order are documented as a bound against an unbounded scan, not as a claim about which rows survive; what is not stated is that, together with the window, they leave most of a large store unreachable by meaning.",
       "severity": "MEDIUM",
