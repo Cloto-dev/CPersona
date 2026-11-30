@@ -482,19 +482,41 @@ async def test_a_request_is_not_resent_to_a_service_another_relay_started(monkey
 
 @pytest.mark.asyncio
 async def test_two_requests_that_fail_together_are_both_told_of_the_new_service(monkeypatch):
-    # Both were sent to the old service. The first one's recovery starts the new
-    # service; the second's then finds it running, with the token the target already
-    # carries. Neither may run there unannounced: the old service's no-persist pause
-    # is gone for both.
+    # Both were sent to the old service. The second one's failure comes back only
+    # after the first one's recovery has started the new service and pointed the
+    # target at it, so the target already carries the new token when the second
+    # recovers. Neither may run on the new service unannounced: the old service's
+    # no-persist pause is gone for both.
     found = iter([_found(started=True, token="new"), _found(started=False, token="new")])
     monkeypatch.setattr(service, "ensure", lambda **_: next(found))
-    client, out = _Client(fail_first=2), asyncio.Queue()
-    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
-    await asyncio.gather(
-        proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target),
-        proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target),
+    first_recovered = asyncio.Event()
+    posts = []
+
+    class Client:
+        async def post(self, url, content, headers):
+            posts.append((url, headers.get("Authorization"), json.loads(content)["id"]))
+            if json.loads(content)["id"] == 2 and len(posts) == 2:
+                await first_recovered.wait()
+            raise httpx.ConnectError("refused")
+
+    recover = service._recoverer("c1")
+
+    async def recover_then_mark(target, sent_with):
+        try:
+            return await recover(target, sent_with)
+        finally:
+            first_recovered.set()
+
+    out = asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=recover_then_mark)
+    await asyncio.wait_for(
+        asyncio.gather(
+            proxy_stdio._forward(Client(), b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target),
+            proxy_stdio._forward(Client(), b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target),
+        ),
+        5,
     )
-    assert [url[:2] for url in client.urls] == [("http://127.0.0.1:1/mcp/", "Bearer old")] * 2
+    assert posts == [("http://127.0.0.1:1/mcp/", "Bearer old", 1), ("http://127.0.0.1:1/mcp/", "Bearer old", 2)]
     answers = [out.get_nowait(), out.get_nowait()]
     assert [a.message for a in answers] == [service.RESTARTED, service.RESTARTED]
 
