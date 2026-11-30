@@ -979,6 +979,14 @@ def test_a_second_service_for_a_store_exits_before_opening_it(isolated):
     assert not os.path.exists(isolated["CPERSONA_DB_PATH"])
 
 
+def test_a_process_number_that_names_a_group_is_never_alive():
+    # 0 and negative numbers name process groups to os.kill, which would answer
+    # for this process's own group. Still asked on Windows, of a service started
+    # through the launcher, which leaves only its number.
+    assert service._alive(os.getpid()) is True
+    assert service._alive(0) is False and service._alive(-1) is False
+
+
 # --- finding or starting a service, with stand-ins ----------------------------------
 
 
