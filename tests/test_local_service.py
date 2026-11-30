@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import http.server
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -690,8 +691,10 @@ def test_clients_of_one_store_share_one_service(isolated):
         service.ensure(isolated | {"CPERSONA_MAX_MEMORIES": "7"})
     assert "7" not in str(caught.value).replace(isolated["CPERSONA_DB_PATH"], "")
 
+    assert service._liveness_held(first.key)
     assert service.stop(first.key) == [first.key]
-    # A stopping or stopped service is not reused: the next client gets a new one.
+    # A stopping or stopped service is not reused: the next client gets a new one,
+    # once the stopping one has let go of the store.
     third = service.ensure(isolated)
     assert third.started and third.pid != first.pid
 
@@ -732,6 +735,111 @@ def test_the_permissions_check_covers_the_service_records(isolated, monkeypatch)
     assert owned[service._info_path(key)] == "file"
     assert owned[service.log_path(key)] == "file"
     assert owned[service.service_dir()] == "dir"
+
+
+# --- the liveness lock --------------------------------------------------------------
+
+_TRY_LOCK = "import sys; from cpersona import fileperms; print(fileperms.try_lock_file(fileperms.open_lock(sys.argv[1])))"
+_HOLD_LOCK = (
+    "import sys, time; from cpersona import fileperms; fd = fileperms.open_lock(sys.argv[1]); "
+    "print(fileperms.try_lock_file(fd), flush=True); time.sleep(60)"
+)
+
+
+def test_the_liveness_lock_is_held_per_open_file_and_freed_with_its_holder(tmp_path):
+    path = str(tmp_path / "k.alive")
+
+    def another_process_takes_it():
+        done = subprocess.run([sys.executable, "-c", _TRY_LOCK, path], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip() == "True"
+
+    first, second = fileperms.open_lock(path), fileperms.open_lock(path)
+    try:
+        assert fileperms.try_lock_file(first) is True
+        # Refused to another open of the file in this same process -- what the tests
+        # that hold the lock through a descriptor of their own rely on -- and to
+        # another process.
+        assert fileperms.try_lock_file(second) is False
+        assert another_process_takes_it() is False
+        os.close(first)
+        first = None
+        assert fileperms.try_lock_file(second) is True
+        fileperms.unlock_file(second)
+        assert another_process_takes_it() is True
+    finally:
+        for fd in (first, second):
+            if fd is not None:
+                os.close(fd)
+
+
+def test_a_holder_that_is_killed_lets_go_of_the_liveness_lock(tmp_path):
+    path = str(tmp_path / "k.alive")
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK, path],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    fd = fileperms.open_lock(path)
+    try:
+        assert holder.stdout.readline().strip() == "True"
+        assert fileperms.try_lock_file(fd) is False
+        holder.kill()
+        holder.wait(10)
+        assert fileperms.try_lock_file(fd) is True
+    finally:
+        os.close(fd)
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait(10)
+        holder.stdout.close()
+
+
+def test_a_service_finding_its_store_held_exits_without_serving(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    monkeypatch.setenv("CPERSONA_SERVICE_KEY", "k1")
+    monkeypatch.setattr(server, "_liveness_fd", None)
+    other = service.hold_liveness("k1")
+    try:
+        with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exited:
+            server._hold_service_liveness()
+    finally:
+        os.close(other)
+    assert exited.value.code == 1 and server._liveness_fd is None
+    assert "Another CPersona local service" in caplog.text and service.alive_path("k1") in caplog.text
+    server._hold_service_liveness()
+    try:
+        assert service._liveness_held("k1")
+    finally:
+        os.close(server._liveness_fd)
+    assert not service._liveness_held("k1")
+    monkeypatch.delenv("CPERSONA_SERVICE_KEY")
+    with pytest.raises(RuntimeError, match="CPERSONA_SERVICE_KEY"):
+        server._hold_service_liveness()
+
+
+def test_a_second_service_for_a_store_exits_before_opening_it(isolated):
+    key = service.service_key(service.store_path(isolated))
+    held = service.hold_liveness(key)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "cpersona"],
+            env=isolated
+            | {
+                "CPERSONA_TRANSPORT": "local-service",
+                "CPERSONA_SERVICE_TOKEN": "t",
+                "CPERSONA_SERVICE_KEY": key,
+                "CPERSONA_HTTP_PORT": str(service._free_port()),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        os.close(held)
+    assert done.returncode == 1, done.stderr[-500:]
+    assert "Another CPersona local service" in done.stderr
+    assert not os.path.exists(isolated["CPERSONA_DB_PATH"])
 
 
 # --- finding or starting a service, with stand-ins ----------------------------------
@@ -930,22 +1038,49 @@ def test_a_service_that_could_not_be_recorded_is_ended(isolated, stand_in, monke
     assert children[0].proc.poll() is not None
 
 
-def test_a_recorded_service_that_is_slow_to_answer_is_not_started_twice(isolated, no_spawn, monkeypatch):
-    # A port that takes the connection and never answers, and a recorded process
-    # that is there: a second service now would be a second writer on the store.
+@pytest.fixture
+def alive(isolated):
+    """Hold the liveness lock of ``isolated``'s store, as a running service does.
+
+    Through a descriptor of its own: the lock belongs to the open file, so the
+    relay's own open of the file in this process is refused, as another
+    process's would be (test_the_liveness_lock_is_held_per_open_file_and_freed_with_its_holder).
+    """
+    held = []
+
+    def hold():
+        fd = service.hold_liveness(service.service_key(service.store_path(isolated)))
+        assert fd is not None
+        held.append(fd)
+        return fd
+
+    yield hold
+    for fd in held:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def test_a_recorded_service_that_is_slow_to_answer_is_not_started_twice(isolated, no_spawn, monkeypatch, alive):
+    # A port that takes the connection and never answers, and a service that holds
+    # the store: a second service now would be a second writer on the store.
     monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
     monkeypatch.setattr(service, "BUSY_WAIT_SECS", 0.4)
+    alive()
     with socket.create_server(("127.0.0.1", 0)) as silent:
-        _record(isolated, silent.getsockname()[1])
-        with pytest.raises(service.ServiceError, match="running but did not answer") as caught:
+        _record(isolated, silent.getsockname()[1], pid=4242)
+        with pytest.raises(service.ServiceError, match="running .* but did not answer") as caught:
             service.ensure(isolated)
     assert no_spawn == []
-    assert f"process {os.getpid()}" in str(caught.value)
+    # The recorded process id is not known to be the service's: it is named as the
+    # record's, and nobody is told to end it.
+    assert "recorded process 4242" in str(caught.value)
+    assert "end process" not in str(caught.value)
 
 
-def test_a_slow_service_that_answers_in_the_end_is_used(isolated, no_spawn, monkeypatch):
+def test_a_slow_service_that_answers_in_the_end_is_used(isolated, no_spawn, monkeypatch, alive):
     monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
     monkeypatch.setattr(service, "BUSY_WAIT_SECS", 10.0)
+    alive()
     key = service.service_key(service.store_path(isolated))
     listener = _Listener(_answer_for(isolated, key), delay_first=0.6)
     try:
@@ -957,16 +1092,48 @@ def test_a_slow_service_that_answers_in_the_end_is_used(isolated, no_spawn, monk
     assert no_spawn == []
 
 
-def test_a_slow_port_whose_recorded_process_is_gone_is_not_waited_for(isolated, no_spawn, monkeypatch):
+def test_a_slow_port_with_no_service_running_is_a_stale_record(isolated, no_spawn, monkeypatch):
+    # A record from before a restart of the machine: its port taken by a program
+    # that does not answer, its process id another live process (this one). No
+    # service holds the store, so a new one is started rather than waited for.
     monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
-    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 30.0)
-    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True, check=True)
+    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 0.5)
     with socket.create_server(("127.0.0.1", 0)) as silent:
-        _record(isolated, silent.getsockname()[1], pid=int(gone.stdout))
-        began = time.monotonic()
+        _record(isolated, silent.getsockname()[1], pid=os.getpid())
         with pytest.raises(service.ServiceError, match="could not be started"):
             service.ensure(isolated)
-    assert len(no_spawn) == 1 and time.monotonic() - began < 5
+    assert len(no_spawn) == 1
+
+
+@pytest.mark.parametrize("patient", [True, False])
+def test_a_retry_looks_once_where_the_first_attempt_waits(isolated, no_spawn, monkeypatch, alive, patient):
+    # A relay with no service asks again with every request; each of those must
+    # not hold its request for the long wait the first attempt already made.
+    monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
+    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 0.4)
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.4)
+    probes, looks = [], []
+    real_probe, real_held = service._probe, service._liveness_held
+
+    def probe(port, token, connection=None, timeout=None):
+        probes.append(timeout)
+        return real_probe(port, token, connection, timeout)
+
+    monkeypatch.setattr(service, "_probe", probe)
+    monkeypatch.setattr(service, "_liveness_held", lambda key: looks.append(key) or real_held(key))
+    alive()
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        _record(isolated, silent.getsockname()[1])
+        with pytest.raises(service.ServiceError, match="did not answer"):
+            service.ensure(isolated, patient=patient)
+    assert probes == ([None, 0.4] if patient else [None])
+    probes.clear()
+    looks.clear()
+    os.remove(service._info_path(service.service_key(service.store_path(isolated))))
+    with pytest.raises(service.ServiceError, match="has no record"):
+        service.ensure(isolated, patient=patient)
+    assert len(looks) > 1 if patient else len(looks) == 1
+    assert no_spawn == []
 
 
 def test_a_service_answering_with_another_key_is_not_used(isolated, no_spawn):
@@ -979,6 +1146,99 @@ def test_a_service_answering_with_another_key_is_not_used(isolated, no_spawn):
             service.ensure(isolated)
     finally:
         listener.close()
+    assert len(no_spawn) == 1
+
+
+@pytest.mark.parametrize("record", ["missing", "nothing listens", "another key"])
+def test_no_service_is_started_while_one_holds_the_store(isolated, no_spawn, monkeypatch, alive, record):
+    # The record does not lead to the running service: a second one would be a
+    # second writer, so the client is told how to recover instead.
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.3)
+    alive()
+    key = service.service_key(service.store_path(isolated))
+    listener = None
+    if record == "nothing listens":
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        _record(isolated, port)
+    elif record == "another key":
+        listener = _Listener(_answer_for(isolated, key) | {"key": "0" * 16})
+        _record(isolated, listener.port)
+    try:
+        with pytest.raises(service.ServiceError, match="is running") as caught:
+            service.ensure(isolated)
+    finally:
+        if listener is not None:
+            listener.close()
+    assert no_spawn == []
+    message = str(caught.value)
+    # What works when the record does not lead to the service; `cpersona service
+    # stop` goes through the record, so it is not offered.
+    assert service.alive_path(key) in message and "lsof" in message and "idle period" in message
+    assert "service stop" not in message
+    assert service.stop() == []
+
+
+def test_a_service_that_ends_while_the_relay_waits_is_replaced(isolated, no_spawn, monkeypatch, alive):
+    # A service that is stopping holds the store until it has closed it; the relay
+    # waits for that rather than report it, then starts the next one.
+    monkeypatch.setattr(service, "END_WAIT_SECS", 30.0)
+    fd = alive()
+    seen_held = threading.Event()
+    real_held = service._liveness_held
+
+    def held(key):
+        answer = real_held(key)
+        if answer:
+            seen_held.set()
+        return answer
+
+    monkeypatch.setattr(service, "_liveness_held", held)
+
+    def end_once_seen():
+        # Ends only after the relay has found it running, so the wait is what
+        # sees it end.
+        seen_held.wait(10)
+        os.close(fd)
+
+    ender = threading.Thread(target=end_once_seen)
+    ender.start()
+    try:
+        with pytest.raises(service.ServiceError, match="could not be started"):
+            service.ensure(isolated)
+    finally:
+        ender.join(10)
+    assert seen_held.is_set() and len(no_spawn) == 1
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+@pytest.mark.parametrize("refused", ["widened", "symlink"])
+def test_a_refused_record_of_a_running_service_is_reported_not_replaced(isolated, no_spawn, monkeypatch, alive, tmp_path, refused):
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.3)
+    key = _record(isolated, 1)
+    path = service._info_path(key)
+    if refused == "widened":
+        os.chmod(path, 0o644)
+    else:
+        planted = tmp_path / "planted.json"
+        planted.write_text(json.dumps({"port": 2, "token": "theirs"}))
+        os.chmod(planted, 0o600)
+        os.remove(path)
+        os.symlink(planted, path)
+    alive()
+    with pytest.raises(service.ServiceError, match="cannot be used") as caught:
+        service.ensure(isolated)
+    assert no_spawn == []
+    assert path in str(caught.value) and f"chmod 600 {path}" in str(caught.value)
+    assert os.path.islink(path) is (refused == "symlink")
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_a_refused_record_with_no_service_running_is_replaced(isolated, no_spawn):
+    key = _record(isolated, 1)
+    os.chmod(service._info_path(key), 0o644)
+    with pytest.raises(service.ServiceError, match="could not be started"):
+        service.ensure(isolated)
     assert len(no_spawn) == 1
 
 
