@@ -14139,6 +14139,20 @@
       "note": "bug-949's note measured these by-id hydrates at 0.1 to 8.8 ms per statement on one store and left them as they were. Measured again where one agent holds most of the store, the walk is 8.65 ms at 10,000 memories and grows in step with the agent's rows, and under SQLite 3.40.1 it is 91.92 ms at 9,923, which is no longer small beside the rest of a call. Found while measuring what a cache of the block reads could save: nearly all of the time such a cache removed was this statement, and the block reads themselves were about 1 ms. The DELETE statements of delete_agent_data have the same shape and are not changed here.",
       "fix_note": "The three reads share one statement, `_rows_by_id_statement` in cpersona/reconstruct.py, which spells the agent term `+agent_id = ?`. tests/test_rows_by_id_plan.py plans it over twenty ids for the four table and column shapes its callers use and requires the primary key with no agent_id term in the plan (red for all four with the plus removed), checks that another agent's ids still return nothing, and fails if any SELECT in the package spells the by-id filter without the plus. The rows returned are unchanged.",
       "fixed_in": "2.6.19"
+    },
+    {
+      "id": "bug-927",
+      "summary": "(LOW) With credentials configured, the streamable-HTTP transport does not validate the Origin header. The MCP transport specification (2025-11-25, basic/transports) requires a server to validate Origin on all incoming connections and to answer 403 when it is present and invalid. BearerTokenMiddleware checked Host and Origin only when no credential was configured (bug-919); in token mode and ACL mode a request carrying an Origin from any other site reached the tools when its bearer credential was valid. A browser page cannot add the bearer header on its own, so the exposure needs a page that already holds a credential, but the server did not meet the transport's requirement.",
+      "severity": "LOW",
+      "discovered": "2026-11-30T00:00:00Z",
+      "version": "2.6.18",
+      "file": "cpersona/server.py",
+      "pattern": "# bug-927: the transport requires the Origin check with credentials too\\.",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "note": "Found while reviewing an encryption design against the MCP transport specification. The bug-919 test test_bug_919_check_applies_only_without_credentials had pinned an authenticated request with a foreign Origin as served; its stated purpose was the public host name behind a proxy, so it was split: the Host allowance stays pinned, and the foreign Origin is pinned as refused.",
+      "fix_note": "With CPERSONA_AUTH_TOKEN or an ACL file, BearerTokenMiddleware now refuses a request whose Origin is present and is none of the CORS-admitted claude.ai origins, a loopback address, or the host the request was sent to (403), before the credential is checked, so a valid token does not admit another site. Host is still not checked with credentials, so deployments behind a proxy or tunnel keep their public names, and a client that sends no Origin is served. The allowed origins reuse the existing CORS list rather than a new setting. Rejected: passing TransportSecuritySettings to the SDK session manager, which would also check Host and refuse public host names, and would cover only the MCP mount."
     }
   ]
 }

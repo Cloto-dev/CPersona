@@ -101,7 +101,7 @@ async def test_bug_919_rebinding_request_does_not_reach_the_tool():
     assert store_status == 200 and tool_result(store_raw)["result"] == "stored"
 
 
-async def _through_middleware(headers, *, auth_token=""):
+async def _through_middleware(headers, *, auth_token="", acl_config=None):
     reached = []
 
     async def app(scope, receive, send):
@@ -122,7 +122,7 @@ async def _through_middleware(headers, *, auth_token=""):
     async def send(message):
         sent.append(message)
 
-    await server.BearerTokenMiddleware(app, auth_token=auth_token)(scope, receive, send)
+    await server.BearerTokenMiddleware(app, auth_token=auth_token, acl_config=acl_config)(scope, receive, send)
     start = next((m for m in sent if m["type"] == "http.response.start"), None)
     return bool(reached), (start or {}).get("status")
 
@@ -165,15 +165,55 @@ async def test_bug_919_local_requests_are_still_served_without_auth(headers):
 
 
 @pytest.mark.asyncio
-async def test_bug_919_check_applies_only_without_credentials():
-    """With a token, a public host name behind a proxy is a normal deployment."""
-    headers = [
-        ("host", "memory.example.com"),
-        ("origin", "https://elsewhere.example"),
-        ("authorization", "Bearer s3cret"),
-    ]
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [],  # a client that is not a browser sends no Origin
+        [("origin", "https://claude.ai")],  # an origin the CORS policy admits
+        [("origin", "https://memory.example.com")],  # the same site
+    ],
+)
+async def test_bug_919_host_check_applies_only_without_credentials(extra):
+    """With a token, a public host name behind a proxy is a normal deployment.
+
+    Until bug-927 this test also sent an Origin naming another site and expected
+    it served; the Origin half of that allowance was the defect, and is pinned
+    the other way below.
+    """
+    headers = [("host", "memory.example.com"), ("authorization", "Bearer s3cret"), *extra]
     reached, answered = await _through_middleware(headers, auth_token="s3cret")
     assert reached, f"an authenticated request was refused ({answered})"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "origin",
+    ["https://elsewhere.example", "http://attacker.example:8402", "null", "https://memory.example.com.attacker.example"],
+)
+async def test_bug_927_foreign_origin_is_refused_with_a_token(origin):
+    """The transport requires the Origin check on every connection, so a valid token does not admit another site."""
+    headers = [("host", "memory.example.com"), ("origin", origin), ("authorization", "Bearer s3cret")]
+    reached, answered = await _through_middleware(headers, auth_token="s3cret")
+    assert not reached, f"Origin {origin!r} reached the app with a valid token"
+    assert answered == 403
+
+
+@pytest.mark.asyncio
+async def test_bug_927_foreign_origin_is_refused_in_acl_mode(tmp_path):
+    config = write_acl_config(tmp_path, [{"client_id": "operator", "token": "op-token", "grants": {"*": "read"}}])
+    foreign = [("host", "memory.example.com"), ("origin", "https://elsewhere.example"), ("authorization", "Bearer op-token")]
+    reached, answered = await _through_middleware(foreign, acl_config=config)
+    assert not reached and answered == 403, f"ACL mode served a foreign Origin ({answered})"
+    same_site = [("host", "memory.example.com"), ("origin", "https://memory.example.com"), ("authorization", "Bearer op-token")]
+    reached, answered = await _through_middleware(same_site, acl_config=config)
+    assert reached, f"ACL mode refused the same site ({answered})"
+
+
+@pytest.mark.asyncio
+async def test_bug_927_loopback_origin_is_served_with_a_token():
+    headers = [("host", "127.0.0.1:8402"), ("origin", "http://localhost:5173"), ("authorization", "Bearer s3cret")]
+    reached, answered = await _through_middleware(headers, auth_token="s3cret")
+    assert reached, f"a loopback Origin was refused with a token ({answered})"
 
 
 # ---------------------------------------------------------------------------

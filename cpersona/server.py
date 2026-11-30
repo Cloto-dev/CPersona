@@ -3455,6 +3455,33 @@ def _foreign_browser_refusal(headers) -> JSONResponse | None:
     return None
 
 
+def _foreign_origin_refusal(headers) -> JSONResponse | None:
+    """bug-927: with credentials, the answer to a web page on another site, or None to serve.
+
+    The MCP Streamable HTTP transport requires a server to validate the Origin
+    header on every incoming connection and to answer 403 when it is present and
+    invalid. Host is not checked here: an authenticated deployment behind a
+    proxy or tunnel is addressed by its public host name. An Origin is valid when
+    it is one the CORS policy admits, when it names this machine, or when it names
+    the host the request was sent to (the same site). A request without an Origin
+    comes from a client that is not a browser, and is served.
+    """
+    origin = headers.get("origin")
+    if not origin or origin in _CORS_ORIGINS or _names_this_machine(origin):
+        return None
+    try:
+        origin_host = urlparse(origin).netloc.lower()
+    except ValueError:
+        origin_host = ""
+    host = (headers.get("host") or "").lower()
+    if origin_host and origin_host == host:
+        return None
+    return JSONResponse(
+        {"error": "This server refuses requests from a web page on another site."},
+        status_code=403,
+    )
+
+
 class _OAuthDiscovery(NamedTuple):
     """Resolved RFC 9728 discovery configuration (docs/OAUTH_DESIGN.md §7).
 
@@ -4007,6 +4034,12 @@ class BearerTokenMiddleware:
         if request.method == "OPTIONS":
             await self.app(scope, receive, send)
             return
+        if self.acl_config is not None or self.auth_token:
+            # bug-927: the transport requires the Origin check with credentials too.
+            refusal = _foreign_origin_refusal(request.headers)
+            if refusal is not None:
+                await refusal(scope, receive, send)
+                return
         if self.acl_config is not None:
             # ACL mode (docs/ACL_DESIGN.md §5.1): resolve the bearer token to a
             # Principal and carry it to the dispatch guard via contextvar. The
