@@ -161,7 +161,13 @@ def open_lock(path: str) -> int:
 
 # The advisory lock a descriptor from ``open_lock`` is held with: an exclusive lock,
 # waited for. Shared by the alias ledger and the calibration sidecar, the two files
-# several server processes rewrite whole.
+# several server processes rewrite whole, and by the local service (service.py).
+#
+# ``try_lock_file`` takes the same lock without waiting: True when the descriptor
+# now holds it, False when another descriptor holds it; any other failure raises.
+# For a lock that stands for a process being alive rather than for a short
+# section: whoever finds it held knows the holder is still running, and the
+# system drops it when the holder ends, however it ends.
 if os.name == "nt":
     import msvcrt
 
@@ -172,6 +178,16 @@ if os.name == "nt":
         os.lseek(fd, 0, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
 
+    def try_lock_file(fd: int) -> bool:
+        # LK_NBLCK tries once; a byte locked through another handle is refused
+        # with EACCES, which Python raises as PermissionError.
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except PermissionError:
+            return False
+        return True
+
     def unlock_file(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
@@ -181,6 +197,15 @@ else:
 
     def lock_file(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def try_lock_file(fd: int) -> bool:
+        # flock belongs to the open file description, so another open() of the
+        # same file is refused here even in the process that holds the lock.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
 
     def unlock_file(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)

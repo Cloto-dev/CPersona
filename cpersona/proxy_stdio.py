@@ -46,10 +46,13 @@ class Target:
     The module-level ``REMOTE_URL`` / ``AUTH_TOKEN`` describe a remote server and
     are the default. The local service relay (cpersona/service.py) passes its own:
     the service's loopback address and token, the connection header, and
-    ``recover``, awaited once when nothing listens at ``url``, with the token the
-    failed message was sent with. It points ``url`` / ``token`` at the service it
-    finds and returns None when the message can go again there, or returns what the
-    client is told instead (the message is then not sent).
+    ``recover``, awaited once when the service did not take a message -- nothing
+    listens at ``url``, or what answers there refused it unread (401, 503) -- with
+    the token the failed message was sent with. It points ``url`` / ``token`` at
+    the service it finds and returns None when the message can go again there, or
+    returns what the client is told instead (the message is then not sent). An
+    empty ``url`` is a relay that has no service yet: ``recover`` is awaited with
+    ``None`` before each message is sent, until it finds one.
 
     ``trust_env`` is whether the HTTP client takes a proxy from ``HTTP_PROXY`` /
     ``ALL_PROXY`` or the system settings. A remote server may well be reached
@@ -66,6 +69,13 @@ class Target:
 
 def _default_target() -> Target:
     return Target(url=REMOTE_URL, token=AUTH_TOKEN)
+
+
+#: What the local service answers a message it did not read with: 401, a token
+#: that is not its own (the port now belongs to another service or program), and
+#: 503, a service that is stopping. Nothing ran, so the message can go to the
+#: service recovery finds.
+UNREAD_STATUSES = frozenset({401, 503})
 
 
 def _max_inflight() -> int:
@@ -262,21 +272,32 @@ async def _forward(
                 headers["Mcp-Session-Id"] = session["id"]
             return headers
 
+        if not target.url and target.recover is not None:
+            # No service yet: the relay's first attempt found none. Each message
+            # asks again, and one that still finds none is answered with why.
+            refusal = await target.recover(target, None)
+            if refusal is not None:
+                out_queue.put_nowait(_ErrorFor(line, refusal))
+                return
         try:
             # The token this message is sent with: another message's recovery may
             # point the target at a new service before this one's recovery runs.
             sent_with = target.token
             try:
                 response = await client.post(target.url, content=line, headers=headers_now())
+                unread = target.recover is not None and response.status_code in UNREAD_STATUSES
             except httpx.ConnectError:
-                # Nothing listens: the local service stopped (idle, crashed, or the
-                # machine slept through its idle period). Nothing was sent, so the
-                # message can go again once a service answers -- once, so a service
-                # that cannot start reports instead of looping. Not when recovery
-                # says otherwise: a service started anew holds none of the state the
-                # old one had for this client, which the client is told first.
                 if target.recover is None:
                     raise
+                unread = True
+            if unread:
+                # Nothing listens -- the local service stopped (idle, crashed, or the
+                # machine slept through its idle period) -- or what answers refused
+                # the message unread. Nothing ran, so the message can go again once
+                # a service answers -- once, so a service that cannot start reports
+                # instead of looping. Not when recovery says otherwise: a service
+                # started anew holds none of the state the old one had for this
+                # client, which the client is told first.
                 refusal = await target.recover(target, sent_with)
                 if refusal is not None:
                     out_queue.put_nowait(_ErrorFor(line, refusal))
@@ -395,20 +416,6 @@ async def main(target: Target | None = None):
     finally:
         out_queue.put_nowait(None)
         await writer
-
-
-async def refuse_all(reason: str):
-    """Answer every request on stdin with ``reason`` until the client closes it.
-
-    For a relay that has nothing to forward to: a client that launched a server
-    waits for answers, and a process that exits without one shows up as a server
-    that failed to start, with the reason only in a log the person may never open.
-    """
-    queue: asyncio.Queue = asyncio.Queue()
-    loop = asyncio.get_running_loop()
-    threading.Thread(target=_read_stdin_lines, args=(queue, loop), daemon=True).start()
-    while (line := await queue.get()) is not None:
-        _write_error(line, reason)
 
 
 def _write_stdout(message: str):

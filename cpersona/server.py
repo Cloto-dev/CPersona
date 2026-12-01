@@ -4464,11 +4464,19 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
         stop()
         return JSONResponse({"stopping": True})
 
+    async def mcp(scope, receive, send):
+        if stopping():
+            # A service on its way out runs nothing more: the relay takes this
+            # answer as a message that was not read, and sends it to the next service.
+            await JSONResponse({"service": "cpersona", "stopping": True}, status_code=503)(scope, receive, send)
+            return
+        await mcp_endpoint(scope, receive, send)
+
     return Starlette(
         routes=[
             Route("/api/v1/instance", instance, methods=["GET"]),
             Route("/api/v1/stop", stop_service, methods=["POST"]),
-            Mount("/mcp", app=mcp_endpoint),
+            Mount("/mcp", app=mcp),
         ],
         middleware=[
             Middleware(RequestBodyBudgetMiddleware),
@@ -4509,6 +4517,32 @@ async def _record_watch(key: str, token: str, stop, grace: float) -> None:
     if info is None or info.get("token") != token:
         logger.warning("Local service was never recorded as the service for its store; stopping")
         stop()
+
+
+#: The local service's hold on its store's liveness lock (service.hold_liveness),
+#: kept open for as long as the process runs.
+_liveness_fd: int | None = None
+
+
+def _hold_service_liveness() -> None:
+    """Take the store's liveness lock before the local service opens anything, or exit.
+
+    The lock is held while a service runs, so finding it held means another
+    service runs for this store, and serving as well would make two writers. The
+    relays never start one while the lock is held; this is the backstop.
+    """
+    global _liveness_fd
+    key = os.environ.get("CPERSONA_SERVICE_KEY", "")
+    if not key:
+        raise RuntimeError("the local service needs CPERSONA_SERVICE_KEY; it is started by the stdio relay")
+    fd = service.hold_liveness(key)
+    if fd is None:
+        logger.error(
+            "Another CPersona local service is running for this store (it holds %s); this one exits without serving",
+            service.alive_path(key),
+        )
+        raise SystemExit(1)
+    _liveness_fd = fd
 
 
 async def _run_local_service():
@@ -4849,6 +4883,9 @@ async def main():
     # Before the database, the embedding backend and the queue — see the
     # docstring for what a restart loop costs when this runs last instead.
     _preflight_http_auth()
+    if config.transport() == "local-service":
+        # Before the database too: a second service for the store opens nothing.
+        _hold_service_liveness()
 
     # bug-275: before the client, because an unsupported mode is a startup
     # failure and not a per-call one. Constructing the client anyway produced a

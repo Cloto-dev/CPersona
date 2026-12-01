@@ -29,8 +29,15 @@ Files
 -----
 ``~/.cpersona/services/`` (``CPERSONA_SERVICE_DIR`` moves it), owner-only:
 ``<key>.json`` (port, process id, version, the settings digest and the access
-token), ``<key>.lock`` (held while a service is found or started) and
-``<key>.log`` (the service's output).
+token), ``<key>.lock`` (held while a service is found or started),
+``<key>.alive`` (held by the service for as long as it runs) and ``<key>.log``
+(the service's output).
+
+Whether a service is running for a store is asked of ``<key>.alive``, never of
+the record: the system drops the lock when the process ends, however it ends,
+while a recorded process id and port outlive it (after a restart of the machine
+they can belong to anything). A relay never starts a service while that lock is
+held, and a service that finds it held exits rather than serve.
 """
 
 from __future__ import annotations
@@ -89,6 +96,9 @@ PROBE_TIMEOUT_SECS = 2.0
 #: How long a relay waits for a recorded service that is running but slow to answer
 #: before it gives up, rather than start a second service on the same store.
 BUSY_WAIT_SECS = 30.0
+#: How long a relay waits for a running service that its record does not lead to
+#: -- most often one that is stopping -- to end before it reports it.
+END_WAIT_SECS = 10.0
 #: The longest a relay waits between telling the service its client is still there.
 HEARTBEAT_SECS = 300.0
 #: A log larger than this is started afresh when a service starts.
@@ -216,14 +226,22 @@ def log_path(key: str) -> str:
     return os.path.join(service_dir(), f"{key}.log")
 
 
-def _read_info(key: str) -> dict | None:
-    """The record of the service for ``key``, or None when there is none to use.
+def alive_path(key: str) -> str:
+    return os.path.join(service_dir(), f"{key}.alive")
+
+
+class _UnusableRecord(Exception):
+    """The record exists but cannot be used; the message says why."""
+
+
+def _load_info(key: str) -> dict | None:
+    """The record of the service for ``key``; None when there is none.
 
     The record carries the token a relay sends its client's messages with, so it
     is used only when it is this user's own private regular file
     (``fileperms.read_private``): one that is not would choose for whoever placed
-    it where the messages go. A refused record counts as no record, and the next
-    start replaces it.
+    it where the messages go. Such a record, or one that is not a record, raises
+    :class:`_UnusableRecord`.
     """
     path = _info_path(key)
     try:
@@ -231,9 +249,19 @@ def _read_info(key: str) -> dict | None:
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
-        logger.warning("not using the service record %s: %s", path, e)
+        raise _UnusableRecord(str(e)) from None
+    if not (isinstance(info, dict) and isinstance(info.get("port"), int)):
+        raise _UnusableRecord(f"{path} does not hold a service record")
+    return info
+
+
+def _read_info(key: str) -> dict | None:
+    """The record of the service for ``key``, or None when there is none to use."""
+    try:
+        return _load_info(key)
+    except _UnusableRecord as e:
+        logger.warning("not using the service record %s: %s", _info_path(key), e)
         return None
-    return info if isinstance(info, dict) and isinstance(info.get("port"), int) else None
 
 
 def _write_info(key: str, info: dict) -> None:
@@ -317,6 +345,70 @@ def _locked(key: str):
             fileperms.unlock_file(fd)
     finally:
         os.close(fd)
+
+
+def hold_liveness(key: str) -> int | None:
+    """Take the liveness lock of ``key``'s store for this process; None when another
+    process holds it.
+
+    The service calls this at startup and keeps the descriptor open for as long
+    as it runs; the system releases the lock when the process ends.
+    """
+    fileperms.makedirs_private(service_dir())
+    fd = fileperms.open_lock(alive_path(key))
+    if fileperms.try_lock_file(fd):
+        return fd
+    os.close(fd)
+    return None
+
+
+def _liveness_held(key: str) -> bool:
+    """Whether a running service holds the liveness lock of ``key``'s store.
+
+    Asked by taking the lock and letting it go at once. Only under ``_locked``,
+    where no relay is starting a service for this store at the same time.
+    """
+    fd = hold_liveness(key)
+    if fd is None:
+        return True
+    try:
+        fileperms.unlock_file(fd)
+    finally:
+        os.close(fd)
+    return False
+
+
+def _ended(key: str, wait: float) -> bool:
+    """Whether no service holds ``key``'s store, waiting up to ``wait`` seconds for
+    the one that holds it to end."""
+    deadline = time.monotonic() + wait
+    while _liveness_held(key):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _how_to_end(key: str) -> str:
+    """How to end the running service for ``key`` when its record does not lead to it.
+
+    Not ``cpersona service stop``: that reaches a service through its record, and
+    lists none whose record is missing or refused, or does not answer.
+    """
+    alive = alive_path(key)
+    return (
+        f"end the process that has {alive} open (`lsof {alive}` names it on macOS and Linux; "
+        "on Windows, search for the file under Associated Handles in Resource Monitor)"
+    )
+
+
+def _held_but_unreachable(key: str, store: str, why: str) -> ServiceError:
+    return ServiceError(
+        f"a CPersona service for {store} is running (it holds {alive_path(key)}) but {why}, so another "
+        "was not started: two would both write the store. It stops by itself once the clients still "
+        "connected to it close and its idle period (CPERSONA_SERVICE_IDLE_MINUTES) passes; this client "
+        f"tries again with its next request. To stop it now, {_how_to_end(key)}."
+    )
 
 
 def _service_argv() -> list[str]:
@@ -451,12 +543,14 @@ def _idle_minutes(seen: dict) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def ensure(environ: dict[str, str] | None = None, *, connection: str | None = None) -> Service:
-    """Find the service for this client's store, starting one if none answers.
+def ensure(environ: dict[str, str] | None = None, *, connection: str | None = None, patient: bool = True) -> Service:
+    """Find the service for this client's store, starting one if none is running.
 
     Raises :class:`SettingsMismatch` when the running service has other settings,
     and :class:`ServiceError` when one cannot be found or started, the service
-    directory included.
+    directory included. ``patient=False`` looks once instead of waiting for a
+    running service that is slow to answer or about to end: for a relay that
+    asks again with every request after its first attempt failed.
     """
     env = dict(os.environ if environ is None else environ)
     store = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
@@ -467,7 +561,7 @@ def ensure(environ: dict[str, str] | None = None, *, connection: str | None = No
         key = service_key(store)
         settings = store_settings(env)
         with _locked(key):
-            running = _running(key, store, settings, connection)
+            running = _running(key, store, settings, connection, patient)
             return running if running is not None else _start(key, store, settings, env, connection)
     except OSError as e:
         # An unwritable or missing directory, a record that cannot be written, or
@@ -478,27 +572,63 @@ def ensure(environ: dict[str, str] | None = None, *, connection: str | None = No
         ) from None
 
 
-def _running(key: str, store: str, settings: dict[str, str], connection: str | None) -> Service | None:
-    """The recorded service for ``key`` if it answers as that service, else None."""
-    info = _read_info(key)
+def _running(
+    key: str, store: str, settings: dict[str, str], connection: str | None, patient: bool = True
+) -> Service | None:
+    """The running service for ``key``; None when no service is running for the store,
+    so one may be started.
+
+    Raises :class:`ServiceError` when a service holds the store's liveness lock but
+    cannot be used: none is started while it runs. Where it is about to end, or
+    busy, it is waited for first, unless ``patient`` is False.
+    """
+    end_wait = END_WAIT_SECS if patient else 0.0
+    path = _info_path(key)
+    try:
+        info = _load_info(key)
+    except _UnusableRecord as e:
+        if _ended(key, end_wait):
+            return None  # left by a service that has ended; the next start replaces it
+        raise ServiceError(
+            f"the CPersona service for {store} is running (it holds {alive_path(key)}) but its record "
+            f"{path} cannot be used: {e}. A record that is not this user's own private file could send "
+            "this client's messages anywhere, so it is not read, and another service was not started: "
+            "two would both write the store. If the record is this user's own and only its permissions "
+            f"were widened, `chmod 600 {path}` makes it usable again. Otherwise {_how_to_end(key)}; the "
+            "next start replaces the record."
+        ) from None
     if info is None:
-        return None
+        if _ended(key, end_wait):
+            return None
+        raise _held_but_unreachable(key, store, f"it has no record ({path} is missing)")
     port, token, pid = info["port"], str(info.get("token", "")), info.get("pid")
-    pid = pid if isinstance(pid, int) else 0
     state, seen = _probe(port, token, connection)
-    if state == BUSY and _alive(pid):
-        # The recorded process is there and something holds its port without
-        # answering: the service, most likely, busy or on a machine that is. A
-        # second service started now would be a second writer on the store.
-        state, seen = _probe(port, token, connection, timeout=BUSY_WAIT_SECS)
+    if state == BUSY:
+        if not _liveness_held(key):
+            # Something holds the recorded port without answering, and no service
+            # runs for this store: the record outlived its service (a restart of
+            # the machine, say), and the port and the process id are another
+            # program's now.
+            return None
+        # The service, busy or on a machine that is. A second service started now
+        # would be a second writer on the store.
+        waited = PROBE_TIMEOUT_SECS
+        if patient:
+            state, seen = _probe(port, token, connection, timeout=BUSY_WAIT_SECS)
+            waited += BUSY_WAIT_SECS
         if state == BUSY:
             raise ServiceError(
-                f"the CPersona service for {store} (process {pid}, port {port}) is running but did not "
-                f"answer within {BUSY_WAIT_SECS:.0f} seconds, so another was not started: two would "
-                f"both write the store. Try again once it answers, or end process {pid}."
+                f"the CPersona service for {store} is running (it holds {alive_path(key)}; recorded "
+                f"process {pid}, port {port}) but did not answer within {waited:g} seconds, so another "
+                "was not started: two would both write the store. Try again once it answers; if it never "
+                f"does, {_how_to_end(key)}."
             )
     if state != ANSWERED or seen is None or seen.get("key") != key:
-        return None
+        if _ended(key, end_wait):
+            return None
+        raise _held_but_unreachable(
+            key, store, f"does not answer as this store's service on port {port}, the port its record names"
+        )
     mine = settings_digest(settings, str(info.get("salt", "")))
     different = differing_settings(mine, seen.get("settings") or {})
     if different:
@@ -626,22 +756,30 @@ def run_relay() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s: %(message)s", stream=sys.stderr)
     connection = connection_id()
-    try:
-        service = ensure(connection=connection)
-    except ServiceError as e:
-        # The client is waiting for answers on stdout; give it the reason as the
-        # error of every request rather than a process that exits without one.
-        logger.error("%s", e)
-        asyncio.run(proxy_stdio.refuse_all(str(e)))
-        return
     target = proxy_stdio.Target(
-        url=service.url,
-        token=service.token,
+        url="",
+        token="",
         headers={CONNECTION_HEADER: connection},
         recover=_recoverer(connection),
         trust_env=False,
     )
-    asyncio.run(_relay(target, connection, heartbeat_secs(service.idle_minutes)))
+    try:
+        service = ensure(connection=connection)
+    except ServiceError as e:
+        # The client is waiting for answers on stdout, and a process that exits
+        # without one shows up as a server that failed to start, with the reason
+        # in a log the person may never open. The relay runs without a service
+        # instead: each request asks for one again (the service may have ended or
+        # answered since), and one that still finds none is answered with why.
+        logger.error("%s", e)
+        from cpersona import config
+
+        # The service this relay finds has this relay's settings, its idle period among them.
+        interval = heartbeat_secs(config.SERVICE_IDLE_MINUTES)
+    else:
+        target.url, target.token = service.url, service.token
+        interval = heartbeat_secs(service.idle_minutes)
+    asyncio.run(_relay(target, connection, interval))
 
 
 #: What a request is answered with when the service it was for had stopped and a
@@ -653,7 +791,9 @@ RESTARTED = (
 
 
 def _recoverer(connection: str):
-    """The coroutine the relay awaits once when nothing listens at the service's address.
+    """The coroutine the relay awaits once when its service did not take a message
+    (nothing listens at its address, or what answers there refused the message
+    unread), and before each message while it has no service at all.
 
     It finds or starts the service and points the target at it. It returns None when
     the service it found is the one this relay was using, so the request can go
@@ -664,13 +804,29 @@ def _recoverer(connection: str):
     with: another relay, or another message of this one, may have started it
     first, and then this recovery did not start it but the state is gone all the
     same.
+
+    ``sent_with=None`` is a relay that has had no service yet: the service found is
+    the first this client uses, so there is no state to lose and the message goes
+    to it. Each such message looks once rather than waiting for a service that is
+    busy or ending; the relay's first attempt already waited.
     """
     import asyncio
 
     lock = asyncio.Lock()
 
-    async def recover(target, sent_with: str) -> str | None:
+    async def recover(target, sent_with: str | None) -> str | None:
         async with lock:
+            if sent_with is None:
+                if target.url:
+                    return None  # another message of this client found it first
+                try:
+                    service = await asyncio.to_thread(ensure, connection=connection, patient=False)
+                except ServiceError as e:
+                    logger.error("%s", e)
+                    return str(e)
+                target.url, target.token = service.url, service.token
+                logger.info("found the CPersona service (pid %d)", service.pid)
+                return None
             try:
                 service = await asyncio.to_thread(ensure, connection=connection)
             except ServiceError as e:
@@ -696,6 +852,8 @@ async def _relay(target, connection: str, interval: float | None = HEARTBEAT_SEC
         # not see its service stop under it (and lose its in-process state).
         while True:
             await asyncio.sleep(interval)
+            if not target.url:
+                continue  # no service yet: the next request asks for one
             port = int(target.url.rsplit(":", 1)[1].split("/", 1)[0])
             await asyncio.to_thread(instance, port, target.token, connection)
 

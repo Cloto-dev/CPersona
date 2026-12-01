@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import http.server
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -295,6 +296,18 @@ async def test_instance_answers_who_it_is_and_refuses_while_stopping(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_message_that_arrives_while_stopping_is_not_run():
+    # The relay takes the 503 as a message that was not read and sends it to the
+    # next service; run here, it would land in a service on its way out.
+    app, seen, _, _ = _service_app(stopping=lambda: True)
+    response = await _call(app, headers=_auth())
+    assert response.status_code == 503 and response.json() == {"service": "cpersona", "stopping": True}
+    assert seen == {}
+    app, seen, _, _ = _service_app()
+    assert (await _call(app, headers=_auth())).status_code == 200 and "connection" in seen
+
+
+@pytest.mark.asyncio
 async def test_stop_asks_the_server_to_exit():
     app, _, _, stopped = _service_app()
     assert (await _call(app, path="/api/v1/stop", headers=_auth())).status_code == 200
@@ -430,6 +443,131 @@ async def test_a_remote_target_is_not_retried():
     await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, proxy_stdio.Target(url="u", token=""))
     assert len(client.urls) == 1
     assert isinstance(out.get_nowait(), proxy_stdio._ErrorFor)
+
+
+class _Answers(_Client):
+    """Answers the first ``len(statuses)`` posts with those statuses, then 200."""
+
+    def __init__(self, *statuses):
+        super().__init__(fail_first=0)
+        self.statuses = list(statuses)
+
+    async def post(self, url, content, headers):
+        self.urls.append((url, headers.get("Authorization"), headers.get(service.CONNECTION_HEADER)))
+        if self.statuses:
+            return httpx.Response(self.statuses.pop(0), json={"error": "x"})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 503])
+async def test_a_message_the_local_service_refused_unread_is_recovered(status):
+    # 401: the token is not the service's (its port is another program's now);
+    # 503: the service is stopping. Nothing ran, so recovery's rules apply: the
+    # same service takes the message again.
+    client, out, calls = _Answers(status), asyncio.Queue(), []
+
+    async def recover(target, sent_with):
+        calls.append(sent_with)
+        target.url = "http://127.0.0.1:2/mcp/"
+        return None
+
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=recover)
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert calls == ["old"]
+    assert [url[0] for url in client.urls] == ["http://127.0.0.1:1/mcp/", "http://127.0.0.1:2/mcp/"]
+    assert isinstance(out.get_nowait(), list)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_message_is_not_resent_to_a_replaced_service(monkeypatch):
+    monkeypatch.setattr(service, "ensure", lambda **_: _found(started=True))
+    client, out = _Answers(401), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 1
+    assert out.get_nowait().message == service.RESTARTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("relay", "status"), [("remote", 401), ("remote", 503), ("local", 500), ("local", 404)])
+async def test_only_the_local_relay_recovers_and_only_an_unread_message(relay, status):
+    # A remote server's 401 or 503 is that server's answer, and a 500 may follow a
+    # call that ran: none is sent again.
+    calls = []
+
+    async def recover(target, sent_with):
+        calls.append(sent_with)
+        return None
+
+    target = proxy_stdio.Target(url="u", token="t", recover=recover if relay == "local" else None)
+    client, out = _Answers(status), asyncio.Queue()
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 1 and calls == []
+    assert out.get_nowait().message.startswith(f"Remote returned HTTP {status}")
+
+
+@pytest.mark.asyncio
+async def test_a_relay_without_a_service_asks_again_with_each_request(monkeypatch):
+    # Its first attempt found none (a busy service, say). Each request asks once
+    # more, without the long wait; one that still finds none is answered with why,
+    # and the first service found is used without telling the client it was
+    # replaced: it never had one.
+    attempts = [service.ServiceError("the reason it could not be had"), _found(started=True)]
+    asked = []
+
+    def ensure(**kwargs):
+        asked.append(kwargs)
+        found = attempts.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    client, out = _Client(fail_first=0), asyncio.Queue()
+    target = proxy_stdio.Target(url="", token="", headers={service.CONNECTION_HEADER: "c1"}, recover=service._recoverer("c1"))
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    assert client.urls == []
+    assert out.get_nowait().message == "the reason it could not be had"
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target)
+    assert client.urls == [("http://127.0.0.1:2/mcp/", "Bearer new", "c1")]
+    assert isinstance(out.get_nowait(), list)
+    await proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":3,"method":"x"}', {}, out, None, target)
+    assert len(client.urls) == 2 and isinstance(out.get_nowait(), list)
+    assert asked == [{"connection": "c1", "patient": False}] * 2
+
+
+@pytest.mark.asyncio
+async def test_two_requests_of_a_relay_without_a_service_find_it_once(monkeypatch):
+    # The second request asks while the first one's search is still running, so it
+    # waits for it; it then uses the service the first one found.
+    asked, entered, both_asking = [], [], threading.Event()
+
+    def ensure(**kwargs):
+        asked.append(kwargs)
+        both_asking.wait(5)  # the order is fixed here, not left to the scheduler
+        return _found(started=True)
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    recover = service._recoverer("c1")
+
+    async def recover_counted(target, sent_with):
+        entered.append(sent_with)
+        if len(entered) == 2:
+            both_asking.set()
+        return await recover(target, sent_with)
+
+    target = proxy_stdio.Target(url="", token="", recover=recover_counted)
+    client, out = _Client(fail_first=0), asyncio.Queue()
+    await asyncio.wait_for(
+        asyncio.gather(
+            proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target),
+            proxy_stdio._forward(client, b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target),
+        ),
+        10,
+    )
+    assert entered == [None, None] and both_asking.is_set()
+    assert len(asked) == 1 and [url[0] for url in client.urls] == ["http://127.0.0.1:2/mcp/"] * 2
 
 
 def _found(started, url="http://127.0.0.1:2/mcp/", token="new"):
@@ -690,8 +828,10 @@ def test_clients_of_one_store_share_one_service(isolated):
         service.ensure(isolated | {"CPERSONA_MAX_MEMORIES": "7"})
     assert "7" not in str(caught.value).replace(isolated["CPERSONA_DB_PATH"], "")
 
+    assert service._liveness_held(first.key)
     assert service.stop(first.key) == [first.key]
-    # A stopping or stopped service is not reused: the next client gets a new one.
+    # A stopping or stopped service is not reused: the next client gets a new one,
+    # once the stopping one has let go of the store.
     third = service.ensure(isolated)
     assert third.started and third.pid != first.pid
 
@@ -732,6 +872,119 @@ def test_the_permissions_check_covers_the_service_records(isolated, monkeypatch)
     assert owned[service._info_path(key)] == "file"
     assert owned[service.log_path(key)] == "file"
     assert owned[service.service_dir()] == "dir"
+
+
+# --- the liveness lock --------------------------------------------------------------
+
+_TRY_LOCK = "import sys; from cpersona import fileperms; print(fileperms.try_lock_file(fileperms.open_lock(sys.argv[1])))"
+_HOLD_LOCK = (
+    "import sys, time; from cpersona import fileperms; fd = fileperms.open_lock(sys.argv[1]); "
+    "print(fileperms.try_lock_file(fd), flush=True); time.sleep(60)"
+)
+
+
+def test_the_liveness_lock_is_held_per_open_file_and_freed_with_its_holder(tmp_path):
+    path = str(tmp_path / "k.alive")
+
+    def another_process_takes_it():
+        done = subprocess.run([sys.executable, "-c", _TRY_LOCK, path], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip() == "True"
+
+    first, second = fileperms.open_lock(path), fileperms.open_lock(path)
+    try:
+        assert fileperms.try_lock_file(first) is True
+        # Refused to another open of the file in this same process -- what the tests
+        # that hold the lock through a descriptor of their own rely on -- and to
+        # another process.
+        assert fileperms.try_lock_file(second) is False
+        assert another_process_takes_it() is False
+        os.close(first)
+        first = None
+        assert fileperms.try_lock_file(second) is True
+        fileperms.unlock_file(second)
+        assert another_process_takes_it() is True
+    finally:
+        for fd in (first, second):
+            if fd is not None:
+                os.close(fd)
+
+
+def test_a_holder_that_is_killed_lets_go_of_the_liveness_lock(tmp_path):
+    path = str(tmp_path / "k.alive")
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK, path],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    fd = fileperms.open_lock(path)
+    try:
+        assert holder.stdout.readline().strip() == "True"
+        assert fileperms.try_lock_file(fd) is False
+        holder.kill()
+        holder.wait(10)
+        assert fileperms.try_lock_file(fd) is True
+    finally:
+        os.close(fd)
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait(10)
+        holder.stdout.close()
+
+
+def test_a_service_finding_its_store_held_exits_without_serving(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    monkeypatch.setenv("CPERSONA_SERVICE_KEY", "k1")
+    monkeypatch.setattr(server, "_liveness_fd", None)
+    other = service.hold_liveness("k1")
+    try:
+        with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exited:
+            server._hold_service_liveness()
+    finally:
+        os.close(other)
+    assert exited.value.code == 1 and server._liveness_fd is None
+    assert "Another CPersona local service" in caplog.text and service.alive_path("k1") in caplog.text
+    server._hold_service_liveness()
+    try:
+        assert service._liveness_held("k1")
+    finally:
+        os.close(server._liveness_fd)
+    assert not service._liveness_held("k1")
+    monkeypatch.delenv("CPERSONA_SERVICE_KEY")
+    with pytest.raises(RuntimeError, match="CPERSONA_SERVICE_KEY"):
+        server._hold_service_liveness()
+
+
+def test_a_second_service_for_a_store_exits_before_opening_it(isolated):
+    key = service.service_key(service.store_path(isolated))
+    held = service.hold_liveness(key)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "cpersona"],
+            env=isolated
+            | {
+                "CPERSONA_TRANSPORT": "local-service",
+                "CPERSONA_SERVICE_TOKEN": "t",
+                "CPERSONA_SERVICE_KEY": key,
+                "CPERSONA_HTTP_PORT": str(service._free_port()),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        os.close(held)
+    assert done.returncode == 1, done.stderr[-500:]
+    assert "Another CPersona local service" in done.stderr
+    assert not os.path.exists(isolated["CPERSONA_DB_PATH"])
+
+
+def test_a_process_number_that_names_a_group_is_never_alive():
+    # 0 and negative numbers name process groups to os.kill, which would answer
+    # for this process's own group. Still asked on Windows, of a service started
+    # through the launcher, which leaves only its number.
+    assert service._alive(os.getpid()) is True
+    assert service._alive(0) is False and service._alive(-1) is False
 
 
 # --- finding or starting a service, with stand-ins ----------------------------------
@@ -930,22 +1183,49 @@ def test_a_service_that_could_not_be_recorded_is_ended(isolated, stand_in, monke
     assert children[0].proc.poll() is not None
 
 
-def test_a_recorded_service_that_is_slow_to_answer_is_not_started_twice(isolated, no_spawn, monkeypatch):
-    # A port that takes the connection and never answers, and a recorded process
-    # that is there: a second service now would be a second writer on the store.
+@pytest.fixture
+def alive(isolated):
+    """Hold the liveness lock of ``isolated``'s store, as a running service does.
+
+    Through a descriptor of its own: the lock belongs to the open file, so the
+    relay's own open of the file in this process is refused, as another
+    process's would be (test_the_liveness_lock_is_held_per_open_file_and_freed_with_its_holder).
+    """
+    held = []
+
+    def hold():
+        fd = service.hold_liveness(service.service_key(service.store_path(isolated)))
+        assert fd is not None
+        held.append(fd)
+        return fd
+
+    yield hold
+    for fd in held:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def test_a_recorded_service_that_is_slow_to_answer_is_not_started_twice(isolated, no_spawn, monkeypatch, alive):
+    # A port that takes the connection and never answers, and a service that holds
+    # the store: a second service now would be a second writer on the store.
     monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
     monkeypatch.setattr(service, "BUSY_WAIT_SECS", 0.4)
+    alive()
     with socket.create_server(("127.0.0.1", 0)) as silent:
-        _record(isolated, silent.getsockname()[1])
-        with pytest.raises(service.ServiceError, match="running but did not answer") as caught:
+        _record(isolated, silent.getsockname()[1], pid=4242)
+        with pytest.raises(service.ServiceError, match="running .* but did not answer") as caught:
             service.ensure(isolated)
     assert no_spawn == []
-    assert f"process {os.getpid()}" in str(caught.value)
+    # The recorded process id is not known to be the service's: it is named as the
+    # record's, and nobody is told to end it.
+    assert "recorded process 4242" in str(caught.value)
+    assert "end process" not in str(caught.value)
 
 
-def test_a_slow_service_that_answers_in_the_end_is_used(isolated, no_spawn, monkeypatch):
+def test_a_slow_service_that_answers_in_the_end_is_used(isolated, no_spawn, monkeypatch, alive):
     monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
     monkeypatch.setattr(service, "BUSY_WAIT_SECS", 10.0)
+    alive()
     key = service.service_key(service.store_path(isolated))
     listener = _Listener(_answer_for(isolated, key), delay_first=0.6)
     try:
@@ -957,16 +1237,48 @@ def test_a_slow_service_that_answers_in_the_end_is_used(isolated, no_spawn, monk
     assert no_spawn == []
 
 
-def test_a_slow_port_whose_recorded_process_is_gone_is_not_waited_for(isolated, no_spawn, monkeypatch):
+def test_a_slow_port_with_no_service_running_is_a_stale_record(isolated, no_spawn, monkeypatch):
+    # A record from before a restart of the machine: its port taken by a program
+    # that does not answer, its process id another live process (this one). No
+    # service holds the store, so a new one is started rather than waited for.
     monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
-    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 30.0)
-    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True, check=True)
+    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 0.5)
     with socket.create_server(("127.0.0.1", 0)) as silent:
-        _record(isolated, silent.getsockname()[1], pid=int(gone.stdout))
-        began = time.monotonic()
+        _record(isolated, silent.getsockname()[1], pid=os.getpid())
         with pytest.raises(service.ServiceError, match="could not be started"):
             service.ensure(isolated)
-    assert len(no_spawn) == 1 and time.monotonic() - began < 5
+    assert len(no_spawn) == 1
+
+
+@pytest.mark.parametrize("patient", [True, False])
+def test_a_retry_looks_once_where_the_first_attempt_waits(isolated, no_spawn, monkeypatch, alive, patient):
+    # A relay with no service asks again with every request; each of those must
+    # not hold its request for the long wait the first attempt already made.
+    monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.2)
+    monkeypatch.setattr(service, "BUSY_WAIT_SECS", 0.4)
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.4)
+    probes, looks = [], []
+    real_probe, real_held = service._probe, service._liveness_held
+
+    def probe(port, token, connection=None, timeout=None):
+        probes.append(timeout)
+        return real_probe(port, token, connection, timeout)
+
+    monkeypatch.setattr(service, "_probe", probe)
+    monkeypatch.setattr(service, "_liveness_held", lambda key: looks.append(key) or real_held(key))
+    alive()
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        _record(isolated, silent.getsockname()[1])
+        with pytest.raises(service.ServiceError, match="did not answer"):
+            service.ensure(isolated, patient=patient)
+    assert probes == ([None, 0.4] if patient else [None])
+    probes.clear()
+    looks.clear()
+    os.remove(service._info_path(service.service_key(service.store_path(isolated))))
+    with pytest.raises(service.ServiceError, match="has no record"):
+        service.ensure(isolated, patient=patient)
+    assert len(looks) > 1 if patient else len(looks) == 1
+    assert no_spawn == []
 
 
 def test_a_service_answering_with_another_key_is_not_used(isolated, no_spawn):
@@ -979,6 +1291,99 @@ def test_a_service_answering_with_another_key_is_not_used(isolated, no_spawn):
             service.ensure(isolated)
     finally:
         listener.close()
+    assert len(no_spawn) == 1
+
+
+@pytest.mark.parametrize("record", ["missing", "nothing listens", "another key"])
+def test_no_service_is_started_while_one_holds_the_store(isolated, no_spawn, monkeypatch, alive, record):
+    # The record does not lead to the running service: a second one would be a
+    # second writer, so the client is told how to recover instead.
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.3)
+    alive()
+    key = service.service_key(service.store_path(isolated))
+    listener = None
+    if record == "nothing listens":
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        _record(isolated, port)
+    elif record == "another key":
+        listener = _Listener(_answer_for(isolated, key) | {"key": "0" * 16})
+        _record(isolated, listener.port)
+    try:
+        with pytest.raises(service.ServiceError, match="is running") as caught:
+            service.ensure(isolated)
+    finally:
+        if listener is not None:
+            listener.close()
+    assert no_spawn == []
+    message = str(caught.value)
+    # What works when the record does not lead to the service; `cpersona service
+    # stop` goes through the record, so it is not offered.
+    assert service.alive_path(key) in message and "lsof" in message and "idle period" in message
+    assert "service stop" not in message
+    assert service.stop() == []
+
+
+def test_a_service_that_ends_while_the_relay_waits_is_replaced(isolated, no_spawn, monkeypatch, alive):
+    # A service that is stopping holds the store until it has closed it; the relay
+    # waits for that rather than report it, then starts the next one.
+    monkeypatch.setattr(service, "END_WAIT_SECS", 30.0)
+    fd = alive()
+    seen_held = threading.Event()
+    real_held = service._liveness_held
+
+    def held(key):
+        answer = real_held(key)
+        if answer:
+            seen_held.set()
+        return answer
+
+    monkeypatch.setattr(service, "_liveness_held", held)
+
+    def end_once_seen():
+        # Ends only after the relay has found it running, so the wait is what
+        # sees it end.
+        seen_held.wait(10)
+        os.close(fd)
+
+    ender = threading.Thread(target=end_once_seen)
+    ender.start()
+    try:
+        with pytest.raises(service.ServiceError, match="could not be started"):
+            service.ensure(isolated)
+    finally:
+        ender.join(10)
+    assert seen_held.is_set() and len(no_spawn) == 1
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+@pytest.mark.parametrize("refused", ["widened", "symlink"])
+def test_a_refused_record_of_a_running_service_is_reported_not_replaced(isolated, no_spawn, monkeypatch, alive, tmp_path, refused):
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.3)
+    key = _record(isolated, 1)
+    path = service._info_path(key)
+    if refused == "widened":
+        os.chmod(path, 0o644)
+    else:
+        planted = tmp_path / "planted.json"
+        planted.write_text(json.dumps({"port": 2, "token": "theirs"}))
+        os.chmod(planted, 0o600)
+        os.remove(path)
+        os.symlink(planted, path)
+    alive()
+    with pytest.raises(service.ServiceError, match="cannot be used") as caught:
+        service.ensure(isolated)
+    assert no_spawn == []
+    assert path in str(caught.value) and f"chmod 600 {path}" in str(caught.value)
+    assert os.path.islink(path) is (refused == "symlink")
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_a_refused_record_with_no_service_running_is_replaced(isolated, no_spawn):
+    key = _record(isolated, 1)
+    os.chmod(service._info_path(key), 0o644)
+    with pytest.raises(service.ServiceError, match="could not be started"):
+        service.ensure(isolated)
     assert len(no_spawn) == 1
 
 
@@ -1083,11 +1488,47 @@ def test_the_relay_names_its_connection_and_skips_the_proxy(monkeypatch):
     monkeypatch.setattr(service, "_relay", relay)
     service.run_relay()
     target = relayed["target"]
+    assert (target.url, target.token) == ("http://127.0.0.1:2/mcp/", "t")
     assert asked["connection"] == relayed["connection"]
     assert server._CONNECTION_NAME.fullmatch(asked["connection"])
     assert target.headers == {service.CONNECTION_HEADER: asked["connection"]}
     assert target.trust_env is False and target.recover is not None
     assert relayed["interval"] == 120.0
+
+
+def test_a_relay_whose_first_attempt_failed_still_relays(monkeypatch):
+    relayed = {}
+
+    def ensure(**kwargs):
+        raise service.ServiceError("busy")
+
+    async def relay(target, connection, interval):
+        relayed.update(target=target, connection=connection, interval=interval)
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    monkeypatch.setattr(service, "_relay", relay)
+    monkeypatch.setattr(config, "SERVICE_IDLE_MINUTES", 4)
+    service.run_relay()
+    target = relayed["target"]
+    assert (target.url, target.token) == ("", "") and target.recover is not None
+    assert target.headers == {service.CONNECTION_HEADER: relayed["connection"]} and target.trust_env is False
+    # The idle period of the service it will find, which has this relay's settings.
+    assert relayed["interval"] == 120.0
+
+
+def test_the_heartbeat_waits_for_a_service(monkeypatch):
+    calls = []
+    monkeypatch.setattr(service, "instance", lambda port, token, connection: calls.append((port, token)))
+
+    async def client_open(target):
+        await asyncio.sleep(0.2)
+        assert calls == []
+        target.url, target.token = "http://127.0.0.1:4321/mcp/", "t"  # a request found one
+        await asyncio.sleep(0.2)
+
+    monkeypatch.setattr(proxy_stdio, "main", client_open)
+    asyncio.run(service._relay(proxy_stdio.Target(url="", token=""), "c1", 0.02))
+    assert calls and set(calls) == {(4321, "t")}
 
 
 @pytest.mark.parametrize(("idle", "interval"), [(None, 300.0), (0, None), (1, 30.0), (4, 120.0), (10, 300.0), (30, 300.0)])
@@ -1121,7 +1562,7 @@ def test_a_service_directory_that_cannot_be_made_is_reported_to_the_client(isola
     try:
         done = subprocess.run(
             [sys.executable, "-c", "from cpersona import service; service.run_relay()"],
-            input=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}}) + "\n",
+            input="".join(json.dumps({"jsonrpc": "2.0", "id": n, "method": "initialize", "params": {}}) + "\n" for n in (7, 8)),
             env=isolated | {"CPERSONA_SERVICE_DIR": str(services)},
             capture_output=True,
             text=True,
@@ -1130,6 +1571,8 @@ def test_a_service_directory_that_cannot_be_made_is_reported_to_the_client(isola
     finally:
         locked.chmod(0o700)
     assert done.stdout.strip(), f"the client was given no answer; the relay said: {done.stderr[-500:]}"
-    reply = json.loads(done.stdout.splitlines()[0])
-    assert reply["id"] == 7
-    assert str(services) in reply["error"]["message"] and "Permission denied" in reply["error"]["message"]
+    replies = [json.loads(line) for line in done.stdout.splitlines()]
+    # Every request asks for a service again, and each is told why there is none.
+    assert sorted(reply["id"] for reply in replies) == [7, 8]
+    for reply in replies:
+        assert str(services) in reply["error"]["message"] and "Permission denied" in reply["error"]["message"]
