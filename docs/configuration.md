@@ -215,7 +215,10 @@ reports a file that does not parse.
 ## The local service
 
 From 2.7 a client that launches `cpersona` over stdio is relayed to one server per
-store on the same machine, started on first use and stopped when idle.
+store on the same machine, started on first use and stopped when idle. See
+[the local service](LOCAL_SERVICE_DESIGN.md) for what decides which service a
+client uses and why a client with other settings is refused. A store that is not
+named by a path (`:memory:`, or a `file:` name) is served in process instead.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

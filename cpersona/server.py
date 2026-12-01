@@ -4366,7 +4366,7 @@ _CONNECTION_NAME = re.compile(r"[0-9a-f]{8,64}")
 
 
 class LocalServiceMiddleware:
-    """The local service's door (docs/LOCAL_SERVICE_DESIGN.md §4).
+    """The local service's door (docs/LOCAL_SERVICE_DESIGN.md, "What the service accepts").
 
     Every request carries the service's token, which only the owner's relays can
     read (the service directory is owner-only). The Host header must name the
