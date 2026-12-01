@@ -129,10 +129,11 @@ mutation = [
 # reason the suite was rarely run (so embedding-path regressions reached production):
 # a lingering queue-worker, and any embedding call to a non-resident endpoint. A per-test
 # timeout turns either into a loud failure instead of an unbounded block, making the
-# suite safe to run on every change. The signal method (POSIX) interrupts blocking
-# syscalls; the dev and CI platforms are macOS/Linux.
+# suite safe to run on every change. The method is left to pytest-timeout, which
+# uses the signal method where the platform has SIGALRM (macOS and Linux, where it
+# interrupts a blocking syscall) and the thread method elsewhere: naming "signal"
+# here stopped the suite before its first test on Windows, which has no SIGALRM.
 timeout = 60
-timeout_method = "signal"
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra"
