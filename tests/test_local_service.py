@@ -682,6 +682,7 @@ async def test_a_service_that_was_never_recorded_stops(monkeypatch, tmp_path, re
     assert stopped == ([1] if stops else [])
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not let a process remove its working directory")
 def test_a_removed_working_directory_is_reported_as_a_service_error(monkeypatch, tmp_path):
     # A relative store path is resolved against the working directory; with that
     # directory gone, the relay still answers its client with the reason.
@@ -1159,6 +1160,21 @@ def test_a_service_that_exits_at_once_is_reported_promptly(isolated, stand_in, m
     assert "the stand-in could not open its store" in str(caught.value)
 
 
+def _has_ended(child, within: float = 5.0) -> bool:
+    """Whether a started service process ended, asked the way the relay asks it.
+
+    POSIX holds the process itself, which ``end()`` waits for. Windows starts the
+    service through a launcher that exits at once, so only its number is known,
+    and ``end()`` returns once the process is told to end, before it is gone.
+    """
+    deadline = time.monotonic() + within
+    while child.alive():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def test_a_service_that_never_answers_is_ended_at_the_deadline(isolated, stand_in, monkeypatch):
     # It was never recorded: left running it would hold the store, and no relay
     # could find it or stop it.
@@ -1167,7 +1183,7 @@ def test_a_service_that_never_answers_is_ended_at_the_deadline(isolated, stand_i
     monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.5)
     with pytest.raises(service.ServiceError, match="did not start"):
         service.ensure(isolated)
-    assert children[0].proc.poll() is not None
+    assert _has_ended(children[0])
 
 
 def test_a_service_that_could_not_be_recorded_is_ended(isolated, stand_in, monkeypatch):
@@ -1180,7 +1196,7 @@ def test_a_service_that_could_not_be_recorded_is_ended(isolated, stand_in, monke
     monkeypatch.setattr(service, "_write_info", unwritable)
     with pytest.raises(service.ServiceError, match="could not use its directory"):
         service.ensure(isolated)
-    assert children[0].proc.poll() is not None
+    assert _has_ended(children[0])
 
 
 @pytest.fixture
