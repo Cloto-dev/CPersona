@@ -44,7 +44,7 @@ def _start_layout(stored: dict[str, str]) -> dict:
     """The layout the page starts in when the browser already holds `stored`."""
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node is not installed; the dashboard-a11y job runs the page's script with it")
+        pytest.skip("node is not installed, so the old-key carry-over is not executed here")
     start = SCRIPT.index("const LAYOUT_MODE_KEY")
     end_marker = "document.body.dataset.layout = layout;"
     block = SCRIPT[start : SCRIPT.index(end_marker, start) + len(end_marker)]

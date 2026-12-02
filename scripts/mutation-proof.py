@@ -426,7 +426,7 @@ MUTATIONS: list[Mutation] = [
         find="    clusters = [sorted(members) for _, members in sorted(grouped.items())]",
         replace="    clusters = [[i] for i in range(len(candidates))]",
         breaks="a bundled record is split back into one item per row, so the window is padded with fragments of one memory",
-        expect="test_reconstruct.py::test_msg_id_bundles_and_derives_supersedes, ::test_4b_evidence_cut_sets_truncated",
+        expect="test_reconstruct.py::test_4b_evidence_cut_names_the_bound_and_counts_the_rows, ::test_episode_containment_bundles_and_derives_supports",
     ),
     Mutation(
         id="M17",

@@ -3336,7 +3336,7 @@ async def check_vector_index(db, agent_id: str = "", fix: bool = False) -> list[
     the latency changes, so nothing downstream has a reason to complain. Without
     a line here, an index that died a week ago reads as "somehow not faster".
 
-    Report-only. Three states, deliberately not one:
+    Report-only. Four states, deliberately not one:
 
     - **absent** — the ordinary state before the first build and after a
       deletion, and NOT a defect. Reported as ``info`` only once the corpus is
@@ -3350,7 +3350,7 @@ async def check_vector_index(db, agent_id: str = "", fix: bool = False) -> list[
     - **log refused** — the change log cannot say which rows the file holds have
       changed since the build (bug-514), so every query goes to the scan. ``warn``.
 
-    A fourth line reports a healthy index whose tail has grown past
+    A fifth line reports a healthy index whose tail has grown past
     ``INDEX_TAIL_RATIO``, which is the one form of staleness this design admits.
 
     One index per table, and the same four states for each: the episode scan is

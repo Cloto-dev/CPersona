@@ -961,16 +961,21 @@ _LOST_EMBEDDING_PROBE_CHUNK = 500
 # 43 ms for the range form instead of 25 and 3.0 s for the chunked form.
 #
 # bug-417: a test pins that plan for the RANGE form only, and this comment used
-# to read as though it covered both. It does not, and not for want of trying:
-# removing the plus from the range form flips its plan from the partial index to
-# the isolation index and the plan test fails, while the chunked form plans the
-# same way with and without it -- measured on a 400-row corpus, and again on
-# 20,000 rows with a skewed agent distribution and ANALYZE run, where both
-# spellings planned as `SEARCH memories USING INDEX idx_memories_lost_embedding
-# (id=?)`. So the chunked form's plus is unpinned: a reader who removes it, or a
-# planner whose costing shifts once different statistics exist, reintroduces the
-# 3.0 s walk with no test able to report it. Said here rather than left as a
-# claim of coverage that does not exist.
+# to read as though it covered both. It does not, and not for want of trying.
+# The plans turn on table statistics, not on table size, and nothing in this
+# package runs ANALYZE. Without statistics (measured at 40, 400 and 20,000
+# rows), removing the plus from the range form flips its plan from the partial
+# index to `idx_memories_span (agent_id=?)` and the plan test fails, while the
+# chunked form plans as `SEARCH memories USING INTEGER PRIMARY KEY (rowid=?)`
+# with and without it. After ANALYZE on a corpus where every row has an
+# embedding, at the same sizes, both forms use the partial index with and
+# without the plus: `(id>? AND id<?)` for the range form and `(id=? AND
+# rowid=?)` for the chunked one. With half of the rows lacking an embedding the
+# chunked form as written stays on the rowid lookup. So the chunked form's
+# plus is unpinned: a reader who removes it, or a planner whose costing shifts
+# once different statistics exist, reintroduces the 3.0 s walk with no test
+# able to report it. Said here rather than left as a claim of coverage that
+# does not exist.
 def _lost_embedding_range_sql(table: str = "memories", *, skipping: bool = False) -> str:
     # `skipping`: the run has holes, and every hole is a row the change log named
     # (bug-514), bound as one JSON parameter after the agent. Without one the
@@ -1654,12 +1659,13 @@ async def _chunked_cosine_scan(
     - A window that fits in ONE chunk is one matmul over exactly the rows the
       single-statement scan multiplied, so it is identical by construction, on
       any platform. That is the shipped shape for any corpus under 512 rows.
-    - Above that, every scored matrix is `chunk` rows or `chunk + window %
-      chunk`, because a short tail is carried into the chunk before it instead
-      of being scored alone. Without that, `window % chunk` rows below the
-      switch point moved by one ULP: measured at 2,050 rows in chunks of 512,
-      one of the last two moved, and at 2,100 rows, 27 of the last 52 did. With
-      it, both windows are bit-identical to the single matmul.
+    - Above that, every scored matrix of a single-width window is `chunk` rows
+      or `chunk + window % chunk`, because a short tail is carried into the
+      chunk before it instead of being scored alone. Without that, `window %
+      chunk` rows below the switch point moved by one ULP: measured at 2,050
+      rows in chunks of 512, one of the last two moved, and at 2,100 rows, 27
+      of the last 52 did. With it, both windows are bit-identical to the
+      single matmul.
     - A chunk size below the switch point moves scores throughout, and a
       one-ULP move changes the ANSWER wherever the cut falls among rows that
       close. On a deliberately tie-dense corpus (2,400 rows, 218 sharing one
@@ -1672,6 +1678,14 @@ async def _chunked_cosine_scan(
 
     `tests/test_chunked_exact_scan.py` measures each of these on the machine it
     runs on rather than trusting this note.
+
+    The exception is a window that mixes embedding widths, the transient state
+    a model swap leaves, in which the index path is not taken and only this
+    scan serves. A chunk is counted in rows READ, and the foreign-width rows
+    are dropped after that, so a scored matrix can be smaller than `chunk` and
+    is then not guaranteed bit-identical to the single matmul. Measured with
+    chunks of 64 over 150 rows, 61 of them a foreign width: the matrices scored
+    were 64 and 25 rows.
     """
     survivors: list[tuple[int, int, float]] = []
     # (score, -ordinal, id): a min-heap of the best `limit` so far, so the row

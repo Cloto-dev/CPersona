@@ -355,7 +355,7 @@ def owned_paths() -> list[OwnedPath]:
             OwnedPath(f"{log}-wal", "file", "the recall log's write-ahead log"),
             OwnedPath(f"{log}-shm", "file", "the shared-memory index for the recall log's write-ahead log"),
         ]
-    # Written by _back_up_calibration_sidecar under a name it mints, so the
+    # Written by _backup_calibration_sidecar under a name it mints, so the
     # pattern is the only way to name them; it is the one the pruner uses.
     out += [
         OwnedPath(p, "file", "a previous generation of the calibrated thresholds")

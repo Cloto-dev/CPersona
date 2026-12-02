@@ -68,6 +68,11 @@ async def db():
     await conn.execute("DELETE FROM memories")
     await conn.commit()
     coarse_index._cache.clear()
+    # The coarse and contiguous builds return before reading any row while the
+    # vector change log is off, so their tests here would never reach the code
+    # they pin. The shared database may arrive with the log off; turn it on here
+    # rather than rely on an earlier test having done it.
+    await vector_index.start_logging()
     yield conn
     await conn.execute("DELETE FROM memories")
     await conn.commit()
