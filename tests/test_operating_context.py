@@ -464,6 +464,14 @@ async def test_get_operating_context_preview_tier(sidecar):
     result = await do_get_operating_context()
     assert result["ok"] is True
     assert result["context_revision"] == "2026-07-18.1"
+    # The preview promises the operator's summary verbatim. Without this, a
+    # preview that blanks, trims or swaps the summary still answers ok=True
+    # and the client never sees the registry guidance it was meant to carry.
+    assert result["instructions_summary"] == (
+        "CPersona operating context (rev 2026-07-18.1).\n"
+        'project_id registry: "" (global), "acme-app". '
+        'Pass "@auto" to resolve your default.\n'
+    )
     assert result["registry"] == {"project_ids": ["", "acme-app"], "enforce": "warn"}
     assert result["defaults"] == {"claude-code": "acme-app", "agent.global": ""}
     assert result["doctrine_sections"] == ["agent-id-conventions", "recall-discipline"]

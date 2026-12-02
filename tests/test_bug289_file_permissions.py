@@ -14,6 +14,7 @@ would pass against the unfixed code and prove nothing.
 """
 
 import errno
+import importlib.util
 import os
 import sqlite3
 import stat
@@ -84,7 +85,7 @@ def test_open_private_tightens_a_path_it_did_not_create(tmp_path, loose_umask):
     assert stale.read_text(encoding="utf-8") == "a whole one\n", "O_TRUNC lost"
 
 
-def test_open_private_round_trips_bytes_untouched(tmp_path, loose_umask):
+def test_open_private_round_trips_bytes_untouched(tmp_path, monkeypatch, loose_umask):
     """The embedding index is a struct, not a document.
 
     Pins the binary contract the seam has to preserve: no newline translation,
@@ -96,6 +97,47 @@ def test_open_private_round_trips_bytes_untouched(tmp_path, loose_umask):
     with fileperms.open_private(path, "wb") as fh:
         fh.write(payload)
     assert path.read_bytes() == payload
+
+    # POSIX has no O_BINARY, so the bytes above cannot show whether the flag
+    # reaches os.open. Stand in for Windows: give os an O_BINARY made of a bit
+    # no real O_* flag uses, load a fresh copy of the module so it picks the
+    # flag up the way it does at import on Windows, and watch the flag word.
+    # Without this, a seam that stops asking for O_BINARY -- or stops reading
+    # it from os -- passes on every runner while the index is rewritten as
+    # "\r\n" text on Windows.
+    in_use = 0
+    for name in dir(os):
+        if name.startswith("O_") and isinstance(getattr(os, name), int):
+            in_use |= getattr(os, name)
+    marker = 1 << 30
+    while marker & in_use:
+        marker >>= 1
+    assert marker, "no free bit left to stand in for O_BINARY"
+    monkeypatch.setattr(os, "O_BINARY", marker, raising=False)
+
+    spec = importlib.util.spec_from_file_location(
+        "cpersona_fileperms_with_o_binary", fileperms.__file__
+    )
+    windows_like = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(windows_like)
+
+    real_open = os.open
+    seen_flags = []
+
+    def recording_open(target, flags, *args, **kwargs):
+        seen_flags.append(flags)
+        return real_open(target, flags & ~marker, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    for mode in ("wb", "ab"):
+        seen_flags.clear()
+        with windows_like.open_private(path, mode) as fh:
+            fh.write(payload)
+        assert len(seen_flags) == 1, seen_flags
+        assert seen_flags[0] & marker, (
+            f"open_private({mode!r}) did not pass O_BINARY: flags={seen_flags[0]:#x}"
+        )
+    assert path.read_bytes() == payload * 2
 
 
 def test_open_private_refuses_a_read_mode(tmp_path):

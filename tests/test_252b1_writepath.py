@@ -316,14 +316,32 @@ async def test_id_hydration_keeps_duplicate_ids_to_one_row(clean_db, monkeypatch
     )
     only = rows[0][0]
 
+    class _CountingDb:
+        """Forward to the real connection, recording every statement's bound params."""
+
+        def __init__(self, db):
+            self.inner = db
+            self.calls = []
+
+        async def execute_fetchall(self, sql, params):
+            self.calls.append(tuple(params))
+            return await self.inner.execute_fetchall(sql, params)
+
+    counting = _CountingDb(clean_db)
     monkeypatch.setattr(vector, "_ID_FETCH_CHUNK", 2)
     fetched = await vector._fetch_rows_by_id(
-        clean_db,
+        counting,
         "SELECT id, content FROM memories WHERE id IN ({ph}) AND agent_id = ?",
         [only, only, only],
         ("b171dup",),
     )
     assert list(fetched) == [only], fetched
+    assert fetched[only][1] == "only row", fetched
+    # The result map folds repeats back into one key, so a lookup that binds every
+    # repeat (and spills them across chunks) still answers correctly; only the
+    # statements it issued show the extra work.
+    assert len(counting.calls) == 1, counting.calls
+    assert counting.calls[0] == (only, "b171dup"), counting.calls
 
 
 # ---------------------------------------------------------------------------

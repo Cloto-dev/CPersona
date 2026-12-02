@@ -236,7 +236,8 @@ async def test_calibrate_reports_the_honest_model_not_the_api_default(db, monkey
     )
 
 
-def test_the_staleness_keys_still_carry_the_resolved_model(monkeypatch):
+@pytest.mark.asyncio
+async def test_the_staleness_keys_still_carry_the_resolved_model(db, monkeypatch, tmp_path):
     """The asymmetry is deliberate, so pin it rather than leave it to be tidied up.
 
     The calibration sidecar and the vector-index fingerprint compare a stored model
@@ -261,4 +262,49 @@ def test_the_staleness_keys_still_carry_the_resolved_model(monkeypatch):
     assert '"embedding_model": config.EMBEDDING_MODEL' in fingerprint, (
         "the index fingerprint was switched to the reported value; existing indexes "
         "would rebuild on upgrade"
+    )
+
+    # What is written to disk, on the transport where the two names differ: http
+    # never sends a model, so the reported name is empty and the resolved one is not.
+    import json
+
+    from cpersona import vector_index as vector_index_module
+
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "staleness.db"))
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
+    monkeypatch.setattr(config, "EMBEDDING_MODEL_CONFIGURED", False)
+    monkeypatch.setattr(config, "EMBEDDING_MODEL", "text-embedding-3-small")
+    assert config.reported_embedding_model() == ""
+    for i in range(15):
+        vec = [float((i + j) % 5) - 2.0 for j in range(8)]
+        await db.execute(
+            "INSERT INTO memories (agent_id, content, timestamp, embedding) VALUES (?,?,?,?)",
+            ("b430k", f"memory {i}", "2026-05-14T00:00:00Z", EmbeddingClient.pack_embedding(vec)),
+        )
+    await db.commit()
+
+    result = await admin_handlers.do_calibrate_threshold("b430k")
+    assert result["ok"] is True, result
+    sidecar_path = admin_handlers._calibration_sidecar_path()
+    assert sidecar_path.startswith(str(tmp_path)), sidecar_path
+    with open(sidecar_path, encoding="utf-8") as fh:
+        sidecar = json.load(fh)
+    # A sidecar that records the empty reported name reads as calibrated for a
+    # different model on the next comparison, so a valid calibration is discarded.
+    assert sidecar["embedding_model"] == "text-embedding-3-small", (
+        f"the sidecar recorded {sidecar['embedding_model']!r} instead of the resolved "
+        "model; every stored http-mode calibration would read as stale"
+    )
+    assert sidecar["embedding_dim"] == 8, sidecar
+
+    await vector_index_module.start_logging()
+    index_file = str(tmp_path / "staleness.memories.vecindex")
+    built = await vector_index_module.build_index(db, "memories", path=index_file)
+    assert built.get("built"), built
+    index = vector_index_module.load_index("memories", path=index_file)
+    assert index is not None
+    # The fingerprint read back from the file, not the expression that wrote it.
+    assert index.embedding_model == "text-embedding-3-small", (
+        f"the index fingerprint recorded {index.embedding_model!r} instead of the "
+        "resolved model"
     )

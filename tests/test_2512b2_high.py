@@ -296,6 +296,12 @@ async def test_array_scope_through_the_assembled_app(oauth_on, monkeypatch, tmp_
     except Exception as exc:  # noqa: BLE001
         pytest.fail(f"ESCAPED THE APP: {type(exc).__name__}: {exc} (reached={reached})")
     assert status in (200, 401), f"unexpected status {status}"
+    # The folded array must carry the token through the whole stack: a 401 is an
+    # HTTP status too, so an app that turns the array into a refusal (a 401 from
+    # the identity build) would satisfy the line above while locking out every
+    # issuer that mints scope as a JSON array.
+    assert status == 200, f"a legal array-scope token was refused with {status}"
+    assert reached == ["/mcp"], f"the request never reached the MCP endpoint: {reached}"
 
 
 # ==========================================================================
@@ -639,6 +645,22 @@ async def test_health_check_reports_an_index_holding_a_deleted_row(corpus):
         f"the change log did not name indexed row {victim} after its delete; the index "
         "would still score an id the database no longer holds"
     )
+
+    # Two more indexed rows deleted, so the deletes alone exceed the file's tail
+    # ratio (3 > 12 * INDEX_TAIL_RATIO).
+    others = [r[0] for r in rows[1:3]]
+    assert len(others) + 1 > index.count * checks.INDEX_TAIL_RATIO, "probe needs the deletes past the ratio"
+    for row_id in others:
+        assert row_id <= index.watermark
+        assert (await admin_handlers.do_delete_memory(row_id, agent_id=AGENT_315))["ok"]
+    changed, refusal = await vector_index.changed_since_build(db, index, "memories")
+    assert refusal == "" and set(others + [victim]) <= set(changed.tolist()), (refusal, changed)
+    # While the log vouches for the file, a deleted row is answered by the log and
+    # read on no query, so the index stays in use and the check has nothing to say.
+    # A check that counted the deleted ids as rows read exactly would report a
+    # grown tail here, or one that distrusted any change would report a refusal.
+    issues = await checks.check_vector_index(db, AGENT_315, False)
+    assert [i for i in issues if i.get("table") == "memories"] == [], issues
 
     assert await vector_index.stop_logging(db)
     await db.commit()

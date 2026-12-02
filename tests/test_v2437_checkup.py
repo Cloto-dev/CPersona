@@ -679,6 +679,15 @@ async def test_the_echoed_health_check_list_keeps_the_callers_order():
 
     assert result["checks_run"] == ["duplicate_content", "empty_content"]
 
+    # The order above is also the alphabetical and the registry order, so a list
+    # rebuilt in either of those orders would pass it. This order matches neither
+    # of them nor their reverses: only an echo that follows the caller keeps it.
+    result = await maintenance_handlers.do_check_health(
+        checks=["empty_content", "duplicate_content", "invalid_json", "empty_content"]
+    )
+
+    assert result["checks_run"] == ["empty_content", "duplicate_content", "invalid_json"]
+
 
 # --------------------------------------------------------------------------
 # bug-413 — --strict was pinned at the helper and never end to end.

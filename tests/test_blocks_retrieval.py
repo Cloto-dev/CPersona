@@ -565,6 +565,7 @@ async def test_the_arm_ranks_against_the_vector_the_search_embedded(reading, lex
     against nothing and quietly find nothing, which is the failure this catches
     at the seam rather than through its consequences."""
     seen: list = []
+    embedded: list = []
     original = blocks.search
 
     async def spy(db, embedding, iso, **kwargs):
@@ -575,10 +576,20 @@ async def test_the_arm_ranks_against_the_vector_the_search_embedded(reading, lex
         mp.setattr(blocks, "search", spy)
         async with _TempDB() as tmp:
             await _store(tmp, [LONG_RECORD, ECHO_RECORD])
-            await memory_handlers.do_recall(AGENT, TAIL_SUBJECT, limit=3)
+            await memory_handlers.do_recall(
+                AGENT, TAIL_SUBJECT, limit=3, query_vec_out=embedded
+            )
 
     assert seen, "the arm was never handed a query vector"
     assert blocks.pack_bits(seen[0]) is not None, "the arm was handed something it cannot quantise"
+    # With one blocked record any vector reaches it, so the result cannot tell an
+    # arm ranking against the query from one ranking against some other vector;
+    # only the vector itself can. It is the one the search embedded for this
+    # query, which is also what the caller's out-parameter receives.
+    assert embedded, "the search never reported the vector it embedded"
+    assert list(seen[0]) == list(embedded[0]), "the arm ranked against a vector the search did not embed"
+    (expected,) = await reading.embed([TAIL_SUBJECT])
+    assert list(seen[0]) == list(expected), "the arm ranked against something other than the query's embedding"
 
 
 @pytest.mark.asyncio

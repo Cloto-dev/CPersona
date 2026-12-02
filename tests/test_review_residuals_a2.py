@@ -95,15 +95,28 @@ async def test_bug241_residual_the_read_itself_is_bounded(clean_db, tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_bug241_residual_a_file_at_the_cap_still_imports(clean_db, tmp_path):
+async def test_bug241_residual_a_file_at_the_cap_still_imports(clean_db, tmp_path, monkeypatch):
     """The bound refuses one byte past the cap, not the cap itself."""
     body = '{"_type":"memory","agent_id":"imp","content":"exact"}\n'
     path = tmp_path / "exact.jsonl"
     path.write_text(body, encoding="utf-8")
+    # Pin the cap to the exact file size: under the default cap a tiny file never
+    # reaches the boundary, so a stat or read guard that also refuses a file of
+    # exactly MAX_IMPORT_BYTES would pass unnoticed.
+    size = len(body.encode("utf-8"))
+    assert path.stat().st_size == size
+    monkeypatch.setattr(config, "MAX_IMPORT_BYTES", size)
 
     result = await admin_handlers.do_import_memories(str(path), dry_run=True)
     assert result["ok"] is True
     assert result["imported_memories"] == 1, result
+
+    # One byte under the file size is one byte past the cap: without this, a guard
+    # that stopped refusing oversized files would still pass the at-the-cap import.
+    monkeypatch.setattr(config, "MAX_IMPORT_BYTES", size - 1)
+    refused = await admin_handlers.do_import_memories(str(path), dry_run=True)
+    assert refused["ok"] is False
+    assert "MAX_IMPORT_BYTES" in refused["error"], refused
 
 
 # ---------------------------------------------------------------------------

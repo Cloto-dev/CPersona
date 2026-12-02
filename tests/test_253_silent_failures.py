@@ -535,8 +535,21 @@ async def test_a_failed_precision_set_gives_the_ownership_back(db, live):
     failed = await admin_handlers.do_set_recall_precision("tiny", "strict")
     assert failed["ok"] is False
     assert "tiny" not in vector._agent_betas  # rolled back (bug-096/149)
+    # The next sidecar write must still treat the stored override as someone else's
+    # entry and carry it. A claim left behind drops it from the carry, so this
+    # process's silence about the agent would be written out as a deletion.
+    assert admin_handlers._stored_agent_maps_to_carry(8)["agent_betas"] == {"tiny": 1.5}, (
+        "a failed set_recall_precision kept ownership of an override it never applied"
+    )
 
     assert (await admin_handlers.do_calibrate_threshold("measured"))["ok"] is True
+    # Carried, not adopted: a calibration of another agent writes the stored override
+    # back to the file without taking it into this process's recall weights. Owned,
+    # the write refreshes it from the file into memory, which only a process that
+    # restored the file or set the override itself is entitled to do.
+    assert "tiny" not in vector._agent_betas, (
+        "the failed call's leftover claim made the next calibration adopt the override"
+    )
 
     assert _stored(live)["agent_betas"] == {"tiny": 1.5}, (
         "a failed set_recall_precision deleted a stored override it never applied"

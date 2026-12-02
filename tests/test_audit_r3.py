@@ -100,6 +100,27 @@ async def test_merge_episode_dry_run_counts_match_real(clean_db):
     assert preview.get("merged_episodes") == real.get("merged_episodes") == 1
     assert preview.get("skipped_episodes") == real.get("skipped_episodes") == 0
 
+    # A source holding the same summary in several buckets makes the preview consult
+    # its own per-run key set: two other projects, another channel, and one true
+    # same-bucket duplicate. A key that ignores the project or the channel makes the
+    # preview skip rows the real run copies; a preview that never records its own
+    # rows counts the duplicate as merged although the real run skips it.
+    for project_id, channel in (("proj-x", ""), ("proj-z", ""), ("proj-x", "ops"), ("proj-x", "")):
+        await db.execute(
+            "INSERT INTO episodes (agent_id, project_id, channel, summary)"
+            " VALUES ('C', ?, ?, 'Retro notes')",
+            (project_id, channel),
+        )
+    await db.commit()
+    preview = await admin_handlers.do_merge_memories("C", "D", dry_run=True)
+    assert (preview.get("merged_episodes"), preview.get("skipped_episodes")) == (3, 1), preview
+    real = await admin_handlers.do_merge_memories("C", "D")
+    assert (real.get("merged_episodes"), real.get("skipped_episodes")) == (3, 1), real
+    copied = await db.execute_fetchall(
+        "SELECT project_id, channel FROM episodes WHERE agent_id = 'D' ORDER BY project_id, channel"
+    )
+    assert [tuple(r) for r in copied] == [("proj-x", ""), ("proj-x", "ops"), ("proj-z", "")]
+
 
 # ---------------------------------------------------------------------------
 # bug-077: a prefetched embedding must never be attached to content that changed

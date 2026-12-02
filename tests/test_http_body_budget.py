@@ -420,20 +420,62 @@ async def test_authentication_still_decides_before_the_budget_can_refuse():
 def test_the_budget_is_not_applied_to_lifespan_or_websockets():
     """stdio has no ASGI scope at all; the non-http scopes here must pass through."""
     calls = []
+    # Messages each scope's peer hands in, far larger than the one-byte budget,
+    # and what the application answers with. An application that never touched
+    # receive/send would pass whether or not the budget wrapped these scopes.
+    incoming = {
+        "lifespan": [{"type": "lifespan.startup"}],
+        "websocket": [
+            {"type": "websocket.connect"},
+            {"type": "websocket.receive", "bytes": b"x" * 64},
+            {"type": "websocket.receive", "text": "y" * 64},
+        ],
+    }
+    outgoing = {
+        "lifespan": [{"type": "lifespan.startup.complete"}],
+        "websocket": [
+            {"type": "websocket.accept"},
+            {"type": "websocket.send", "bytes": b"z" * 64},
+        ],
+    }
+    received = {}
+    sent = {}
 
     async def app(scope, receive, send):
         calls.append(scope["type"])
+        got = received.setdefault(scope["type"], [])
+        for _ in incoming[scope["type"]]:
+            got.append(await receive())
+        for message in outgoing[scope["type"]]:
+            await send(message)
 
     budget = server.RequestBodyBudgetMiddleware(app, max_bytes=1, mode="reject")
 
     import asyncio
 
     async def drive(scope_type):
-        await budget({"type": scope_type}, None, None)
+        queue = list(incoming[scope_type])
+
+        async def receive():
+            return queue.pop(0)
+
+        async def send(message):
+            sent.setdefault(scope_type, []).append(message)
+
+        await budget({"type": scope_type}, receive, send)
 
     asyncio.run(drive("lifespan"))
     asyncio.run(drive("websocket"))
     assert calls == ["lifespan", "websocket"]
+    # A budget applied to a websocket would swap a frame for http.disconnect, so
+    # the application would see its connection end instead of the data it sent.
+    assert received == incoming, "a non-http scope's messages were altered on the way in"
+    # The same budget would also write a 413 http.response.start onto the
+    # websocket, or drop the application's own replies.
+    assert sent == outgoing, "a non-http scope's messages were altered on the way out"
+    # Frames are not request bodies: counting them would report crossings that
+    # never happened on an HTTP request.
+    assert budget.over_budget_requests == 0
 
 
 # ---------------------------------------------------------------------------

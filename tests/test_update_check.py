@@ -1030,6 +1030,22 @@ async def test_check_health_says_nothing_while_the_state_is_unknown(monkeypatch)
     test runs never leave it — so a finding here would be one nobody asked for."""
     result = await maintenance_handlers.do_check_health(agent_id="update-agent")
     assert [i for i in result["issues"] if i.get("check") == "update_status"] == []
+    # The same state reached the other way: a fetch that fails stores an
+    # explicit `unknown` verdict (no kind, no available version). A reader that
+    # only asks "is there a verdict?" would turn that stored outage into an
+    # "update available" finding naming no version at all.
+    monkeypatch.setattr(update_check, "_transport", _serve(_index([]), status=503))
+    assert (await update_check.refresh())["state"] == update_check.STATE_UNKNOWN
+    assert update_check.current()["state"] == update_check.STATE_UNKNOWN
+    # Stored, not merely absent: otherwise the silence below would come from the
+    # empty state again and say nothing about a stored `unknown`.
+    assert update_check._verdict is not None and update_check._verdict["kind"] is None
+    assert update_check.health_issues() == []
+    result = await maintenance_handlers.do_check_health(agent_id="update-agent")
+    assert [i for i in result["issues"] if i.get("check") == "update_status"] == []
+    assert not any(
+        i.get("type") in ("update_available", "version_yanked") for i in result["issues"]
+    )
 
 
 @pytest.mark.asyncio

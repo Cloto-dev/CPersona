@@ -230,7 +230,47 @@ def test_the_shipped_default_is_warn():
 # --------------------------------------------------------------------------
 
 
-def test_every_field_the_handler_reads_is_declared_in_the_schema():
+class _ReadRecorder(dict):
+    """An entry that remembers every key the handler looks up on it."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.looked_up = set()
+
+    def get(self, key, *default):
+        self.looked_up.add(key)
+        return super().get(key, *default)
+
+    def __getitem__(self, key):
+        self.looked_up.add(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key):
+        self.looked_up.add(key)
+        return super().__contains__(key)
+
+    def setdefault(self, key, *default):
+        self.looked_up.add(key)
+        return super().setdefault(key, *default)
+
+    def pop(self, key, *default):
+        self.looked_up.add(key)
+        return super().pop(key, *default)
+
+
+# Plausible spellings of the declared fields that a reader might reach for.
+# Carried by the entries below with values no declared field holds, so a read of
+# any of them shows up in the merged row as well as in the lookups.
+_UNDECLARED_LOOKALIKES = {
+    "display_name": "ZED", "nickname": "ZED", "username": "ZED", "author": "ZED",
+    "user": "ZED", "id": "ZED", "uid": "ZED", "ts": "1999-01-01T00:00:00Z",
+    "created_at": "1999-01-01T00:00:00Z", "time": "1999-01-01T00:00:00Z",
+    "text": "ZED", "message": "ZED", "speaker": "assistant",
+}
+
+
+@pytest.mark.asyncio
+async def test_every_field_the_handler_reads_is_declared_in_the_schema():
     """The gate that keeps this fixed.
 
     Derived from ``_CTX_DECLARED_STRINGS`` rather than from a written-out list,
@@ -253,6 +293,34 @@ def test_every_field_the_handler_reads_is_declared_in_the_schema():
         assert "type" not in spec, (name, spec)
         assert "string" in spec["description"], (name, spec)
         assert "context_field_issues" in spec["description"], (name, spec)
+
+    # The handler's own reads, counted on the entries it is handed. Comparing the
+    # constant with the schema alone passes while the merge reads a sixth key
+    # (a `display_name` ahead of `name`, say) that no caller was ever told about.
+    plain = [
+        dict(_GOOD),
+        {"role": "assistant", "content": "an assistant turn",
+         "timestamp": "2026-01-01T00:00:03Z"},
+        {"role": "user", "content": "a turn with no metadata"},
+        {"role": "system", "content": "a system turn"},
+        {"role": "user", "content": "x", "user_id": 7, "timestamp": 1},
+    ]
+    for context_mode in ("warn", "off"):
+        recorded = [_ReadRecorder({**e, **_UNDECLARED_LOOKALIKES}) for e in plain]
+        result = await M.do_recall_with_context(
+            "a1", "q", external_context=recorded, context_mode=context_mode,
+        )
+        looked_up = set().union(*(e.looked_up for e in recorded))
+        assert looked_up, "the entries were never read, so nothing was counted"
+        assert looked_up <= set(declared), (context_mode, sorted(looked_up - set(declared)))
+        # The same entries without the undeclared keys must merge to the same
+        # rows: a reader that bypasses the lookups above still changes the
+        # identity, the stamp or the text it hands back.
+        baseline = await M.do_recall_with_context(
+            "a1", "q", external_context=[dict(e) for e in plain], context_mode=context_mode,
+        )
+        assert _merged(result) == _merged(baseline), context_mode
+        assert {m["source"].get("name") for m in _merged(result)} == {None, "alice", "User"}
 
 
 def test_the_reads_in_the_handler_are_the_fields_declared():

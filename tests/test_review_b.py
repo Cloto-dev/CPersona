@@ -269,10 +269,20 @@ async def test_bug223_a_profile_record_without_updated_at_still_gets_one(clean_d
         tmp_path / "legacy.jsonl",
         [{"_type": "profile", "agent_id": "imp", "user_id": "", "content": "legacy profile"}],
     )
+    # SQLite's datetime('now') is naive UTC at one-second resolution.
+    before = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None)
     assert (await admin_handlers.do_import_memories(path))["ok"]
+    after = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=1)
 
     rows = await db.execute_fetchall("SELECT updated_at FROM profiles WHERE agent_id = 'imp'")
     assert rows[0][0], "the profile landed with a NULL updated_at"
+    # A record with no stamp of its own is stamped at import time. Any fixed or
+    # stale default would make the freshly restored profile look years old to
+    # deep_stale_profile, and a non-empty value alone does not tell the two apart.
+    stamped = datetime.strptime(rows[0][0], "%Y-%m-%d %H:%M:%S")
+    assert before <= stamped <= after, (
+        f"the profile was stamped {rows[0][0]!r}, not at import time ({before} .. {after})"
+    )
 
 
 # ---------------------------------------------------------------------------

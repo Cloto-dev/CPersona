@@ -102,6 +102,18 @@ async def test_no_suggestion_without_an_embedding_client(scope_db, monkeypatch):
     await _rows(scope_db, WINDOW + LINE + 20, embedded=False)
     assert await _suggestion(session_key="none-1") is None
     assert await _fix_run() == []  # the call would build nothing: no vectors
+    # Vectors stored while a client was configured stay behind when it is removed.
+    # The scope now holds past the line in embedded rows, so only the missing client
+    # keeps the recall quiet: a recall without a query vector has no vector half for
+    # a build to extend, and a suggestion here would name a build no recall reads.
+    await _rows(scope_db, WINDOW + LINE + 20, offset=300)
+    _clean_index()
+    assert await _suggestion(session_key="none-2") is None
+    # The same scope with a client is said, so the silence above is the client's
+    # absence and not a count that fell short of the line.
+    monkeypatch.setattr(vector, "_embedding_client", FakeEmbeddingClient())
+    said = await _suggestion(session_key="none-3")
+    assert said is not None and said["records"] == WINDOW + LINE + 20
 
 
 @pytest.mark.asyncio

@@ -487,13 +487,28 @@ async def test_the_adjacency_window_is_ordered_by_the_instant_not_the_text():
     source = inspect.getsource(admin_handlers._temporal_adjacency_sims)
     assert "ORDER BY datetime(timestamp) DESC" in source, source
 
+    # The queries above are copies; this drives the sampler itself. The two newest
+    # rows carry positive vectors pointing the same way (cosine 1.0); the oldest
+    # carries the zero vector. A window cut by text order keeps the oldest row and
+    # drops the middle one, so its single pair scores 0.0 instead of 1.0 -- while
+    # the same SQL string can still sit in the source as a comment.
+    sims = await admin_handlers._temporal_adjacency_sims(db, agent, 2, 600.0)
+    assert len(sims) == 1, (
+        f"a LIMIT 2 window should yield exactly one adjacent pair, got {list(sims)}"
+    )
+    assert math.isclose(float(sims[0]), 1.0, abs_tol=1e-6), (
+        f"the sampled pair scored {float(sims[0])}: the window kept the "
+        "chronologically oldest row (the zero vector) over a newer one"
+    )
+
 
 # ==========================================================================
 # bug-395 — the two calibration populations voted on their width separately.
 # ==========================================================================
 
 
-def test_the_positive_proxy_is_drawn_at_the_width_the_null_settled_on():
+@pytest.mark.asyncio
+async def test_the_positive_proxy_is_drawn_at_the_width_the_null_settled_on():
     """One threshold sweep is handed both populations, so they have to describe the
     same model. The proxy sampler now takes the width rather than voting again."""
     sig = inspect.signature(admin_handlers._temporal_adjacency_sims)
@@ -507,6 +522,46 @@ def test_the_positive_proxy_is_drawn_at_the_width_the_null_settled_on():
     assert "if target_dim is None:" in body, (
         "a supplied width must replace the independent vote, not sit beside it"
     )
+
+    # Driven on a corpus mid model swap: four older 16-wide rows and six newer
+    # 8-wide rows, one minute apart, so the window's own vote is 8. A sampler that
+    # keeps voting while the caller names 16 pairs the 8-wide rows (five pairs)
+    # and hands the sweep a population from the other model.
+    agent = "b2.395"
+    db = await get_db()
+    await db.execute("DELETE FROM memories WHERE agent_id = ?", (agent,))
+    base = datetime.datetime(2026, 9, 6, 0, 0, tzinfo=datetime.timezone.utc)
+    widths = [16] * 4 + [8] * 6
+    for n, width in enumerate(widths):
+        await db.execute(
+            "INSERT INTO memories (agent_id, project_id, content, timestamp, embedding) "
+            "VALUES (?, '', ?, ?, ?)",
+            (
+                agent,
+                f"width probe row {n}",
+                (base + datetime.timedelta(minutes=n)).isoformat(),
+                np.ones(width, dtype=np.float32).tobytes(),
+            ),
+        )
+    await db.commit()
+    try:
+        at_null_width = await admin_handlers._temporal_adjacency_sims(db, agent, 50, 30.0, target_dim=16)
+        assert len(at_null_width) == 3, (
+            f"asked for width 16 the sampler returned {len(at_null_width)} pairs; the "
+            "four 16-wide rows make three, so the supplied width was not the one used"
+        )
+        # The other direction, so a sampler that ignores the argument and happens to
+        # agree with one width cannot pass: naming 8 must give the 8-wide pairs.
+        at_other_width = await admin_handlers._temporal_adjacency_sims(db, agent, 50, 30.0, target_dim=8)
+        assert len(at_other_width) == 5, (
+            f"asked for width 8 the sampler returned {len(at_other_width)} pairs, not the five 8-wide ones"
+        )
+        # Without a width the window still settles one by its own vote.
+        own_vote = await admin_handlers._temporal_adjacency_sims(db, agent, 50, 30.0)
+        assert len(own_vote) == 5, own_vote
+    finally:
+        await db.execute("DELETE FROM memories WHERE agent_id = ?", (agent,))
+        await db.commit()
 
 
 def test_the_modal_width_is_a_property_of_the_corpus_not_of_the_scan():
@@ -1590,6 +1645,28 @@ async def test_a_failed_metadata_query_does_not_erase_the_source_finding(clean_c
             f"check_invalid_json discarded the count it already had; issues={issues!r} "
             f"summary={summary!r} -- neither the stored corruption nor the query failure "
             "is reported"
+        )
+        # A guard that swallows the metadata failure and answers with a zeroed
+        # source count still returns a non-empty list, but it tells the operator the
+        # source column is clean when one row was counted bad.
+        understated = [i for i in issues if "bad_source" in i and i["bad_source"] != 1]
+        assert not understated, (
+            f"the answer reports a source count other than the one row counted: {issues!r}"
+        )
+        # The check either carries the source count it already had, or says it could
+        # not finish -- with the failing query's error -- so the run cannot read as
+        # a verified answer about that row.
+        carried = [i for i in issues if i.get("bad_source") == 1]
+        crashed = [
+            i
+            for i in issues
+            if i.get("type") == "check_crashed"
+            and i.get("check_name") == "invalid_json"
+            and "malformed" in i.get("detail", "")
+        ]
+        assert carried or crashed, (
+            "neither the source finding nor the metadata query failure survived into "
+            f"the answer: issues={issues!r} summary={summary!r}"
         )
     finally:
         await db.execute("DELETE FROM memories WHERE agent_id = ?", (agent,))
@@ -3319,7 +3396,7 @@ async def test_the_disabled_queue_still_reports_the_retry_state(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_both_queue_branches_answer_on_the_same_keys(monkeypatch):
+async def test_both_queue_branches_answer_on_the_same_keys(monkeypatch, db):
     """What the finding is about is the difference between the two shapes."""
     monkeypatch.setattr(tasks, "_task_queue", None)
     inert = await admin_handlers.do_get_queue_status()
@@ -3338,6 +3415,16 @@ async def test_both_queue_branches_answer_on_the_same_keys(monkeypatch):
     live = await admin_handlers.do_get_queue_status()
 
     assert set(inert) == set(live), f"inert={sorted(inert)} live={sorted(live)}"
+
+    # The stand-in above only restates the keys by hand. The running branch returns
+    # whatever the real queue's get_status builds, so a key dropped or renamed there
+    # leaves the two deployments answering on different shapes while the stand-in
+    # still agrees with the inert literal.
+    monkeypatch.setattr(tasks, "_task_queue", tasks.MemoryTaskQueue())
+    real = await admin_handlers.do_get_queue_status()
+
+    assert real["enabled"] is True, real
+    assert set(inert) == set(real), f"inert={sorted(inert)} real queue={sorted(real)}"
 
 
 # ==========================================================================

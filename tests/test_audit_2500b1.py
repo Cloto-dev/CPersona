@@ -373,6 +373,11 @@ async def test_export_failure_preserves_previous_backup(clean_db, tmp_path, monk
 
     assert open(out, "rb").read() == previous_bytes, "failed export clobbered the previous backup"
     assert not _os.path.exists(out + ".tmp"), "failed export left a temp file behind"
+    # The temp file carries a per-call suffix beside the output, so only a listing
+    # of the directory sees one that the failure path forgot to remove.
+    assert sorted(_os.listdir(tmp_path)) == ["backup.jsonl"], (
+        f"failed export left files behind: {sorted(_os.listdir(tmp_path))}"
+    )
 
 
 @pytest.mark.asyncio
@@ -688,21 +693,57 @@ async def test_temporal_span_is_scoped_to_recall_axes(clean_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_read_seam_survives_closed_db_race(clean_db):
+async def test_read_seam_survives_closed_db_race(clean_db, monkeypatch):
     # Simulate the race: the write connection vanishes right before the read
     # seam enters its locked section — the old shared-lock design deadlocked
     # here (asyncio.Lock is not reentrant).
     await _reset_read_seam()
     saved = database._db
     database._db = None  # as if close_db() won the race; get_db must re-init
+
+    # The seam's unlocked get_db() re-initialises _db, so the locked one would
+    # take the fast path and never touch the init lock. Dropping _db again right
+    # after that first call makes the locked call re-initialise under the init
+    # lock, which is where a read lock shared with it deadlocks.
+    real_get_db = database.get_db
+    opened = []
+    calls = 0
+
+    async def get_db_then_close():
+        nonlocal calls
+        calls += 1
+        db = await real_get_db()
+        # Keep hold of the connection before dropping the singleton: it is closed
+        # in the finally below, so the re-point cannot orphan its thread.
+        held = database._db
+        if held is not saved and held not in opened:
+            opened.append(held)
+        if calls == 1:
+            database._db = None
+        return db
+
+    monkeypatch.setattr(database, "get_db", get_db_then_close)
     try:
-        async with connection() as r:
-            rows = await r.execute_fetchall("SELECT 1")
+        async def read_one():
+            async with connection() as r:
+                return await r.execute_fetchall("SELECT 1")
+
+        # Without the timeout a deadlocked seam hangs the run instead of failing.
+        try:
+            rows = await asyncio.wait_for(read_one(), timeout=5)
+        except asyncio.TimeoutError:
+            pytest.fail("read seam deadlocked when get_db re-initialised under its lock")
         assert rows == [(1,)]
+        # Both the unlocked and the locked get_db() ran, so the second really
+        # re-initialised while the read lock was held.
+        assert calls >= 2, f"read seam called get_db {calls} time(s); the race was not exercised"
     finally:
-        if database._db is not None and database._db is not saved:
-            await database._db.close()
+        monkeypatch.undo()
+        if database._db is not None and database._db is not saved and database._db not in opened:
+            opened.append(database._db)
         await _reset_read_seam()
+        for db in opened:
+            await db.close()
         database._db = saved
 
 

@@ -172,7 +172,7 @@ TOKEN = "service-token"
 PORT = 48999
 
 
-def _service_app(stopping=lambda: False):
+def _service_app(stopping=lambda: False, fails=False):
     seen = {}
     activity = server._Activity()
 
@@ -180,6 +180,8 @@ def _service_app(stopping=lambda: False):
         seen["connection"] = session.CONNECTION.get()
         seen["principal"] = server.acl.current_principal() if server.acl.is_active() else None
         seen["in_flight"] = activity.in_flight
+        if fails:
+            raise RuntimeError("endpoint failed")
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
@@ -270,8 +272,31 @@ async def test_the_connection_name_becomes_the_bucket_and_a_malformed_one_is_ign
         await _call(app, headers=_auth(**{service.CONNECTION_HEADER: "not a name!"}))
         assert seen["connection"] is None
         assert session.CONNECTION.get() == "feedfacefeedface"
+        # A request that names no connection runs in no bucket, and the caller still
+        # gets its own connection back: without this, a request lacking the header
+        # either lands in the caller's bucket or leaves the caller with none.
+        seen.clear()
+        await _call(app, headers=_auth())
+        assert "connection" in seen and seen["connection"] is None
+        assert session.CONNECTION.get() == "feedfacefeedface"
+        # An endpoint that raises still hands the caller its connection back, or the
+        # failed request's name stays on the caller and the next unnamed request
+        # lands in that bucket.
+        failing, failing_seen, failing_activity, _ = _service_app(fails=True)
+        with pytest.raises(RuntimeError, match="endpoint failed"):
+            await _call(failing, headers=_auth(**{service.CONNECTION_HEADER: "0123abcd0123abcd"}))
+        assert failing_seen["connection"] == "0123abcd0123abcd"
+        assert failing_activity.in_flight == 0
+        assert session.CONNECTION.get() == "feedfacefeedface"
     finally:
         session.CONNECTION.reset(caller)
+    # The same holds with no connection of the caller's own: a failed named request
+    # does not leave its name behind.
+    failing, failing_seen, _, _ = _service_app(fails=True)
+    with pytest.raises(RuntimeError, match="endpoint failed"):
+        await _call(failing, headers=_auth(**{service.CONNECTION_HEADER: "0123abcd0123abcd"}))
+    assert failing_seen["connection"] == "0123abcd0123abcd"
+    assert session.CONNECTION.get() is None
 
 
 @pytest.mark.asyncio

@@ -205,6 +205,24 @@ async def test_a_deleted_row_in_a_scattered_selection_does_not_shorten_it(clean,
     scan = await _search_without_index(db, project_id="p1")
     assert scan == [(("mem", match), 1.0)]
     assert await _search(db, project_id="p1") == scan
+    # The logged deletion leaves the scattered selection [5, 3, 1] intact, so the
+    # index answers it. A selection that kept the deleted id would be handed to the
+    # scan and still produce the same rows; only the path tells them apart. The
+    # oracle above is one scan answer of its own.
+    assert taken["memories"] == 2 and taken["memories_fallback"] == 1
+
+    # Now the same deletion with its log entry gone, so nothing names it. The
+    # selection is the file's [7, 5, 3], still scattered, and only the existence
+    # probe over that scattered id list can see that one of its rows is gone.
+    # Without it the index ranks a dead position, the match falls past the window
+    # edge, and the answer is empty. One missing row, not several, so a probe that
+    # tolerates a short count is not enough either.
+    await db.execute("DELETE FROM record_vector_changes WHERE record_id = ?", (rows[7],))
+    await db.commit()
+    scan = await _search_without_index(db, project_id="p1")
+    assert scan == [(("mem", match), 1.0)], "the oracle must reach the edge row"
+    assert await _search(db, project_id="p1") == scan
+    assert taken["memories"] == 2 and taken["memories_fallback"] == 3, "the scattered probe caught the deletion"
 
 
 @pytest.mark.asyncio

@@ -53,6 +53,12 @@ def test_the_instructions_open_with_cpersonas_guidance():
     assert len(server.SERVER_INSTRUCTIONS) <= OWN_INSTRUCTIONS_LIMIT
     for name in server.ALWAYS_LOADED_TOOLS:
         assert name in server.SERVER_INSTRUCTIONS, f"the instructions do not say when to use {name}"
+        # A bare substring check passes on "stored as records" or "the store itself" even when the
+        # sentence telling the agent when to call store is gone; the tool name has to stand as a
+        # whole word and be followed by the occasion it is for.
+        assert re.search(rf"\b{re.escape(name)}\b when\b", server.SERVER_INSTRUCTIONS), (
+            f"the instructions do not say when to use {name}"
+        )
 
 
 def test_every_tool_the_instructions_name_exists():

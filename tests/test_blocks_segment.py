@@ -181,6 +181,17 @@ def test_only_the_forced_ends_are_marked():
     spans = segment(text)
     assert spans[0].forced is True
     assert spans[-1].forced is False
+    # The last span is a separate sentence, not the tail of the forced split.
+    # The tail is the piece that runs from the forced cut to the first full
+    # stop; checking only spans[-1] would let a tail marked forced go unseen.
+    sentence_end = text.index("\u3002") + 1
+    tails = [s for s in spans if s.end == sentence_end]
+    assert len(tails) == 1, "the first sentence does not end a block"
+    tail = tails[0]
+    assert tail.start == spans[0].end, "the tail does not follow the forced cut"
+    assert tail.forced is False, "the tail of a forced split is marked forced"
+    # Exactly one end in this text was chosen by the length limit.
+    assert [s.forced for s in spans] == [True, False, False]
 
 
 def test_nothing_is_forced_when_everything_fits():
