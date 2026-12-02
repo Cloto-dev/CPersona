@@ -226,15 +226,19 @@ async def test_the_index_offers_every_row_the_authority_admits(store):
 @pytest.mark.asyncio
 async def test_a_period_bound_the_sql_cannot_read_admits_nothing(store, tmp_path):
     db, path = store
-    for p, source in ((path, "index"), (_missing(tmp_path), "live")):
-        got = await coarse_search.coarse_candidates(
-            db, _vector(2), agent_id=AGENT, period=("not a time", "2026-04-01 00:00:00"), path=p,
-        )
-        assert got.rows() == []
-        # The live store also admits nothing here, so an index that trips over the
-        # unreadable bound and falls back still returns no rows: only the source
-        # shows that the index answered the period itself.
-        assert got.source == source, (p, got.source)
+    # Either bound can be the unreadable one: an index that only checks the lower
+    # bound trips over the upper one and hands the period to the live store.
+    periods = (("not a time", "2026-04-01 00:00:00"), ("2026-03-01 00:00:00", "not a time"))
+    for period in periods:
+        for p, source in ((path, "index"), (_missing(tmp_path), "live")):
+            got = await coarse_search.coarse_candidates(
+                db, _vector(2), agent_id=AGENT, period=period, path=p,
+            )
+            assert got.rows() == [], period
+            # The live store also admits nothing here, so an index that trips over the
+            # unreadable bound and falls back still returns no rows: only the source
+            # shows that the index answered the period itself.
+            assert got.source == source, (period, p, got.source)
 
 
 @pytest.mark.asyncio

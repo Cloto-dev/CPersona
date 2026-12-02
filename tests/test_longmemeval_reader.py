@@ -281,6 +281,41 @@ def test_an_invalid_verdict_is_an_error_not_a_grade(tmp_path, monkeypatch):
         R.answer_and_grade(item, tmp_path, "low", "low")
 
 
+def test_the_judge_self_test_grades_the_fixed_response_by_the_verdict_alone(tmp_path, monkeypatch):
+    seen = []
+
+    def judge_says(verdict):
+        def run(prompt, system, schema, out, *, model, effort, timeout=180):
+            seen.append((prompt, schema))
+            out.mkdir(parents=True)
+            return {"verdict": verdict}, {"input_tokens": 10, "output_tokens": 2}
+        return run
+
+    item = {"qid": "q", "arm": "judge_other", "reference": _ref(answer="a red kettle"),
+            "response": "a blue teapot"}
+
+    monkeypatch.setattr(R, "run_isolated", judge_says("yes"))
+    accepted = R.grade_only(item, tmp_path / "yes", "low")
+    # Only the judge runs, and it is shown the fixed response next to the gold answer. A self-test
+    # that asked the reader, or handed the judge the gold answer, would no longer test the judge.
+    assert [schema for _, schema in seen] == [R.JUDGE_SCHEMA]
+    assert seen[0][0] == R.judge_prompt(item["reference"], "a blue teapot")
+    assert accepted["answer"] == "a blue teapot"
+    assert accepted["correct"] is True, "a 'yes' from the judge must grade the response right"
+
+    # The same response to the same reference, now judged "no": a grade that ignored or inverted
+    # the verdict would give the same answer both times.
+    monkeypatch.setattr(R, "run_isolated", judge_says("no"))
+    rejected = R.grade_only(item, tmp_path / "no", "low")
+    assert rejected["answer"] == "a blue teapot"
+    assert rejected["correct"] is False, "a 'no' from the judge must grade the response wrong"
+
+    # Anything but yes/no is an error; read as a grade it would silently count as wrong.
+    monkeypatch.setattr(R, "run_isolated", judge_says("maybe"))
+    with pytest.raises(ValueError, match="Invalid verdict"):
+        R.grade_only(item, tmp_path / "maybe", "low")
+
+
 def test_the_summary_keeps_abstention_apart_and_counts_every_answer():
     results = [
         {"arm": "expanded", "question_type": "multi-session", "abstention": False, "correct": True},

@@ -22,6 +22,7 @@ apart from one that fires at the wrong one.
 
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 
@@ -438,6 +439,10 @@ def test_the_budget_is_not_applied_to_lifespan_or_websockets():
             {"type": "websocket.send", "bytes": b"z" * 64},
         ],
     }
+    # Snapshot of what the application means to send. The application hands
+    # over its own message objects, so a frame rewritten in place changes these
+    # as well as, or instead of, what the peer records.
+    expected_outgoing = copy.deepcopy(outgoing)
     received = {}
     sent = {}
 
@@ -454,13 +459,16 @@ def test_the_budget_is_not_applied_to_lifespan_or_websockets():
     import asyncio
 
     async def drive(scope_type):
-        queue = list(incoming[scope_type])
+        # The peer hands in copies and the record keeps copies, so the
+        # comparisons below are between distinct objects. Sharing them would let
+        # a frame emptied in place on the way through still equal itself.
+        queue = copy.deepcopy(incoming[scope_type])
 
         async def receive():
             return queue.pop(0)
 
         async def send(message):
-            sent.setdefault(scope_type, []).append(message)
+            sent.setdefault(scope_type, []).append(copy.deepcopy(message))
 
         await budget({"type": scope_type}, receive, send)
 
@@ -473,6 +481,9 @@ def test_the_budget_is_not_applied_to_lifespan_or_websockets():
     # The same budget would also write a 413 http.response.start onto the
     # websocket, or drop the application's own replies.
     assert sent == outgoing, "a non-http scope's messages were altered on the way out"
+    # A frame rewritten in place also changes the application's own message, so
+    # the comparison above can match while both differ from what was meant.
+    assert outgoing == expected_outgoing, "a non-http scope's sent messages were rewritten in place"
     # Frames are not request bodies: counting them would report crossings that
     # never happened on an HTTP request.
     assert budget.over_budget_requests == 0

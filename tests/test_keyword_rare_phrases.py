@@ -182,6 +182,12 @@ async def test_a_last_row_within_reach_of_the_common_phrases_sends_it_to_the_who
     # last row's score, not the next row's, and is not stricter than the bound.
     rows, report, _ = await _rank([3.0, 2.0, 3 * BOUND, 0.0], limit=3)
     assert report["ranked_on"] == "rare" and [r[0] for r in rows] == [0, 1, 2]
+    # A last row only just above the bound, with the cut just clearing it too, is still
+    # taken. A check that asked for a margin over the bound (twice it, or a few percent
+    # more) would send safe rows to the whole and still pass the 3 * BOUND case above.
+    just_above = report["bound"] * (1 + 1e-6)
+    rows, report, _ = await _rank([3.0, 2.0, just_above, 0.0], limit=3)
+    assert report["ranked_on"] == "rare" and [r[0] for r in rows] == [0, 1, 2]
 
 
 @pytest.mark.asyncio

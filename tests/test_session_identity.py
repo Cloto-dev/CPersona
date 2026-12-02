@@ -193,6 +193,10 @@ def test_a_declared_key_does_not_disturb_the_keyless_bucket(shared_transport, mo
     # reminder on its next call, or keyless traffic is re-arming the declared bucket.
     for told in ("s-1", "s-2"):
         assert not _is_full(health.maybe_advisory(told, True)), f"{told} was told again after keyless calls"
+    # The keyless bucket was told above, and only declared calls have happened since.
+    # A declared call that clears the keyless bucket's told state hands the keyless
+    # caller the full runbook again while every declared check above still passes.
+    assert not _is_full(health.maybe_advisory()), "a declared caller re-armed the keyless bucket"
 
 
 def test_hint_severity_keeps_its_downgrade_for_declared_callers(shared_transport):

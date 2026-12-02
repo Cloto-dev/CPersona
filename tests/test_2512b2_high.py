@@ -53,6 +53,7 @@ from cpersona import (  # noqa: E402
 )
 from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient  # noqa: E402
 from cpersona.database import get_db  # noqa: E402
+from cpersona.isolation import isolation_where  # noqa: E402
 from test_oauth_verification import (  # noqa: E402
     ISSUER,
     NAMESPACED,
@@ -691,3 +692,41 @@ async def test_index_path_returns_the_same_rows_as_the_scan_after_a_delete(corpu
         f"the live scan returned {len(without_index)} rows "
         f"{[r['id'] for r in without_index]} after indexed row {victim} was deleted"
     )
+
+
+@pytest.mark.asyncio
+async def test_health_check_reports_rewritten_indexed_embeddings_as_rows_read_exactly(corpus):
+    """bug-514: an indexed row whose embedding is rewritten after the build is read
+    live on every query, so it counts toward how far behind the index is. Unlike a
+    deleted row, it still carries an embedding, so it is a row read exactly."""
+    db = corpus
+    await vector_index.start_logging()
+    assert (await vector_index.build_index(db, "memories"))["built"]
+    index = vector_index.load_index("memories")
+    rows = await db.execute_fetchall(
+        "SELECT id FROM memories WHERE agent_id = ? ORDER BY id", (AGENT_315,)
+    )
+    rewritten = [r[0] for r in rows[:3]]
+    assert all(row_id <= index.watermark for row_id in rewritten), "probe needs indexed rows"
+    assert len(rewritten) > index.count * checks.INDEX_TAIL_RATIO, "probe needs the rewrites past the ratio"
+
+    fresh = np.array(fake_embed_one("a rewritten vector"), dtype=np.float32).tobytes()
+    for row_id in rewritten:
+        await db.execute("UPDATE memories SET embedding = ? WHERE id = ?", (fresh, row_id))
+    await db.commit()
+
+    changed, refusal = await vector_index.changed_since_build(db, index, "memories")
+    assert refusal == "" and set(rewritten) == set(changed.tolist()), (refusal, changed)
+
+    # Nothing was written past the watermark, so the rewritten rows are the whole
+    # cost. A count that skipped the change log would report zero rows read
+    # exactly, and the check would stay silent while every query read the three
+    # rewritten rows from the live table.
+    iso = isolation_where(agent_id=None)
+    assert await vector_index.rows_read_exactly(db, index, "memories", iso, changed) == 3
+
+    issues = [i for i in await checks.check_vector_index(db, AGENT_315, False) if i.get("table") == "memories"]
+    assert [i["type"] for i in issues] == ["vector_index_tail_grown"], issues
+    assert issues[0]["rows_past_watermark"] == 0, issues
+    # The report names the rewritten rows, not only rows written since the build.
+    assert issues[0]["rows_read_exactly"] == len(rewritten), issues

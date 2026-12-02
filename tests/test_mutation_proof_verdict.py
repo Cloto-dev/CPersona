@@ -169,6 +169,20 @@ def test_a_rerun_that_cannot_answer_keeps_the_conservative_verdict(code):
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("code", [2, 3, 4, 5])
+def test_a_full_run_that_cannot_answer_keeps_the_conservative_verdict(code):
+    """An interrupted, internal, usage or empty full run names no failure: the mutant stays caught."""
+    run_tests, calls = _scripted(H.Run(code))
+    report: list = []
+    # A full run that broke collection or stopped early is not a green suite; reading
+    # it as one would report a mutant that broke an import as surviving.
+    assert H.verdict(_mutant(tests=()), run_tests, report) == (True, "full")
+    # With no failed node id there is nothing to rerun or set aside, so the first
+    # answer decides and nothing is reported as failed or flaky.
+    assert calls == [([], ())]
+    assert report == []
+
+
 def test_failed_node_ids_reads_the_short_summary():
     output = "\n".join([
         "..........F",

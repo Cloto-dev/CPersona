@@ -173,6 +173,28 @@ async def test_trigger_definitions_are_column_scoped():
     assert [r[0] for r in hits_new] == [eid]
     assert hits_old == []
 
+    # The same holds for a summary-only edit: a guard that only compares
+    # keywords would keep the episode findable under its old summary and
+    # unsearchable under the new one.
+    await db.execute(
+        "UPDATE episodes SET summary = 'narwhal pelican' WHERE id = ?", (eid,)
+    )
+    await db.commit()
+    hits_new = await db.execute_fetchall(
+        "SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH '\"narwhal\"'"
+    )
+    hits_old = await db.execute_fetchall(
+        "SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH '\"session\"'"
+    )
+    assert [r[0] for r in hits_new] == [eid]
+    assert hits_old == []
+    # The keywords written by the previous edit must survive a summary-only
+    # reindex, so the episode is still found under them.
+    hits_kw = await db.execute_fetchall(
+        "SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH '\"quokka\"'"
+    )
+    assert [r[0] for r in hits_kw] == [eid]
+
 
 @pytest.mark.asyncio
 async def test_v12_to_v13_migration_replaces_triggers():

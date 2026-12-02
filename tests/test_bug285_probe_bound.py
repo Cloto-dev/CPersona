@@ -49,6 +49,15 @@ _RAISED = "Vector index probe raised"
 _DETECTED = "embedding was cleared since the build"
 
 
+# The only table accesses an id-driven probe plan may contain: one rowid lookup
+# per id, or the partial index of rows without an embedding.
+_ID_DRIVEN_STEPS = (
+    "SEARCH memories USING INTEGER PRIMARY KEY (rowid=",
+    "SEARCH memories USING INDEX idx_memories_lost_embedding (",
+    "SEARCH memories USING COVERING INDEX idx_memories_lost_embedding (",
+)
+
+
 def _index_paths() -> tuple[str, str]:
     path = vector_index.index_path("memories")
     return path, path + ".tmp"
@@ -232,12 +241,21 @@ async def test_the_probe_is_driven_by_the_id_term_not_the_isolation_index(corpus
         (vector._LOST_EMBEDDING_RANGE_SQL, (1, 40, AGENT)),
         (vector._lost_embedding_chunk_sql(3), (1, 2, 3, AGENT)),
     ):
-        plan = " ".join(
+        details = [
             row[-1] for row in await corpus.execute_fetchall("EXPLAIN QUERY PLAN " + sql, params)
-        )
+        ]
+        plan = " ".join(details)
         assert "INTEGER PRIMARY KEY" in plan or "idx_memories_lost_embedding" in plan, plan
         assert "idx_memories_isolation" not in plan, plan
         assert "idx_memories_agent" not in plan, plan
+        # Every table access must be the id term: a rowid lookup or the partial
+        # index. Naming the unwanted indexes one by one lets a statement that also
+        # walks the agent's rows through idx_memories_msg_id or idx_memories_span
+        # pass, because the id lookup still appears somewhere in the plan.
+        steps = [d for d in details if d.startswith(("SCAN ", "SEARCH "))]
+        assert steps, plan
+        for step in steps:
+            assert step.startswith(_ID_DRIVEN_STEPS), plan
 
 
 @pytest.mark.asyncio
@@ -277,6 +295,15 @@ async def test_the_chunked_form_keeps_its_rowid_lookups(corpus):
     id, which is already logarithmic per id — the index would replace it with
     nothing cheaper. Pinned so a future reader does not read the test above as
     a claim about both forms, and so a planner change here is visible.
+
+    That rowid plan is the one chosen without table statistics, which is what
+    this corpus has and what the server runs with, since it never runs ANALYZE.
+    Without statistics it is the rowid lookup at 40, 400 and 20,000 rows alike.
+    With them, the share of rows that lack an embedding decides it: when every
+    row has one, as in this corpus, the plan moves to `USING INDEX
+    idx_memories_lost_embedding (id=? AND rowid=?)`; with a tenth of the rows
+    missing one it still uses that index; with half or all of them missing one
+    it stays on the rowid lookup.
     """
     plan = " ".join(
         row[-1]

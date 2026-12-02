@@ -44,6 +44,11 @@ def test_a_search_is_parsed_into_its_parts():
     assert p["exclude"] == ["gone"]
     assert p["ops"] == [("path", ["a/p"]), ("line", ["x", "y"]), ("month", ["2026-10"])]
     assert p["props"] == [("locked", ""), ("project", "p")]
+    # An operator typed with nothing in it keeps no value; an empty value would be
+    # matched as a substring of every memory and turn the operator into "everything".
+    empty = store.parse_search('path:"" agent:() month:"" tag:"" line:()')
+    assert empty["ops"] == [("path", []), ("agent", []), ("month", []), ("tag", []), ("line", [])]
+    assert empty["terms"] == [] and empty["exclude"] == []
 
 
 @pytest.mark.asyncio
@@ -126,16 +131,25 @@ async def test_a_result_counts_its_matches_and_quotes_the_lines(db):
 async def test_an_empty_search_finds_nothing_rather_than_everything(db):
     # Rows that any filter-less query would return, so "nothing" is not just an empty table.
     await _add(db, "apple", "2026-10-01T00:00:00+00:00")
-    await _add(db, "pear", "2026-10-02T00:00:00+00:00", agent="b", project="p", channel="c")
+    pear = await _add(db, "pear", "2026-10-02T00:00:00+00:00", agent="b", project="p", channel="c")
+    # A mention, so an empty tag: has an entity it could wrongly match.
+    cur = await db.execute(
+        "INSERT INTO entities (agent_id, name, normalized, declared_by, created_at) VALUES ('b', 'Orion', 'orion', 'b', 'x')"
+    )
+    await db.execute("INSERT INTO entity_mentions (entity_id, ref, declared_by, created_at) VALUES (?, ?, 'b', 'x')", (cur.lastrowid, f"mem:{pear}"))
+    await db.commit()
     conn = store.open_store(database.DB_PATH)
     try:
         assert store.search(conn, "   ")["total"] == 0
         # A search with no words, phrases, operators or properties left after parsing
         # would otherwise count and list every memory in the store.
-        for text in ("", "   ", '""', "line:()", "[nothing]"):
+        # An operator with an empty value narrows by nothing, so it must not match every
+        # memory as if the empty string were found in each path, agent, month or tag.
+        for text in ("", "   ", '""', "line:()", "[nothing]", 'path:""', "agent:()", 'month:""', 'tag:""'):
             result = store.search(conn, text)
             assert result == {"total": 0, "rows": []}, text
         # The same store answers a real search, so the empty answers above are not an empty store.
         assert store.search(conn, "apple")["total"] == 1
+        assert [r["id"] for r in store.search(conn, "tag:orion")["rows"]] == [pear]
     finally:
         conn.close()

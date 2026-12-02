@@ -356,13 +356,52 @@ async def test_a_text_changed_during_the_build_discards_the_stale_nodes(windowed
 
 
 @pytest.mark.asyncio
-async def test_a_second_build_finds_the_nodes_current(windowed):
+async def test_a_second_build_finds_the_nodes_current(windowed, monkeypatch):
     async with _TempDB() as tmp:
         mem = (await memory_handlers.do_store(AGENT, {"content": LONG}))["id"]
         await tmp.drain()
         first = await tmp.nodes_of("mem", mem)
+        # Mark the stored vectors. A current set reads the same either way, so only
+        # this mark shows whether the rows were written again.
+        db = await database.get_db()
+        await db.execute(
+            "UPDATE record_nodes SET embedding = zeroblob(length(embedding)) WHERE parent_kind = 'mem' AND parent_id = ?",
+            (mem,),
+        )
+        await db.commit()
+        marked = await db.execute_fetchall(
+            "SELECT node_index, embedding FROM record_nodes WHERE parent_kind = ? AND parent_id = ? ORDER BY node_index",
+            ("mem", mem),
+        )
+        calls = {"embed": 0, "count_tokens": 0}
+        real_embed, real_count = windowed.embed, windowed.count_tokens
+
+        async def counting_embed(texts):
+            calls["embed"] += 1
+            return await real_embed(texts)
+
+        async def counting_count_tokens(texts):
+            calls["count_tokens"] += 1
+            return await real_count(texts)
+
+        monkeypatch.setattr(windowed, "embed", counting_embed)
+        monkeypatch.setattr(windowed, "count_tokens", counting_count_tokens)
+
         assert await nodes.build_nodes({"kind": "mem", "id": mem}) == "nodes already current"
         assert await tmp.nodes_of("mem", mem) == first
+        # A build that divides and embeds the record again before reporting it current
+        # pays for a token report and an embedding request per node batch, and still
+        # returns the same message and the same spans.
+        assert calls == {"embed": 0, "count_tokens": 0}
+        # A build that rewrites the set puts fresh vectors over the marked ones.
+        assert (
+            await db.execute_fetchall(
+                "SELECT node_index, embedding FROM record_nodes WHERE parent_kind = ? AND parent_id = ? "
+                "ORDER BY node_index",
+                ("mem", mem),
+            )
+            == marked
+        )
 
 
 # bug-471: the builder, the missing_nodes check and the reader each decided whether
