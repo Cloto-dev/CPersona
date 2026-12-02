@@ -962,6 +962,37 @@ def test_pause_persistence_description_names_every_gated_tool():
         f"consults no_persist.is_paused() (audit C26): {missing}"
     )
 
+    # A substring match lets one name stand in for another: "lock_memory" is inside
+    # "unlock_memory", so dropping lock_memory from the prose would still read as named.
+    unnamed = sorted(
+        name
+        for name in gated
+        if name not in server.SETTING_GATED_TOOLS
+        and not re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", description)
+    )
+    assert not unnamed, (
+        "pause_persistence's description mentions these gated tools only inside other "
+        f"names, never as a tool of their own: {unnamed}"
+    )
+
+    # The write tools that no-op under a pause are the comma-separated list. A tool
+    # mentioned only in a later aside, such as "(store, archive_episode)", is not
+    # listed among the tools that go quiet, and an operator reading the list misses it.
+    runs = re.findall(r"(?<![A-Za-z0-9_])[a-z_]+(?:, [a-z_]+){4,}", description)
+    assert len(runs) == 1, f"expected one list of write tools in the description, found {runs}"
+    listed = set(runs[0].split(", "))
+    unlisted = sorted(gated - listed - _PAUSE_DOWNGRADED_TOOLS - set(server.SETTING_GATED_TOOLS))
+    assert not unlisted, (
+        "pause_persistence's description leaves these gated write tools out of its list "
+        f"of tools that go quiet: {unlisted}"
+    )
+
+
+#: Gated tools that keep running under a pause in a reduced form (forced dry run, or
+#: fix downgraded to false) instead of answering with the no-op body; the description
+#: names them in their own sentence, not in the list of write tools.
+_PAUSE_DOWNGRADED_TOOLS = {"migrate_channel_axis", "check_health", "deep_check"}
+
 
 def test_a_setting_gated_tool_passes_the_registry_gates_with_its_setting_on(tmp_path):
     """The gates above exempt a setting-gated tool from the registry they read with
@@ -1434,12 +1465,24 @@ def _collect_enqueue_calls(tree):
 _QUEUE_PRODUCERS = {"nodes.py", "blocks.py", "block_index.py"}
 
 
+def _iter_package_files():
+    """Every shipped module, sub-packages included (cpersona/dashboard/ is in the wheel)."""
+    return sorted(PKG.rglob("*.py"))
+
+
 def test_background_queue_has_only_the_documented_producers():
     """Gate: the package enqueues only from the producers the docs name."""
     hits = []
-    for path in _iter_module_files():
+    scanned = _iter_package_files()
+    # A scan of the top level alone never opens the dashboard sub-package, so an
+    # enqueue() wired in there would leave the page's claim false and this gate green.
+    assert PKG / "dashboard" / "store.py" in scanned, "the scan does not reach sub-packages"
+    for path in scanned:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        hits.extend((path.name, lineno) for lineno in _collect_enqueue_calls(tree))
+        # The relative path, not the bare name: a sub-package module named nodes.py is
+        # not the documented producer.
+        name = path.relative_to(PKG).as_posix()
+        hits.extend((name, lineno) for lineno in _collect_enqueue_calls(tree))
 
     undocumented = [f"{name}:{lineno}" for name, lineno in hits if name not in _QUEUE_PRODUCERS]
     assert not undocumented, (
@@ -1521,6 +1564,11 @@ def _iter_shipped_files():
     """Package modules plus the vendored client the contract sentence names."""
     yield from _iter_module_files()
     yield from sorted(_VENDORED.rglob("*.py"))
+    # Sub-packages ship too: a dashboard module that read `dimensions` would break the
+    # same third-party backend as a top-level one.
+    yield from (
+        p for p in _iter_package_files() if p.parent != PKG and _VENDORED not in p.parents
+    )
 
 
 def _collect_dimensions_reads(tree):
@@ -1548,9 +1596,16 @@ def _collect_dimensions_reads(tree):
 def test_embed_response_dimensions_is_never_read():
     """Gate: nothing shipped reads `dimensions` off an embedding response."""
     hits = []
-    for path in _iter_shipped_files():
+    scanned = list(_iter_shipped_files())
+    # Without the dashboard in the scan, a read there leaves the published contract
+    # false while this gate stays green.
+    assert PKG / "dashboard" / "store.py" in scanned, "the scan does not reach sub-packages"
+    for path in scanned:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        hits.extend(f"{path.name}:{lineno}" for lineno in _collect_dimensions_reads(tree))
+        hits.extend(
+            f"{path.relative_to(PKG).as_posix()}:{lineno}"
+            for lineno in _collect_dimensions_reads(tree)
+        )
 
     assert not hits, (
         f"{_EMBED_CONTRACT_DOC} tells backend authors that `dimensions` is ignored and a "
@@ -2059,10 +2114,30 @@ def test_built_pages_map_to_their_published_urls(tmp_path):
     assert urls_no_slash == urls
 
 
-def test_an_empty_site_is_not_agreement(tmp_path):
+def test_an_empty_site_is_not_agreement(tmp_path, monkeypatch, capsys):
     """Comparing nothing must fail, not pass — the vacuous-green class."""
     live = _docs_live_module()
     assert live.page_urls(tmp_path, "https://example.test/") == []
+
+    # A tree that declares a line to compare but holds no page for it. Without its own
+    # check, the run compares zero pages, finds no difference, and reports OK.
+    (tmp_path / live.MANIFEST_NAME).write_text(
+        '{"current": "2.5", "versions": [{"id": "2.5"}]}', encoding="utf-8"
+    )
+    fetched = []
+
+    def fake_fetch(url):
+        fetched.append(url)
+        # No manifest on the site: every declared line is compared strictly.
+        return None, "HTTP 404"
+
+    monkeypatch.setattr(live, "fetch", fake_fetch)
+    rc = live.main(["--site", str(tmp_path), "--base", "https://example.test/"])
+    out, err = capsys.readouterr()
+    assert fetched == [f"https://example.test/{live.MANIFEST_NAME}"]
+    assert rc == 2, f"an empty comparison exited {rc}:\n{out}\n{err}"
+    assert "no pages for line(s) 2.5" in err
+    assert "docs live check: OK" not in out
 
 
 def test_a_page_the_site_does_not_have_is_missing_not_unreachable(tmp_path):

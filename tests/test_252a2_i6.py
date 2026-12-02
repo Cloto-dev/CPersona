@@ -516,10 +516,25 @@ def test_the_reconciliation_stays_quiet_on_a_healthy_run(tmp_path) -> None:
         ("https://example.invalid/schema.md", "a URL cannot be followed from here"),
         ("/etc/passwd", "an absolute path is not repo-relative"),
         ("../../../etc/passwd", "the path escapes the repository"),
+        ("../outside.md", "the path escapes the repository to a file that exists"),
+        (
+            "../repo-sibling/schema.md",
+            "the path lands in a sibling directory whose name extends the root's",
+        ),
     ],
 )
 def test_a_schema_pointer_that_leads_nowhere_fails(tmp_path, schema, why) -> None:
-    root = _make_root(tmp_path, [_row()], {"src/thing.py": "needle\n"}, schema=schema)
+    # The root sits one level down so that real files can exist just outside it.
+    # Without them every escaping path fails only because nothing is there, and a
+    # gate that stopped confining the pointer to the repository would still pass:
+    # it would accept any readable file the pointer can reach from the root.
+    (tmp_path / "outside.md").write_text("# not this repo's schema\n", encoding="utf-8")
+    sibling = tmp_path / "repo-sibling"
+    sibling.mkdir()
+    (sibling / "schema.md").write_text("# not this repo's schema\n", encoding="utf-8")
+    root = _make_root(
+        tmp_path / "repo", [_row()], {"src/thing.py": "needle\n"}, schema=schema
+    )
 
     result = _run(root / "scripts" / "verify-issues.sh", root)
 

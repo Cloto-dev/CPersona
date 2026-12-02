@@ -245,6 +245,19 @@ def test_confirm_needs_every_copy_of_the_answer_to_fail():
     tr = _trace(arms=["mem:a", "ep:a"], decisions=[("mem:a", False), ("ep:a", True)],
                 before_cut=["ep:a"], limit=10)
     assert confirm(tr, {"mem:a", "ep:a"}) is None
+    # One copy refused by the gate, the other passed it and fell below the count: the
+    # count lost the answer. Blaming the gate for one refused copy would hide the ranking.
+    cut = _trace(arms=["mem:a", "ep:a"], decisions=[("mem:a", False), ("ep:a", True)],
+                 before_cut=["mem:x", "ep:a"], limit=1)
+    assert confirm(cut, {"mem:a", "ep:a"}) == "RANKING_MISS"
+    # Every copy refused by the gate is the gate's loss, even with a row cut by the count.
+    refused = _trace(arms=["mem:a", "ep:a"], decisions=[("mem:a", False), ("ep:a", False)],
+                     before_cut=["mem:x", "ep:a"], limit=1)
+    assert confirm(refused, {"mem:a", "ep:a"}) == "FILTER_DROP"
+    # A copy that never reached the gate does not stand for one that passed it.
+    unseen = _trace(arms=["mem:a", "ep:a"], decisions=[("mem:a", False)],
+                    before_cut=["mem:x", "ep:a"], limit=1)
+    assert confirm(unseen, {"mem:a", "ep:a"}) == "FILTER_DROP"
 
 
 def test_confirm_separates_what_was_shown_from_what_the_reader_did():

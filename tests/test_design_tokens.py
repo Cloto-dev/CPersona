@@ -20,8 +20,14 @@ The documentation draws only with the shared tokens, so the same pairs cover it.
 """
 
 import colorsys
+import functools
+import importlib.util
 import json
 import re
+import shutil
+import subprocess
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -133,7 +139,7 @@ def test_the_dashboard_serves_the_tokens_and_loads_them_first():
     assert links == ["tokens.css", "app.css"], links
 
 
-def test_the_documentation_builds_the_tokens_in_and_loads_them_first():
+def test_the_documentation_builds_the_tokens_in_and_loads_them_first(monkeypatch):
     mkdocs = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
     hooks = mkdocs[mkdocs.index("\nhooks:\n") :].split("\n\n", 1)[0]
     assert "  - scripts/docs_tokens.py" in hooks
@@ -142,6 +148,35 @@ def test_the_documentation_builds_the_tokens_in_and_loads_them_first():
     hook = (ROOT / "scripts" / "docs_tokens.py").read_text(encoding="utf-8")
     assert '"cpersona" / "dashboard" / "static" / "tokens.css"' in hook
     assert 'SITE_PATH = "stylesheets/tokens.css"' in hook
+    # Run the hook against a stand-in for mkdocs' File: listing the hook and the
+    # stylesheet in mkdocs.yml proves nothing if on_files hands the build back
+    # without the tokens file, since the page then falls back to the theme's colours.
+    generated = []
+
+    class File:
+        @classmethod
+        def generated(cls, config, src_uri, *, abs_src_path):
+            generated.append((config, src_uri, abs_src_path))
+            return ("file", src_uri)
+
+    files_module = types.ModuleType("mkdocs.structure.files")
+    files_module.File = File
+    monkeypatch.setitem(sys.modules, "mkdocs", types.ModuleType("mkdocs"))
+    monkeypatch.setitem(sys.modules, "mkdocs.structure", types.ModuleType("mkdocs.structure"))
+    monkeypatch.setitem(sys.modules, "mkdocs.structure.files", files_module)
+    spec = importlib.util.spec_from_file_location("docs_tokens_under_test", ROOT / "scripts" / "docs_tokens.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    config, files = object(), [("file", "index.md")]
+    returned = module.on_files(files, config)
+    # The build's own files come back with exactly one more: the tokens, at the path
+    # extra_css asks for, read from the file the dashboard serves.
+    assert returned is files and returned == [("file", "index.md"), ("file", "stylesheets/tokens.css")], returned
+    assert len(generated) == 1, generated
+    (passed_config, src_uri, abs_src_path) = generated[0]
+    assert passed_config is config and src_uri == "stylesheets/tokens.css"
+    assert Path(abs_src_path).resolve() == (STATIC / "tokens.css").resolve(), abs_src_path
+    assert Path(abs_src_path).read_text(encoding="utf-8") == TOKENS_CSS
 
 
 def test_the_pages_own_colour_settings_match_the_tokens():
@@ -240,6 +275,46 @@ def test_the_network_reads_on_its_ground(theme_name):
         assert ratio(theme[mark], ground) >= 3, mark
 
 
+@functools.cache
+def _canvas_line_tokens() -> dict[str, set[str]]:
+    """The --net-* token the network's draw() strokes each kind of line with.
+
+    draw() runs in node against a recording canvas: NET maps each name to its token
+    name, and every link of a kind sits at its own x, so each stroke says which kind
+    it drew and in which token.
+    """
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed; the dashboard-a11y job runs the page's script with it")
+    start = JS.index("\n  function draw() {")
+    draw = JS[start : JS.index("\n  function loop() {", start)]
+    kinds = ["structure", "part", "near", "similar", "co", "declared"]
+    script = (
+        "class Path2D { constructor() { this.xs = []; } moveTo(x) { this.xs.push(x); } lineTo() {} arc() {} }\n"
+        "const strokes = [];\n"
+        "const noop = () => {};\n"
+        "const ctx = { setTransform: noop, fillRect: noop, beginPath: noop, arc: noop, fill: noop,\n"
+        "  drawImage: noop, strokeText: noop, fillText: noop,\n"
+        "  stroke(p) { strokes.push([this.strokeStyle, p ? p.xs : []]); } };\n"
+        f"const NET = Object.fromEntries({json.dumps(list(NET_DRAWN))}.map(k => [k, `net-${{k}}`]));\n"
+        "const NIGHT = NET.ground, FONT = 'sans', LINE_GAIN = 1, calmDots = false;\n"
+        f"const kinds = {json.dumps(kinds)};\n"
+        "const s = { view: { x: 0, y: 0, k: 1 }, DPR: 1, W: 10, H: 10, hover: null, sel: null,\n"
+        "  show: Object.fromEntries(kinds.map(k => [k, true])) };\n"
+        "const G = { nodes: [], links: kinds.map((kind, i) => ({ kind, w: 0.9, a: { x: i, y: 0 }, b: { x: i, y: 1 } })) };\n"
+        "const adj = new Map(), radius = () => 1, drawStar = noop, hub = () => false, day = () => '';\n"
+        f"{draw}\n"
+        "draw();\n"
+        "process.stdout.write(JSON.stringify(strokes));\n"
+    )
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
+    drawn: dict[str, set[str]] = {}
+    for colour, xs in json.loads(out):
+        for x in xs:
+            drawn.setdefault(kinds[x], set()).add(colour)
+    return drawn
+
+
 @pytest.mark.parametrize("theme_name", ["light", "dark"])
 def test_the_legend_draws_each_line_as_the_canvas_does_and_visibly(theme_name):
     theme = LIGHT if theme_name == "light" else DARK
@@ -251,6 +326,12 @@ def test_the_legend_draws_each_line_as_the_canvas_does_and_visibly(theme_name):
     assert legend["declared"][0] == "net-accent"
     for kind in ("co", "part", "structure"):
         assert legend[kind][0] == "net-ink", kind
+    # The canvas itself strokes each of those kinds in the token its legend line
+    # shows; a canvas that swapped its ink and accent would draw declared relations
+    # in a colour the legend gives to the others, while the legend still looked right.
+    canvas = _canvas_line_tokens()
+    for kind in ("declared", "co", "part", "structure"):
+        assert canvas.get(kind) == {legend[kind][0]}, (kind, canvas.get(kind), legend[kind][0])
     for kind, (token, alpha) in legend.items():
         assert ratio(over(theme[token], alpha, ground), ground) >= 3, (kind, token, alpha)
 
