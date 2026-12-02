@@ -124,12 +124,17 @@ def test_local_blobs_stored_is_the_write_gate_rule():
     assert local_blobs_stored("remote", False) is False
 
 
-def test_write_gate_and_checks_read_the_same_rule():
+@pytest.mark.asyncio
+async def test_write_gate_and_checks_read_the_same_rule(monkeypatch, fake_embedding_client):
     """bug-182: the write path and the maintenance layer must not drift apart.
 
     Both sites call ``config.local_blobs_stored``; this pins that neither one
     re-inlines the condition (which is how the checks layer came to disagree
     with the writer in the first place).
+
+    The second half drives every site through all four policy combinations, so
+    a site that still mentions the predicate somewhere but no longer decides by
+    it (or decides by a different rule) is caught by what it does.
     """
     import inspect
 
@@ -142,6 +147,52 @@ def test_write_gate_and_checks_read_the_same_rule():
             "config.local_blobs_stored"
         )
         assert "local_blobs_stored(" in src
+
+    db = await get_db()
+    for mode in ("local", "remote"):
+        for store_blob in (True, False):
+            expected = local_blobs_stored(mode, store_blob)
+            policy = f"mode={mode} STORE_BLOB={store_blob}"
+            await db.execute("DELETE FROM memories")
+            await db.commit()
+            vector._embedding_client = fake_embedding_client
+            _writer_policy(monkeypatch, mode, store_blob)
+            _updater_policy(monkeypatch, mode, store_blob)
+            monkeypatch.setattr(checks, "VECTOR_SEARCH_MODE", mode)
+            monkeypatch.setattr(checks, "STORE_BLOB", store_blob)
+
+            # The writer: local mode must keep a BLOB even with STORE_BLOB off
+            # (the local scan is the only retriever there). A gate that reads
+            # STORE_BLOB alone leaves local rows unsearchable and still answers
+            # "stored".
+            res, blob = await _store_and_read_blob(f"store under {policy}")
+            assert (blob is not None) is expected, (
+                f"do_store disagrees with local_blobs_stored under {policy}: blob={blob!r}"
+            )
+            assert res["embedded"] is expected, (policy, res)
+
+            # The updater is a second writer with its own copy of the gate.
+            _, blob = await _update_and_read_blob(res["id"], f"update under {policy}")
+            assert (blob is not None) is expected, (
+                f"do_update_memory disagrees with local_blobs_stored under {policy}: "
+                f"blob={blob!r}"
+            )
+
+            # The checks layer must judge a NULL row by the same rule: info (a
+            # NULL the writer would also leave) exactly when the writer stores
+            # no BLOB, critical otherwise. A checks layer on a different rule
+            # either silences a broken local pipeline or re-embeds what the
+            # writer will NULL again.
+            await db.execute("DELETE FROM memories")
+            await db.commit()
+            await _seed_memory(db, f"null row under {policy}")
+            vector._embedding_client = CountingEmbedder()
+            issues = await checks.check_null_embedding(db, AGENT, fix=False)
+            assert len(issues) == 1, (policy, issues)
+            assert issues[0]["severity"] == ("critical" if expected else "info"), (
+                policy,
+                issues[0],
+            )
 
 
 # ============================================================

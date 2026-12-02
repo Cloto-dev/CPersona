@@ -78,6 +78,12 @@ async def test_calibrate_survives_a_poison_blob(clean_db):
     await db.commit()
     res = await admin_handlers.do_calibrate_threshold("poison-agent")  # must not raise
     assert isinstance(res, dict)
+    # The corrupt row is skipped, not fatal: a calibration that gives up on it answers
+    # with an error dict, which is still a dict.
+    assert res.get("ok") is True, res
+    # Exactly the 10 decodable rows were measured: the corrupt one is neither counted
+    # nor allowed to cost a valid row its place in the sample.
+    assert res["sampled_embeddings"] == 10, res
 
 
 # ---------------------------------------------------------------------------
@@ -195,14 +201,43 @@ async def test_prefetch_empty_without_embedding_client(clean_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_check_health_fills_null_embeddings_via_cache(clean_db, fake_embedding_client):
+async def test_check_health_fills_null_embeddings_via_cache(clean_db, fake_embedding_client, monkeypatch):
     from cpersona import maintenance_handlers
 
+    embedded = []
+    real_embed = fake_embedding_client.embed
+
+    async def counting_embed(texts):
+        embedded.extend(texts)
+        return await real_embed(texts)
+
+    monkeypatch.setattr(fake_embedding_client, "embed", counting_embed)
+
+    prefetched = []
+    real_prefetch = checks.prefetch_null_embeddings
+
+    async def recording_prefetch(*args, **kwargs):
+        cache = await real_prefetch(*args, **kwargs)
+        prefetched.append(set(cache["memories"]))
+        return cache
+
+    monkeypatch.setattr(checks, "prefetch_null_embeddings", recording_prefetch)
+
     db = clean_db
-    await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('h', 'fill me', '')")
+    cur = await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('h', 'fill me', '')")
+    mem_id = cur.lastrowid
     await db.commit()
     await maintenance_handlers.do_check_health(agent_id="h", fix=True)
     row = await db.execute_fetchall(
         "SELECT embedding FROM memories WHERE agent_id = 'h' AND content = 'fill me'"
     )
     assert row[0][0] is not None  # the null embedding was repaired
+    # The row's vector was computed once, before the locked run, and that blob is what
+    # the locked repair wrote. A locked pass that ignores the cache leaves the row NULL
+    # for the second unlocked pass, which embeds the same text a second time.
+    assert embedded.count("fill me") == 1, embedded
+    # Two prefetches run: the one ahead of the locked run, which must carry the row in,
+    # and the second unlocked pass, which must find it already filled. A locked run that
+    # skips the cache, or a missing first prefetch, still ends with the row repaired by
+    # the second pass, so the final embedding alone cannot tell them apart.
+    assert prefetched == [{mem_id}, set()], prefetched

@@ -22,6 +22,7 @@ import itertools
 import json
 import pathlib
 import random
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -225,11 +226,15 @@ async def test_the_index_offers_every_row_the_authority_admits(store):
 @pytest.mark.asyncio
 async def test_a_period_bound_the_sql_cannot_read_admits_nothing(store, tmp_path):
     db, path = store
-    for p in (path, _missing(tmp_path)):
+    for p, source in ((path, "index"), (_missing(tmp_path), "live")):
         got = await coarse_search.coarse_candidates(
             db, _vector(2), agent_id=AGENT, period=("not a time", "2026-04-01 00:00:00"), path=p,
         )
         assert got.rows() == []
+        # The live store also admits nothing here, so an index that trips over the
+        # unreadable bound and falls back still returns no rows: only the source
+        # shows that the index answered the period itself.
+        assert got.source == source, (p, got.source)
 
 
 @pytest.mark.asyncio
@@ -320,6 +325,22 @@ async def test_the_lost_embedding_probe_reads_the_partial_index(db):
         (10, AGENT),
     )
     assert any("idx_memories_lost_embedding" in str(r[-1]) for r in plan), plan
+    # The statement above is a copy; plan the one the probe itself sends. A probe
+    # that lets the planner use agent_id answers the same rows through the agent
+    # index, scanning every row of the agent instead of only the rows without an
+    # embedding.
+    sent = []
+
+    class _Recording:
+        async def execute_fetchall(self, sql, params=()):
+            sent.append((sql, params))
+            return await db.execute_fetchall(sql, params)
+
+    lost = await coarse_search._lost_since_build(_Recording(), SimpleNamespace(watermark=10), [1, 2], AGENT)
+    assert lost is False and len(sent) == 1, sent
+    sql, params = sent[0]
+    plan = await db.execute_fetchall("EXPLAIN QUERY PLAN " + sql, params)
+    assert any("idx_memories_lost_embedding" in str(r[-1]) for r in plan), (sql, plan)
 
 
 @pytest.mark.asyncio

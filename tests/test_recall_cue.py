@@ -665,6 +665,23 @@ async def test_a_period_past_the_representable_range_is_clipped_not_raised(fake_
     assert "error" not in out and out["messages"]
     rec = await reconstruct.do_reconstruct(AGENT, QUERY, count=3, time_cue=time_cue)
     assert "error" not in rec and rec["items"]
+    # A `before` reaches past the far end of the range; every other case reaches past
+    # year 1. The period is clipped to the end it passed and keeps its other end.
+    earliest = datetime.min.replace(tzinfo=timezone.utc)
+    latest = datetime.max.replace(tzinfo=timezone.utc)
+    reaches_future = "before" in time_cue
+    for answer in (out, rec):
+        # A cue clipped to the wrong end points only at the far future, so it is set
+        # aside as recent-only and recall still answers, without the cue.
+        assert "ignored" not in answer["time_cue"], answer["time_cue"]
+        start, end = (datetime.fromisoformat(w) for w in answer["time_cue"]["period"])
+        # A clip to the wrong end turns the period around, or moves a far-future
+        # period to year 1, and the answer still holds rows.
+        assert start < end, answer["time_cue"]["period"]
+        if reaches_future:
+            assert end == latest and earliest < start < NOW, answer["time_cue"]["period"]
+        else:
+            assert start == earliest and end < latest, answer["time_cue"]["period"]
 
 
 @pytest.mark.asyncio

@@ -224,10 +224,22 @@ async def test_a_seated_record_is_not_credited(db, monkeypatch):
     """bug-453: no gate admitted it, so its recall count does not move."""
     ids = await _seed(db)
     monkeypatch.setattr(config, "FAR_SEATS_ENABLED", True)
+    # The recall count is only bumped with confidence on; off, no row is credited at all
+    # and a count of 0 on the seated rows would hold whatever the seats did.
+    monkeypatch.setattr(M, "CONFIDENCE_ENABLED", True)
     out = await _recall()
     assert _far(out["messages"])
+    # The rows checked below are the ones actually seated, not two that merely stayed out.
+    assert {m["ref"] for m in _far(out["messages"])} == {f"mem:{ids[45]}", f"mem:{ids[50]}"}
     rows = await db.execute_fetchall("SELECT recall_count FROM memories WHERE id IN (?, ?)", (ids[45], ids[50]))
     assert [r[0] for r in rows] == [0, 0]
+    # The same recall did credit the rows the gate admitted: without this, a recall that
+    # credited nothing would pass the check above as well.
+    answered = [int(m["ref"].removeprefix("mem:")) for m in _others(out["messages"]) if m["ref"].startswith("mem:")]
+    assert answered
+    marks = ", ".join("?" * len(answered))
+    credited = await db.execute_fetchall(f"SELECT recall_count FROM memories WHERE id IN ({marks})", answered)
+    assert [r[0] for r in credited] == [1] * len(answered)
 
 
 @pytest.mark.asyncio

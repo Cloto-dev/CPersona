@@ -50,6 +50,10 @@ def test_a_decimal_point_is_not_a_sentence_end():
     text = "value 3.14159 and more words here"
     # "3." is followed by a digit: the whitespace class decides, at the last space <= 20.
     assert choose_cut(text, 20) == 18
+    # At 20 a cut after "3." (8) is under half the window and would be passed over
+    # anyway. At 12 it is not: reading the point as a sentence end cuts at 8 instead of
+    # at the space after "value".
+    assert choose_cut(text, 12) == 6
 
 
 def test_a_half_width_mark_at_the_window_is_not_a_sentence_end_when_text_continues():
@@ -448,8 +452,26 @@ async def test_a_failed_token_report_during_the_build_is_retried_not_written(win
         mem = (await memory_handlers.do_store(AGENT, {"content": LONG}))["id"]
         windowed.token_window = None
         monkeypatch.setattr(tasks, "TASK_RETRY_DELAY", 0)
+        attempts = []
+        real_build = nodes.build_nodes
+
+        async def build_and_record(payload):
+            try:
+                outcome = await real_build(payload)
+            except Exception as e:
+                attempts.append(type(e))
+                raise
+            attempts.append(outcome)
+            return outcome
+
+        monkeypatch.setattr(nodes, "build_nodes", build_and_record)
         await tmp.drain()
         assert await tmp.nodes_of("mem", mem) == []
+        # The build has to raise for the queue to retry it: a build that returned an
+        # outcome instead would be logged as completed and deleted after one attempt,
+        # with the record left without nodes and nothing left to build them.
+        assert attempts == [nodes.TokensUnknown] * tasks.TASK_MAX_RETRIES
+        assert all(task_type != nodes.TASK_TYPE for task_type, _ in await tmp.pending())
 
 
 @pytest.mark.asyncio

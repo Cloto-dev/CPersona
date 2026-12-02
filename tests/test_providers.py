@@ -455,6 +455,14 @@ def test_a_duplicated_row_is_not_a_reorder():
     rows = _rows(3)
     with pytest.raises(providers.ProviderContractError):
         providers.check_reorder("prior.apply", rows, [rows[0], rows[0], rows[1]])
+    # The return above also drops rows[2], so it fails even a check that only asks
+    # whether every row came back. A return that keeps every row and repeats one of
+    # them must fail too, or a provider can seat the same memory twice.
+    providers.check_reorder("prior.apply", rows, [rows[2], rows[0], rows[1]])
+    with pytest.raises(providers.ProviderContractError, match="not the rows it was given"):
+        providers.check_reorder("prior.apply", rows, [rows[0], rows[1], rows[2], rows[0]])
+    with pytest.raises(providers.ProviderContractError, match="not the rows it was given"):
+        providers.check_reorder("prior.apply", rows, [rows[1], rows[1], rows[0], rows[2]])
 
 
 def test_the_seat_count_and_eligibility():

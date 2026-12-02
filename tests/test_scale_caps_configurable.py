@@ -26,6 +26,9 @@ an attribute set by a test proves only that Python has attributes.
 # CPERSONA_EMBEDDING_MODE before any cpersona module is imported, and these
 # tests set and unset only the variables they are about.
 import importlib
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -92,6 +95,54 @@ def test_the_consumers_read_the_config_value():
     assert checks.INVALID_SOURCE_CLASSIFY_CAP == config.INVALID_SOURCE_CLASSIFY_CAP
     assert checks.REEMBED_ROW_CAP == config.REEMBED_ROW_CAP
     assert vector_index.MAX_EXCLUDED_IDS == config.VECTOR_INDEX_MAX_EXCLUDED_IDS
+
+    # The equalities above compare shipped defaults, and two of the caps share
+    # 5000: a consumer bound to the WRONG config attribute agrees with the right
+    # one until an operator moves only one of them. Give every cap its own
+    # override in a fresh interpreter (the settings resolve at import, and
+    # reloading ``checks`` here would split the references other modules hold)
+    # and read each consumer back: a swapped or hard-coded binding reports
+    # another cap's number, or the default, instead of its own.
+    overrides = {
+        "CPERSONA_NEAR_DUPLICATE_ROW_CAP": 37,
+        "CPERSONA_INVALID_SOURCE_CLASSIFY_CAP": 41,
+        "CPERSONA_REEMBED_ROW_CAP": 43,
+        "CPERSONA_VECTOR_INDEX_MAX_EXCLUDED_IDS": 47,
+    }
+    read = (
+        "from cpersona import checks, vector_index; "
+        "print(checks.NEAR_DUPLICATE_ROW_CAP, checks.INVALID_SOURCE_CLASSIFY_CAP, "
+        "checks.REEMBED_ROW_CAP, vector_index.MAX_EXCLUDED_IDS)"
+    )
+    env = dict(os.environ, **{k: str(v) for k, v in overrides.items()})
+    out = subprocess.run(
+        [sys.executable, "-c", read],
+        env=env,
+        # The checkout under test, not whichever copy the interpreter has installed.
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout.split()
+    consumers = dict(
+        zip(
+            [
+                "checks.NEAR_DUPLICATE_ROW_CAP",
+                "checks.INVALID_SOURCE_CLASSIFY_CAP",
+                "checks.REEMBED_ROW_CAP",
+                "vector_index.MAX_EXCLUDED_IDS",
+            ],
+            (int(v) for v in out[-4:]),
+            strict=True,
+        )
+    )
+    assert consumers == {
+        "checks.NEAR_DUPLICATE_ROW_CAP": 37,
+        "checks.INVALID_SOURCE_CLASSIFY_CAP": 41,
+        "checks.REEMBED_ROW_CAP": 43,
+        "vector_index.MAX_EXCLUDED_IDS": 47,
+    }, f"a consumer did not follow its own environment variable: {consumers}"
 
 
 def test_the_consumers_do_not_carry_their_own_copy_of_the_number():

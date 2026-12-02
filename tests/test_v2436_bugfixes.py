@@ -13,6 +13,7 @@ silently regress:
            text instead of leaving the old vector attached to it.
 """
 
+import contextlib
 import inspect
 import os
 import tempfile
@@ -113,16 +114,84 @@ async def test_msg_id_unique_is_partial():
     assert dup["result"] == "skipped"
 
 
-def test_do_store_uses_lastrowid_not_reselect():
+@pytest.mark.asyncio
+async def test_do_store_uses_lastrowid_not_reselect(monkeypatch):
     """The remote-index id must come from the INSERT cursor, not a re-SELECT.
 
     Source-level pin (same style as the v2.4.35 middleware test): the racy
     `ORDER BY id DESC` lookup must be gone and lastrowid in its place.
+    The behavioural half below commits other rows on the shared connection
+    right after do_store's own INSERT commits, so any id looked up afterwards
+    lands on one of those rows instead of the stored one.
     """
     src = inspect.getsource(memory_handlers.do_store)
     assert "ORDER BY id DESC" not in src
     assert "lastrowid" in src
     assert "INSERT OR IGNORE INTO memories" in src
+
+    real_transaction = memory_handlers.transaction
+    intruders = ("agent-r", "agent-other")
+
+    @contextlib.asynccontextmanager
+    async def _transaction_then_interleave(*args, **kwargs):
+        async with real_transaction(*args, **kwargs) as db:
+            yield db
+        # Another writer commits on the same connection between do_store's
+        # commit and its use of the new row's id. The rows are newer by id and
+        # by timestamp, so neither "latest id" nor "latest timestamp" finds the
+        # stored row.
+        async with real_transaction() as db:
+            for agent in intruders:
+                await db.execute(
+                    "INSERT INTO memories (agent_id, content, channel, source, timestamp) "
+                    "VALUES (?, ?, '', '{}', '2999-01-01T00:00:00Z')",
+                    (agent, f"intruder for {agent}"),
+                )
+
+    pushed = []
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+    class _HttpStub:
+        async def post(self, url, json=None, timeout=None):
+            pushed.append(json)
+            return _Resp()
+
+    class _RemoteClient:
+        _http_url = "http://index.invalid/embed"
+        _client = _HttpStub()
+
+        async def embed(self, texts):
+            return [[0.5, 0.5, 0.5, 0.5] for _ in texts]
+
+    vector._embedding_client = _RemoteClient()
+    monkeypatch.setattr(memory_handlers, "VECTOR_SEARCH_MODE", "remote")
+    monkeypatch.setattr(memory_handlers, "transaction", _transaction_then_interleave)
+
+    result = await memory_handlers.do_store("agent-r", _msg("the row being stored"))
+    assert result["result"] == "stored"
+
+    db = await get_db()
+    rows = await db.execute_fetchall(
+        "SELECT id, agent_id, content FROM memories ORDER BY id"
+    )
+    own = [r[0] for r in rows if r[2] == "the row being stored"]
+    # The interleaved rows really landed after the stored one, so a max-id
+    # lookup would have picked one of them.
+    assert len(own) == 1 and len(rows) == 3
+    assert max(r[0] for r in rows) != own[0]
+    # A re-SELECT after the commit reports an intruder's id as the stored row.
+    assert result["id"] == own[0]
+    # The remote vector entry is keyed by the same id, so recall through the
+    # index returns this row's content, not the intruder's.
+    assert pushed == [
+        {
+            "namespace": "cpersona:agent-r",
+            "items": [{"id": f"mem:{own[0]}", "text": "the row being stored"}],
+        }
+    ]
 
 
 # --------------------------------------------------------------------------

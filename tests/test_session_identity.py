@@ -166,6 +166,11 @@ def test_a_declared_key_does_not_disturb_the_keyless_bucket(shared_transport, mo
     _fault()
     health.maybe_advisory("s-1", True)
     assert _is_full(health.maybe_advisory()), "a declared caller consumed the keyless notice"
+    # The keyless direction: a keyless call that wipes the declared sessions' memory
+    # hands s-1 the full runbook a second time while every keyless check above passes.
+    repeat = health.maybe_advisory("s-1", True)
+    assert not _is_full(repeat), "a keyless caller re-armed a declared session that was already told"
+    assert "Reminder:" in repeat["runbook"]
 
     # Under a shared transport a fault never downgrades the keyless caller, so the
     # assertion above holds whatever the declared caller did to the keyless state.
@@ -184,6 +189,10 @@ def test_a_declared_key_does_not_disturb_the_keyless_bucket(shared_transport, mo
     # The other direction: a keyless caller having been told must not count as a
     # fresh declared session having been told.
     assert _is_full(health.maybe_advisory("s-2", True)), "the keyless caller consumed a declared session's notice"
+    # s-1 was told before both keyless calls and s-2 just now. Each must get only the
+    # reminder on its next call, or keyless traffic is re-arming the declared bucket.
+    for told in ("s-1", "s-2"):
+        assert not _is_full(health.maybe_advisory(told, True)), f"{told} was told again after keyless calls"
 
 
 def test_hint_severity_keeps_its_downgrade_for_declared_callers(shared_transport):

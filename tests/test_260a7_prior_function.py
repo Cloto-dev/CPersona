@@ -244,11 +244,39 @@ def test_a_moderate_age_uses_the_curve_not_the_floor(age_on):
     assert rows[0]["_prior"] == pytest.approx(1 / (1 + 50 * 0.01))
 
 
-def test_an_undated_row_is_placed_at_the_middle_of_the_scope(age_on):
+def test_an_undated_row_is_placed_at_the_middle_of_the_scope(age_on, monkeypatch):
     rows = [_scored(1, 0.02, ""), _scored(2, 0.02, "not a timestamp")]
     memory_handlers._apply_prior(rows, SPAN, NEWEST)
     mid = max(0.3, 1 / (1 + 500 * 0.01))
     assert rows[0]["_prior"] == pytest.approx(mid) and rows[1]["_prior"] == pytest.approx(mid)
+
+    # With the floor at 0.3 every age past ~233 h weighs the same, so the check above
+    # cannot tell the middle from the oldest edge or from infinitely old. Without a
+    # floor, an undated row must weigh exactly what a row dated 500 h before the
+    # newest (the middle of the 1000 h scope) weighs, and sit strictly between the
+    # newest and the oldest row.
+    monkeypatch.setattr(memory_handlers, "PRIOR_AGE_FLOOR", 0.0)
+    rows = [
+        _scored(1, 0.02, ""),
+        _scored(2, 0.02, "not a timestamp"),
+        _scored(3, 0.02, _iso(500)),
+        _scored(4, 0.02, _iso(0)),
+        _scored(5, 0.02, _iso(1000)),
+    ]
+    memory_handlers._apply_prior(rows, SPAN, NEWEST)
+    prior = {r["id"]: r["_prior"] for r in rows}
+    assert prior[1] == pytest.approx(1 / (1 + 500 * 0.01))
+    assert prior[2] == pytest.approx(prior[1]) and prior[3] == pytest.approx(prior[1])
+    assert prior[5] < prior[1] < prior[4]
+
+    # Measured from now, the middle of the scope is the idle time plus half the
+    # width: 100 h idle puts an undated row at 600 h, the same as its dated twin.
+    monkeypatch.setattr(memory_handlers, "PRIOR_AGE_ANCHOR", "now")
+    rows = [_scored(1, 0.02, ""), _scored(3, 0.02, _iso(500))]
+    memory_handlers._apply_prior(rows, SPAN, NEWEST + timedelta(hours=100))
+    prior = {r["id"]: r["_prior"] for r in rows}
+    assert prior[1] == pytest.approx(1 / (1 + 600 * 0.01))
+    assert prior[1] == pytest.approx(prior[3])
 
 
 def test_a_row_newer_than_the_anchor_counts_as_age_zero(age_on):

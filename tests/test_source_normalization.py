@@ -20,6 +20,7 @@ contract:
 """
 
 import json
+import types
 
 import pytest
 import pytest_asyncio
@@ -466,7 +467,7 @@ def test_store_schema_accepts_the_legacy_shapes_the_seam_folds():
     assert normalize_source(None) == (None, False)
 
 
-def test_alias_summary_tracks_the_mapping_table():
+def test_alias_summary_tracks_the_mapping_table(monkeypatch):
     """Adding an alias changes the generated sentence — the C26 doc-drift
     class (prose stating a rule the code stopped implementing) cannot recur
     for this surface without the generator itself being bypassed."""
@@ -475,6 +476,28 @@ def test_alias_summary_tracks_the_mapping_table():
     baseline = utils.source_type_alias_summary()
     assert "'assistant'" in baseline and "'Agent'" in baseline
     assert "'user'" not in baseline  # case variants are implied, not enumerated
+
+    # Every folded spelling in the live table is named in the sentence. A
+    # summary that skips an alias tells callers a legacy spelling is rejected
+    # when the write seam actually folds it.
+    for alias, canon in utils._TYPE_ALIASES.items():
+        if alias != canon.lower():
+            assert f"'{alias}'" in baseline, (alias, baseline)
+
+    # Adding an alias to the table must reach the sentence. A summary that is
+    # a frozen copy of today's output still contains every substring above,
+    # but it keeps describing the old table after the mapping grows.
+    monkeypatch.setitem(utils._TYPE_ALIASES, "bot", "Agent")
+    grown = utils.source_type_alias_summary()
+    assert grown != baseline
+    assert "'ai' / 'assistant' / 'bot' are normalized to 'Agent'" in grown, grown
+
+    # Removing an alias must drop it from the sentence too, or the prose keeps
+    # promising a fold the seam no longer performs.
+    monkeypatch.delitem(utils._TYPE_ALIASES, "session")
+    shrunk = utils.source_type_alias_summary()
+    assert "'session'" not in shrunk, shrunk
+    assert "'System'" not in shrunk, shrunk
 
 
 # ---------------------------------------------------------------------------
@@ -502,7 +525,7 @@ def test_serde_inner_int_is_left_untouched():
 
 
 @pytest.mark.asyncio
-async def test_fix_counts_unparseable_source_as_unmapped_not_mapped(clean_db):
+async def test_fix_counts_unparseable_source_as_unmapped_not_mapped(clean_db, monkeypatch):
     """A row whose source is valid JSON to SQLite but not a JSON *object* the
     mapper understands must land in `unmapped` and stay byte-identical —
     check_invalid_json owns that row, and counting it as mapped would claim a
@@ -524,3 +547,39 @@ async def test_fix_counts_unparseable_source_as_unmapped_not_mapped(clean_db):
         "SELECT source FROM memories WHERE agent_id = 'c24'"
     )
     assert rows[0][0] == "17", "an unrecognised source must survive the fixer verbatim"
+
+    # The per-row parse guard itself. SQLite's json_valid() filter means no
+    # stored value reaches Python unparseable today, so a decoder that rejects
+    # one row stands in for a parser disagreement. The row holds a source the
+    # mapper WOULD fold if it were read; a guard that counted the parse
+    # failure as a repair reports mapped=1 and overwrites the row with a
+    # fabricated value instead of leaving it for check_invalid_json.
+    unreadable = '{"type":"user","id":"u-parse"}'
+    real_loads = json.loads
+
+    def _loads(raw, *args, **kwargs):
+        if raw == unreadable:
+            raise json.JSONDecodeError("rejected for this test", raw, 0)
+        return real_loads(raw, *args, **kwargs)
+
+    monkeypatch.setattr(
+        checks,
+        "json",
+        types.SimpleNamespace(
+            loads=_loads, dumps=json.dumps, JSONDecodeError=json.JSONDecodeError
+        ),
+    )
+    async with transaction() as db_tx:
+        await db_tx.execute(
+            "INSERT INTO memories (agent_id, content, source, timestamp) "
+            "VALUES ('c24-parse', 'unreadable source', ?, 't')",
+            (unreadable,),
+        )
+        ran = await checks.check_invalid_source_type(db_tx, "c24-parse", fix=True)
+
+    assert ran and ran[0]["count"] == 1, ran
+    assert ran[0]["mapped"] == 0 and ran[0]["unmapped"] == 1, ran
+    rows = await clean_db.execute_fetchall(
+        "SELECT source FROM memories WHERE agent_id = 'c24-parse'"
+    )
+    assert rows[0][0] == unreadable, "a source that failed to parse must not be rewritten"

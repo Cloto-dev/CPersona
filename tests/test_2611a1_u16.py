@@ -442,6 +442,29 @@ def test_bug531_a_removed_row_is_neither_served_nor_written_back(tmp_path):
     assert "subB" not in _on_disk(path)[_ISSUER], _on_disk(path)
     assert aliases.AliasLedger(str(path)).peek(_ISSUER, "subB") is None
 
+    # The usual case: the file has sat untouched for a while before the
+    # operator removes the row, so the ledger trusts the fingerprint it
+    # remembered. A removal saved in place at the same length (the editor kept
+    # the padding) leaves inode and size unchanged and differs only in its
+    # modification time; a ledger that stops comparing that time keeps the row
+    # live, and the next issuance writes it back to the file.
+    _write_ledger(path, {_ISSUER: {"subA": _A, "subB": _A}})
+    held = path.read_text(encoding="utf-8")
+    now = os.stat(path).st_mtime
+    os.utime(path, (now - 60, now - 60))
+    assert ledger.peek(_ISSUER, "subB") == _A
+    inode, size = os.stat(path).st_ino, os.stat(path).st_size
+
+    removed = json.dumps({"version": 1, "aliases": {_ISSUER: {"subA": _A}}}, sort_keys=True)
+    path.write_text(removed.ljust(len(held)), encoding="utf-8")
+    os.utime(path, (now - 30, now - 30))
+    assert (os.stat(path).st_ino, os.stat(path).st_size) == (inode, size)
+
+    ledger.resolve_or_issue(_ISSUER, "subD")  # an unrelated first sign-in
+    assert "subB" not in _on_disk(path)[_ISSUER], "a removed row of a settled file was written back"
+    assert ledger.peek(_ISSUER, "subB") is None, "a removal from a settled file went unseen"
+    assert aliases.AliasLedger(str(path)).peek(_ISSUER, "subB") is None
+
 
 @pytest.mark.asyncio
 async def test_bug531_the_boundary_follows_a_relink_without_a_restart(db, tmp_path, acl_reset):

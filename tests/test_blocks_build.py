@@ -241,6 +241,7 @@ async def test_a_failed_embedding_leaves_the_previous_set_intact(enabled, monkey
     """A partial set is never published: the request raises, the queue retries,
     and what was already stored is still what the search sees."""
     async with _TempDB() as tmp:
+        monkeypatch.setattr(config, "reported_embedding_model", lambda: "model-a")
         result = await memory_handlers.do_store(AGENT, {"content": MANY})
         await tmp.drain()
         before = await tmp.rows(parent_id=result["id"])
@@ -250,6 +251,16 @@ async def test_a_failed_embedding_leaves_the_previous_set_intact(enabled, monkey
             raise RuntimeError("the embedding server is down")
 
         monkeypatch.setattr(enabled, "embed", broken)
+
+        # A model swap leaves the text alone, so no trigger touches the set: the
+        # build must run (the set is no longer current) and then fail. A build
+        # that cleared the old set before embedding would leave the record with
+        # no blocks at all, and only this comparison against the stored set sees it.
+        monkeypatch.setattr(config, "reported_embedding_model", lambda: "model-b")
+        with pytest.raises(RuntimeError, match="embedding server"):
+            await blocks.build_blocks({"kind": "mem", "id": result["id"]})
+        assert await tmp.rows(parent_id=result["id"]) == before
+
         db = await database.get_db()
         await db.execute(
             "UPDATE memories SET content = ? WHERE id = ?", (MANY + "五文目です。", result["id"])

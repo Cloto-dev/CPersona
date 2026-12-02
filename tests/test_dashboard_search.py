@@ -122,9 +122,20 @@ async def test_a_result_counts_its_matches_and_quotes_the_lines(db):
     assert row["lines"] == ["one apple", "apple and apple"]
 
 
-def test_an_empty_search_finds_nothing_rather_than_everything():
+@pytest.mark.asyncio
+async def test_an_empty_search_finds_nothing_rather_than_everything(db):
+    # Rows that any filter-less query would return, so "nothing" is not just an empty table.
+    await _add(db, "apple", "2026-10-01T00:00:00+00:00")
+    await _add(db, "pear", "2026-10-02T00:00:00+00:00", agent="b", project="p", channel="c")
     conn = store.open_store(database.DB_PATH)
     try:
         assert store.search(conn, "   ")["total"] == 0
+        # A search with no words, phrases, operators or properties left after parsing
+        # would otherwise count and list every memory in the store.
+        for text in ("", "   ", '""', "line:()", "[nothing]"):
+            result = store.search(conn, text)
+            assert result == {"total": 0, "rows": []}, text
+        # The same store answers a real search, so the empty answers above are not an empty store.
+        assert store.search(conn, "apple")["total"] == 1
     finally:
         conn.close()

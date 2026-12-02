@@ -115,6 +115,15 @@ async def test_episodes_are_searched_in_summaries_and_keywords(db):
     # The preview starts near the match.
     row = next(r for r in store.episodes(_read(), "garden")["rows"] if r["id"] == by_summary)
     assert "garden" in row["snippet"]
+    # A summary longer than the preview, with the match far past its start: a
+    # preview cut from the start would show only the preamble and never the match.
+    preamble = " ".join(f"step{i}" for i in range(80))
+    far = await _episode(db, "a", f"{preamble} then we finally planned the garden beds together")
+    row = next(r for r in store.episodes(_read(), "garden")["rows"] if r["id"] == far)
+    assert "garden beds" in row["snippet"]
+    assert row["snippet"].startswith("\u2026 ")
+    assert "step0 " not in row["snippet"]
+    assert row["snippet"].index("garden") <= store.SNIPPET_LEAD + len("\u2026 ")
 
 
 @pytest.mark.asyncio

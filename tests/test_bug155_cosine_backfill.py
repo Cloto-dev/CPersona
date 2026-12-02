@@ -387,7 +387,7 @@ async def test_bug155_ragged_dim_blob_stays_none(monkeypatch):
     # with, but the backfill still runs -- the assertion is that it declines
     # gracefully on the width filter instead of crashing or making up a value.
     ragged_blob = struct.pack("<8f", *([0.1] * 8))
-    await _insert_mem(content="apples", blob=ragged_blob)
+    ragged_id = await _insert_mem(content="apples", blob=ragged_blob)
 
     out = await M.do_recall(AGENT, "apples", limit=5, deep=True)
     assert out["messages"], "the ragged-dim row did not survive the quality gate"
@@ -403,6 +403,35 @@ async def test_bug155_ragged_dim_blob_stays_none(monkeypatch):
             assert "cosine" not in reason, (
                 f"ragged-dim row surfaced a backfilled cosine value: {reason!r}"
             )
+
+    # A lone ragged row cannot tell the width filter apart from the defensive
+    # except around the matmul: both leave it at None. Mix it with a row of the
+    # query's width and drive the backfill directly -- the filter must drop only
+    # the ragged row, so the well-formed row still gets its real cosine. Without
+    # the filter the ragged bytes reach the reshape, the whole batch is abandoned,
+    # and the well-formed row silently loses its signal too.
+    good_id = await _insert_mem(content="orchard pears", blob=_pack_of("apples"))
+    # A wider foreign blob as well: a filter that only refuses SHORT blobs would
+    # still let this one break the reshape for its neighbours.
+    wide_id = await _insert_mem(
+        content="orchard plums", blob=struct.pack("<128f", *([0.1] * 128))
+    )
+    ragged_row = {"id": ragged_id, "content": "apples", "source": "{}"}
+    good_row = {"id": good_id, "content": "orchard pears", "source": "{}"}
+    wide_row = {"id": wide_id, "content": "orchard plums", "source": "{}"}
+    for neighbour in (ragged_row, wide_row):
+        db = await get_db()
+        await M._backfill_cosines(db, [neighbour, good_row], "apples", None, "")
+        assert neighbour.get("_cosine") is None, (
+            f"a foreign-width blob was given a cosine: {neighbour!r}"
+        )
+        assert good_row.get("_cosine") is not None, (
+            f"the query-width row lost its cosine next to a foreign-width blob "
+            f"{neighbour!r}: {good_row!r}"
+        )
+        assert abs(good_row["_cosine"] - 1.0) < 1e-4, good_row
+        good_row.pop("_cosine")
+        good_row.pop("_cosine_backfilled", None)
 
 
 # ---------------------------------------------------------------------------
