@@ -484,6 +484,16 @@ async def test_rows_that_cross_agents_are_not_read_even_when_they_exist():
     out = await _reconstruct(count=1, max_hops=2)
     _assert_not_candidates(out, reached, theirs)
     assert set(_claims(out["items"][0])) == {direct}
+    # The output above cannot tell the two guards apart: the relation filter alone
+    # keeps Stray -> Ledger out of the item. Read the graph the walk loads, so a
+    # mention read that lost its agent filter shows up as Stray among the entities
+    # this agent's candidate mentions, and a relation read that lost it shows up as
+    # adjacency between Billing and Payments.
+    graph = await associations.walk_graph(AGENT, [direct], [direct], max_hops=2, per_entity=40)
+    assert graph.mentions == {direct: [ids["Billing"]]}
+    assert cur.lastrowid not in graph.adjacency
+    assert graph.adjacency == {}
+    assert graph.records == {} and graph.rows == {}
 
 
 @pytest.mark.asyncio

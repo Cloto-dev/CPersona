@@ -533,6 +533,30 @@ async def test_keys_already_held_survive_an_outage(idp):
     clock[0] += oauth.JWKS_MIN_REFETCH_SECONDS + 1
     assert await verifier.verify_token(idp.mint()) is not None
 
+    # The token above is answered from the cache, so the outage has not been
+    # met yet. A token naming a key we do not hold is the rotation signal and
+    # forces a refresh into the outage; it is refused, and the key set request
+    # must actually have been made, or nothing below exercises a failed fetch.
+    forged = FakeIdp(issuer=ISSUER, kid="unknown-kid")
+    idp.requests.clear()
+    assert await verifier.verify_token(forged.mint()) is None
+    assert JWKS_URL in idp.requests
+
+    # A refresh that failed must leave the held key in place: without that the
+    # very next token signed with it is refused for as long as the provider is
+    # down, although the key it names was fetched well inside its reuse window.
+    assert await verifier.verify_token(idp.mint()) is not None
+
+    # Past the cooldown the forgotten location sends the next refresh through
+    # the metadata endpoint, which is down too. Failing on that path must not
+    # drop the held key either.
+    idp.metadata_status = 503
+    clock[0] += oauth.JWKS_MIN_REFETCH_SECONDS + 1
+    idp.requests.clear()
+    assert await verifier.verify_token(forged.mint()) is None
+    assert METADATA_URL in idp.requests
+    assert await verifier.verify_token(idp.mint()) is not None
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hours", [2, 24, 168])

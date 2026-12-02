@@ -356,6 +356,19 @@ async def test_recall_with_context_boundary_forwards_every_arg(monkeypatch):
     }
     assert result == {"messages": []}
 
+    # The call above passes "" for project_id, which is also the global-pool
+    # value: a boundary that drops the caller's project and reads only the
+    # global pool would still match it. A non-empty project must arrive as-is,
+    # or a project-scoped recall silently loses every project row.
+    captured.clear()
+    await server.do_recall_with_context_boundary(
+        "a-1", "query-text", ext, 7, "c-1", True, "p-1", "src:1", session_key="s-1"
+    )
+    assert captured["args"] == ("a-1", "query-text")
+    assert captured["kwargs"]["project_id"] == "p-1"
+    assert captured["kwargs"]["channel"] == "c-1"
+    assert captured["kwargs"]["source_id"] == "src:1"
+
 
 @pytest.mark.asyncio
 async def test_recall_with_context_boundary_full_content_stays_at_the_boundary(monkeypatch):

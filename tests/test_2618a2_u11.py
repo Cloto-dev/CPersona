@@ -133,6 +133,19 @@ def test_bug_916_a_fifo_at_the_key_path_neither_blocks_nor_signs(store, tmp_path
         reader.join(5)
         pytest.fail("reading the key blocked on a FIFO at the key path")
     assert len(got["key"]) == 32
+    # A FIFO with text waiting in it would let whoever writes to it choose the key:
+    # a 32-byte key is no proof of that, so check that their text does not sign.
+    remote.clear()
+    held = os.open(_key_file(tmp_path), os.O_RDONLY | os.O_NONBLOCK)  # keeps the text in the pipe
+    try:
+        writer = os.open(_key_file(tmp_path), os.O_WRONLY | os.O_NONBLOCK)
+        os.write(writer, (KNOWN + "\n").encode())
+        os.close(writer)
+        _tokenless_client()
+        assert _signs_with(store) == (False, False), "the text written into a FIFO signed a forged cookie or proof"
+    finally:
+        os.close(held)
+    assert stat.S_ISFIFO(os.lstat(_key_file(tmp_path)).st_mode)  # left as it was, not replaced
 
 
 @posix_modes

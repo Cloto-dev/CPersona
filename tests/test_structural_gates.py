@@ -24,6 +24,7 @@ instead of a comment the analyser trusts blindly.
 
 import ast
 import importlib.util
+import os
 import pathlib
 import re
 
@@ -2625,7 +2626,7 @@ def _fileperms_seam_files(root=None):
         yield path
 
 
-def test_no_caller_creates_a_file_at_the_ambient_umask():
+def test_no_caller_creates_a_file_at_the_ambient_umask(tmp_path, monkeypatch):
     hits = []
     for path in _fileperms_seam_files():
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -2649,6 +2650,37 @@ def test_no_caller_creates_a_file_at_the_ambient_umask():
         assert hasattr(seam, name), (
             f"cpersona/{_FILEPERMS_SEAM} no longer provides {name}; re-read the seam "
             "instead of deleting this gate"
+        )
+
+    # The scan above cannot see a file that SQLite brings into existence: a
+    # sqlite3.connect on a new path is not a spelling it flags, so a writer that
+    # stops pre-creating its database stays green there while the file lands at
+    # 0o644. The recall log opens a SQLite file of its own by name, so it is driven
+    # for real under the default umask and its file mode is read back.
+    if os.name == "posix":
+        import stat
+
+        from cpersona import config, recall_log
+
+        monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "store.db"))
+        log = pathlib.Path(recall_log.log_path())
+        assert not log.exists()
+
+        previous = os.umask(0o022)
+        try:
+            written = recall_log.write(
+                tool="recall", agent_id="gate", project_id=None, channel="", deep=False,
+                query="q", args={}, returned=[], ms=1.0, trace={},
+            )
+        finally:
+            os.umask(previous)
+
+        # A write that failed would leave no file, and the mode below would be unread.
+        assert written is True, "the recall log write itself failed; no mode was measured"
+        mode = stat.S_IMODE(log.stat().st_mode)
+        assert mode == 0o600, (
+            f"the recall log was created at {oct(mode)} under umask 022; it carries "
+            "every query this server answered and must be owner-only"
         )
 
 

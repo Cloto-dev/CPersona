@@ -255,9 +255,23 @@ async def test_the_connection_name_becomes_the_bucket_and_a_malformed_one_is_ign
     assert response.status_code == 200
     assert seen["connection"] == "0123abcd0123abcd"
     assert seen["in_flight"] == 1 and activity.in_flight == 0
+    # The name belongs to the request: once it is answered the caller's context no
+    # longer carries it, or the next request without a name lands in this bucket.
+    assert session.CONNECTION.get() is None
     await _call(app, headers=_auth(**{service.CONNECTION_HEADER: "not a name!"}))
     assert seen["connection"] is None
     assert session.CONNECTION.get() is None
+    # A caller that already had a connection gets its own back, not a blank one.
+    caller = session.CONNECTION.set("feedfacefeedface")
+    try:
+        await _call(app, headers=_auth(**{service.CONNECTION_HEADER: "0123abcd0123abcd"}))
+        assert seen["connection"] == "0123abcd0123abcd"
+        assert session.CONNECTION.get() == "feedfacefeedface"
+        await _call(app, headers=_auth(**{service.CONNECTION_HEADER: "not a name!"}))
+        assert seen["connection"] is None
+        assert session.CONNECTION.get() == "feedfacefeedface"
+    finally:
+        session.CONNECTION.reset(caller)
 
 
 @pytest.mark.asyncio

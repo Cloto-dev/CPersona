@@ -416,7 +416,12 @@ async def test_delete_agent_data_removes_that_agents_whole_graph():
         kept_mem = await _memory(db, "kept", agent_id="agent-kept")
         kept = await _entity(db, "Kept", agent_id="agent-kept", aliases=("k",))
         await _mention(db, kept, f"mem:{kept_mem}")
-        await _relation(db, ("entity", kept), "maintains", ("entity", kept), agent_id="agent-kept")
+        kept_relation = await _relation(
+            db, ("entity", kept), "maintains", ("entity", kept), agent_id="agent-kept"
+        )
+        # The departing agent's assertion about endpoints that stay: no entity or
+        # record trigger fires for it, so only the agent axis can take it.
+        await _relation(db, ("entity", kept), "supports", ("mem", kept_mem), agent_id="agent-gone")
 
         result = await admin_handlers.do_delete_agent_data("agent-gone")
 
@@ -429,6 +434,10 @@ async def test_delete_agent_data_removes_that_agents_whole_graph():
         assert await _count(db, "entity_aliases", "entity_id = ?", (kept,)) == 1
         assert await _count(db, "entity_mentions", "entity_id = ?", (kept,)) == 1
         assert await _count(db, "relations", "agent_id = ?", ("agent-kept",)) == 1
+        # Without the agent-axis delete the departing agent's relation between the
+        # kept agent's entity and memory outlives the wipe; an over-broad delete
+        # takes the kept agent's own relation with it.
+        assert await _relation_ids(db) == {kept_relation}
 
 
 @pytest.mark.asyncio

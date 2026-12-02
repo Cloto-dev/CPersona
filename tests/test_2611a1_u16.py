@@ -409,6 +409,25 @@ def test_bug531_an_operator_relink_takes_effect_on_the_next_call(tmp_path):
     assert ledger.resolve_or_issue(_ISSUER, "subB") == (_B, False)
     assert ledger.peek(_ISSUER, "subB") == _B
 
+    # The usual case: the file has sat untouched for a while before the
+    # operator edits it, so the ledger trusts the fingerprint it remembered
+    # instead of re-reading on every call. A relink that keeps the file's
+    # length and inode differs only in its modification time; a ledger that
+    # stops comparing that time keeps serving the old alias until a restart.
+    _C = "u-cccccccccccc"
+    assert len(_C) == len(_B)
+    now = os.stat(path).st_mtime
+    os.utime(path, (now - 60, now - 60))
+    assert ledger.peek(_ISSUER, "subB") == _B
+    inode, size = os.stat(path).st_ino, os.stat(path).st_size
+
+    _write_ledger(path, {_ISSUER: {"subA": _A, "subB": _C}})
+    os.utime(path, (now - 30, now - 30))
+    assert (os.stat(path).st_ino, os.stat(path).st_size) == (inode, size)
+
+    assert ledger.peek(_ISSUER, "subB") == _C, "a relink of a settled file went unseen"
+    assert ledger.resolve_or_issue(_ISSUER, "subB") == (_C, False)
+
 
 def test_bug531_a_removed_row_is_neither_served_nor_written_back(tmp_path):
     path = tmp_path / "alias_ledger.json"
