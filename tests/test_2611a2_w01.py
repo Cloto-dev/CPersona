@@ -75,6 +75,16 @@ async def test_sibling_directory_sharing_the_root_prefix_is_outside_the_export_d
     assert res.get("ok") is False and "outside export dir" in res.get("error", ""), res
     assert not escaped.exists(), "export wrote into a sibling directory outside the export dir"
     assert admin_handlers.export_file_owner(str(escaped)) is None
+    # The owner lookup is confined the same way. An existing export inside the root
+    # names its agent, so a None for the same file in a sibling is the confinement,
+    # not a missing file. Without this, a lookup that admits the sibling would demand
+    # write on the agent a file outside the export dir names.
+    header = (root / "in.jsonl").read_bytes()
+    assert admin_handlers.export_file_owner(str(root / "in.jsonl")) == "w01"
+    for sibling in (old, two):
+        (sibling / "prior.jsonl").write_bytes(header)
+        owner = admin_handlers.export_file_owner(str(sibling / "prior.jsonl"))
+        assert owner is None, f"the owner lookup read a file in {sibling.name}: {owner!r}"
 
     # The read escape: an import from a directory that only shares the prefix.
     src = _write_jsonl(two / "any.jsonl", [{"_type": "memory", "agent_id": "w01imp", "content": "smuggled"}])

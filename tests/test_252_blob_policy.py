@@ -352,10 +352,19 @@ async def test_fallback_check_counts_only_the_caller_agent(monkeypatch):
     await _seed_memory(db, "mine")
     for i in range(5):
         await _seed_memory(db, f"theirs {i}", agent_id=OTHER)
+    # Every row carries a BLOB, so the embedded count differs between "mine"
+    # (1) and "everyone's" (6). With the other agent's rows left NULL, a count
+    # that ignores the agent would still read 0 and the leak would go unseen.
+    blob = CountingEmbedder.pack_embedding([0.1, 0.2, 0.3])
+    await db.execute("UPDATE memories SET embedding = ?", (blob,))
+    await db.commit()
     _no_local_blobs(monkeypatch)
 
     issues = await checks.check_vector_fallback_config(db, AGENT)
     assert issues[0]["memories"] == 1
+    # The embedded-row count is a corpus figure too: if it is not scoped to
+    # the caller it discloses how many of another agent's rows carry a BLOB.
+    assert issues[0]["memories_with_local_embedding"] == 1
 
 
 @pytest.mark.asyncio

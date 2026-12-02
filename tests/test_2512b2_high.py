@@ -240,25 +240,41 @@ def _verifier(idp):
 async def test_array_scope_claim_does_not_raise(idp):
     """RFC 9068 only RECOMMENDS the space-delimited string; an array must be
     refused (None) or folded, never raised: verify_token's contract says every
-    rejection returns None (cpersona/oauth.py:186-192)."""
+    rejection returns None (cpersona/oauth.py:186-192). The shipped answer is to
+    fold it, and that is pinned too."""
     token = idp.mint(scope=["cpersona:read", "cpersona:write"])
     try:
         result = await _verifier(idp).verify_token(token)
     except Exception as exc:  # noqa: BLE001
         pytest.fail(f"verify_token raised {type(exc).__name__}: {exc}")
     assert result is None or list(result.scopes) == ["cpersona:read", "cpersona:write"]
+    # The array shape is folded, not refused: a legal token from an issuer that
+    # mints scope as a JSON array must authenticate with every scope it names.
+    # Without this, an array that raises inside the identity build is turned
+    # into a None by the refusal path and the token is silently rejected.
+    assert result is not None, "a legal array-scope token was refused"
+    assert list(result.scopes) == ["cpersona:read", "cpersona:write"], result.scopes
 
 
 @pytest.mark.asyncio
 async def test_fractional_exp_claim_does_not_raise(idp):
     """RFC 7519 NumericDate permits a fractional seconds portion; the SDK's
     AccessToken.expires_at is `int | None` (cpersona/oauth.py:270)."""
-    token = idp.mint(exp=time.time() + 300.5)
+    # A fractional part above one half, so rounding and ceiling both land on a
+    # different whole second than truncation does.
+    exp = int(time.time()) + 300.75
+    token = idp.mint(exp=exp)
     try:
         result = await _verifier(idp).verify_token(token)
     except Exception as exc:  # noqa: BLE001
         pytest.fail(f"verify_token raised {type(exc).__name__}: {exc}")
     assert result is None or isinstance(result.expires_at, int)
+    # A conforming issuer's token must be accepted, not refused: a float exp
+    # handed to the model unconverted is rejected and comes back as None.
+    assert result is not None, "a legal fractional-exp token was refused"
+    # The expiry is truncated to whole seconds, which moves it earlier and so
+    # can never extend the token's life; rounding up would.
+    assert result.expires_at == int(exp), (result.expires_at, exp)
 
 
 @pytest.mark.asyncio

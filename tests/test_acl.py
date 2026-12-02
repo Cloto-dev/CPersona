@@ -227,11 +227,47 @@ def test_merge_grant_matrix():
     assert move == [("s", acl.PERM_WRITE), ("t", acl.PERM_WRITE)]
 
 
-def test_empty_agent_id_resolves_to_wildcard():
+def test_empty_agent_id_resolves_to_wildcard(tmp_path, monkeypatch):
     assert _demands("check_health", {"agent_id": ""}) == [("*", acl.PERM_READ)]
     assert _demands("migrate_channel_axis", {}) == [("*", acl.PERM_WRITE)]
     assert _demands("import_memories", {"target_agent_id": ""}) == [("*", acl.PERM_WRITE)]
     assert _demands("export_memories", {"agent_id": ""}) == [("*", acl.PERM_WRITE)]
+
+    # With CPERSONA_EXPORT_DIR set, file I/O is scoped by agent_id, so the
+    # empty agent_id is actually read there. A file in the directory naming
+    # "alpha" makes the file's own demands visible.
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    named = exports / "alpha.jsonl"
+    named.write_text(
+        json.dumps({"_type": "header", "agent_id": "alpha"})
+        + "\n"
+        + json.dumps({"_type": "memory", "agent_id": "alpha"})
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(acl.config, "EXPORT_DIR", str(exports))
+    # The file is live: a named agent_id is joined by the agent the file holds.
+    assert _demands("import_memories", {"target_agent_id": "beta", "input_path": str(named)}) == [
+        ("beta", acl.PERM_WRITE),
+        ("alpha", acl.PERM_READ),
+    ]
+    assert _demands("export_memories", {"agent_id": "beta", "output_path": str(named)}) == [
+        ("beta", acl.PERM_WRITE),
+        ("alpha", acl.PERM_WRITE),
+    ]
+    # An empty, missing or non-string agent_id spans every agent, so it must
+    # demand read-write on "*". Without this, it shrinks to the "" pattern (any
+    # authenticated principal) plus the file's agents, and a client holding
+    # write on "alpha" alone could import into or export every agent.
+    for args in ({"target_agent_id": ""}, {}, {"target_agent_id": 7}):
+        assert _demands("import_memories", {**args, "input_path": str(named)}) == [
+            ("*", acl.PERM_WRITE)
+        ], args
+    for args in ({"agent_id": ""}, {}, {"agent_id": None}):
+        assert _demands("export_memories", {**args, "output_path": str(named)}) == [
+            ("*", acl.PERM_WRITE)
+        ], args
 
 
 def test_fix_true_escalates_health_checks_to_write():

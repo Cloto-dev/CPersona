@@ -342,16 +342,60 @@ def _get(server, path, token="tok"):
     return out
 
 
+def _vectors_sent(body, raw_vectors):
+    """Every place in a JSON body that carries one of these stored vectors, in any form."""
+    import base64
+
+    vecs = [np.frombuffer(v, dtype=np.float32) for v in raw_vectors]
+    texts = set()
+    for v in raw_vectors:
+        texts |= {v.hex(), base64.b64encode(v).decode(), base64.urlsafe_b64encode(v).decode()}
+    found = []
+
+    def walk(x, where):
+        if isinstance(x, dict):
+            for k, val in x.items():
+                walk(val, f"{where}.{k}")
+        elif isinstance(x, list):
+            nums = [n for n in x if isinstance(n, (int, float)) and not isinstance(n, bool)]
+            if x and len(nums) == len(x) and any(
+                len(x) == len(v) and np.allclose(x, v, atol=1e-2) for v in vecs
+            ):
+                found.append(where)
+            for i, val in enumerate(x):
+                walk(val, f"{where}[{i}]")
+        elif isinstance(x, str) and any(t in x for t in texts):
+            found.append(where)
+
+    walk(json.loads(body), "")
+    return found
+
+
 @pytest.mark.asyncio
 async def test_the_endpoint_needs_the_token_and_never_sends_a_vector(db, served):
-    a = (await _five(db))[0]
+    ids = await _five(db)
+    a = ids[0]
+    raw = [
+        r[0]
+        for r in await (
+            await db.execute(
+                f"SELECT embedding FROM memories WHERE id IN ({','.join('?' * len(ids))})", ids
+            )
+        ).fetchall()
+    ]
+    assert len(raw) == 5
     assert _get(served, "/api/graph", token=None)[0] == 401
     status, body = _get(served, "/api/graph")
     folder = json.loads(body)
     assert status == 200 and folder["view"] == "folder" and folder["shown"] == 5
+    # The folder view is the one that reads the embedding column to find the lines, so
+    # it is where a memory's vector could leak onto a point or a line of the answer.
+    assert b"embedding" not in body
+    assert _vectors_sent(body, raw) == []
     status, body = _get(served, f"/api/graph?around={a}&hops=1")
     assert status == 200 and json.loads(body)["center"] == a
     assert b"embedding" not in body
+    assert _vectors_sent(body, raw) == []
     assert _get(served, "/api/graph?around=999999")[0] == 404
     assert _get(served, "/api/graph?around=x")[0] == 400
 
