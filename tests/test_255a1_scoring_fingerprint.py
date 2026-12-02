@@ -225,6 +225,37 @@ def test_fingerprint_input_excludes_scoring_version(monkeypatch):
         sort_keys=True,
     )
     assert SCORING_VERSION not in sample
+
+    # Drive _fingerprint itself and capture every byte string handed to SHA-256, so the
+    # check covers what is actually hashed rather than a hand-built sample.
+    real_sha256 = hashlib.sha256
+    hashed = []
+
+    def _recording_sha256(data=b"", **kwargs):
+        hashed.append(bytes(data))
+        return real_sha256(data, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", _recording_sha256)
+    baseline = _fingerprint(monkeypatch)
+    # A fingerprint that serialises the version string into its input carries it here.
+    assert hashed, "_fingerprint did not hash anything"
+    assert all(SCORING_VERSION.encode("utf-8") not in data for data in hashed), (
+        f"SCORING_VERSION {SCORING_VERSION!r} appears in the bytes _fingerprint hashes"
+    )
+
+    # Moving the version alone must leave the fingerprint byte-identical. If the version
+    # fed the hash (from this module or from cpersona.utils), a bump would re-pin the
+    # golden in the same motion and an unbumped distribution shift could never be told
+    # apart from an intentional one.
+    sentinel = "sentinel-scoring-version-not-a-real-one"
+    monkeypatch.setitem(globals(), "SCORING_VERSION", sentinel)
+    monkeypatch.setattr(utils, "SCORING_VERSION", sentinel)
+    hashed.clear()
+    assert _fingerprint(monkeypatch) == baseline, (
+        "_fingerprint changed when only SCORING_VERSION changed"
+    )
+    assert all(sentinel.encode("utf-8") not in data for data in hashed)
+
     # And the module-level golden must be pinned to a real hash, not left dangling.
     assert len(GOLDEN_FINGERPRINT) == 64, (
         "GOLDEN_FINGERPRINT is not a SHA-256 hex digest — pin it by running "

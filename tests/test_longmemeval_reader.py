@@ -252,10 +252,22 @@ def test_a_repeat_or_another_effort_is_a_new_call(tmp_path, fake_codex):
     assert len(fake_codex) == 3
 
 
-def test_the_judges_verdict_decides_correctness(tmp_path, fake_codex):
+def test_the_judges_verdict_decides_correctness(tmp_path, fake_codex, monkeypatch):
     item = {"qid": "q", "arm": "expanded", "reference": _ref(answer="a red kettle"), "prompt": "p"}
     result = R.answer_and_grade(item, tmp_path, "low", "low")
     assert result["correct"] is True and result["answer"] == "a red kettle"
+
+    # The same answer to the same reference, but this judge says "no". A grade that ignored the
+    # verdict (always correct, or the answer compared to the reference) would still say correct.
+    def judge_says_no(prompt, system, schema, out, *, model, effort, timeout=180):
+        out.mkdir(parents=True)
+        value = {"verdict": "no"} if "verdict" in schema["properties"] else {"answer": "a red kettle"}
+        return value, {"input_tokens": 10, "output_tokens": 2}
+
+    monkeypatch.setattr(R, "run_isolated", judge_says_no)
+    rejected = R.answer_and_grade(item, tmp_path / "no", "low", "low")
+    assert rejected["answer"] == "a red kettle"
+    assert rejected["correct"] is False, "a 'no' from the judge must grade the answer wrong"
 
 
 def test_an_invalid_verdict_is_an_error_not_a_grade(tmp_path, monkeypatch):

@@ -96,6 +96,28 @@ def test_the_hook_states_the_line_this_tree_is_on(hook):
         f"applies to {line}.x."
     )
 
+    # The comparison above takes its expectation from the hook itself, so a hook
+    # that cut the version in the wrong place would agree with itself. The line
+    # is the version's first two dot-separated numbers, read here without it.
+    major, minor = re.match(r"(\d+)\.(\d+)", cpersona.__version__).groups()
+    assert hook.on_page_markdown(f"applies to {hook.PLACEHOLDER}.") == (
+        f"applies to {major}.{minor}.x."
+    ), "the banner does not name the major.minor line of the tree's own version"
+
+    # A pre-release suffix belongs to the patch, a two-digit minor is one
+    # component, and a bare major.minor is already a line. Without these, a cut
+    # that kept only the major, or one digit of the minor, still names a line.
+    for version, expected in (
+        ("2.5.12b3", "2.5"),
+        ("2.10.0", "2.10"),
+        ("12.3.4", "12.3"),
+        ("3.0a1", "3.0"),
+        ("2.7", "2.7"),
+    ):
+        assert hook.line_of_version(version) == expected, version
+    for version in ("2", "v2.5.0", "", "x.y"):
+        assert hook.line_of_version(version) is None, version
+
 
 def test_a_page_without_the_placeholder_is_returned_unchanged(hook):
     """The hook runs on every page in both languages, so it must be inert elsewhere.

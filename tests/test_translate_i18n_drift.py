@@ -79,14 +79,25 @@ def test_an_edit_matching_nothing_is_refused():
 
 def test_edits_apply_in_order_and_leave_everything_else_byte_identical():
     page = PAGE.format(sha=OLD_SHA)
-    updated = translate.apply_edits(
-        page,
-        [{"search": "3 つの retriever が融合ステップに入力を与えます。",
-          "replace": "3 つの retriever が融合ステップに入力を与えます (keyword は 4 本目ではありません)。",
-          "why": "the English gained a parenthetical"}],
-        "docs/x.ja.md",
-    )
+    edits = [
+        {"search": "3 つの retriever が融合ステップに入力を与えます。",
+         "replace": "3 つの retriever が融合ステップに入力を与えます (keyword は 4 本目ではありません)。",
+         "why": "the English gained a parenthetical"},
+        # Anchors on text that only exists once the first edit has been applied.
+        {"search": "(keyword", "replace": "(BM25 keyword", "why": "the parenthetical was refined"},
+    ]
+    try:
+        updated = translate.apply_edits(page, edits, "docs/x.ja.md")
+    except RuntimeError as exc:
+        # Run out of order, the second anchor has nothing to match yet and is refused.
+        pytest.fail(f"the edits were not applied in the order given: {exc}")
     assert "keyword は 4 本目ではありません" in updated
+    # Every edit lands, each on the result of the one before it. A loop that stops after
+    # the first edit still returns a valid page with the parenthetical in it.
+    assert "(BM25 keyword" in updated, "the second edit was dropped"
+    assert updated == page.replace(
+        edits[0]["search"], edits[0]["replace"].replace("(keyword", "(BM25 keyword")
+    )
     # The untouched half is untouched — the property the whole design exists for.
     assert updated.split("## 分離軸")[1] == page.split("## 分離軸")[1]
     assert "{ #retrieval }" in updated, "an explicit heading id was lost"
@@ -149,7 +160,7 @@ def test_an_unreachable_blob_reports_rather_than_translating_the_whole_page():
 # --------------------------------------------------------------------------------------
 
 
-def test_the_checker_reports_what_a_re_sync_needs():
+def test_the_checker_reports_what_a_re_sync_needs(tmp_path):
     """--json is the updater's input: the recorded blob is what makes a targeted edit possible."""
     proc = subprocess.run(
         ["python3", str(ROOT / "scripts" / "check-i18n-drift.py"), "--json"],
@@ -168,6 +179,27 @@ def test_the_checker_reports_what_a_re_sync_needs():
     )
     for finding in payload["stale"]:
         assert set(finding) >= {"translation", "english", "reason", "translated_blob"}
+
+    # This repository's own translations are normally all current, so the loop above
+    # checks nothing. A stale page in a minimal checkout makes the contract observable.
+    english = "# Title\n\nEnglish body, edited since the translation.\n"
+    tree = _tree(
+        tmp_path,
+        {"x.md": english, "x.ja.md": f"<!-- i18n-source: docs/x.md@blob:{OLD_SHA} -->\n\n# T\n"},
+    )
+    proc = _check(tree, "--json")
+    assert proc.returncode == 0, proc.stderr
+    stale = json.loads(proc.stdout)["stale"]
+    assert [f["reason"] for f in stale] == ["stale"]
+    finding = stale[0]
+    assert set(finding) >= {"translation", "english", "reason", "translated_blob"}
+    # The updater fetches this blob and diffs it against the current English. Without
+    # it, or with the current blob in its place, there is no change to isolate and a
+    # re-sync can only re-translate the whole page.
+    assert finding["translated_blob"] == OLD_SHA
+    assert finding["current_blob"] == drift.blob_sha(tree / "docs" / "x.md")
+    assert finding["translation"] == "docs/x.ja.md"
+    assert finding["english"] == "docs/x.md"
 
 
 # --------------------------------------------------------------------------------------

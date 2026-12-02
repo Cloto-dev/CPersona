@@ -197,6 +197,17 @@ def test_only_review_builds_cancel_a_publish_that_is_already_running():
     assert "pull_request" in match.group("value"), (
         f"cancel-in-progress is {match.group('value')!r}: publishes cancel each other again"
     )
+    # Naming pull_request is not enough: the comparison has to be an equality, so
+    # that it is true only for a review build. Negated, or compared against any
+    # other event, the value still mentions pull_request while every publish is
+    # free to kill the deploy that is already running.
+    assert re.fullmatch(
+        r"\$\{\{\s*github\.event_name\s*==\s*(['\"])pull_request\1\s*\}\}\s*",
+        match.group("value"),
+    ), (
+        f"cancel-in-progress is {match.group('value')!r}: it is not true for exactly the "
+        f"review builds, so a publish can cancel one that has started"
+    )
 
 
 def test_the_version_list_marks_the_build_it_is_for():
@@ -359,6 +370,18 @@ def test_the_copied_language_selector_keeps_what_the_routing_reads():
         assert read_back in main, (
             f"main.html no longer reads {read_back}: this pin is watching the wrong pair"
         )
+    # The two halves have to sit on the same link. The version rows also carry
+    # class="md-select__link", so the file-wide check above stays green when the
+    # language links lose it -- and then a click on a language is no longer an
+    # .md-select__link, its hreflang is never read, and the choice is forgotten.
+    language_links = [tag for tag in re.findall(r"<a\b[^>]*>", partial) if 'hreflang="' in tag]
+    assert language_links, "the copied language selector renders no link carrying hreflang"
+    for tag in language_links:
+        classes = re.search(r'\bclass="(?P<names>[^"]*)"', tag)
+        assert classes and "md-select__link" in classes.group("names").split(), (
+            f"the language link {tag!r} is not an .md-select__link: the routing never "
+            f"reads its hreflang, so a reader's choice is not remembered"
+        )
 
 
 def test_the_selector_gate_runs_on_the_tree_the_assembler_writes():
@@ -486,6 +509,17 @@ def test_the_root_must_serve_a_line_the_table_calls_current(tmp_path):
     rows = "| 2.4.x | **Stable** | — | certified | . |\n| 2.5.x | **Candidate** | not yet | — | . |"
     problems = gate.check_declarations(_map(), "map.json", _written_support(tmp_path, rows))
     assert any("Current tier" in problem for problem in problems), problems
+
+    # The table above has no Current line at all, which is a different report.
+    # Here a Current line exists but the root serves another one: without this
+    # case the gate can stop comparing the root against the Current lines and
+    # every scenario in this test still passes.
+    elsewhere = "| 2.4.x | **Current** | \u2014 | certified | . |\n| 2.5.x | **Candidate** | not yet | \u2014 | . |"
+    misplaced = gate.check_declarations(_map(), "map.json", _written_support(tmp_path, elsewhere))
+    root_reports = [problem for problem in misplaced if "'2.5.x' at its root" in problem]
+    assert len(root_reports) == 1, misplaced
+    assert "2.4.x" in root_reports[0], root_reports
+    assert not any("no line is on the Current tier" in problem for problem in misplaced), misplaced
 
     both = _TWO_LINES + "\n| 2.6.x | **Current** | not yet | — | . |"
     relaxed = gate.check_declarations(
