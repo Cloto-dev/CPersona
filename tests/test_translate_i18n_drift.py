@@ -438,6 +438,11 @@ def _drift_root(tmp_path, ja_text: str, en_text: str = "# Title\n\nEnglish body.
 
 
 def _run_drift(monkeypatch, root, argv=("check-i18n-drift.py", "--strict")):
+    # The checker collects into module-level lists that main() never clears, and
+    # this module is loaded once for every test here; give each run empty lists
+    # so a finding left by an earlier test cannot decide this one's exit code.
+    monkeypatch.setattr(drift, "findings", [])
+    monkeypatch.setattr(drift, "machine_findings", [])
     monkeypatch.setattr(drift, "ROOT", root)
     monkeypatch.setattr(drift.sys, "argv", list(argv))
     return drift.main()
