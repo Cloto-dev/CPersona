@@ -238,13 +238,12 @@ async def test_calibrate_reports_the_honest_model_not_the_api_default(db, monkey
 
 @pytest.mark.asyncio
 async def test_the_staleness_keys_still_carry_the_resolved_model(db, monkeypatch, tmp_path):
-    """The asymmetry is deliberate, so pin it rather than leave it to be tidied up.
+    """Pin which name the calibration sidecar and the vector-index fingerprint record.
 
-    The calibration sidecar and the vector-index fingerprint compare a stored model
-    name against the current one to decide whether the stored numbers still describe
-    the corpus. Feeding them the reported value would make every existing http-mode
-    sidecar and index read as stale on upgrade, recalibrating thresholds and
-    rebuilding indexes that are still valid. They keep the resolved name.
+    Both record the resolved model name as a label. Neither compares it against the
+    current one: the sidecar is checked against the embedding dimension and the
+    scoring fingerprint, the index against the dimension. This pins the resolved name
+    so that switching it to the reported value is a visible change, not a quiet one.
     """
     import inspect
 
@@ -252,16 +251,16 @@ async def test_the_staleness_keys_still_carry_the_resolved_model(db, monkeypatch
     assert "_save_calibration_state(" in source
     sidecar_call = source.split("_save_calibration_state(", 1)[1]
     assert "config.EMBEDDING_MODEL," in sidecar_call.split(")", 1)[0], (
-        "the sidecar's model argument was switched to the reported value; that "
-        "invalidates every stored calibration whose transport does not send a model"
+        "the sidecar's model argument was switched to the reported value; the sidecar "
+        "would record an empty name on a transport that does not send a model"
     )
 
     from cpersona import vector_index
 
     fingerprint = inspect.getsource(vector_index)
     assert '"embedding_model": config.EMBEDDING_MODEL' in fingerprint, (
-        "the index fingerprint was switched to the reported value; existing indexes "
-        "would rebuild on upgrade"
+        "the index fingerprint was switched to the reported value; the index would "
+        "record an empty name on a transport that does not send a model"
     )
 
     # What is written to disk, on the transport where the two names differ: http
@@ -289,11 +288,10 @@ async def test_the_staleness_keys_still_carry_the_resolved_model(db, monkeypatch
     assert sidecar_path.startswith(str(tmp_path)), sidecar_path
     with open(sidecar_path, encoding="utf-8") as fh:
         sidecar = json.load(fh)
-    # A sidecar that records the empty reported name reads as calibrated for a
-    # different model on the next comparison, so a valid calibration is discarded.
+    # The resolved name, not the empty reported one. The sidecar's staleness
+    # checks compare embedding_dim and scoring_version, never this name.
     assert sidecar["embedding_model"] == "text-embedding-3-small", (
-        f"the sidecar recorded {sidecar['embedding_model']!r} instead of the resolved "
-        "model; every stored http-mode calibration would read as stale"
+        f"the sidecar recorded {sidecar['embedding_model']!r} instead of the resolved model"
     )
     assert sidecar["embedding_dim"] == 8, sidecar
 

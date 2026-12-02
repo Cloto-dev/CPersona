@@ -376,7 +376,9 @@ async def test_bug155_ragged_dim_blob_stays_none(monkeypatch):
     """A row with an 8-dim stored blob against a 64-dim query: the width
     filter must sink it out of the batched matmul and the row must reach the
     response cosine-less. Also proves the width filter is what protects the
-    reshape; without it the matmul would crash the whole recall call.
+    reshape; without it a foreign-width blob breaks the reshape, the whole
+    batch is abandoned, and the query-width row beside it loses its cosine too
+    (recall itself does not fail: the except around the matmul returns).
     """
     client = _Counting()
     monkeypatch.setattr(V, "_embedding_client", client)

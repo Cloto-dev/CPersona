@@ -522,19 +522,20 @@ async def test_a_process_that_set_an_override_can_also_clear_it(db, live):
 async def test_a_failed_precision_set_gives_the_ownership_back(db, live):
     """A call that was told it failed must not have taken ownership on the way out.
 
-    ``set_recall_precision`` claims the beta axis before recalibrating, because the
-    recalibration is what persists the change. When the recalibration cannot run
-    (here: an agent with no embeddings at all) the override is rolled back — and
-    the claim has to roll back with it. Left behind, it teaches the NEXT
-    calibration that this process's silence about the agent is a deletion, so a
-    stored override disappears from the file because an unrelated call failed.
+    ``set_recall_precision`` claims the beta axis only after the recalibration has
+    succeeded and persisted the override, so a call whose recalibration cannot run
+    (here: an agent with no embeddings at all) ends with neither the override in
+    process memory nor the claim. A claim taken by a failed call would teach the
+    NEXT calibration that this process's silence about the agent is a deletion,
+    so a stored override would disappear from the file because an unrelated call
+    failed.
     """
     await _seed_embeddings(db, "measured")
     _write_sidecar(live, agent_betas={"tiny": 1.5})
 
     failed = await admin_handlers.do_set_recall_precision("tiny", "strict")
     assert failed["ok"] is False
-    assert "tiny" not in vector._agent_betas  # rolled back (bug-096/149)
+    assert "tiny" not in vector._agent_betas  # never applied (bug-096/149)
     # The next sidecar write must still treat the stored override as someone else's
     # entry and carry it. A claim left behind drops it from the carry, so this
     # process's silence about the agent would be written out as a deletion.

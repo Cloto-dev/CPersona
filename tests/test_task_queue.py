@@ -179,14 +179,12 @@ async def test_queue_processes_update_profile():
 
 
 @pytest.mark.skip(
-    reason="Upstream-wide stale test (not a standalone-specific divergence). When `summary` is "
-    "pre-computed, `do_archive_episode_or_queue` bypasses the queue and calls `do_archive_episode` "
-    "directly; when omitted, the queue path enqueues but its handler no longer synthesises a summary "
-    "from history (synthesis was removed upstream prior to v2.4.10). This end-to-end assertion that "
-    "an empty-summary enqueue results in a stored episode therefore cannot pass against either "
-    "upstream cloto-mcp-servers v2.4.19 or standalone v2.4.19. Standalone differs only in formally "
-    "marking it skipped (upstream leaves it un-skipped). Restore (or rewrite) if a future release "
-    "re-introduces queue-side synthesis."
+    reason="Stale test. Nothing in the server enqueues archive_episode: when `summary` is "
+    "pre-computed, `do_archive_episode_or_queue` calls `do_archive_episode` directly, and when it "
+    "is omitted the call is refused with ok:false and nothing is queued. The queue's archive_episode "
+    "handler does not synthesise a summary from history, so a history-only payload like this one "
+    "fails with 'summary is required' on every retry and is discarded; no episode is stored. "
+    "Restore (or rewrite) if queue-side synthesis is re-introduced."
 )
 @pytest.mark.asyncio
 async def test_queue_processes_archive_episode():

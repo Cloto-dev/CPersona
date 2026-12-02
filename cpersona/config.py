@@ -831,11 +831,11 @@ def reported_embedding_model() -> str:
     Empty means "not known here" rather than "none": the backend has a model, this
     process just has no way to learn its name.
 
-    Deliberately NOT used for the calibration sidecar or the vector-index fingerprint.
-    Those compare the stored name against the current one to decide whether the
-    embeddings still match, and changing what they store would make every existing
-    http-mode sidecar and index read as stale on upgrade — recalibrating thresholds
-    and rebuilding indexes that are, in fact, still valid.
+    Not used for the calibration sidecar or the vector-index fingerprint. Those
+    record the resolved name as a label and never compare it against the current
+    one: the sidecar is checked against the embedding dimension and the scoring
+    fingerprint, the index against the dimension, so the name does not make either
+    stale.
     """
     if EMBEDDING_MODEL_CONFIGURED or EMBEDDING_MODE == "api":
         return EMBEDDING_MODEL
