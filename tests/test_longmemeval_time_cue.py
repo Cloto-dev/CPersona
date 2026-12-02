@@ -173,6 +173,9 @@ def test_sign_flip_monte_carlo_is_seeded_and_small_for_a_clear_effect():
     assert T.sign_flip_p(borderline, permutations=20_000, seed=T.SEED) == (q1, n1)
     others = {T.sign_flip_p(borderline, permutations=20_000, seed=s)[0] for s in (1, 2, 3)}
     assert len(others | {q1}) > 1
+    # The method string names the seed actually drawn from; a label that always shows the default seed
+    # would send a rerun of a seed=1 result to different draws and a different p value.
+    assert T.sign_flip_p(borderline, permutations=20_000, seed=1)[1] == "monte_carlo(20000, seed=1)"
     # P(at least 15 of 25 fair signs are +) = 0.21218; 20000 draws sit within about 0.003 of it.
     assert q1 == pytest.approx(0.21218, abs=0.015)
 

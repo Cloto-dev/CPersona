@@ -118,12 +118,23 @@ async def test_episodes_are_searched_in_summaries_and_keywords(db):
     # A summary longer than the preview, with the match far past its start: a
     # preview cut from the start would show only the preamble and never the match.
     preamble = " ".join(f"step{i}" for i in range(80))
-    far = await _episode(db, "a", f"{preamble} then we finally planned the garden beds together")
+    before_match = f"{preamble} then we finally planned the "
+    far = await _episode(db, "a", f"{before_match}garden beds together")
     row = next(r for r in store.episodes(_read(), "garden")["rows"] if r["id"] == far)
     assert "garden beds" in row["snippet"]
     assert row["snippet"].startswith("\u2026 ")
     assert "step0 " not in row["snippet"]
     assert row["snippet"].index("garden") <= store.SNIPPET_LEAD + len("\u2026 ")
+    # The preview keeps the words leading up to a far match, not just the match:
+    # a preview that starts at the match (or a few words before it) still shows
+    # "garden" but loses what the summary said about it.
+    lead = row["snippet"][len("\u2026 ") : row["snippet"].index("garden")]
+    assert lead.endswith("planned the ")
+    assert before_match.endswith(lead)
+    # About SNIPPET_LEAD characters of context: at most one word is dropped so the
+    # preview starts on a word boundary.
+    longest_word = max(len(w) for w in before_match.split())
+    assert len(lead) >= store.SNIPPET_LEAD - longest_word - 1
 
 
 @pytest.mark.asyncio

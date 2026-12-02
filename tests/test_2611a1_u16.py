@@ -24,6 +24,7 @@ Five rules, each pinned on the path a caller actually reaches:
 import json
 import os
 import tempfile
+import types
 
 os.environ.setdefault("CPERSONA_DB_PATH", os.path.join(tempfile.mkdtemp(), "test_2611a1_u16.db"))
 os.environ.setdefault("CPERSONA_EMBEDDING_MODE", "none")
@@ -498,6 +499,44 @@ def test_bug531_a_broken_edit_keeps_the_last_good_rows_until_it_parses(tmp_path)
 
     _write_ledger(path, {_ISSUER: {"subA": _B}})
     assert ledger.peek(_ISSUER, "subA") == _B
+
+
+def test_bug531_a_same_size_edit_inside_the_racy_window_is_reread(tmp_path, monkeypatch):
+    """Filesystems stamp mtime at a coarse grain, so an edit in place made soon
+    after a read can leave inode, size and mtime all unchanged. A file modified
+    that recently is not trusted by its fingerprint: every call re-reads it, so
+    the edit is served on the next call rather than after a restart."""
+    path = tmp_path / "alias_ledger.json"
+    _write_ledger(path, {_ISSUER: {"subA": _A}})
+    held = os.stat(path)
+    os.utime(path, ns=(held.st_mtime_ns, held.st_mtime_ns))
+    mtime = os.stat(path).st_mtime_ns
+    # A fixed clock keeps the file's age exact, however slowly the test runs.
+    clock = {"now": mtime}
+    monkeypatch.setattr(aliases, "time", types.SimpleNamespace(time_ns=lambda: clock["now"]))
+
+    # Read at the very tick of the save, and again late in the same window.
+    for age_ns in (0, 1_500_000_000):
+        clock["now"] = mtime + age_ns
+        _write_ledger(path, {_ISSUER: {"subA": _A}})
+        os.utime(path, ns=(mtime, mtime))
+        ledger = aliases.AliasLedger(str(path))
+        assert ledger.peek(_ISSUER, "subA") == _A
+        before = os.stat(path)
+
+        _write_ledger(path, {_ISSUER: {"subA": _B}})
+        os.utime(path, ns=(mtime, mtime))
+        after = os.stat(path)
+        assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+            before.st_ino,
+            before.st_size,
+            before.st_mtime_ns,
+        )
+
+        # The fingerprint did not move, so only the re-read of a fresh file
+        # sees the relink; a ledger that trusts it keeps serving the old alias.
+        assert ledger.peek(_ISSUER, "subA") == _B, f"a same-size edit {age_ns}ns after the save went unseen"
+        assert ledger.resolve_or_issue(_ISSUER, "subA") == (_B, False)
 
 
 # ==========================================================================

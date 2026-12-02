@@ -446,9 +446,14 @@ async def test_the_adjacency_window_is_ordered_by_the_instant_not_the_text():
     db = await get_db()
     await db.execute("DELETE FROM memories WHERE agent_id = ?", (agent,))
     # 09:00+09:00 is 00:00Z -- the OLDEST of the three, but the largest as text.
+    # It is inserted in the MIDDLE, so a window cut by insertion order keeps it in
+    # either direction: rowid DESC takes rows 3 and 2, rowid ASC takes rows 1 and 2.
+    # Inserted first, rowid DESC would agree with the instant; inserted last, rowid
+    # ASC would -- and a sampler ordered by insertion would score the newest pair
+    # and pass.
     stamps = [
-        ("2026-09-06T09:00:00+09:00", b"\x00" * 32),
         ("2026-09-06T01:00:00+00:00", b"\x01" * 32),
+        ("2026-09-06T09:00:00+09:00", b"\x00" * 32),
         ("2026-09-06T02:00:00+00:00", b"\x02" * 32),
     ]
     # Content is unique per (agent, project, channel); vary the axis the test does
@@ -489,9 +494,10 @@ async def test_the_adjacency_window_is_ordered_by_the_instant_not_the_text():
 
     # The queries above are copies; this drives the sampler itself. The two newest
     # rows carry positive vectors pointing the same way (cosine 1.0); the oldest
-    # carries the zero vector. A window cut by text order keeps the oldest row and
-    # drops the middle one, so its single pair scores 0.0 instead of 1.0 -- while
-    # the same SQL string can still sit in the source as a comment.
+    # carries the zero vector. A window cut by text order or by insertion order
+    # keeps the oldest row and drops the middle one, so its single pair scores 0.0
+    # instead of 1.0 -- while the same SQL string can still sit in the source as a
+    # comment.
     sims = await admin_handlers._temporal_adjacency_sims(db, agent, 2, 600.0)
     assert len(sims) == 1, (
         f"a LIMIT 2 window should yield exactly one adjacent pair, got {list(sims)}"
@@ -559,6 +565,50 @@ async def test_the_positive_proxy_is_drawn_at_the_width_the_null_settled_on():
         # Without a width the window still settles one by its own vote.
         own_vote = await admin_handlers._temporal_adjacency_sims(db, agent, 50, 30.0)
         assert len(own_vote) == 5, own_vote
+    finally:
+        await db.execute("DELETE FROM memories WHERE agent_id = ?", (agent,))
+        await db.commit()
+
+    # The calls above name the width themselves; this drives the caller. The null
+    # sample reads every row, the adjacency window only rows whose timestamp parses,
+    # so the two populations vote on different rows: twenty 16-wide rows (nine with
+    # an unreadable stamp) against twelve 8-wide rows. The null settles on 16, while
+    # the timed rows alone vote 8 (eleven 16-wide, twelve 8-wide). The eleven timed
+    # 16-wide rows share one vector (ten pairs at cosine 1.0); the twelve 8-wide rows
+    # alternate between two orthogonal vectors (eleven pairs at 0.0). Both sides
+    # clear the ten-pair floor, so the proxy is temporal either way and pos_mean
+    # says which width the proxy was drawn at.
+    agent = "b2.395.caller"
+    start = datetime.datetime(2026, 9, 6, 0, 0, tzinfo=datetime.timezone.utc)
+    later = start + datetime.timedelta(days=1)
+    rows = []
+    for n in range(11):
+        rows.append(((start + datetime.timedelta(minutes=n)).isoformat(), np.eye(16)[0]))
+    for n in range(9):
+        rows.append(("not a timestamp", np.eye(16)[1 + n]))
+    for n in range(12):
+        rows.append(((later + datetime.timedelta(minutes=n)).isoformat(), np.eye(8)[n % 2]))
+    for n, (ts, vec) in enumerate(rows):
+        await db.execute(
+            "INSERT INTO memories (agent_id, project_id, content, timestamp, embedding) "
+            "VALUES (?, '', ?, ?, ?)",
+            (agent, f"caller width row {n}", ts, vec.astype(np.float32).tobytes()),
+        )
+    await db.commit()
+    try:
+        result = await admin_handlers.do_calibrate_threshold(agent, method="separation")
+        assert result["ok"] is True, result
+        assert result["embedding_dim"] == 16, (
+            f"the null sample should settle on the corpus majority 16, got {result['embedding_dim']}"
+        )
+        assert result["proxy_source"] == "temporal", result
+        # A caller that stops passing the null's width lets the window vote 8 on its
+        # own: the sweep then gets the orthogonal 8-wide pairs (mean 0.0) beside a
+        # 16-wide null and still answers ok with a temporal proxy.
+        assert math.isclose(result["pos_mean"], 1.0, abs_tol=1e-4), (
+            f"the positive proxy scored pos_mean {result['pos_mean']}: it was drawn "
+            "at a width other than the 16 the null sample settled on"
+        )
     finally:
         await db.execute("DELETE FROM memories WHERE agent_id = ?", (agent,))
         await db.commit()
@@ -3106,6 +3156,11 @@ async def test_startup_activates_the_alias_ledger_for_a_per_subject_acl(
     previous_config, previous_ledger = acl.active_config(), acl.active_ledger()
     acl.activate(None)
     acl.activate_ledger(None)
+    # main() installs a MemoryTaskQueue and only stops it on the way out; without
+    # this the started queue outlives the test, and a later test that reads
+    # tasks._task_queue without setting it (blocks.building_enabled, for one) sees
+    # a queue it never set up.
+    monkeypatch.setattr(tasks, "_task_queue", None)
     try:
         monkeypatch.setenv("CPERSONA_ACL_FILE", str(_acl_config_file(tmp_path, clients)))
         monkeypatch.setenv("CPERSONA_ALIAS_LEDGER_PATH", str(tmp_path / "alias_ledger.json"))

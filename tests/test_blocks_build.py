@@ -65,6 +65,14 @@ class _TempDB:
             (kind, parent_id),
         )
 
+    async def vectors(self, kind="mem", parent_id=None):
+        db = await database.get_db()
+        return await db.execute_fetchall(
+            "SELECT block_index, embedding_i8 FROM record_block_vectors "
+            "WHERE parent_kind = ? AND parent_id = ? ORDER BY block_index",
+            (kind, parent_id),
+        )
+
 
 @pytest.fixture
 def enabled(monkeypatch, fake_embedding_client):
@@ -109,6 +117,10 @@ async def test_building_is_disabled_without_a_client(monkeypatch):
     from cpersona import vector
 
     monkeypatch.setattr(config, "BLOCK_BUILD_ENABLED", True)
+    # A queue is present, so the missing client is the only reason left to say
+    # no. Without it the answer depends on whether an earlier test left a queue
+    # behind, and a check that ignored the client still passes when run alone.
+    monkeypatch.setattr(tasks, "_task_queue", tasks.MemoryTaskQueue())
     monkeypatch.setattr(vector, "_embedding_client", None)
     assert blocks.building_enabled() is False
 
@@ -246,6 +258,9 @@ async def test_a_failed_embedding_leaves_the_previous_set_intact(enabled, monkey
         await tmp.drain()
         before = await tmp.rows(parent_id=result["id"])
         assert before
+        # The set is its rows and their vectors; the re-rank reads the vectors.
+        vectors_before = await tmp.vectors(parent_id=result["id"])
+        assert [v[0] for v in vectors_before] == [r[0] for r in before]
 
         async def broken(texts):
             raise RuntimeError("the embedding server is down")
@@ -260,6 +275,10 @@ async def test_a_failed_embedding_leaves_the_previous_set_intact(enabled, monkey
         with pytest.raises(RuntimeError, match="embedding server"):
             await blocks.build_blocks({"kind": "mem", "id": result["id"]})
         assert await tmp.rows(parent_id=result["id"]) == before
+        # A build that dropped the vectors before failing would leave the rows
+        # above untouched, and the re-rank would fall back to Hamming order for
+        # every query that meets this record.
+        assert await tmp.vectors(parent_id=result["id"]) == vectors_before
 
         db = await database.get_db()
         await db.execute(

@@ -82,6 +82,17 @@ def test_autocut_cuts_at_relative_gap():
         {"_cosine": 0.12},
     ]
     assert _autocut(even_steps) == even_steps
+    # Nor is the denominator the mean or the runner-up: a 0.14 step is 0.14 of
+    # the 1.0 top (noise) but 0.19 of the 0.72 mean and 0.16 of the 0.86
+    # second score, so either of those would cut this list after its first row.
+    top_scaled_steps = [
+        {"_cosine": 1.0},
+        {"_cosine": 0.86},
+        {"_cosine": 0.72},
+        {"_cosine": 0.58},
+        {"_cosine": 0.44},
+    ]
+    assert _autocut(top_scaled_steps) == top_scaled_steps
 
 
 def test_autocut_ignores_uniform_distribution():

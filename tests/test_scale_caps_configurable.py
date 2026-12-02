@@ -95,6 +95,7 @@ def test_the_consumers_read_the_config_value():
     assert checks.INVALID_SOURCE_CLASSIFY_CAP == config.INVALID_SOURCE_CLASSIFY_CAP
     assert checks.REEMBED_ROW_CAP == config.REEMBED_ROW_CAP
     assert vector_index.MAX_EXCLUDED_IDS == config.VECTOR_INDEX_MAX_EXCLUDED_IDS
+    assert vector_index.MAX_CHANGED_IDS == config.VECTOR_INDEX_MAX_EXCLUDED_IDS
 
     # The equalities above compare shipped defaults, and two of the caps share
     # 5000: a consumer bound to the WRONG config attribute agrees with the right
@@ -112,7 +113,8 @@ def test_the_consumers_read_the_config_value():
     read = (
         "from cpersona import checks, vector_index; "
         "print(checks.NEAR_DUPLICATE_ROW_CAP, checks.INVALID_SOURCE_CLASSIFY_CAP, "
-        "checks.REEMBED_ROW_CAP, vector_index.MAX_EXCLUDED_IDS)"
+        "checks.REEMBED_ROW_CAP, vector_index.MAX_EXCLUDED_IDS, "
+        "vector_index.MAX_CHANGED_IDS)"
     )
     env = dict(os.environ, **{k: str(v) for k, v in overrides.items()})
     out = subprocess.run(
@@ -132,8 +134,9 @@ def test_the_consumers_read_the_config_value():
                 "checks.INVALID_SOURCE_CLASSIFY_CAP",
                 "checks.REEMBED_ROW_CAP",
                 "vector_index.MAX_EXCLUDED_IDS",
+                "vector_index.MAX_CHANGED_IDS",
             ],
-            (int(v) for v in out[-4:]),
+            (int(v) for v in out[-5:]),
             strict=True,
         )
     )
@@ -142,6 +145,11 @@ def test_the_consumers_read_the_config_value():
         "checks.INVALID_SOURCE_CLASSIFY_CAP": 41,
         "checks.REEMBED_ROW_CAP": 43,
         "vector_index.MAX_EXCLUDED_IDS": 47,
+        # The read path's cap on rows changed since a build shares the same
+        # variable. A read that kept its own 10000 would agree with every default
+        # above and still fall back to the scan at a different count than the
+        # build allows holes, whatever the operator set.
+        "vector_index.MAX_CHANGED_IDS": 47,
     }, f"a consumer did not follow its own environment variable: {consumers}"
 
 
