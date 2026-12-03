@@ -955,27 +955,36 @@ def _changed_within(changed, lo: int, hi: int) -> list[int]:
 # probe fits on the smallest build a supported Python links against.
 _LOST_EMBEDDING_PROBE_CHUNK = 500
 
-# `+agent_id`: the unary plus stops the planner from constraining the isolation
-# index with this term, so the id term stays the access path. Measured without
-# it at 100,000 rows: the planner walked every row of the agent per statement,
-# 43 ms for the range form instead of 25 and 3.0 s for the chunked form.
+# `+agent_id`: the unary plus stops the planner from constraining an index that
+# leads with agent_id by this term, so the id term stays the access path.
+# Without it, and with no table statistics, the planner walks every row of the
+# agent per statement for the range form and for a chunk of four or more ids.
+# No statistics is how the server runs: nothing in this package runs ANALYZE.
+# In that state `EXPLAIN QUERY PLAN` on the current schema, at every table size
+# and corpus shape tried from 40 to 100,000 rows, plans both of those without
+# the plus as `idx_memories_span (agent_id=?)`; with it the range form uses the
+# partial index and the chunked form one rowid lookup per id. At three ids or
+# fewer the chunked form keeps its rowid lookups either way. Timed at 100,000
+# rows when these statements were written, before the partial index existed:
+# 43 ms for the range form instead of 25 and 3.0 s for the chunked form,
+# because every chunk repeated the walk.
 #
 # bug-417: a test pins that plan for the RANGE form only, and this comment used
-# to read as though it covered both. It does not, and not for want of trying.
-# The plans turn on table statistics, not on table size, and nothing in this
-# package runs ANALYZE. Without statistics (measured at 40, 400 and 20,000
-# rows), removing the plus from the range form flips its plan from the partial
-# index to `idx_memories_span (agent_id=?)` and the plan test fails, while the
-# chunked form plans as `SEARCH memories USING INTEGER PRIMARY KEY (rowid=?)`
-# with and without it. After ANALYZE on a corpus where every row has an
-# embedding, at the same sizes, both forms use the partial index with and
-# without the plus: `(id>? AND id<?)` for the range form and `(id=? AND
-# rowid=?)` for the chunked one. With half of the rows lacking an embedding the
-# chunked form as written stays on the rowid lookup. So the chunked form's
-# plus is unpinned: a reader who removes it, or a planner whose costing shifts
-# once different statistics exist, reintroduces the 3.0 s walk with no test
-# able to report it. Said here rather than left as a claim of coverage that
-# does not exist.
+# to read as though it covered both. It does not. On the plan test's corpus
+# (40 rows, one agent, no statistics), removing the plus from the range form
+# flips its plan from the partial index to `idx_memories_span (agent_id=?)` and
+# the plan test fails. The plan test asks about the chunked form with three
+# ids, which plans as `SEARCH memories USING INTEGER PRIMARY KEY (rowid=?)` with
+# and without the plus, so removing the plus there leaves every test green.
+# After ANALYZE the plans depend on the corpus. With the plus, neither form used
+# an index that leads with agent_id in any corpus tried. Without it, depending
+# on the statistics and on how the rows are spread across agents, the chunked
+# form can walk such an index (`idx_memories_msg_id` or `idx_memories_span`):
+# in the corpora tried it did for some chunk sizes at 40 to 20,000 rows over
+# two to fifty agents, and never with a single agent, which is what the test
+# corpus has. So the chunked form's plus is unpinned: a reader who removes it
+# reintroduces the per-chunk walk with no test able to report it. Said here
+# rather than left as a claim of coverage that does not exist.
 def _lost_embedding_range_sql(table: str = "memories", *, skipping: bool = False) -> str:
     # `skipping`: the run has holes, and every hole is a row the change log named
     # (bug-514), bound as one JSON parameter after the agent. Without one the
@@ -1025,7 +1034,8 @@ async def _index_rows_lost_embedding(
     have caught, which is the direction that fails silently.
 
     The unary plus on `agent_id` in both statements is load-bearing — see the
-    note on `_LOST_EMBEDDING_RANGE_SQL`; a test pins the plan.
+    note on `_LOST_EMBEDDING_RANGE_SQL`. A test pins the range form's plan; the
+    chunked form's plus is not pinned.
 
     `changed` are the ids the change log named, which the selection left out
     (bug-514). A run whose only holes are such ids is still asked as a range,

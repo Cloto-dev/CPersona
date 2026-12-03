@@ -295,6 +295,51 @@ def _no_files_left_beside_the_shared_database():
 
 
 @pytest.fixture(autouse=True)
+def _no_queued_tasks_left_in_the_shared_database():
+    """Delete the background-queue rows a test left in the shared database.
+
+    ``MemoryTaskQueue.enqueue`` persists a row in ``pending_memory_tasks`` and
+    only a started queue drains it. A store with block construction on queues
+    its block build, and several tests enqueue directly, so a test that never
+    starts the queue leaves its rows behind, in the one database this file pins
+    for the whole process, and many did. The next test to start a queue drained
+    them.
+
+    ``server.main()`` starts one. A test driving startup ran a row another test
+    left (an ``update_profile`` that fails and retries) while startup made its
+    own write, and the two contended for ``database._write_lock``. That lock is
+    a module-level ``asyncio.Lock``, which binds to the event loop of the first
+    acquire that has to wait, and every test runs on a loop of its own. The
+    first parametrized case of the startup test bound it to its loop; the second
+    raised "bound to a different event loop". Green alone and green in the full
+    suite, red only behind the test that left the row.
+
+    Removed rather than reported, like the files above: the rows are mostly a
+    side effect of the handler paths these tests exercise, so there is no
+    culprit to name. Skipped when the test never opened the shared connection,
+    and when a transaction is still open on it, because committing the delete
+    would also commit whatever that transaction holds.
+    """
+    import asyncio
+
+    yield
+    from cpersona import database
+
+    db = database._db
+    if db is None:
+        return
+
+    async def _clear() -> None:
+        if db.in_transaction:
+            return
+        if await db.execute_fetchall("SELECT 1 FROM pending_memory_tasks LIMIT 1"):
+            await db.execute("DELETE FROM pending_memory_tasks")
+            await db.commit()
+
+    asyncio.run(_clear())
+
+
+@pytest.fixture(autouse=True)
 def _no_leaked_mgp_log_filter():
     """Fail the test that leaves an MGP validation filter on a live log handler.
 

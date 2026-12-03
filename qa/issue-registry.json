@@ -6150,7 +6150,7 @@
       "status": "fixed",
       "category": "test-teeth",
       "fix_sketch": "Give the chunked form a plan assertion that fails without the plus (a corpus and statistics where the isolation index looks selective), or narrow the comment to the range form so it stops claiming coverage that does not exist.",
-      "fix_note": "The comment is narrowed to the form a test actually pins, and records what was measured when trying to pin the other: on 400 rows and again on 20,000 with a skewed agent distribution and ANALYZE run, the chunked form plans identically with and without the unary plus. Adjusting a corpus until the assertion passes would pin the corpus rather than the plan, so the absence of coverage is stated where the next reader will see it."
+      "fix_note": "The comment is narrowed to the form a test actually pins, and records what was measured when trying to pin the other: on 400 rows and again on 20,000 with a skewed agent distribution and ANALYZE run, the chunked form plans identically with and without the unary plus. Adjusting a corpus until the assertion passes would pin the corpus rather than the plan, so the absence of coverage is stated where the next reader will see it. Measured again later on the current schema, the finding is narrower than it reads: with no statistics the chunked form without the plus walks idx_memories_span for a chunk of four or more ids, and after ANALYZE it can walk an index that leads with agent_id on a corpus spread over several agents. The plan test asks about three ids on a single-agent corpus, where neither happens, so the chunked form's plus stays unpinned; the comment above _lost_embedding_range_sql records both."
     },
     {
       "id": "bug-418",
