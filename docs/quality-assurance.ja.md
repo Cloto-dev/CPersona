@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/quality-assurance.md@blob:032d93eb32ad0d0762377aa7b88cfd1028ecafbc -->
+<!-- i18n-source: docs/quality-assurance.md@blob:ed8dfc0dda335389744eb25cda7dba327b503202 -->
 
 # 品質保証 { #quality-assurance }
 
@@ -60,7 +60,7 @@
 ## 数字で見る { #by-the-numbers }
 
 - **~47,513 LOC** の Python (機能ごとに分割されたモジュール群)、加えて 4,334 行の vendored MCP common スナップショット
-- **~4,362 test functions** / ~343 test modules — 挙動マトリクスをパラメータ化すると ~6,194 cases (~115,841 LOC、サーバーコードよりテストコードの方が多い)。上記の構造強制ゲートを含む
+- **~4,422 test functions** / ~344 test modules — 挙動マトリクスをパラメータ化すると ~6,278 cases (~119,474 LOC、サーバーコードよりテストコードの方が多い)。上記の構造強制ゲートを含む
 - **Schema v21** (自動マイグレーション)
 - **MIT License**
 

@@ -684,7 +684,8 @@ def _try_parse_json(s: str) -> dict:
     """Try to parse a string as JSON, return empty dict on failure."""
     try:
         return json.loads(s)
-    except (json.JSONDecodeError, TypeError):
+    # bug-931: json_valid() accepts nesting json.loads on Python 3.11 cannot read (RecursionError).
+    except (json.JSONDecodeError, TypeError, RecursionError):
         return {}
 
 

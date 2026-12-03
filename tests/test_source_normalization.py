@@ -549,7 +549,8 @@ async def test_fix_counts_unparseable_source_as_unmapped_not_mapped(clean_db, mo
     assert rows[0][0] == "17", "an unrecognised source must survive the fixer verbatim"
 
     # The per-row parse guard itself. SQLite's json_valid() filter means no
-    # stored value reaches Python unparseable today, so a decoder that rejects
+    # stored value reaches Python unparseable as a JSONDecodeError (the nesting
+    # depth gap raises RecursionError and is tested below), so a decoder that rejects
     # one row stands in for a parser disagreement. The row holds a source the
     # mapper WOULD fold if it were read; a guard that counted the parse
     # failure as a repair reports mapped=1 and overwrites the row with a
@@ -583,3 +584,70 @@ async def test_fix_counts_unparseable_source_as_unmapped_not_mapped(clean_db, mo
         "SELECT source FROM memories WHERE agent_id = 'c24-parse'"
     )
     assert rows[0][0] == unreadable, "a source that failed to parse must not be rewritten"
+
+
+@pytest.mark.asyncio
+async def test_deeply_nested_source_is_unmapped_not_a_crashed_check(clean_db, monkeypatch):
+    """bug-928: SQLite's json_valid() accepts nesting up to 1000 levels, while
+    on Python 3.11 json.loads raises RecursionError (not JSONDecodeError)
+    somewhat before that. Such a row passes the check's json_valid(source)
+    filter, so the per-row parse must treat the RecursionError like any other
+    unparseable source: count the row as unmapped, leave it as it is, and keep
+    classifying the rest. Letting it escape turned the whole check into
+    check_crashed and hid every other offending row behind it. From Python 3.12
+    json.loads reads 1000 levels, so there the parse is made to raise for this
+    one value as 3.11's does."""
+    from cpersona.database import transaction
+
+    depth = 1000
+    deep = '{"a":' * depth + "1" + "}" * depth
+    try:
+        json.loads(deep)
+    except RecursionError:
+        pass
+    else:
+        real = json.loads
+
+        def loads(s, *args, **kwargs):
+            if s == deep:
+                raise RecursionError("maximum recursion depth exceeded while decoding a JSON object from a unicode string")
+            return real(s, *args, **kwargs)
+
+        monkeypatch.setattr(json, "loads", loads)
+    with pytest.raises(RecursionError):
+        json.loads(deep)
+    rows = await clean_db.execute_fetchall("SELECT json_valid(?)", (deep,))
+    assert rows[0][0] == 1, "the row must be one SQLite calls valid JSON"
+
+    mappable = '{"type":"user","id":"u-beside-deep"}'
+    async with transaction() as db_tx:
+        await db_tx.execute(
+            "INSERT INTO memories (agent_id, content, source, timestamp) "
+            "VALUES ('b928', 'deep source', ?, 't')",
+            (deep,),
+        )
+        await db_tx.execute(
+            "INSERT INTO memories (agent_id, content, source, timestamp) "
+            "VALUES ('b928', 'mappable source', ?, 't')",
+            (mappable,),
+        )
+        dry = await checks.check_invalid_source_type(db_tx, "b928", fix=False)
+        assert dry and dry[0]["count"] == 2, dry
+        assert dry[0]["repairable"] == 1, dry
+
+        issues, _summary = await checks.run_health_checks(
+            db_tx, "b928", False, checks=["invalid_source_type"]
+        )
+        assert not [i for i in issues if i.get("type") == "check_crashed"], issues
+        assert [i["count"] for i in issues if i.get("type") == "invalid_source_type"] == [2], issues
+
+        ran = await checks.check_invalid_source_type(db_tx, "b928", fix=True)
+
+    assert ran and ran[0]["count"] == 2, ran
+    assert ran[0]["mapped"] == 1 and ran[0]["unmapped"] == 1, ran
+    assert ran[0]["remaining"] == 1, ran
+    rows = await clean_db.execute_fetchall(
+        "SELECT content, source FROM memories WHERE agent_id = 'b928' ORDER BY id"
+    )
+    assert rows[0] == ("deep source", deep), "the deep row must be left as it is"
+    assert json.loads(rows[1][1]) == {"type": "User", "id": "u-beside-deep"}, rows[1]

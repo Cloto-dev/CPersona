@@ -8271,6 +8271,51 @@ MUTATIONS += [
     ),
 ]
 
+# A stored JSON value SQLite accepts but json.loads cannot read: the readers
+# treat it as unreadable instead of failing.
+MUTATIONS += [
+    Mutation(
+        id="M815",
+        tests=("tests/test_source_normalization.py",),
+        target="checks — a source nested past the parser recursion limit is counted as unmapped and the source-type check goes on, instead of reporting check_crashed",
+        file="cpersona/checks.py",
+        find="except (json.JSONDecodeError, TypeError, RecursionError):",
+        replace="except (json.JSONDecodeError, TypeError):",
+        breaks="A 1000-level nested source makes RecursionError escape check_invalid_source_type, which turns the whole check into check_crashed",
+        expect="test_source_normalization.py::test_deeply_nested_source_is_unmapped_not_a_crashed_check",
+    ),
+    Mutation(
+        id="M816",
+        tests=("tests/test_bug931_deep_source.py",),
+        target="utils — recall and get_contents return a row whose stored source is nested past the parser recursion limit with an empty source instead of failing",
+        file="cpersona/utils.py",
+        find="    except (json.JSONDecodeError, TypeError, RecursionError):\n        return {}\n",
+        replace="    except (json.JSONDecodeError, TypeError):\n        return {}\n",
+        breaks="a deeply nested stored source raises RecursionError out of recall and get_contents",
+        expect="test_bug931_deep_source.py::test_a_recall_that_reaches_the_row_answers_with_an_empty_source",
+    ),
+    Mutation(
+        id="M817",
+        tests=("tests/test_bug931_deep_source.py",),
+        target="admin_handlers — list_memories lists a row whose stored source is nested past the parser recursion limit with an empty source instead of failing the listing",
+        file="cpersona/admin_handlers.py",
+        find="        except (json.JSONDecodeError, TypeError, RecursionError):\n            pass\n",
+        replace="        except (json.JSONDecodeError, TypeError):\n            pass\n",
+        breaks="a deeply nested stored source raises RecursionError out of list_memories",
+        expect="test_bug931_deep_source.py::test_listing_the_agent_lists_the_row_with_an_empty_source",
+    ),
+    Mutation(
+        id="M818",
+        tests=("tests/test_bug931_deep_source.py",),
+        target="memory_handlers — a store whose text matches a copy with a source nested past the parser recursion limit is answered as for a copy whose source does not parse",
+        file="cpersona/memory_handlers.py",
+        find="        except (ValueError, RecursionError):\n            return None\n",
+        replace="        except ValueError:\n            return None\n",
+        breaks="a store of text matching a deeply nested copy raises RecursionError instead of answering",
+        expect="test_bug931_deep_source.py::test_a_store_of_the_same_text_is_answered_as_for_an_unreadable_source",
+    ),
+]
+
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, **kw)

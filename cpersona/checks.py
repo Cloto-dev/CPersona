@@ -3017,7 +3017,11 @@ async def check_invalid_source_type(db, agent_id: str, fix: bool) -> list[dict]:
     for row_id, raw in rows:
         try:
             parsed = json.loads(raw) if isinstance(raw, str) else raw
-        except (json.JSONDecodeError, TypeError):
+        # bug-928: json_valid() accepts nesting json.loads on Python 3.11 cannot read (RecursionError).
+        except (json.JSONDecodeError, TypeError, RecursionError):
+            # A row nested deeper than json.loads can read is valid to SQLite, so
+            # invalid_json never reports it; it stays counted here as unmapped
+            # rather than crashing the whole check. For any other parse failure,
             # invalid_json handles the surrounding case; leave the row
             # so that check surfaces it, and don't count it as mapped.
             unmapped += 1

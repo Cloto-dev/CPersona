@@ -190,7 +190,9 @@ def _declared_source_id(source) -> str | None:
     if isinstance(source, str):
         try:
             source = json.loads(source)
-        except ValueError:
+        # A source nested deeper than json.loads can read declares no id, like
+        # any other unreadable one, instead of failing the store (bug-931).
+        except (ValueError, RecursionError):
             return None
     if not isinstance(source, dict):
         return None
