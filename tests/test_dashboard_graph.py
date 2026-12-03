@@ -308,6 +308,45 @@ async def test_around_settles_a_tie_by_the_lower_id_however_the_rows_are_chunked
 
 
 @pytest.mark.asyncio
+async def test_around_settles_a_tie_by_the_lower_id_whatever_order_the_rows_arrive_in(db, monkeypatch):
+    # The held vectors come from a SELECT with no ORDER BY, and the chunked read is
+    # ordered by id only because its query says so. Twenty memories tie for the
+    # centre's K places; whatever order their rows reach the neighbour search in,
+    # the K lowest ids must win. A search that settled the tie by arrival order
+    # (a stable sort on the score alone) gives the same answer only while rows
+    # happen to arrive by ascending id.
+    centre = await _add(db, "centre", _vec(1, 0, 0, 0), _ts(0))
+    tied = [
+        await _add(db, f"tied {i}", _vec(0.9, math.sqrt(1 - 0.81), 0, 0), _ts(1))
+        for i in range(20)
+    ]
+    want = {centre: 0, **{i: 1 for i in tied[: graph.K]}}
+    held_bytes = graph.CACHE_MAX_BYTES
+    real_chunks = graph._chunks
+
+    def reversed_chunks(conn, db_path, width):
+        # Highest ids first, inside each chunk and across chunks.
+        got = list(real_chunks(conn, db_path, width))
+        for ids, vecs in reversed(got):
+            yield ids[::-1], vecs[::-1]
+
+    monkeypatch.setattr(graph, "_chunks", reversed_chunks)
+    conn = _open()
+    try:
+        answers = {}
+        for label, cap, chunk in (("held", held_bytes, graph.SCAN_CHUNK), ("chunks of 5", 0, 5), ("one chunk", 0, 4096)):
+            graph.clear_cache()
+            monkeypatch.setattr(graph, "CACHE_MAX_BYTES", cap)
+            monkeypatch.setattr(graph, "SCAN_CHUNK", chunk)
+            answers[label] = graph.around(conn, database.DB_PATH, centre, hops=1)
+    finally:
+        conn.close()
+        graph.clear_cache()
+    assert {k: _reached(v) for k, v in answers.items()} == {k: want for k in answers}
+    assert all(_similar(v) == {(centre, i) for i in tied[: graph.K]} for v in answers.values())
+
+
+@pytest.mark.asyncio
 async def test_around_a_memory_without_a_vector_is_just_that_memory(db):
     await _arc(db)
     lone = await _add(db, "never embedded", None, _ts(20))
