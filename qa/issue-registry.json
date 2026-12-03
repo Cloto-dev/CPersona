@@ -14218,6 +14218,20 @@
       "category": "test-infra",
       "fix_sketch": "Give each suite process one scratch root and remove it at exit, instead of editing every place that makes a directory.",
       "fix_note": "tests/conftest.py makes one root per process (cpersona-tests-*) before anything else and points tempfile.tempdir and TMPDIR at it, so every tempfile-made directory, in the suite and in the child processes it starts, lands under the root; an atexit handler removes the root. pytest's tmp_path directories keep their usual home: PYTEST_DEBUG_TEMPROOT is pinned to the original root unless the caller set it. Measured on a fresh TMPDIR, a full run left 520 entries (140 MB) besides pytest's own directory before the change and none after. Dropping the tempfile.tempdir assignment fails test_tempfile_writes_under_the_suites_own_root, dropping the TMPDIR assignment fails it on the environment check, dropping the atexit removal fails test_a_finished_run_leaves_nothing_in_the_temporary_directory, dropping the PYTEST_DEBUG_TEMPROOT pin fails test_pytests_own_temporary_directories_keep_their_home, and overwriting a value the caller set fails test_a_finished_run_leaves_nothing_in_the_temporary_directory (M839-M842, M856)."
+    },
+    {
+      "id": "bug-933",
+      "summary": "(MEDIUM) scripts/mutation-proof.py decided CAUGHT whenever a mutant's own test files ran red with the mutant applied, without checking that the same files run green with no mutant. The baseline it does check is the full suite in its usual order, so a test file that fails when it runs on its own, and passes in the full suite only because an earlier test sets up the state it needs, read as catching every mutant that named it. Each such mutant was reported caught whether any test noticed it or not, which hides exactly the survivors the catalog exists to find. A file the catalog names had depended on the suite's order until it was fixed the same day: tests/test_translate_i18n_drift.py, named by M788 and M789.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-03T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "scripts/mutation-proof.py",
+      "pattern": "def unmutated_run\\(",
+      "expected": "present",
+      "status": "fixed",
+      "category": "overclaimed-verdict",
+      "fix_sketch": "Run a mutant's own test files with no mutant applied before applying it, and let a red targeted run decide only for the tests that pass that way.",
+      "fix_note": "main() now calls unmutated_run() for each mutant before applying it: the mutant's own test files run with no mutant, to the end rather than stopping at the first failure, cached per set of files, so a shard pays one extra run per distinct set. When that run is red, a second unmutated run without the tests it named shows whether the rest of the files are green on their own. verdict() takes both as alone=. The targeted shortcut needs the first run green; when it is red, the tests it named are reported as red-alone and set aside, the named files decide without them if the second run was green, and the full suite decides otherwise. The summary names each test that fails on its own, with a CI warning, and the run is not failed for it, as for a flaky test. Setting those tests aside instead of sending every such mutant to the full suite keeps one brittle file from multiplying a shard's time by its full-suite runs. A mutant that names test files and is judged without alone= raises ValueError. Taking the shortcut on a red unmutated run again fails test_a_red_alone_test_is_set_aside_and_the_rest_of_the_files_decide; deciding by the rest of the files when they were not green without the red tests fails test_without_a_green_rest_the_files_do_not_decide; taking the unmutated run after the mutant goes in fails test_main_runs_the_mutants_files_unmutated_before_it_applies_the_mutant (M843-M855)."
     }
   ]
 }
