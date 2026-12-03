@@ -71,6 +71,17 @@ When you fix a registered bug, update its entry (`status`, `fix_note`, and the
 `pattern`/`expected` fields if the reproduction moved) as part of the same
 change, then make `verify-issues.sh` pass.
 
+A fixed entry claims that its tests catch the defect, and CI checks that
+claim on the pull request: `scripts/fail-to-pass.py` runs the test functions
+the PR adds or changes against the base commit's code, with the PR's `tests/`
+laid over it, and fails the `verify-issues` job when every test attributed to
+a newly fixed entry passes there. Name those tests in the entry's `fix_note`
+(for example, "reverting the fix fails `test_x`") so they are attributed to
+it; changed tests that no entry names are shared by the entries that name
+none. A test that cannot run on the old code, such as one that imports a name
+the fix introduces, is reported as inconclusive rather than as a failure, and
+an entry whose fix lives in `tests/` is not checked.
+
 ## Commits and PRs
 
 - Write commit messages and code comments in **English**. This is a public

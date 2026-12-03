@@ -63,10 +63,19 @@ jobs:
     # bug-122 (2.5.0b1 audit C02): the issue registry is the regression contract —
     # 113+ documented patterns pinned to files. It was verified only by hand, so a
     # refactor could silently strip a fix marker (stale pin) without CI noticing.
+    #
+    # On a pull request it also checks the other half of a fixed entry: that the
+    # tests the pull request added or changed fail on the code from before the
+    # fix. A fix_note saying "reverting this fails test_x" was self-reported until
+    # then; a test that passes with the defect present pins nothing.
     if: github.event_name != 'schedule'  # locked/pinned — see lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A pull request is checked out as GitHub's merge commit, whose first
+          # parent is the base it merges into: the code from before the fix.
+          fetch-depth: 2
       - name: Verify issue registry
         run: bash scripts/verify-issues.sh
       - name: Verify mutation-waiver registry
@@ -74,6 +83,20 @@ jobs:
         # sync). Fails only on a MALFORMED registry (hard problems); expiry and
         # code-drift are advisory until L6 (#299) turns on --strict.
         run: python3 scripts/mutation_waivers.py
+      - name: Install uv
+        if: github.event_name == 'pull_request'
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync dependencies
+        if: github.event_name == 'pull_request'
+        run: uv sync --locked --dev --python 3.13
+      - name: Fail-to-pass (pull requests that fix a registered defect)
+        # Fails only when every test attributed to a newly fixed entry passes on
+        # the base commit's code. A test that cannot run there is inconclusive,
+        # and a pull request with no newly fixed entry is skipped in seconds.
+        if: github.event_name == 'pull_request'
+        run: uv run python scripts/fail-to-pass.py --base HEAD^1 --json-out fail-to-pass-report.json
 
   version-map:
     # What the site publishes, what SUPPORT.md says is supported, and what the
