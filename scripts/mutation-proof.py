@@ -8331,6 +8331,30 @@ MUTATIONS += [
     ),
 ]
 
+# The Track B depth check reads the recall settings the way the package does.
+MUTATIONS += [
+    Mutation(
+        id="M820",
+        tests=("tests/test_trackb_instrument.py",),
+        target="benchmarks/trackb_instrument.py — the Track B depth check reads CPERSONA_RECALL_MODE as the package does: stripped, lower-cased, and rrf for an empty or unknown value",
+        file="benchmarks/trackb_instrument.py",
+        find="mode = _env_choice(\"CPERSONA_RECALL_MODE\", \"rrf\", RECALL_MODES)",
+        replace="mode = os.environ.get(\"CPERSONA_RECALL_MODE\", \"rrf\")",
+        breaks="the instrument keeps the raw mode string again, so under 'RRF', ' rrf' or an unknown value it expects no floor while the package applies one, and marks a correct run invalid",
+        expect="test_trackb_instrument.py::test_bug_930_from_env_reads_the_mode_as_the_package_does",
+    ),
+    Mutation(
+        id="M821",
+        tests=("tests/test_trackb_instrument.py",),
+        target="benchmarks/trackb_instrument.py — the Track B depth check never takes the library ceiling below 1, as the package does",
+        file="benchmarks/trackb_instrument.py",
+        find="ceiling = max(1, _env_int(\"CPERSONA_RECALL_LIBRARY_MAX_LIMIT\", 10000))",
+        replace="ceiling = _env_int(\"CPERSONA_RECALL_LIBRARY_MAX_LIMIT\", 10000)",
+        breaks="a ceiling of 0 or below is taken raw, so a limit-0 recall the package fused one row deep is counted as a mismatch",
+        expect="test_trackb_instrument.py::test_bug_930_from_env_floors_the_ceiling_at_one_as_the_package_does",
+    ),
+]
+
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, **kw)
