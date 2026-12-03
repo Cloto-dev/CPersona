@@ -8355,6 +8355,20 @@ MUTATIONS += [
     ),
 ]
 
+# The dashboard map does not lean on the order rows arrive in.
+MUTATIONS += [
+    Mutation(
+        id="M822",
+        tests=("tests/test_dashboard_graph.py",),
+        target="dashboard.graph — around() settles equal similarities by the lower id whatever order the rows of the store arrive in, not by arrival order",
+        file="cpersona/dashboard/graph.py",
+        find="            best[seed] = sorted(best[seed], key=lambda x: (-x[0], x[1]))[:K]\n",
+        replace="            best[seed] = sorted(best[seed], key=lambda x: (-x[0], x[0]))[:K]\n",
+        breaks="the per-chunk trim orders ties by score alone, so which tied rows survive follows the order the rows arrived in",
+        expect="test_dashboard_graph.py::test_around_settles_a_tie_by_the_lower_id_whatever_order_the_rows_arrive_in",
+    ),
+]
+
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, **kw)
