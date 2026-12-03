@@ -7313,12 +7313,12 @@ MUTATIONS += [
     Mutation(
         id="M721",
         tests=("tests/test_2512b2_handlers.py",),
-        target="checks — when the metadata count raises, invalid_json never reports a source count other than the one bad row; it either carries bad_source=1 or reports itself crashed with the query's error",
+        target="checks — when the metadata count raises, invalid_json reports itself crashed with the query's error and never reports a source count, zero or otherwise",
         file="cpersona/checks.py",
         find="    bad_metadata = (\n        await db.execute_fetchall(\n            f\"SELECT COUNT(*) FROM memories WHERE json_valid(metadata) = 0{iso.and_clause}\", iso.params\n        )\n    )[0][0]\n",
         replace="    try:\n        bad_metadata = (\n            await db.execute_fetchall(\n                f\"SELECT COUNT(*) FROM memories WHERE json_valid(metadata) = 0{iso.and_clause}\", iso.params\n            )\n        )[0][0]\n    except Exception:\n        return [{\"type\": \"invalid_json\", \"bad_source\": 0, \"bad_metadata\": 0}]\n",
         breaks="A failed metadata count is swallowed and the check answers with a zeroed source count, claiming the source column is clean",
-        expect="test_2512b2_handlers.py::test_a_failed_metadata_query_does_not_erase_the_source_finding",
+        expect="test_2512b2_handlers.py::test_a_failed_metadata_query_reports_the_check_as_crashed",
     ),
     Mutation(
         id="M722",
@@ -8253,6 +8253,21 @@ MUTATIONS += [
         replace="f\"monte_carlo({permutations}, seed={SEED})\"",
         breaks="the method label always reports the default seed, so a result drawn with another seed is labelled with the wrong seed",
         expect="test_longmemeval_time_cue.py::test_sign_flip_monte_carlo_is_seeded_and_small_for_a_clear_effect",
+    ),
+]
+
+# The answer a failed health-check count gives: the check reports itself
+# crashed and builds no finding from a partial count.
+MUTATIONS += [
+    Mutation(
+        id="M814",
+        tests=("tests/test_2512b2_handlers.py",),
+        target="checks — when the metadata count raises, the check reports only check_crashed with the query error and no invalid_json finding built from the source count it already took",
+        file="cpersona/checks.py",
+        find="    bad_metadata = (\n        await db.execute_fetchall(\n            f\"SELECT COUNT(*) FROM memories WHERE json_valid(metadata) = 0{iso.and_clause}\", iso.params\n        )\n    )[0][0]\n",
+        replace="    try:\n        bad_metadata = (\n            await db.execute_fetchall(\n                f\"SELECT COUNT(*) FROM memories WHERE json_valid(metadata) = 0{iso.and_clause}\", iso.params\n            )\n        )[0][0]\n    except Exception:\n        return [{\"type\": \"invalid_json\", \"bad_source\": bad_source, \"bad_metadata\": 0, \"severity\": \"warn\"}] if bad_source else []\n",
+        breaks="a failed metadata count keeps the source count: the check answers with an invalid_json finding carrying bad_source=1 instead of check_crashed",
+        expect="test_2512b2_handlers.py::test_a_failed_metadata_query_reports_the_check_as_crashed",
     ),
 ]
 

@@ -68,7 +68,7 @@ STAGES = (
     ("cpersona.memory_handlers", "_compute_confidence", "_apply_recall_scoring"),
     ("cpersona.memory_handlers", "_apply_quality_gate", "do_recall"),
     ("cpersona.memory_handlers", "_autocut", "do_recall"),
-    ("cpersona.memory_handlers", "_build_fts_query", "fusion"),
+    ("cpersona.memory_handlers", "_build_fts_recall_query", "fusion"),
     ("cpersona.health", "maybe_advisory", "do_recall"),
     ("cpersona.health", "observe_config", "do_recall"),
 )

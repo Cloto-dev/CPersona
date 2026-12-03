@@ -2198,10 +2198,11 @@ def _reencode_json_object(raw) -> str:
 
 async def check_invalid_json(db, agent_id: str, fix: bool) -> list[dict]:
     iso = isolation_where(agent_id=agent_id or None)
-    # bug-380: no guard around the two counts. One guard over both meant a failure
-    # on the second query threw away the corruption the first one had already
-    # counted, and returning [] left the runner nothing to synthesise a
-    # crashed-check finding from either -- the one answer that says nothing true.
+    # bug-380: no guard around the two counts. A failure in either one reaches the
+    # runner, which reports check_crashed for this whole check with the query's
+    # error; a source count already taken is not reported with it. The check never
+    # answers [] for a count it could not run: an empty answer reads as a store with
+    # no corrupt JSON, which is the one answer that says nothing true.
     bad_source = (
         await db.execute_fetchall(
             f"SELECT COUNT(*) FROM memories WHERE json_valid(source) = 0{iso.and_clause}", iso.params

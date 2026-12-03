@@ -5595,7 +5595,7 @@
       "status": "fixed",
       "category": "health-check-masking",
       "fix_sketch": "Let the exception escape to the runner, which already turns it into a crashed-check finding, or report the counts that did succeed alongside a note that one column could not be read -- discarding both is the one answer that says nothing true.",
-      "fix_note": "The two counts are no longer wrapped in one guard, so a failure on the second cannot discard the corruption the first already counted, and the exception reaches the runner. Regression: tests/test_2512b2_handlers.py, with the both-queries-succeed control in the same test."
+      "fix_note": "The two counts are no longer wrapped in any guard, so a failure in either reaches the runner, which reports a crashed-check finding for the whole check with the query's error; a source count already taken is not reported alongside it, and a failed count never becomes an empty answer. Regression: tests/test_2512b2_handlers.py::test_a_failed_metadata_query_reports_the_check_as_crashed, with the both-queries-succeed control in the same test."
     },
     {
       "id": "bug-381",
