@@ -14204,6 +14204,20 @@
       "status": "fixed",
       "category": "contract-drift",
       "fix_note": "DepthCheck.from_env now reads the mode through _env_choice, which strips, lower-cases and falls back to rrf for an empty or unknown value as cpersona/config.py _parse_choice does, and floors the ceiling at 1 as config.RECALL_LIBRARY_MAX_LIMIT does. The rules are copied rather than imported so the check stays independent of the package it judges; test_bug_930_from_env_agrees_with_the_package_settings pins the copy to the package by reading the same values through cpersona.config in a child process. Reading the mode raw again fails test_bug_930_from_env_reads_the_mode_as_the_package_does on the mode assert and test_bug_930_a_correct_run_under_a_padded_or_unknown_mode_stays_valid on mismatches == 0; dropping the ceiling floor fails test_bug_930_from_env_floors_the_ceiling_at_one_as_the_package_does and test_bug_930_a_correct_run_at_a_zero_ceiling_stays_valid."
+    },
+    {
+      "id": "bug-932",
+      "summary": "(LOW) The test suite never removed the scratch directories it made. About a hundred places in tests/ call tempfile.mkdtemp() (98 when this was found, including the three module-level ones in tests/conftest.py that pin the process database, the dashboard's stores file and the service directory) and leave the directory behind, so every run of the suite left about 520 directories, 140 MB, in the system's temporary directory. Runs that execute the suite many times, as mutation testing does, accumulate them: on one developer machine a few days of runs left about 520,000 directories, 71 GB, and filled the disk, at which point the suite failed with \"database or disk is full\". CI never showed it, because every CI runner starts empty.",
+      "severity": "LOW",
+      "discovered": "2026-12-03T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "pattern": "tempfile.tempdir = _SCRATCH_ROOT",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-infra",
+      "fix_sketch": "Give each suite process one scratch root and remove it at exit, instead of editing every place that makes a directory.",
+      "fix_note": "tests/conftest.py makes one root per process (cpersona-tests-*) before anything else and points tempfile.tempdir and TMPDIR at it, so every tempfile-made directory, in the suite and in the child processes it starts, lands under the root; an atexit handler removes the root. pytest's tmp_path directories keep their usual home: PYTEST_DEBUG_TEMPROOT is pinned to the original root unless the caller set it. Measured on a fresh TMPDIR, a full run left 520 entries (140 MB) besides pytest's own directory before the change and none after. Dropping the tempfile.tempdir assignment fails test_tempfile_writes_under_the_suites_own_root, dropping the TMPDIR assignment fails it on the environment check, dropping the atexit removal fails test_a_finished_run_leaves_nothing_in_the_temporary_directory, dropping the PYTEST_DEBUG_TEMPROOT pin fails test_pytests_own_temporary_directories_keep_their_home, and overwriting a value the caller set fails test_a_finished_run_leaves_nothing_in_the_temporary_directory (M839-M842, M856)."
     }
   ]
 }

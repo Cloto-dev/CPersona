@@ -17,10 +17,30 @@ flags, so it rarely ran at all).
    layer entirely, so it cannot catch a silently-embeddings-off regression; this fixture
    closes that gap. See ``test_embedding_path.py``.
 """
+import atexit
 import hashlib
 import logging
 import os
+import shutil
 import tempfile
+
+# Every scratch file and directory the suite makes through `tempfile` lands under one
+# directory per process, removed when the process exits. Nearly a hundred places in
+# the suite call tempfile.mkdtemp() and never remove what they made, and each run left
+# its databases behind: on one developer machine the runs of a few days left about
+# 520,000 directories, 71 GB, and filled the disk. Moving the root fixes every such
+# place, and every later one, without editing them. A process killed from outside
+# (SIGKILL, or os._exit as pytest-timeout's thread method does) skips atexit and
+# leaves its root, as it left the same files before. TMPDIR carries the root to the
+# child processes tests start. pytest's own tmp_path directories keep their usual home
+# (pytest-of-<user>, the last three runs kept for inspection): PYTEST_DEBUG_TEMPROOT is
+# pinned to the original root before it moves, unless the caller already set it.
+_ORIGINAL_TEMP_ROOT = tempfile.gettempdir()
+_SCRATCH_ROOT = tempfile.mkdtemp(prefix="cpersona-tests-")
+os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", _ORIGINAL_TEMP_ROOT)
+os.environ["TMPDIR"] = _SCRATCH_ROOT
+tempfile.tempdir = _SCRATCH_ROOT
+atexit.register(shutil.rmtree, _SCRATCH_ROOT, ignore_errors=True)
 
 # Pin a hermetic environment before cpersona is imported anywhere in the suite. conftest
 # is imported by pytest ahead of every test module, so these values win the import-order
