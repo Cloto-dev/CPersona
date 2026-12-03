@@ -4383,28 +4383,15 @@ _TOKEN_RE = re.compile(f"[{_CJK_CLASS}]+|[^\\s{_CJK_CLASS}]+")
 
 
 def _build_fts_query(query: str) -> str:
-    """Build an FTS5 MATCH expression for a (possibly CJK) query.
+    """The literal FTS5 compiler: no punctuation is stripped from any token.
 
-    Both FTS tables are trigram-tokenised. Whitespace tokenisation
-    (``query.split()``) breaks for Japanese/Chinese, which have no inter-word
-    spaces: the whole sentence collapses into one phrase that no document
-    contains verbatim, so the keyword retriever returns nothing and recall
-    falls back to vector-only (the recall-contamination root cause).
-
-    Since the index is trigram-tokenised, we decompose each CJK run into its
-    overlapping 3-grams and OR every term together, so a document is retrieved
-    whenever it shares any 3-gram with the query (e.g. 'のパン'). ASCII runs are
-    kept whole. Terms shorter than 3 codepoints can never match a trigram index,
-    so they are dropped here and left to the caller's LIKE fallback. Returns ""
-    when no usable term can be formed.
-
-    bug-215: punctuation is NOT stripped. The trigram tokenizer indexes it as an
-    ordinary character, so 'CVE-2024-3094' and 'bug-183' only match with their
-    hyphens intact — mangling them to 'CVE20243094' made the exact-match row
-    invisible to the keyword channel, and _search_memories_keyword's LIKE
-    fallback cannot save it (it only runs when FTS returned ZERO rows, so any
-    other matching term hides the loss). The only character that needs
-    neutralising is the FTS5 phrase quote, which is escaped by doubling.
+    Recall does not call this. It compiles its expression with
+    ``_build_fts_recall_query``, whose docstring describes the tokenisation the
+    two share. This one is kept unchanged so earlier measurements can be
+    reproduced (``benchmarks/measurements/df_tiering_grid.py`` imports it). It
+    differs from the recall compiler in two ways: punctuation at the ends of a
+    token stays in the phrase ('CVE-2024-3094.' is one phrase with its full
+    stop), and it takes no extra terms.
     """
     return " OR ".join(_fts_phrases(query))
 
@@ -4424,13 +4411,41 @@ def _fts_phrases(query: str) -> list[str]:
 
 
 def _build_fts_recall_query(query: str, extra_terms: list[str] | None = None) -> str:
-    """Experimental edges policy; the literal FTS compiler stays unchanged.
+    """Build the FTS5 MATCH expression recall runs for a (possibly CJK) query.
+
+    Both FTS tables are trigram-tokenised. Whitespace tokenisation
+    (``query.split()``) breaks for Japanese/Chinese, which have no inter-word
+    spaces: the whole sentence collapses into one phrase that no document
+    contains verbatim, so the keyword retriever returns nothing and recall
+    falls back to vector-only (the recall-contamination root cause).
+
+    Since the index is trigram-tokenised, we decompose each CJK run into its
+    overlapping 3-grams and OR every term together, so a document is retrieved
+    whenever it shares any 3-gram with the query. ASCII runs are kept whole.
+    Terms shorter than 3 codepoints can never match a trigram index, so they
+    are dropped here; the memory keyword search's LIKE fallback, which matches
+    the whole query and each extra term as a substring, can still find them,
+    and episode search has no such fallback. Returns "" when no usable term can
+    be formed.
+
+    Before that, ``_fts_recall_phrases`` strips the characters
+    ``"'`.,;:!?()[]{}`` from both ends of each whitespace-separated token and
+    joins the tokens back with spaces, so '(bug-183),' and 'CVE-2024-3094.'
+    compile to the identifier alone. Nothing inside a token is stripped.
+
+    bug-215: hyphens inside a token are kept. The trigram tokenizer indexes
+    punctuation as an ordinary character, so 'CVE-2024-3094' and 'bug-183' only
+    match with their hyphens intact -- mangling them to 'CVE20243094' made the
+    exact-match row invisible to the keyword channel, and
+    _search_memories_keyword's LIKE fallback cannot save it (it only runs when
+    FTS returned no row, so any other matching term hides the loss). A double
+    quote left inside a token is escaped by doubling, as an FTS5 phrase needs.
 
     ``extra_terms`` (2.6, associative memory stage 1) are OR-ed in as whole
-    phrases: a declared alias names one thing, so ``Miz Eye`` must not match a
-    row that merely contains ``Eye``. A phrase shorter than a trigram cannot
-    match the index and is left to the LIKE fallback, as short query terms are.
-    Without extra terms the expression is exactly the one it always was.
+    phrases, after the query's: a declared alias names one thing, so ``Miz Eye``
+    must not match a row that merely contains ``Eye``. A phrase shorter than a
+    trigram cannot match the index and is dropped here, as short query terms
+    are. Without extra terms the expression is the query's phrases alone.
     """
     return " OR ".join(_fts_recall_phrases(query, extra_terms))
 
