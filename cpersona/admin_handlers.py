@@ -290,7 +290,9 @@ async def do_list_memories(agent_id: str, limit: int, project_id: str | None = N
         source = {}
         try:
             source = json.loads(row[5]) if row[5] else {}
-        except (json.JSONDecodeError, TypeError):
+        # A source nested deeper than json.loads can read lists as {} like any
+        # other unreadable one, instead of failing the whole listing (bug-931).
+        except (json.JSONDecodeError, TypeError, RecursionError):
             pass
         memories.append(
             {

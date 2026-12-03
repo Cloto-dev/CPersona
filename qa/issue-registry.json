@@ -14165,6 +14165,19 @@
       "status": "fixed",
       "category": "check-robustness",
       "fix_note": "The per-row parse in check_invalid_source_type now also catches RecursionError and counts that row as unmapped, leaves it unchanged, and goes on classifying the remaining rows, the same verdict a row that does not parse already got. The row stays counted in the finding and in remaining, so it is still visible; invalid_json does not report it because SQLite calls it valid. tests/test_source_normalization.py::test_deeply_nested_source_is_unmapped_not_a_crashed_check stores a 1000-level source next to a mappable one (on an interpreter that reads 1000 levels, json.loads is made to raise for that value as Python 3.11's does); with RecursionError removed from the except it fails with RecursionError raised out of the check call, and if the handler stops at that row instead of continuing it fails on repairable == 1. Rejected: raising the recursion limit around the parse, which only moves the boundary and risks a real stack overflow."
+    },
+    {
+      "id": "bug-931",
+      "summary": "(LOW) A stored source nested about 1000 levels deep made recall, get_contents, list_memories and a store of the same text fail with RecursionError. SQLite's json_valid() accepts nesting up to 1000 levels, so the row is valid JSON to the database, but on Python 3.11 json.loads raises RecursionError a few dozen levels earlier (from Python 3.12 it reads 1000 levels, so the gap exists on 3.11 only), and the three places that parse a stored source caught only decode errors: utils._try_parse_json (used by recall and get_contents to return a row's source), the source parse in do_list_memories, and memory_handlers._declared_source_id (used by store to compare an existing copy's source id). Any recall that reached such a row failed as a whole, every listing of the agent failed, and storing the same text again failed. The store path does not write a source that deep; a row written by direct SQL or by another writer can hold one. Found while fixing bug-928, the same gap in a health check.",
+      "severity": "LOW",
+      "discovered": "2026-12-03T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/utils.py",
+      "pattern": "# bug-931: json_valid\\(\\) accepts nesting json\\.loads on Python 3\\.11 cannot read \\(RecursionError\\)\\.",
+      "expected": "present",
+      "status": "fixed",
+      "category": "check-robustness",
+      "fix_note": "The three parses also catch RecursionError and give the answer they already give a source that does not parse: _try_parse_json returns {}, do_list_memories lists the source as {}, and _declared_source_id returns None, so the copy declares no readable source id. tests/test_bug931_deep_source.py stores a 1000-level source by direct SQL (on an interpreter that reads 1000 levels, json.loads is made to raise for that value as Python 3.11's does); removing RecursionError from _try_parse_json fails the recall and get_contents tests with RecursionError, from do_list_memories fails the listing test, and from _declared_source_id fails the store test, whose answer is compared with the same store against a copy whose source does not parse at all."
     }
   ]
 }
