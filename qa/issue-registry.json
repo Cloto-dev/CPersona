@@ -14152,6 +14152,19 @@
       "category": "security",
       "note": "Found while reviewing an encryption design against the MCP transport specification. The bug-919 test test_bug_919_check_applies_only_without_credentials had pinned an authenticated request with a foreign Origin as served; its stated purpose was the public host name behind a proxy, so it was split: the Host allowance stays pinned, and the foreign Origin is pinned as refused.",
       "fix_note": "With CPERSONA_AUTH_TOKEN or an ACL file, BearerTokenMiddleware now refuses a request whose Origin is present and is none of the CORS-admitted claude.ai origins, a loopback address, or the host the request was sent to (403), before the credential is checked, so a valid token does not admit another site. Host is still not checked with credentials, so deployments behind a proxy or tunnel keep their public names, and a client that sends no Origin is served. The allowed origins reuse the existing CORS list rather than a new setting. Rejected: passing TransportSecuritySettings to the SDK session manager, which would also check Host and refuse public host names, and would cover only the MCP mount."
+    },
+    {
+      "id": "bug-928",
+      "summary": "(LOW) A source nested about 1000 levels deep turns check_invalid_source_type into check_crashed. SQLite's json_valid() accepts nesting up to 1000 levels, so such a row passes the check's json_valid(source) filter, but on Python 3.11 json.loads raises RecursionError earlier, the exact depth depending on how deep the caller's stack already is (from 996 at the top level of a bare interpreter, from about 950 inside a pytest test), and the per-row parse caught only JSONDecodeError and TypeError. From Python 3.12 json.loads reads 1000 levels, so the gap exists on 3.11 only, which requires-python still admits. One such row made the whole check report check_crashed instead of its count, so every other offending row on that axis went unreported and unrepaired. A normal store does not write a row that deep; a row written by direct SQL or by another writer can be.",
+      "severity": "LOW",
+      "discovered": "2026-12-02T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/checks.py",
+      "pattern": "# bug-928: json_valid\\(\\) accepts nesting json\\.loads on Python 3\\.11 cannot read \\(RecursionError\\)\\.",
+      "expected": "present",
+      "status": "fixed",
+      "category": "check-robustness",
+      "fix_note": "The per-row parse in check_invalid_source_type now also catches RecursionError and counts that row as unmapped, leaves it unchanged, and goes on classifying the remaining rows, the same verdict a row that does not parse already got. The row stays counted in the finding and in remaining, so it is still visible; invalid_json does not report it because SQLite calls it valid. tests/test_source_normalization.py::test_deeply_nested_source_is_unmapped_not_a_crashed_check stores a 1000-level source next to a mappable one (on an interpreter that reads 1000 levels, json.loads is made to raise for that value as Python 3.11's does); with RecursionError removed from the except it fails with RecursionError raised out of the check call, and if the handler stops at that row instead of continuing it fails on repairable == 1. Rejected: raising the recursion limit around the parse, which only moves the boundary and risks a real stack overflow."
     }
   ]
 }
