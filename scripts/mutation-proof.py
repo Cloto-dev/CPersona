@@ -8577,6 +8577,136 @@ MUTATIONS += [
         breaks="a caller that points pytest's tmp_path somewhere else has the setting replaced by the original temporary directory",
         expect="test_suite_scratch_root.py::test_a_finished_run_leaves_nothing_in_the_temporary_directory",
     ),
+    Mutation(
+        id="M843",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — a targeted run is trusted only when the same files are green unmutated",
+        file="scripts/mutation-proof.py",
+        find='        if alone.run.code == 0:\n',
+        replace='        if True:\n',
+        breaks="a test file that fails on its own reads as catching every mutant that names it, and hides each one that survives",
+        expect="test_mutation_proof_verdict.py::test_a_red_alone_test_is_set_aside_and_the_rest_of_the_files_decide",
+    ),
+    Mutation(
+        id="M844",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — a mutant that names test files is judged only with its unmutated run",
+        file="scripts/mutation-proof.py",
+        find='        if alone is None:\n            raise ValueError(',
+        replace='        if False:\n            raise ValueError(',
+        breaks="a caller that leaves out alone= fails with an AttributeError from inside verdict() instead of an error that names the mutant",
+        expect="test_mutation_proof_verdict.py::test_judging_a_mutant_with_test_files_needs_the_unmutated_run",
+    ),
+    Mutation(
+        id="M845",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — the unmutated run is taken once per set of test files",
+        file="scripts/mutation-proof.py",
+        find='    if m.tests not in cache:\n',
+        replace='    if True:\n',
+        breaks="every mutant pays for its own unmutated run, one extra targeted run per mutant instead of per distinct set",
+        expect="test_mutation_proof_verdict.py::test_the_unmutated_run_goes_to_the_end_and_is_taken_once_per_set_of_files",
+    ),
+    Mutation(
+        id="M846",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — no unmutated run for an equivalent mutant",
+        file="scripts/mutation-proof.py",
+        find='    if not m.tests or m.equivalent:\n        return None\n',
+        replace='    if not m.tests:\n        return None\n',
+        breaks="an equivalent mutant, which never takes the shortcut, still pays for an unmutated run of its files",
+        expect="test_mutation_proof_verdict.py::test_no_unmutated_run_for_a_mutant_that_takes_no_shortcut",
+    ),
+    Mutation(
+        id="M847",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — main takes the unmutated run before the mutant goes in",
+        file="scripts/mutation-proof.py",
+        find='        alone = unmutated_run(m, run_pytest, unmutated)  # before the mutant goes in\n        original = apply_mutation(m)\n',
+        replace='        original = apply_mutation(m)\n        alone = unmutated_run(m, run_pytest, unmutated)  # before the mutant goes in\n',
+        breaks="the 'unmutated' run is taken with the mutant applied, so a caught mutant reads as red alone and its catch is set aside",
+        expect="test_mutation_proof_verdict.py::test_main_runs_the_mutants_files_unmutated_before_it_applies_the_mutant",
+    ),
+    Mutation(
+        id="M848",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — the summary names each test that fails on its own",
+        file="scripts/mutation-proof.py",
+        find='            print(f"  {node_id}  (named by {mid})")\n',
+        replace='            pass\n',
+        breaks="the summary no longer says which test depends on the suite's order, so the warning cannot be acted on",
+        expect="test_mutation_proof_verdict.py::test_main_names_the_test_that_fails_on_its_own",
+    ),
+    Mutation(
+        id="M849",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — with the red-alone tests set aside, the rest of the named files still decide",
+        file="scripts/mutation-proof.py",
+        find='            if alone.rest is not None and alone.rest.code == 0:\n',
+        replace='            if False:\n',
+        breaks="one test that fails on its own sends every mutant naming its file to a full-suite run, which can push a shard past its timeout",
+        expect="test_mutation_proof_verdict.py::test_a_red_alone_test_is_set_aside_and_the_rest_of_the_files_decide",
+    ),
+    Mutation(
+        id="M850",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — the files decide without the red-alone tests only if they are green that way unmutated",
+        file="scripts/mutation-proof.py",
+        find='            if alone.rest is not None and alone.rest.code == 0:\n',
+        replace='            if alone.rest is not None:\n',
+        breaks="a test that fails once its neighbour is set aside, or a set with nothing left to run, decides the verdict again",
+        expect="test_mutation_proof_verdict.py::test_without_a_green_rest_the_files_do_not_decide",
+    ),
+    Mutation(
+        id="M851",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — a red unmutated run is followed by one without its failures",
+        file="scripts/mutation-proof.py",
+        find='        if run.code != 0 and run.failed:\n',
+        replace='        if False:\n',
+        breaks="no run without the red-alone tests exists, so a set with one brittle test always falls to the full suite",
+        expect="test_mutation_proof_verdict.py::test_a_red_unmutated_run_is_followed_by_one_without_its_failures",
+    ),
+    Mutation(
+        id="M852",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — an unmutated run does not stop at the first failure",
+        file="scripts/mutation-proof.py",
+        find='    cmd = ["uv", "run", "pytest", "-q", *(["-x"] if stop_at_first else []), "-rfE", *paths]\n',
+        replace='    cmd = ["uv", "run", "pytest", "-q", "-x", "-rfE", *paths]\n',
+        breaks="the unmutated run names only the first test that fails on its own, so a second one still decides the verdict",
+        expect="test_mutation_proof_verdict.py::test_an_unmutated_run_does_not_stop_at_the_first_failure",
+    ),
+    Mutation(
+        id="M853",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — unmutated_run asks for a run to the end",
+        file="scripts/mutation-proof.py",
+        find='        run = _as_run(run_tests(list(m.tests), stop_at_first=False))\n',
+        replace='        run = _as_run(run_tests(list(m.tests)))\n',
+        breaks="the unmutated run stops at its first failure and leaves later tests that fail on their own unnamed",
+        expect="test_mutation_proof_verdict.py::test_the_unmutated_run_goes_to_the_end_and_is_taken_once_per_set_of_files",
+    ),
+    Mutation(
+        id="M854",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — a red unmutated run that names no test is still reported",
+        file="scripts/mutation-proof.py",
+        find='                red_alone.extend((m.id, node_id) for node_id in node_ids or ("(no node id named)",))\n',
+        replace='                red_alone.extend((m.id, node_id) for node_id in node_ids)\n',
+        breaks="a set whose files cannot even be collected on their own goes unreported in the summary and on CI",
+        expect="test_mutation_proof_verdict.py::test_main_reports_a_red_alone_run_that_names_no_test",
+    ),
+    Mutation(
+        id="M855",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof — a test that fails on its own is annotated on CI",
+        file="scripts/mutation-proof.py",
+        find='                print(f"::warning title=mutation-proof: test fails on its own::{node_id} fails with no mutant when the files {mid} names run alone")\n',
+        replace='                pass\n',
+        breaks="on CI the run stays green and nothing on the pull request says a test depends on the suite's order",
+        expect="test_mutation_proof_verdict.py::test_main_annotates_a_test_that_fails_on_its_own_on_ci",
+    ),
 ]
 
 
@@ -8674,7 +8804,20 @@ def _as_run(result) -> Run:
     return result if isinstance(result, Run) else Run(int(result))
 
 
-def verdict(m: Mutation, run_tests, report: list | None = None) -> tuple[bool, str]:
+@dataclass(frozen=True)
+class Unmutated:
+    """A mutant's own test files run with NO mutant applied (see `unmutated_run`).
+
+    `run` is the files as named, run to the end so it names every test that
+    fails. `rest` is the same files without those tests, also unmutated; it is
+    taken only when `run` is red and named its failures.
+    """
+
+    run: Run
+    rest: Run | None = None
+
+
+def verdict(m: Mutation, run_tests, report: list | None = None, *, alone: Unmutated | None = None) -> tuple[bool, str]:
     """Whether the test suite catches the applied mutant, and which run decided.
 
     `run_tests(paths)` runs pytest over `paths` (all tests when empty) and returns
@@ -8682,14 +8825,56 @@ def verdict(m: Mutation, run_tests, report: list | None = None) -> tuple[bool, s
     unless the mutant's own test files are already red: an equivalent mutant must
     survive the WHOLE suite, so it never takes the shortcut.
 
+    A red targeted run is only evidence when the same run is green without the
+    mutant, so the shortcut needs `alone`. A test that fails when its file runs on
+    its own, and passes in the full suite only because an earlier test set up the
+    state it needs, is red for every mutant that names it; read as CAUGHT it hid
+    each one that survived. When `alone.run` is red, it is reported as
+    ("red-alone", node ids), and the named files still decide without those tests
+    if, without them, the files are green unmutated (`alone.rest`). Otherwise the
+    full suite decides. A mutant that names test files and is judged without
+    `alone` is a caller error, not a shortcut.
+
     A red full run is only a verdict when it reproduces (see `_full_verdict`).
-    `report`, when given, collects ("failed" | "flaky", node ids) entries for the
-    caller to print.
+    `report`, when given, collects ("failed" | "flaky" | "red-alone", node ids)
+    entries for the caller to print.
     """
     if m.tests and not m.equivalent:
-        if _as_run(run_tests(list(m.tests))).code in TARGETED_CAUGHT_CODES:
-            return True, "targeted"
+        if alone is None:
+            raise ValueError(f"{m.id}: judged without the unmutated run of its own test files")
+        if alone.run.code == 0:
+            if _as_run(run_tests(list(m.tests))).code in TARGETED_CAUGHT_CODES:
+                return True, "targeted"
+        else:
+            if report is not None:
+                report.append(("red-alone", alone.run.failed))
+            if alone.rest is not None and alone.rest.code == 0:
+                rest = _as_run(run_tests(list(m.tests), deselect=alone.run.failed))
+                if rest.code in TARGETED_CAUGHT_CODES:
+                    return True, "targeted"
     return _full_verdict(run_tests, report), "full"
+
+
+def unmutated_run(m: Mutation, run_tests, cache: dict) -> Unmutated | None:
+    """`m`'s own test files run with no mutant applied, once per set of files.
+
+    Call it BEFORE the mutant is applied. Every mutant that names the same files
+    shares the answer, so a shard pays one extra targeted run per distinct set,
+    and one more for a set that is red on its own. The run goes to the end
+    instead of stopping at the first failure, so it names every test to set
+    aside; a set it leaves green costs the same either way. None when the mutant
+    takes no shortcut (no test files, or an equivalent mutant), so nothing is run
+    for it.
+    """
+    if not m.tests or m.equivalent:
+        return None
+    if m.tests not in cache:
+        run = _as_run(run_tests(list(m.tests), stop_at_first=False))
+        rest = None
+        if run.code != 0 and run.failed:
+            rest = _as_run(run_tests(list(m.tests), deselect=run.failed, stop_at_first=False))
+        cache[m.tests] = Unmutated(run, rest)
+    return cache[m.tests]
 
 
 def _full_verdict(run_tests, report: list | None) -> bool:
@@ -8722,10 +8907,11 @@ def _full_verdict(run_tests, report: list | None) -> bool:
     return rest.code != 0
 
 
-def run_pytest(paths: list[str], deselect: tuple[str, ...] = ()) -> Run:
-    """pytest over `paths` (the whole suite when empty), stopping at the first failure."""
-    # -x: the first failure is enough to prove the mutant is caught.
-    cmd = ["uv", "run", "pytest", "-q", "-x", "-rfE", *paths]
+def run_pytest(paths: list[str], deselect: tuple[str, ...] = (), *, stop_at_first: bool = True) -> Run:
+    """pytest over `paths` (the whole suite when empty), by default stopping at the first failure."""
+    # -x: the first failure is enough to prove the mutant is caught. An unmutated
+    # run goes to the end instead, to name every test that fails without a mutant.
+    cmd = ["uv", "run", "pytest", "-q", *(["-x"] if stop_at_first else []), "-rfE", *paths]
     for node_id in deselect:
         cmd += ["--deselect", node_id]
     proc = run(cmd)
@@ -8788,11 +8974,14 @@ def main() -> int:
 
     survived: list[Mutation] = []
     flaky: list[tuple[str, str]] = []
+    red_alone: list[tuple[str, str]] = []
+    unmutated: dict = {}
     for m in selected:
+        alone = unmutated_run(m, run_pytest, unmutated)  # before the mutant goes in
         original = apply_mutation(m)
         report: list = []
         try:
-            caught, decided_by = verdict(m, run_pytest, report)
+            caught, decided_by = verdict(m, run_pytest, report, alone=alone)
         finally:
             restore_mutation(m, original)
 
@@ -8807,6 +8996,13 @@ def main() -> int:
         print(f"           {m.breaks}")
         print(f"           decided by: {decided_by} run")
         for kind, node_ids in report:
+            if kind == "red-alone":
+                red_alone.extend((m.id, node_id) for node_id in node_ids or ("(no node id named)",))
+                print("           !! its own test files fail with NO mutant when run on their own;")
+                print("              those tests did not count toward the verdict")
+                for node_id in node_ids:
+                    print(f"              red alone: {node_id}")
+                continue
             for node_id in node_ids:
                 if kind == "failed":
                     print(f"           failed: {node_id}")
@@ -8845,6 +9041,14 @@ def main() -> int:
             print(f"  {node_id}  (while judging {mid})")
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 print(f"::warning title=mutation-proof: flaky test::{node_id} failed once while judging {mid} and passed on a rerun")
+    if red_alone:
+        # Like a flaky test, this does not fail the run: the verdict was reached
+        # without it. It is a test that depends on the order the suite runs in.
+        print("\nTests that fail on their own with no mutant (set aside; they decided no verdict):")
+        for mid, node_id in red_alone:
+            print(f"  {node_id}  (named by {mid})")
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(f"::warning title=mutation-proof: test fails on its own::{node_id} fails with no mutant when the files {mid} names run alone")
     if survived:
         print("\nUnresolved — address these BEFORE refactoring the named seam:")
         for m in survived:
