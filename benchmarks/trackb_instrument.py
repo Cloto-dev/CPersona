@@ -22,6 +22,7 @@ import os
 import random
 
 FUSING_MODES = frozenset({"rrf", "rsf"})
+RECALL_MODES = ("rrf", "rsf", "cascade")
 SPLIT_PARTS = ("dev", "test")
 
 
@@ -31,6 +32,14 @@ def _env_int(name: str, default: int) -> int:
         return int(raw) if raw.strip() else default
     except ValueError:
         return default
+
+
+def _env_choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
+    raw = os.environ.get(name, "")
+    if raw == "":
+        return default
+    val = raw.strip().lower()
+    return val if val in allowed else default
 
 
 class DepthCheck:
@@ -56,9 +65,13 @@ class DepthCheck:
     def from_env(cls) -> "DepthCheck":
         # Read the same variables the package reads, independently of it. The
         # defaults are the package's own (cpersona/config.py).
+        # bug-930: the reading rules are the package's too, copied rather than imported:
+        # the mode is stripped and lower-cased and an unknown value means rrf, and the
+        # ceiling is never below 1. A raw reading expected no floor under 'RRF' while
+        # the package applied one, and marked the correct run invalid.
         floor = _env_int("CPERSONA_RECALL_DEPTH_FLOOR", 0)
-        ceiling = _env_int("CPERSONA_RECALL_LIBRARY_MAX_LIMIT", 10000)
-        mode = os.environ.get("CPERSONA_RECALL_MODE", "rrf")
+        ceiling = max(1, _env_int("CPERSONA_RECALL_LIBRARY_MAX_LIMIT", 10000))
+        mode = _env_choice("CPERSONA_RECALL_MODE", "rrf", RECALL_MODES)
         return cls(floor=floor, ceiling=ceiling, mode=mode)
 
     def _clamped(self, limit: int) -> int:

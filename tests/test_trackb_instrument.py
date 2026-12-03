@@ -122,6 +122,105 @@ def test_from_env_defaults_match_the_package_defaults(monkeypatch):
     assert (dc.floor, dc.ceiling, dc.mode) == (0, 10000, "rrf")
 
 
+@pytest.mark.parametrize(
+    "raw, want",
+    [
+        ("RRF", "rrf"),          # the package lower-cases the mode
+        (" rrf", "rrf"),         # ... and strips it
+        ("RSF\n", "rsf"),
+        ("Cascade", "cascade"),
+        ("bogus", "rrf"),        # an unknown value falls back to the default
+        ("   ", "rrf"),
+        ("", "rrf"),
+    ],
+)
+def test_bug_930_from_env_reads_the_mode_as_the_package_does(monkeypatch, raw, want):
+    monkeypatch.setenv("CPERSONA_RECALL_MODE", raw)
+    assert ti.DepthCheck.from_env().mode == want
+
+
+@pytest.mark.parametrize("raw, want", [("0", 1), ("-5", 1), ("1", 1), ("7", 7)])
+def test_bug_930_from_env_floors_the_ceiling_at_one_as_the_package_does(monkeypatch, raw, want):
+    monkeypatch.setenv("CPERSONA_RECALL_LIBRARY_MAX_LIMIT", raw)
+    assert ti.DepthCheck.from_env().ceiling == want
+
+
+@pytest.mark.parametrize("raw_mode", ["RRF", " rrf", "bogus"])
+def test_bug_930_a_correct_run_under_a_padded_or_unknown_mode_stays_valid(monkeypatch, raw_mode):
+    # The package ranks these in rrf, so a floor of 50 arrives as depth 50. The
+    # check must expect it, not mark the run invalid.
+    monkeypatch.setenv("CPERSONA_RECALL_MODE", raw_mode)
+    monkeypatch.setenv("CPERSONA_RECALL_DEPTH_FLOOR", "50")
+    monkeypatch.setenv("CPERSONA_RECALL_LIBRARY_MAX_LIMIT", "10000")
+    dc = ti.DepthCheck.from_env()
+    dc.observe(10, "q", {"depth": 50})
+    result: dict = {}
+    ti.record_depth_check(result, dc)
+    assert result["depth_check"]["mismatches"] == 0
+    assert "invalid" not in result
+
+
+def test_bug_930_a_correct_run_at_a_zero_ceiling_stays_valid(monkeypatch):
+    # The package raises a ceiling of 0 to 1; a limit-0 recall with a floor then
+    # fuses 1 deep and reports depth 1.
+    monkeypatch.setenv("CPERSONA_RECALL_MODE", "rrf")
+    monkeypatch.setenv("CPERSONA_RECALL_DEPTH_FLOOR", "50")
+    monkeypatch.setenv("CPERSONA_RECALL_LIBRARY_MAX_LIMIT", "0")
+    dc = ti.DepthCheck.from_env()
+    dc.observe(0, "q", {"depth": 1})
+    assert dc.mismatches == 0
+
+
+_PARITY_CASES = [
+    {"CPERSONA_RECALL_MODE": m, "CPERSONA_RECALL_DEPTH_FLOOR": f, "CPERSONA_RECALL_LIBRARY_MAX_LIMIT": c}
+    for m, f, c in [
+        ("rrf", "50", "10000"),
+        ("RRF", "50", "10000"),
+        (" rsf ", "200", "300000"),
+        ("CASCADE", "50", "10000"),
+        ("bogus", "50", "10000"),
+        ("", "", ""),
+        ("rrf", "-3", "0"),
+        ("rrf", "x", "-5"),
+        ("rrf", " 40 ", " 9 "),
+    ]
+]
+
+_PARITY_CHILD = """
+import importlib, json, logging, os, sys
+logging.disable(logging.CRITICAL)  # an unknown value logs a warning; stdout carries the answer
+from cpersona import config
+out = []
+for case in json.loads(sys.argv[1]):
+    for k, v in case.items():
+        os.environ[k] = v
+    importlib.reload(config)
+    out.append([config.RECALL_MODE, config.RECALL_DEPTH_FLOOR, config.RECALL_LIBRARY_MAX_LIMIT])
+print(json.dumps(out))
+"""
+
+
+def test_bug_930_from_env_agrees_with_the_package_settings(monkeypatch):
+    # The instrument copies the package's reading rules instead of importing
+    # them; this pins the copy to the package, in a child process so the
+    # package's settings in this process are not reloaded.
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CPERSONA_")}
+    proc = subprocess.run(
+        [sys.executable, "-c", _PARITY_CHILD, json.dumps(_PARITY_CASES)],
+        cwd=str(ROOT), env=env, capture_output=True, text=True, check=True,
+    )
+    package = json.loads(proc.stdout.strip().splitlines()[-1])
+    for case, (p_mode, p_floor, p_ceiling) in zip(_PARITY_CASES, package):
+        for k, v in case.items():
+            monkeypatch.setenv(k, v)
+        dc = ti.DepthCheck.from_env()
+        assert (dc.mode, dc.floor, dc.ceiling) == (p_mode, p_floor, p_ceiling), case
+    assert len(package) == len(_PARITY_CASES)
+
+
 def test_a_mismatch_marks_the_task_result_invalid():
     dc = ti.DepthCheck(50, 10000, "rrf")
     dc.observe(10, "q", {})
