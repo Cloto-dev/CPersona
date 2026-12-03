@@ -181,9 +181,13 @@ def _nearest_across(conn, db_path, seeds: list[int], width: int, seed_vecs) -> d
         for col, seed in enumerate(seeds):
             column = sim[:, col]
             take = min(K + 1, len(column))
-            for j in np.argpartition(-column, take - 1)[:take]:
+            # bug-929: every row as similar as the cut is kept, so a tie is settled by id below.
+            cut = -np.partition(-column, take - 1)[take - 1]
+            for j in np.flatnonzero(column >= cut):
                 if int(ids[j]) != seed and column[j] >= FLOOR:
                     best[seed].append((float(column[j]), int(ids[j])))
+            # Only the K best can survive the final sort, so a long tie never piles up.
+            best[seed] = sorted(best[seed], key=lambda x: (-x[0], x[1]))[:K]
     # Highest first; equal scores by the lower id, so the answer does not depend on chunks.
     return {
         s: sorted(c, key=lambda x: (-x[0], x[1]))[:K] for s, c in best.items()

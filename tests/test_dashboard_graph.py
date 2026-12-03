@@ -253,6 +253,61 @@ async def test_reading_in_chunks_gives_the_same_walk_as_holding(db, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_around_settles_a_tie_by_the_lower_id_however_the_rows_are_chunked(db, monkeypatch):
+    # bug-929: twenty memories share one vector at cosine 0.9 to the centre, so all of
+    # them tie for its K places. The K lowest ids win whether the vectors are held in
+    # one block or read a few rows at a time; picking the top of each chunk by
+    # partition let through whichever tied rows the partition happened to leave.
+    centre = await _add(db, "centre", _vec(1, 0, 0, 0), _ts(0))
+    tied = [
+        await _add(db, f"tied {i}", _vec(0.9, math.sqrt(1 - 0.81), 0, 0), _ts(1))
+        for i in range(20)
+    ]
+    want = {centre: 0, **{i: 1 for i in tied[: graph.K]}}
+    held_bytes = graph.CACHE_MAX_BYTES
+
+    def ask():
+        conn = _open()
+        try:
+            graph.clear_cache()
+            monkeypatch.setattr(graph, "CACHE_MAX_BYTES", held_bytes)
+            answers = {"held": graph.around(conn, database.DB_PATH, centre, hops=1)}
+            monkeypatch.setattr(graph, "CACHE_MAX_BYTES", 0)
+            for chunk in (3, 5, 10, 4096):
+                graph.clear_cache()
+                monkeypatch.setattr(graph, "SCAN_CHUNK", chunk)
+                answers[chunk] = graph.around(conn, database.DB_PATH, centre, hops=1)
+        finally:
+            conn.close()
+            graph.clear_cache()
+        return answers
+
+    answers = ask()
+    assert {k: _reached(v) for k, v in answers.items()} == {k: want for k in answers}
+    assert all(_similar(v) == {(centre, i) for i in tied[: graph.K]} for v in answers.values())
+
+    # numpy does not specify which of the tied elements a partition puts before
+    # the cut, and the choice differs between builds: one returned the lowest ids
+    # here and another did not. So ask again with partitions that are valid but
+    # put the highest index first among equals. An answer that leaned on the
+    # partition's own tie order changes; one that admits every row as similar as
+    # the cut and then sorts by id does not.
+    real_argpartition, real_partition = np.argpartition, np.partition
+
+    def highest_index_first(a, kth):
+        a = np.asarray(a)
+        return np.lexsort((-np.arange(a.shape[-1]), a))
+
+    monkeypatch.setattr(np, "argpartition", lambda a, kth, *args, **kwargs: highest_index_first(a, kth))
+    monkeypatch.setattr(np, "partition", lambda a, kth, *args, **kwargs: np.asarray(a)[highest_index_first(a, kth)])
+    adverse = ask()
+    monkeypatch.setattr(np, "argpartition", real_argpartition)
+    monkeypatch.setattr(np, "partition", real_partition)
+    assert {k: _reached(v) for k, v in adverse.items()} == {k: want for k in adverse}
+    assert all(_similar(v) == {(centre, i) for i in tied[: graph.K]} for v in adverse.values())
+
+
+@pytest.mark.asyncio
 async def test_around_a_memory_without_a_vector_is_just_that_memory(db):
     await _arc(db)
     lone = await _add(db, "never embedded", None, _ts(20))
