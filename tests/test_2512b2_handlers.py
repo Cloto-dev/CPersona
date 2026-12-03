@@ -1672,7 +1672,10 @@ async def test_an_unreadable_schema_version_is_reported(tmp_path):
 # bug-380 — one guard over two counts threw away the count that succeeded.
 # --------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_a_failed_metadata_query_does_not_erase_the_source_finding(clean_checks_db):
+async def test_a_failed_metadata_query_reports_the_check_as_crashed(clean_checks_db):
+    """A metadata count that raises gives check_crashed with the query's error and
+    no invalid_json finding: the check has no guard around its counts, so the
+    source count it already took is not reported."""
     db = clean_checks_db
     agent = "b380.agent"
     await db.execute(
@@ -1703,9 +1706,8 @@ async def test_a_failed_metadata_query_does_not_erase_the_source_finding(clean_c
         assert not understated, (
             f"the answer reports a source count other than the one row counted: {issues!r}"
         )
-        # The check either carries the source count it already had, or says it could
-        # not finish -- with the failing query's error -- so the run cannot read as
-        # a verified answer about that row.
+        # The check says it could not finish -- with the failing query's error -- so
+        # the run cannot read as a verified answer about that row.
         carried = [i for i in issues if i.get("bad_source") == 1]
         crashed = [
             i
@@ -1718,6 +1720,15 @@ async def test_a_failed_metadata_query_does_not_erase_the_source_finding(clean_c
             "neither the source finding nor the metadata query failure survived into "
             f"the answer: issues={issues!r} summary={summary!r}"
         )
+        # The answer is the crash alone: the source count already taken is not
+        # carried, and no invalid_json finding is built from a partial count.
+        assert crashed, f"the metadata query failure is not reported: issues={issues!r}"
+        invalid_json = [i for i in issues if i.get("type") == "invalid_json"]
+        assert not carried and not invalid_json, (
+            "a failed metadata count produced an invalid_json finding instead of only "
+            f"check_crashed: issues={issues!r} summary={summary!r}"
+        )
+        assert issues == crashed, f"only the crashed-check finding is expected: issues={issues!r}"
     finally:
         await db.execute("DELETE FROM memories WHERE agent_id = ?", (agent,))
         await db.commit()
