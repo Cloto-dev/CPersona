@@ -8316,6 +8316,21 @@ MUTATIONS += [
     ),
 ]
 
+# The dashboard map settles a tie in similarity by the lower id, however the
+# vectors are read.
+MUTATIONS += [
+    Mutation(
+        id="M819",
+        tests=("tests/test_dashboard_graph.py",),
+        target="dashboard.graph — around() settles equal similarities by the lower id and answers the same whether the vectors are held or read in chunks of any size",
+        file="cpersona/dashboard/graph.py",
+        find="            cut = -np.partition(-column, take - 1)[take - 1]\n            for j in np.flatnonzero(column >= cut):\n",
+        replace="            for j in np.argpartition(-column, take - 1)[:take]:\n",
+        breaks="each chunk again keeps an arbitrary K+1 of the rows tied at the cut, so the held path and the different chunk sizes return different ids rather than the lowest three",
+        expect="test_dashboard_graph.py::test_around_settles_a_tie_by_the_lower_id_however_the_rows_are_chunked",
+    ),
+]
+
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, **kw)
