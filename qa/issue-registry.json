@@ -14191,6 +14191,19 @@
       "status": "fixed",
       "category": "determinism",
       "fix_note": "_nearest_across now takes the (K+1)-th best similarity of each chunk with np.partition as a cut and admits every row at or above it, the way _nearest_within already admits every column tied with its cut, then keeps each seed's running candidates trimmed to the K best by (-score, id) after every chunk, so a long tie does not accumulate and the final order is the lower id. test_around_settles_a_tie_by_the_lower_id_however_the_rows_are_chunked (tests/test_dashboard_graph.py) puts twenty memories at cosine 0.9 to a centre and asks for its neighbours with the vectors held and read in chunks of 3, 5, 10 and 4096; it asks once with numpy's own partitions and once with partitions that are valid but put the highest index first among equals, so restoring the per-chunk argpartition fails it on any numpy build, not only on one whose tie order happens to differ. Rejected: a stable argsort of every chunk column, which sorts whole chunks to keep K+1 rows."
+    },
+    {
+      "id": "bug-930",
+      "summary": "(LOW) The Track B depth check read CPERSONA_RECALL_MODE and CPERSONA_RECALL_LIBRARY_MAX_LIMIT differently from the package. The package strips and lower-cases the mode and falls back to rrf for an empty or unknown value, and never lets the library ceiling below 1; the check kept the raw mode string and the raw ceiling. With the mode set to 'RRF', ' rrf' or an unknown word and a depth floor set, the package fused at the floor while the check expected no floor, so a correct run was marked invalid; with a ceiling of 0 or below, a limit-0 recall that the package fused one row deep was counted as a mismatch too.",
+      "severity": "LOW",
+      "discovered": "2026-12-02T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "benchmarks/trackb_instrument.py",
+      "pattern": "# bug-930: the reading rules are the package's too, copied rather than imported:",
+      "expected": "present",
+      "status": "fixed",
+      "category": "contract-drift",
+      "fix_note": "DepthCheck.from_env now reads the mode through _env_choice, which strips, lower-cases and falls back to rrf for an empty or unknown value as cpersona/config.py _parse_choice does, and floors the ceiling at 1 as config.RECALL_LIBRARY_MAX_LIMIT does. The rules are copied rather than imported so the check stays independent of the package it judges; test_bug_930_from_env_agrees_with_the_package_settings pins the copy to the package by reading the same values through cpersona.config in a child process. Reading the mode raw again fails test_bug_930_from_env_reads_the_mode_as_the_package_does on the mode assert and test_bug_930_a_correct_run_under_a_padded_or_unknown_mode_stays_valid on mismatches == 0; dropping the ceiling floor fails test_bug_930_from_env_floors_the_ceiling_at_one_as_the_package_does and test_bug_930_a_correct_run_at_a_zero_ceiling_stays_valid."
     }
   ]
 }
