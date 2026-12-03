@@ -14178,6 +14178,19 @@
       "status": "fixed",
       "category": "check-robustness",
       "fix_note": "The three parses also catch RecursionError and give the answer they already give a source that does not parse: _try_parse_json returns {}, do_list_memories lists the source as {}, and _declared_source_id returns None, so the copy declares no readable source id. tests/test_bug931_deep_source.py stores a 1000-level source by direct SQL (on an interpreter that reads 1000 levels, json.loads is made to raise for that value as Python 3.11's does); removing RecursionError from _try_parse_json fails the recall and get_contents tests with RecursionError, from do_list_memories fails the listing test, and from _declared_source_id fails the store test, whose answer is compared with the same store against a copy whose source does not parse at all."
+    },
+    {
+      "id": "bug-929",
+      "summary": "(LOW) The dashboard's \"around one memory\" view did not settle equal similarities by the lower id, although the comment in _nearest_across said it did and that the answer did not depend on chunks. Each chunk of vectors kept its top K+1 per seed with np.argpartition, so when more rows than places tied at the cut, which of them survived was whatever the partition left: with twenty memories at the same cosine to the centre, the held vectors gave three high ids and reading in chunks of 10 gave a different three, neither the three lowest. A store with duplicate or identical embeddings therefore drew different neighbours for the same memory depending on whether its vectors were held or read in chunks, and on the chunk size.",
+      "severity": "LOW",
+      "discovered": "2026-12-02T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/dashboard/graph.py",
+      "pattern": "# bug-929: every row as similar as the cut is kept, so a tie is settled by id below\\.",
+      "expected": "present",
+      "status": "fixed",
+      "category": "determinism",
+      "fix_note": "_nearest_across now takes the (K+1)-th best similarity of each chunk with np.partition as a cut and admits every row at or above it, the way _nearest_within already admits every column tied with its cut, then keeps each seed's running candidates trimmed to the K best by (-score, id) after every chunk, so a long tie does not accumulate and the final order is the lower id. test_around_settles_a_tie_by_the_lower_id_however_the_rows_are_chunked (tests/test_dashboard_graph.py) puts twenty memories at cosine 0.9 to a centre and asks for its neighbours with the vectors held and read in chunks of 3, 5, 10 and 4096; restoring the per-chunk argpartition makes its first assert fail (held and chunk sizes 10 and 4096 return other ids than the three lowest). Rejected: a stable argsort of every chunk column, which sorts whole chunks to keep K+1 rows."
     }
   ]
 }

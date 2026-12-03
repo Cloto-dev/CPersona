@@ -253,6 +253,31 @@ async def test_reading_in_chunks_gives_the_same_walk_as_holding(db, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_around_settles_a_tie_by_the_lower_id_however_the_rows_are_chunked(db, monkeypatch):
+    # bug-929: twenty memories share one vector at cosine 0.9 to the centre, so all of
+    # them tie for its K places. The K lowest ids win whether the vectors are held in
+    # one block or read a few rows at a time; picking the top of each chunk by
+    # partition let an arbitrary few through (ids 14, 15, 16 held, 1, 2, 3 in small
+    # chunks).
+    centre = await _add(db, "centre", _vec(1, 0, 0, 0), _ts(0))
+    tied = [
+        await _add(db, f"tied {i}", _vec(0.9, math.sqrt(1 - 0.81), 0, 0), _ts(1))
+        for i in range(20)
+    ]
+    conn = _open()
+    answers = {"held": graph.around(conn, database.DB_PATH, centre, hops=1)}
+    monkeypatch.setattr(graph, "CACHE_MAX_BYTES", 0)
+    for chunk in (3, 5, 10, 4096):
+        graph.clear_cache()
+        monkeypatch.setattr(graph, "SCAN_CHUNK", chunk)
+        answers[chunk] = graph.around(conn, database.DB_PATH, centre, hops=1)
+    conn.close()
+    want = {centre: 0, **{i: 1 for i in tied[: graph.K]}}
+    assert {k: _reached(v) for k, v in answers.items()} == {k: want for k in answers}
+    assert all(_similar(v) == {(centre, i) for i in tied[: graph.K]} for v in answers.values())
+
+
+@pytest.mark.asyncio
 async def test_around_a_memory_without_a_vector_is_just_that_memory(db):
     await _arc(db)
     lone = await _add(db, "never embedded", None, _ts(20))
