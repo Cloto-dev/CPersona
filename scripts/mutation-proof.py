@@ -9045,6 +9045,26 @@ MUTATIONS += [
         breaks="a database that fails to close leaves the embedding client open and set",
         expect="test_database_event_loops.py::test_shutdown_closes_the_client_even_when_closing_the_database_fails",
     ),
+    Mutation(
+        id="M891",
+        tests=("tests/test_database_event_loops.py",),
+        target="database locks — with no running loop there is nothing to follow",
+        file="cpersona/database.py",
+        find="        loop = asyncio.get_running_loop()\n    except RuntimeError:\n        return\n    previous = _lock_loop()",
+        replace="        loop = asyncio.get_running_loop()\n    except LookupError:\n        return\n    previous = _lock_loop()",
+        breaks="write_lock() fetched before any loop runs raises 'no running event loop'",
+        expect="test_database_event_loops.py::test_the_write_lock_can_be_fetched_outside_an_event_loop",
+    ),
+    Mutation(
+        id="M892",
+        tests=("tests/test_database_event_loops.py",),
+        target="connection liveness — a connection whose worker cannot be found counts as serving",
+        file="cpersona/database.py",
+        find="    if thread is None and isinstance(conn, threading.Thread):\n",
+        replace="    if thread is None or isinstance(conn, threading.Thread):\n",
+        breaks="on an aiosqlite that keeps its worker elsewhere, every liveness check raises AttributeError",
+        expect="test_database_event_loops.py::test_a_connection_whose_worker_cannot_be_found_counts_as_serving",
+    ),
 ]
 
 

@@ -34,6 +34,15 @@ def test_a_lock_made_to_wait_on_one_loop_works_on_the_next():
     asyncio.run(_contend_on_the_write_lock())
 
 
+def test_the_write_lock_can_be_fetched_outside_an_event_loop():
+    # write_lock() is a plain function, so a caller may fetch it before any loop
+    # runs. With no running loop there is nothing to follow: it hands out the
+    # current lock rather than raising "no running event loop".
+    lock = database.write_lock()
+    assert isinstance(lock, asyncio.Lock)
+    assert database.write_lock() is lock
+
+
 def test_transactions_on_one_loop_after_another_both_commit():
     async def two_writers(tag: str) -> None:
         async def write(n: int) -> None:
@@ -228,6 +237,17 @@ def test_a_connection_that_is_itself_the_thread_is_checked_too():
         release.set()
         running.join(timeout=5)
     assert database._serving(running) is False
+
+
+class _UnknownShapeConnection:
+    """A connection whose worker cannot be found: it has no ``_thread`` and is not a Thread."""
+
+
+def test_a_connection_whose_worker_cannot_be_found_counts_as_serving():
+    # pyproject allows any aiosqlite below 1.0, so a later release may keep its
+    # worker somewhere else. Reading such a connection as dead would make get_db()
+    # refuse every call; it is kept instead, without the hang check, and never raises.
+    assert database._serving(_UnknownShapeConnection()) is True
 
 
 class _Client:
