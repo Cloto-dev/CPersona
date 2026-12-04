@@ -443,6 +443,12 @@ def _no_queued_tasks_left_in_the_shared_database():
         return
 
     async def _clear() -> None:
+        # in_transaction reads the connection on this thread, not through its worker.
+        # While the worker is inside a statement that calls back into Python, that read
+        # can wait on the connection holding the GIL the callback needs, and neither
+        # moves (seen with SQLite 3.54). One round trip first: once the worker has
+        # answered it, it is idle.
+        await db.execute_fetchall("SELECT 1")
         if db.in_transaction:
             return
         if await db.execute_fetchall("SELECT 1 FROM pending_memory_tasks LIMIT 1"):
