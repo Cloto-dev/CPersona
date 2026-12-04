@@ -10,20 +10,13 @@ so the pause/resume/status responses carry an additive ``scope`` key.
 """
 
 import logging
-import os
-import tempfile
 
 import pytest
 
-# Override DB path + disable embeddings BEFORE importing server modules so the
-# import stays lightweight and self-contained (mirrors tests/test_no_persist.py).
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_252a2_i5.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
-from cpersona import session  # noqa: E402
-from cpersona import config  # noqa: E402
-from cpersona import server  # noqa: E402
+# conftest pins a scratch database and embeddings off before cpersona is imported.
+from cpersona import session
+from cpersona import config
+from cpersona import server
 
 
 # ============================================================

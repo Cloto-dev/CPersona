@@ -14,24 +14,17 @@ bug-004 (migration robustness) and bug-006 (empty-summary archive) are covered
 by test_schema_v9_migration.py and test_task_queue.py respectively.
 """
 
-import os
-import tempfile
-
 import pytest
 import pytest_asyncio
 
-# Hermetic DB + embeddings-off before importing any cpersona module.
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_v2435.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
-from cpersona import session  # noqa: E402
-from cpersona import admin_handlers  # noqa: E402
-from cpersona import maintenance_handlers  # noqa: E402
-from cpersona import memory_handlers  # noqa: E402
-from cpersona import server  # noqa: E402
-from cpersona import tasks  # noqa: E402
-from cpersona.database import get_db  # noqa: E402
+# The scratch database and embeddings-off are pinned by tests/conftest.py.
+from cpersona import session
+from cpersona import admin_handlers
+from cpersona import maintenance_handlers
+from cpersona import memory_handlers
+from cpersona import server
+from cpersona import tasks
+from cpersona.database import get_db
 
 
 def _msg(content: str, msg_id: str = "") -> dict:
@@ -39,7 +32,7 @@ def _msg(content: str, msg_id: str = "") -> dict:
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def setup_db():
+async def setup_db(monkeypatch):
     session.reset_pauses_for_tests()
     db = await get_db()
     await db.execute("DELETE FROM memories")
@@ -47,7 +40,8 @@ async def setup_db():
     await db.execute("DELETE FROM profiles")
     await db.execute("DELETE FROM pending_memory_tasks")
     await db.commit()
-    tasks._task_queue = None
+    # monkeypatch so the process-wide queue is put back after the test.
+    monkeypatch.setattr(tasks, "_task_queue", None)
     yield
     session.reset_pauses_for_tests()
 

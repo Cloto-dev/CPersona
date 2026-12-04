@@ -8900,12 +8900,12 @@
       "discovered": "2026-10-13T10:00:00Z",
       "version": "2.6.10",
       "file": "tests/conftest.py",
-      "pattern": "^os\\.environ\\[\"CPERSONA_DB_PATH\"\\] = os\\.path\\.join\\(tempfile\\.mkdtemp\\(\\), \"conftest\\.db\"\\)$",
+      "pattern": "^ +os\\.environ\\[\"CPERSONA_DB_PATH\"\\] = os\\.path\\.join\\(tempfile\\.mkdtemp\\(\\), \"conftest\\.db\"\\)$",
       "expected": "present",
       "status": "fixed",
       "category": "isolation",
       "fix_sketch": "Overwrite CPERSONA_DB_PATH, CPERSONA_EMBEDDING_MODE and CPERSONA_OPERATING_CONTEXT with hermetic values before cpersona is imported instead of calling setdefault, and route any deliberate override through a separate test-only variable. A session guard could also abort the run if config.DB_PATH resolves outside the pytest temporary directory.",
-      "note": "Found by the 2026-10-13 audit of 2.6.10 and reproduced on scratch databases with a control run. Severity is MEDIUM rather than higher because the trigger is the developer's own shell environment, not anything a client or remote caller can reach.",
+      "note": "Found by the 2026-10-13 audit of 2.6.10 and reproduced on scratch databases with a control run. Severity is MEDIUM rather than higher because the trigger is the developer's own shell environment, not anything a client or remote caller can reach. The pattern allows indentation since the pins moved under conftest's once-per-process guard (a test module importing tests.conftest re-ran them).",
       "fix_note": "conftest assigns CPERSONA_DB_PATH (a fresh mkdtemp conftest.db), CPERSONA_EMBEDDING_MODE=none and CPERSONA_OPERATING_CONTEXT=off before cpersona is imported, instead of os.environ.setdefault, so an exported real store or http embedding mode can't reach the suite. Reverting to setdefault turns tests/test_2611a1_u18.py::test_conftest_overrides_exported_settings and ::test_suite_run_leaves_an_exported_store_untouched red (the latter shows the seeded memory wiped, before=1 after=0).",
       "fixed_in": "2.6.11a1"
     },
@@ -14232,6 +14232,48 @@
       "category": "overclaimed-verdict",
       "fix_sketch": "Run a mutant's own test files with no mutant applied before applying it, and let a red targeted run decide only for the tests that pass that way.",
       "fix_note": "main() now calls unmutated_run() for each mutant before applying it: the mutant's own test files run with no mutant, to the end rather than stopping at the first failure, cached per set of files, so a shard pays one extra run per distinct set. When that run is red, a second unmutated run without the tests it named shows whether the rest of the files are green on their own. verdict() takes both as alone=. The targeted shortcut needs the first run green; when it is red, the tests it named are reported as red-alone and set aside, the named files decide without them if the second run was green, and the full suite decides otherwise. The summary names each test that fails on its own, with a CI warning, and the run is not failed for it, as for a flaky test. Setting those tests aside instead of sending every such mutant to the full suite keeps one brittle file from multiplying a shard's time by its full-suite runs. A mutant that names test files and is judged without alone= raises ValueError. Taking the shortcut on a red unmutated run again fails test_a_red_alone_test_is_set_aside_and_the_rest_of_the_files_decide; deciding by the rest of the files when they were not green without the red tests fails test_without_a_green_rest_the_files_do_not_decide; taking the unmutated run after the mutant goes in fails test_main_runs_the_mutants_files_unmutated_before_it_applies_the_mutant (M843-M855)."
+    },
+    {
+      "id": "bug-934",
+      "summary": "(LOW) Test modules changed the environment while they were imported, and every later test inherited it. Collection imports every module before any test runs, so tests/test_task_queue.py's import-time CPERSONA_TASK_RETRY_DELAY=1 (with four more task settings) and tests/test_do_recall_response.py's CPERSONA_RECALL_MODE=rsf and CPERSONA_CONFIDENCE_ENABLED=true reached the whole run, and a test that reloads cpersona.config turned them into config values. Run as `pytest tests/test_config_parsing.py::test_valid_numeric_env_override_still_works tests/test_2512b2_handlers.py::test_the_disabled_queue_still_reports_the_retry_state tests/test_task_queue.py::test_pending_memory_tasks_table_exists`, the handlers test failed (config.TASK_RETRY_DELAY 1 against the 30 tasks had copied at import); without test_task_queue.py both passed. The same failure appeared when the suite ran backwards or shuffled. 18 modules wrote such values at import (17 of them a CPERSONA_DB_PATH of their own, which stopped changing the database once conftest pinned one), tests/behaviour_252.py re-pinned the database path whenever a module imported it, and a module that imported a helper from tests.conftest ran conftest's pins a second time, moving the scratch root and the database path under the tests already collected.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "pattern": "def pytest_collectreport\\(",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Name a module that writes the environment at import and stop the run; move the settings tests need into monkeypatch.",
+      "fix_note": "tests/conftest.py records os.environ before and after each test module is imported and, with CPERSONA_TEST_LEAKS=fail (the default), stops the run after collection naming the module and the keys (warn lists them, off skips). The 18 modules no longer write the environment: the database path writes are gone, and tests/test_task_queue.py pins the queue settings it needs with monkeypatch on the copies tasks and admin_handlers read. tests/behaviour_252.py pins only when conftest has not pinned in this process, and conftest's pins run once per process (CPERSONA_TESTS_PINNED_IN). Dropping the collection check fails test_a_module_that_writes_the_environment_at_import_stops_the_run, and running the pins again on a second import fails test_importing_tests_conftest_again_moves_nothing (tests/test_suite_order_and_leaks.py, M866, M867)."
+    },
+    {
+      "id": "bug-935",
+      "summary": "(LOW) tests/test_vector_index_episodes.py::test_an_episode_that_lost_its_embedding_is_read_live failed when run on its own. It nulls the embedding of the agent's first episode and asserts that the episode's id is absent from the recall results, but the results mix memories and episodes and the two tables number their ids separately, so a memory with the same id failed it. In the full suite in its usual order, earlier tests had advanced the memories' AUTOINCREMENT counter far past the episodes', so the ids never met; run alone or after a shuffle, the first memory and the first episode both had small ids.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/test_vector_index_episodes.py",
+      "pattern": "for r in _episode_rows\\(actual\\)\\]",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Compare the nulled episode's id with episode rows only.",
+      "fix_note": "The assertion now looks for the id among the episode rows (_episode_rows, rows whose _rid starts with 'ep'), which is the only place the nulled episode could appear, so it is as strict for episodes as before and no longer reads a memory's id as the episode. The test passes alone, in the usual order, backwards and shuffled."
+    },
+    {
+      "id": "bug-936",
+      "summary": "(LOW) Tests left process-wide state behind that later tests read, and the suite's single order hid it. Run in other orders: a no-persist pause an earlier test left made tests/test_fts_query_policy.py's store answer 'skipped' (shuffle:1), and a database asyncio.Lock bound to an earlier test's event loop made tests/test_2611a2_x05.py raise 'is bound to a different event loop' (shuffle:2). A guard comparing state around every test found 124 tests that left something changed: 102 the embedding health state, 11 calibration values and 4 pauses, which the server itself changes as it works, and the rest the task queue (server.main() stops it but leaves it set), the ACL configuration, CPERSONA_DB_PATH written by CLI mains (checkup, block_index), and config values a reload had taken from polluted environment (bug-934).",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "pattern": "def _reset_server_caches\\(",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Reset the caches the server changes as it works before every test; error a test that leaves anything else changed.",
+      "fix_note": "Before every test tests/conftest.py resets the health state, no-persist pauses and calibration values and replaces any database lock an earlier loop claimed. After every test it compares the environment, the config module, database.DB_PATH, tasks._task_queue, the ACL state, the embedding client, block_index._declined_until and update_check state with their values before the test and, with CPERSONA_TEST_LEAKS=fail (the default), errors the test that changed one and did not put it back. The leaking tests now restore through monkeypatch. CPERSONA_TEST_ORDER=reverse|shuffle:<seed> runs the suite in another order, and a weekly CI job runs both. Taking the comparison out fails test_a_test_that_leaves_shared_state_is_named_and_errored; dropping the pause or lock reset fails test_a_pause_one_test_left_is_gone_for_the_next and test_a_lock_one_test_made_wait_does_not_fail_the_next_loop (tests/test_suite_order_and_leaks.py, M857-M865, M868-M870)."
     }
   ]
 }

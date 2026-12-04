@@ -7,20 +7,12 @@ filter via _vendored_mcp_common.isolation. γ semantics:
   - read:  None = no filter, '' = global pool only, 'X' = 'X' ∪ global pool
 """
 
-import os
-import tempfile
-
 import pytest
 import pytest_asyncio
 
-# Override DB path BEFORE importing server modules
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_isolation.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
-from cpersona import admin_handlers # noqa: E402
-from cpersona import memory_handlers # noqa: E402
-from cpersona.database import get_db  # noqa: E402
+from cpersona import admin_handlers
+from cpersona import memory_handlers
+from cpersona.database import get_db
 
 
 @pytest_asyncio.fixture(autouse=True)

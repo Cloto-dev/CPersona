@@ -39,6 +39,19 @@ uv sync --frozen
 No embedding server is needed to develop or to run the suite: the tests are
 hermetic and bounded, and the embedding path is exercised through fakes.
 
+The suite runs in one process, so a test must leave shared state as it found
+it. `tests/conftest.py` errors a test that changes the environment, the
+`config` module, the database path, the task queue or the ACL configuration
+and does not put it back (use `monkeypatch`), and stops the run when a test
+module writes the environment while it is imported. To check that your tests
+do not depend on the order they run in, run the suite backwards or shuffled;
+CI does both weekly:
+
+```bash
+CPERSONA_TEST_ORDER=reverse uv run --frozen pytest
+CPERSONA_TEST_ORDER=shuffle:42 uv run --frozen pytest   # any seed; the same seed gives the same order
+```
+
 ## The gates
 
 Run these three before opening a PR. CI runs the same checks, so a green local

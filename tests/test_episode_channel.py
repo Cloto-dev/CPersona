@@ -14,19 +14,12 @@ the ``_apply_quality_gate`` policy in ``do_recall`` drops unscored small-pool
 results, which would make a tiny E2E test indistinguishable from a real bug.
 """
 
-import os
-import tempfile
-
 import pytest
 import pytest_asyncio
 
-# Override DB path BEFORE importing server modules
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_episode_channel.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
-from cpersona import memory_handlers # noqa: E402
-from cpersona.database import close_db, get_db  # noqa: E402
+# tests/conftest.py pins a scratch database and CPERSONA_EMBEDDING_MODE=none for the run.
+from cpersona import memory_handlers
+from cpersona.database import close_db, get_db
 
 
 @pytest_asyncio.fixture(autouse=True)

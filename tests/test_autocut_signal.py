@@ -12,15 +12,8 @@ similarity-scale signals only:
   Weaviate-style gap cut unchanged.
 """
 
-import os
-import tempfile
-
-
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_autocut.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
-from cpersona.memory_handlers import _autocut  # noqa: E402
+# conftest pins a scratch database and embeddings off before cpersona is imported.
+from cpersona.memory_handlers import _autocut
 
 
 def _rows(key: str, scores: list[float]) -> list[dict]:

@@ -61,11 +61,13 @@ from typing import Any, Callable
 # the suite runs under. bug-840: assigned, never setdefault, as in conftest. The
 # capture script runs without conftest, so setdefault kept a CPERSONA_DB_PATH
 # exported in the shell and observe()'s reset emptied that store. Under pytest
-# conftest has already pinned the same kind of scratch values, so this only
-# swaps one scratch database path for another.
-os.environ["CPERSONA_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "behaviour.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-os.environ["CPERSONA_OPERATING_CONTEXT"] = "off"
+# conftest has already pinned scratch values for this process and says so in
+# CPERSONA_TESTS_PINNED_IN; pinning again would move the database path under
+# every test collected after the first module that imports this one.
+if os.environ.get("CPERSONA_TESTS_PINNED_IN") != str(os.getpid()):
+    os.environ["CPERSONA_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "behaviour.db")
+    os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
+    os.environ["CPERSONA_OPERATING_CONTEXT"] = "off"
 
 import numpy as np  # noqa: E402
 

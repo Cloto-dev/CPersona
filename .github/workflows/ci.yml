@@ -32,8 +32,8 @@ concurrency:
   # The event is part of the group because a scheduled run's ref is master, the
   # same ref a push to master runs on. Sharing one group, the scheduled run
   # cancels the push run in progress, and it skips every gate except
-  # wheel-smoke and container itself, so that commit never gets test, lint or
-  # mutation results while its newest run reads green. Successive pushes to one
+  # wheel-smoke, test-order and container itself, so that commit never gets
+  # test, lint or mutation results while its newest run reads green. Successive pushes to one
   # ref still share a group, which is what cancel-in-progress is for.
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -150,6 +150,35 @@ jobs:
         run: uv sync --locked --dev --python ${{ matrix.python-version }}
       - name: Run tests
         run: uv run pytest
+
+  test-order:
+    # Every other job runs the suite in one order, file by file and top to
+    # bottom, so a test that passes only because an earlier one left the state it
+    # needs, or that breaks a later one, stays hidden until the order changes.
+    # Weekly, the suite runs backwards and in a random order seeded by the run
+    # number, which the log prints so a failure reproduces locally with the same
+    # CPERSONA_TEST_ORDER (tests/conftest.py). A job of its own rather than a
+    # dimension of `test`: adding one to that matrix would rename its checks.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["reverse", "shuffle"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync dependencies (incl. test toolchain)
+        run: uv sync --locked --dev --python 3.13
+      - name: Run tests in another order
+        run: |
+          if [ "${{ matrix.order }}" = shuffle ]; then order="shuffle:${{ github.run_number }}"; else order=reverse; fi
+          echo "CPERSONA_TEST_ORDER=$order"
+          CPERSONA_TEST_ORDER="$order" uv run pytest
 
   windows-index:
     # Windows refuses to replace a file another handle still maps, which POSIX

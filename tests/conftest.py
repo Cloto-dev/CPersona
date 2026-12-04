@@ -35,35 +35,44 @@ import tempfile
 # child processes tests start. pytest's own tmp_path directories keep their usual home
 # (pytest-of-<user>, the last three runs kept for inspection): PYTEST_DEBUG_TEMPROOT is
 # pinned to the original root before it moves, unless the caller already set it.
-_ORIGINAL_TEMP_ROOT = tempfile.gettempdir()
-_SCRATCH_ROOT = tempfile.mkdtemp(prefix="cpersona-tests-")
-os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", _ORIGINAL_TEMP_ROOT)
-os.environ["TMPDIR"] = _SCRATCH_ROOT
-tempfile.tempdir = _SCRATCH_ROOT
-atexit.register(shutil.rmtree, _SCRATCH_ROOT, ignore_errors=True)
+# conftest.py runs a second time in the same process when a test module imports a
+# helper from it (`from tests.conftest import ...`): pytest loaded it as `conftest`,
+# and the import loads it again as `tests.conftest`. The second run must not move
+# the scratch root or re-pin the database path under the tests already collected,
+# so the pins below run once per process. A child process the suite starts has
+# another pid and pins its own.
+_PINNED_IN = "CPERSONA_TESTS_PINNED_IN"
+if os.environ.get(_PINNED_IN) != str(os.getpid()):
+    _ORIGINAL_TEMP_ROOT = tempfile.gettempdir()
+    _SCRATCH_ROOT = tempfile.mkdtemp(prefix="cpersona-tests-")
+    os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", _ORIGINAL_TEMP_ROOT)
+    os.environ["TMPDIR"] = _SCRATCH_ROOT
+    tempfile.tempdir = _SCRATCH_ROOT
+    atexit.register(shutil.rmtree, _SCRATCH_ROOT, ignore_errors=True)
 
-# Pin a hermetic environment before cpersona is imported anywhere in the suite. conftest
-# is imported by pytest ahead of every test module, so these values win the import-order
-# race that individual test files would otherwise each have to handle by hand.
-#
-# Assigned, never setdefault: a value inherited from the shell must not survive. With
-# CPERSONA_DB_PATH exported at a real store (as the operations docs' shell commands
-# encourage), setdefault bound config.DB_PATH to it and the fixtures' unscoped
-# DELETE FROM memories wiped every agent's memories there; an exported
-# CPERSONA_EMBEDDING_MODE=http likewise sent test content to a live endpoint.
-os.environ["CPERSONA_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "conftest.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-# Same hermeticity rule for the 2.5.1 operating-context sidecar: a developer's real
-# ~/.cpersona/operating-context.toml must not leak warnings/instructions into the
-# suite. Tests that exercise the feature opt back in per-test via monkeypatch.
-os.environ["CPERSONA_OPERATING_CONTEXT"] = "off"
-# A server the suite starts notes its database for the dashboard; that note goes to a
-# scratch file, never into a developer's ~/.cpersona/stores.json.
-os.environ["CPERSONA_DASHBOARD_STORES_PATH"] = os.path.join(tempfile.mkdtemp(), "stores.json")
-# The local services' records hold the tokens that reach the services a developer's
-# clients use, and the permissions check names (and can narrow) every record there.
-# The suite reads and writes a scratch directory instead of ~/.cpersona/services.
-os.environ["CPERSONA_SERVICE_DIR"] = tempfile.mkdtemp()
+    # Pin a hermetic environment before cpersona is imported anywhere in the suite. conftest
+    # is imported by pytest ahead of every test module, so these values win the import-order
+    # race that individual test files would otherwise each have to handle by hand.
+    #
+    # Assigned, never setdefault: a value inherited from the shell must not survive. With
+    # CPERSONA_DB_PATH exported at a real store (as the operations docs' shell commands
+    # encourage), setdefault bound config.DB_PATH to it and the fixtures' unscoped
+    # DELETE FROM memories wiped every agent's memories there; an exported
+    # CPERSONA_EMBEDDING_MODE=http likewise sent test content to a live endpoint.
+    os.environ["CPERSONA_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "conftest.db")
+    os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
+    # Same hermeticity rule for the 2.5.1 operating-context sidecar: a developer's real
+    # ~/.cpersona/operating-context.toml must not leak warnings/instructions into the
+    # suite. Tests that exercise the feature opt back in per-test via monkeypatch.
+    os.environ["CPERSONA_OPERATING_CONTEXT"] = "off"
+    # A server the suite starts notes its database for the dashboard; that note goes to a
+    # scratch file, never into a developer's ~/.cpersona/stores.json.
+    os.environ["CPERSONA_DASHBOARD_STORES_PATH"] = os.path.join(tempfile.mkdtemp(), "stores.json")
+    # The local services' records hold the tokens that reach the services a developer's
+    # clients use, and the permissions check names (and can narrow) every record there.
+    # The suite reads and writes a scratch directory instead of ~/.cpersona/services.
+    os.environ["CPERSONA_SERVICE_DIR"] = tempfile.mkdtemp()
+    os.environ[_PINNED_IN] = str(os.getpid())
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
@@ -493,3 +502,197 @@ def _close_singleton_db():
         except Exception:
             pass
         database._db = None
+
+
+
+# ---------------------------------------------------------------------------
+# State a test must leave as it found it.
+#
+# Two kinds of shared state, handled two ways.
+#
+# Process caches the server itself changes as it works (the embedding health
+# state, no-persist pauses, calibration values, the database locks' event loop)
+# are reset before every test, like the scope-stats cache above: any test that
+# recalls moves the health state, and asking a hundred tests to put it back
+# would test nothing. Run in another order, a pause one test left made a later
+# store answer "skipped".
+#
+# Everything else a test has no business leaving changed: the environment, the
+# config module, the database path, the task queue, the ACL configuration, the
+# embedding client. The fixtures above clean up after tests without saying who
+# left what, which is how an order dependence stays hidden; this guard compares
+# that state before and after every test and names the test that changed it and
+# did not put it back. monkeypatch has already undone its changes when the
+# comparison runs (it is a test's own fixture, torn down before the autouse
+# ones). State the fixtures above restore (config.DB_PATH) is left to them.
+#
+# A test module that changes the environment while it is imported is named too:
+# collection imports every module before any test runs, so such a write reaches
+# every test, and a later importlib.reload(config) turns it into config values.
+#
+# CPERSONA_TEST_LEAKS: "fail" (default) errors the test at teardown (and stops
+# the run after collection for an import-time write), "warn" lists them at the
+# end of the run, "off" skips the comparison.
+# ---------------------------------------------------------------------------
+
+_LEAKS: list[tuple[str, list[str]]] = []
+
+
+def _snapshot_shared_state() -> dict:
+    import copy
+
+    from cpersona import acl, block_index, config, database, tasks, update_check, vector
+
+    def frozen(value):
+        try:
+            return copy.deepcopy(value)
+        except Exception:
+            return repr(value)
+
+    return {
+        "os.environ": {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"},
+        "config": {k: frozen(getattr(config, k)) for k in dir(config) if k.isupper() and k != "DB_PATH"},
+        "database.DB_PATH": database.DB_PATH,
+        "tasks._task_queue": id(tasks._task_queue) if tasks._task_queue is not None else None,
+        "update_check": (frozen(update_check._verdict), update_check._checked_at,
+                         id(update_check._transport) if update_check._transport is not None else None),
+        "acl": (id(acl._active_config) if acl._active_config is not None else None,
+                id(acl._active_ledger) if acl._active_ledger is not None else None),
+        "vector._embedding_client": (id(vector._embedding_client)
+                                     if vector._embedding_client is not None else None),
+        "block_index._declined_until": block_index._declined_until,
+    }
+
+
+def _what_changed(before: dict, after: dict) -> list[str]:
+    changed = []
+    for name, value in before.items():
+        if after[name] == value:
+            continue
+        if isinstance(value, dict) and isinstance(after[name], dict):
+            keys = sorted(k for k in set(value) | set(after[name]) if value.get(k) != after[name].get(k))
+            changed.append(f"{name}: {', '.join(keys)}")
+        else:
+            changed.append(name)
+    return changed
+
+
+def _reset_server_caches() -> None:
+    """Put the caches the server changes as it works back to a fresh process's."""
+    from cpersona import health, session, vector
+
+    health._reset()
+    session.reset_pauses_for_tests()
+    vector._agent_thresholds.clear()
+    vector._agent_fused_gates.clear()
+    vector._agent_betas.clear()
+    vector._global_fused_gate = None
+    vector._fused_gate_signal = None
+    _unbind_database_locks()
+
+
+def _unbind_database_locks() -> None:
+    """Give each test database locks no earlier test's event loop has claimed.
+
+    database.py creates its locks at import. An asyncio.Lock binds to the loop
+    of the first acquire that has to wait and keeps it, and every test runs on
+    a loop of its own, so after one test made a lock wait, the next test that
+    waits on it raised "is bound to a different event loop". Production runs
+    one loop and never meets this.
+    """
+    import asyncio
+
+    from cpersona import database
+
+    for name in ("_write_lock", "_init_lock", "_read_lock"):
+        lock = getattr(database, name)
+        if getattr(lock, "_loop", None) is not None and not lock.locked():
+            setattr(database, name, asyncio.Lock())
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_state_left_behind(request):
+    mode = os.environ.get("CPERSONA_TEST_LEAKS", "fail").strip() or "fail"
+    if mode not in ("fail", "warn", "off"):
+        raise pytest.UsageError(f"CPERSONA_TEST_LEAKS={mode!r}: use 'fail', 'warn' or 'off'")
+    _reset_server_caches()
+    if mode == "off":
+        yield
+        return
+    before = _snapshot_shared_state()
+    yield
+    changed = _what_changed(before, _snapshot_shared_state())
+    if not changed:
+        return
+    if mode == "warn":
+        _LEAKS.append((request.node.nodeid, changed))
+        return
+    pytest.fail(
+        "this test changed shared state and did not put it back (use monkeypatch, or "
+        "restore it in the test): " + "; ".join(changed),
+        pytrace=False,
+    )
+
+
+_ENV_BEFORE_IMPORT: dict[str, dict] = {}
+_ENV_WRITTEN_AT_IMPORT: list[tuple[str, list[str]]] = []
+
+
+def pytest_collectstart(collector):
+    if isinstance(collector, pytest.Module):
+        _ENV_BEFORE_IMPORT[collector.nodeid] = dict(os.environ)
+
+
+def pytest_collectreport(report):
+    before = _ENV_BEFORE_IMPORT.pop(report.nodeid, None)
+    if before is None:
+        return
+    now = dict(os.environ)
+    keys = sorted(k for k in set(before) | set(now) if before.get(k) != now.get(k))
+    if keys:
+        _ENV_WRITTEN_AT_IMPORT.append((report.nodeid, keys))
+
+
+def pytest_collection_finish(session):
+    mode = os.environ.get("CPERSONA_TEST_LEAKS", "fail").strip() or "fail"
+    if mode != "fail" or not _ENV_WRITTEN_AT_IMPORT:
+        return
+    names = "; ".join(f"{nodeid}: {', '.join(keys)}" for nodeid, keys in _ENV_WRITTEN_AT_IMPORT)
+    raise pytest.UsageError(
+        "these test modules change the environment when they are imported, which every "
+        f"test then inherits (set it in a fixture with monkeypatch instead): {names}"
+    )
+
+
+def pytest_terminal_summary(terminalreporter):
+    if _ENV_WRITTEN_AT_IMPORT:
+        terminalreporter.section("environment written at import")
+        for nodeid, keys in _ENV_WRITTEN_AT_IMPORT:
+            terminalreporter.write_line(f"{nodeid}: {', '.join(keys)}")
+    if not _LEAKS:
+        return
+    terminalreporter.section("shared state left behind")
+    for nodeid, changed in _LEAKS:
+        terminalreporter.write_line(f"{nodeid}: {'; '.join(changed)}")
+
+def pytest_collection_modifyitems(config, items):
+    """Run the suite in another order when CPERSONA_TEST_ORDER asks for one.
+
+    The suite normally runs in one order only, file by file and top to bottom,
+    so a test that passes only because an earlier one left the state it needs,
+    or that breaks a later one, stays hidden until something changes the
+    order. ``reverse`` runs every test in the opposite order, inside files as
+    well as between them. ``shuffle:<seed>`` runs them in a random order that
+    the seed reproduces. Unset or empty keeps the usual order.
+    """
+    import random
+
+    order = os.environ.get("CPERSONA_TEST_ORDER", "").strip()
+    if not order:
+        return
+    if order == "reverse":
+        items.reverse()
+    elif order.startswith("shuffle:") and order != "shuffle:":
+        random.Random(order.split(":", 1)[1]).shuffle(items)
+    else:
+        raise pytest.UsageError(f"CPERSONA_TEST_ORDER={order!r}: use 'reverse' or 'shuffle:<seed>'")

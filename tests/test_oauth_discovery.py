@@ -51,10 +51,15 @@ def oauth_on(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _deactivate_acl():
-    """Every test leaves the process in legacy mode."""
+def _deactivate_acl(monkeypatch):
+    """Every test leaves the ACL state as it found it.
+
+    monkeypatch restores the earlier values; forcing None here would itself
+    change the state when a test ran under an active config.
+    """
+    monkeypatch.setattr(acl, "_active_config", acl._active_config)
+    monkeypatch.setattr(acl, "_active_ledger", acl._active_ledger)
     yield
-    acl.activate(None)
 
 
 def _make_app(auth_token="s3cret", acl_config=None):

@@ -10,19 +10,12 @@ are column-scoped and content-guarded; these tests pin both sides of the fix:
 - the v12 -> v13 migration must replace the old trigger definitions in place.
 """
 
-import os
-import tempfile
-
 import pytest
 import pytest_asyncio
 
-# Hermetic DB + embeddings-off before importing any cpersona module.
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_fts_au_churn.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
-from cpersona import database  # noqa: E402
-from cpersona.database import get_db  # noqa: E402
+# tests/conftest.py pins a scratch database and CPERSONA_EMBEDDING_MODE=none for the run.
+from cpersona import database
+from cpersona.database import get_db
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -197,12 +190,12 @@ async def test_trigger_definitions_are_column_scoped():
 
 
 @pytest.mark.asyncio
-async def test_v12_to_v13_migration_replaces_triggers():
+async def test_v12_to_v13_migration_replaces_triggers(tmp_path):
     """A DB stamped at v12 with the old broad triggers gets them swapped for
     the column-scoped definitions on the next boot."""
     import aiosqlite
 
-    path = os.path.join(_tmpdir, "migrate_v12.db")
+    path = str(tmp_path / "migrate_v12.db")
     old_au = (
         "CREATE TRIGGER memories_fts_au AFTER UPDATE ON memories BEGIN "
         "INSERT INTO memories_fts(memories_fts, rowid, content) "
