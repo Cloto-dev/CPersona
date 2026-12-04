@@ -14274,6 +14274,34 @@
       "category": "test-isolation",
       "fix_sketch": "Reset the caches the server changes as it works before every test; error a test that leaves anything else changed.",
       "fix_note": "Before every test tests/conftest.py resets the health state, no-persist pauses and calibration values and replaces any database lock an earlier loop claimed. After every test it compares the environment, the config module, database.DB_PATH, tasks._task_queue, the ACL state, the embedding client, block_index._declined_until and update_check state with their values before the test and, with CPERSONA_TEST_LEAKS=fail (the default), errors the test that changed one and did not put it back. The leaking tests now restore through monkeypatch. CPERSONA_TEST_ORDER=reverse|shuffle:<seed> runs the suite in another order, and a weekly CI job runs both. Taking the comparison out fails test_a_test_that_leaves_shared_state_is_named_and_errored; dropping the pause or lock reset fails test_a_pause_one_test_left_is_gone_for_the_next and test_a_lock_one_test_made_wait_does_not_fail_the_next_loop (tests/test_suite_order_and_leaks.py, M857-M865, M868-M870)."
+    },
+    {
+      "id": "bug-937",
+      "summary": "(LOW) The suite passed the developer's git environment to the git commands its tests run. The helpers that build temporary repositories (tests/test_2611a2_x16.py, tests/test_fail_to_pass.py through scripts/fail-to-pass.py) call `git -C <tmp repo>` with the inherited environment, and an inherited GIT_DIR overrides -C: run with GIT_DIR pointing at a decoy repository, those test files passed (79 passed, as without it) while the decoy gained 21 commits. GIT_DIR is set inside git hooks, so a hook that ran the suite would have committed test data into the repository being committed to. Global and system git config (hooks paths, templates, signing) also reached the commits tests make.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "pattern": "if n.startswith\\(\"GIT_\"\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Clear inherited GIT_* variables and point git at an empty global config for the test process.",
+      "fix_note": "tests/conftest.py removes every inherited GIT_* variable once per process, sets GIT_CONFIG_GLOBAL to an empty file in the scratch root and sets GIT_CONFIG_NOSYSTEM=1. test_an_inherited_git_dir_does_not_receive_the_tests_commits runs a probe that commits into a temporary repository in a child pytest with GIT_DIR naming a decoy, and checks the decoy still has one commit; test_the_developers_global_git_config_is_not_read gives the child a HOME whose .gitconfig carries a marker the probe must not see (tests/test_suite_order_and_leaks.py, M871, M872). GIT_CONFIG_NOSYSTEM is not pinned by a test: a test cannot plant a system config file."
+    },
+    {
+      "id": "bug-938",
+      "summary": "(LOW) The suite passed the developer's proxy settings to httpx. The real EmbeddingClient builds its httpx client with trust_env left on, so HTTP_PROXY, HTTPS_PROXY or ALL_PROXY in the shell sent requests meant for a test's loopback stub to the proxy: with HTTP_PROXY naming a closed port, a default httpx request to a 127.0.0.1 stub failed with ConnectError, and the same request with trust_env=False succeeded. With no proxy variable at all, urllib (and so httpx) falls back to the macOS system proxy, which no environment cleanup reaches.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "pattern": "os.environ\\[\"NO_PROXY\"\\] = os.environ\\[\"no_proxy\"\\]",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Clear the proxy variables for the test process and exempt loopback with NO_PROXY.",
+      "fix_note": "tests/conftest.py removes HTTP_PROXY, HTTPS_PROXY and ALL_PROXY in both cases once per process and sets NO_PROXY and no_proxy to localhost,127.0.0.1,::1; a non-empty NO_PROXY also stops urllib from consulting the system proxy (urllib.request.getproxies returns the environment's answer when it has one). test_an_inherited_proxy_does_not_take_loopback_requests runs a probe that fetches from a 127.0.0.1 stub with a default httpx client in a child pytest given a proxy on a closed port, and test_proxy_and_git_variables_are_cleared_and_loopback_is_exempt checks each of the two settings (tests/test_suite_order_and_leaks.py, M873, M874). Product code is unchanged: production embedding endpoints may sit behind a proxy on purpose."
     }
   ]
 }

@@ -23,11 +23,13 @@ PROBES = "tests/suite_probes.py"
 ORDER = [f"{PROBES}::test_order_{i}" for i in range(1, 7)]
 
 
-def _child(*node_ids: str, tmp_path: Path, order: str = "", leaks: str = "fail") -> tuple[subprocess.CompletedProcess, list[str]]:
+def _child(*node_ids: str, tmp_path: Path, order: str = "", leaks: str = "fail",
+           extra_env: dict | None = None, drop_env: tuple = ()) -> tuple[subprocess.CompletedProcess, list[str]]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     log = tmp_path / "order.log"
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in drop_env}
     env.update({"CPERSONA_TEST_ORDER": order, "CPERSONA_TEST_LEAKS": leaks, "CPERSONA_PROBE_LOG": str(log)})
+    env.update(extra_env or {})
     cp = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-header", "-rfE", *node_ids],
         cwd=REPO, env=env, capture_output=True, text=True, timeout=180,
@@ -167,3 +169,53 @@ def test_importing_tests_conftest_again_moves_nothing():
     importlib.reload(module)  # runs its top level again, as a second import does
     assert {k: os.environ.get(k) for k in pinned} == pinned
     assert tempfile.tempdir == root
+
+
+# --------------------------------------------------------------------------
+# The developer's shell does not reach git or httpx in the suite
+# --------------------------------------------------------------------------
+
+# This process's own conftest already set these; the child must start without
+# them so that what it finds is its own conftest's doing.
+_PINNED_BY_PARENT = ("NO_PROXY", "no_proxy", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME")
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+
+def test_an_inherited_git_dir_does_not_receive_the_tests_commits(tmp_path):
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    _git("-C", str(decoy), "init", "-q")
+    _git("-C", str(decoy), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "commit", "-q", "--allow-empty", "-m", "decoy")
+    cp, _ = _child(f"{PROBES}::test_commits_into_a_temporary_repository", tmp_path=tmp_path / "run",
+                   extra_env={"GIT_DIR": str(decoy / ".git")}, drop_env=_PINNED_BY_PARENT)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    assert _git("-C", str(decoy), "rev-list", "--count", "HEAD").strip() == "1"
+
+
+def test_an_inherited_proxy_does_not_take_loopback_requests(tmp_path):
+    # Port 9 (discard) is closed on a normal machine: a request sent to it fails.
+    cp, _ = _child(f"{PROBES}::test_reaches_a_loopback_stub_with_a_default_client", tmp_path=tmp_path,
+                   extra_env={"HTTP_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9"},
+                   drop_env=_PINNED_BY_PARENT)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+
+
+def test_proxy_and_git_variables_are_cleared_and_loopback_is_exempt(tmp_path):
+    cp, _ = _child(f"{PROBES}::test_sees_no_proxy_and_no_git_redirect", tmp_path=tmp_path,
+                   extra_env={"HTTP_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9",
+                              "GIT_DIR": str(tmp_path / "nowhere")},
+                   drop_env=_PINNED_BY_PARENT)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+
+
+def test_the_developers_global_git_config_is_not_read(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[probe]\n\tmarker = from-the-developer\n")
+    cp, _ = _child(f"{PROBES}::test_reads_no_global_git_config", tmp_path=tmp_path / "run",
+                   extra_env={"HOME": str(home)}, drop_env=_PINNED_BY_PARENT)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
