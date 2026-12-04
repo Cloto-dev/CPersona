@@ -117,3 +117,51 @@ def test_finds_health_and_calibration_fresh():
     assert health._consecutive_failures == 0
     assert vector._agent_thresholds == {}
     assert vector._global_fused_gate is None
+
+
+def test_commits_into_a_temporary_repository(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "f").write_text("x")
+    for args in (["init", "-q"], ["add", "-A"],
+                 ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "probe"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def test_reaches_a_loopback_stub_with_a_default_client():
+    import http.server
+    import threading
+
+    import httpx
+
+    class Stub(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"stub")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Stub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert httpx.get(f"http://127.0.0.1:{server.server_port}/", timeout=5).text == "stub"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_sees_no_proxy_and_no_git_redirect():
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "GIT_DIR"):
+        assert name not in os.environ, name
+    assert "127.0.0.1" in os.environ["NO_PROXY"].split(",")
+
+
+def test_reads_no_global_git_config():
+    import subprocess
+
+    cp = subprocess.run(["git", "config", "--global", "--get", "probe.marker"], capture_output=True, text=True)
+    assert cp.stdout.strip() == ""

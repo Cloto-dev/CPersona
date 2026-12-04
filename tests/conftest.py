@@ -72,6 +72,23 @@ if os.environ.get(_PINNED_IN) != str(os.getpid()):
     # clients use, and the permissions check names (and can narrow) every record there.
     # The suite reads and writes a scratch directory instead of ~/.cpersona/services.
     os.environ["CPERSONA_SERVICE_DIR"] = tempfile.mkdtemp()
+    # git and httpx read the developer's shell too. An inherited GIT_DIR (set
+    # inside a git hook, for one) overrides `git -C <dir>`, so the temporary
+    # repositories tests build committed into the repository it named while the
+    # tests stayed green; global and system git config (hooks paths, templates,
+    # signing) reached those commits as well. A proxy in the environment, or the
+    # macOS system proxy httpx falls back to when the environment names none,
+    # sent requests meant for the suite's loopback stubs through the proxy.
+    for _name in [n for n in os.environ if n.startswith("GIT_")]:
+        del os.environ[_name]
+    _GIT_CONFIG = os.path.join(_SCRATCH_ROOT, "gitconfig")
+    open(_GIT_CONFIG, "w").close()
+    os.environ["GIT_CONFIG_GLOBAL"] = _GIT_CONFIG
+    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    for _name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        os.environ.pop(_name, None)
+    # A non-empty NO_PROXY also stops urllib from consulting the system proxy.
+    os.environ["NO_PROXY"] = os.environ["no_proxy"] = "localhost,127.0.0.1,::1"
     os.environ[_PINNED_IN] = str(os.getpid())
 
 import numpy as np  # noqa: E402
