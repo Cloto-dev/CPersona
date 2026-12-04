@@ -164,7 +164,10 @@ def test_shipped_example_is_pending_and_matches_live_code():
     reg = mw.load_registry()
     w = next(x for x in reg["waivers"] if x["id"] == "waiver-001")
     assert w["approved_by"] is None
-    assert mw.active_waivers(REPO, reg, date.today()) == {}
+    # Judged on the day it was filed, inside its re-verification window, so the
+    # check still bites now that the window has passed. Other waivers may be
+    # approved and active; only this one must not be.
+    assert w["fingerprint"] not in mw.active_waivers(REPO, reg, date.fromisoformat(w["created"]))
 
     live_fp, live_cch = mw.survivor_fingerprint(
         REPO, w["location"]["file"], w["location"]["definition"], w["operator"], w["location"]["line_hint"]
