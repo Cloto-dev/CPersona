@@ -142,8 +142,11 @@ def test_a_test_that_leaves_a_dead_write_connection_is_named_and_the_next_opens_
 
 
 def test_a_dead_writer_inside_a_write_transaction_does_not_lock_out_the_next_test(tmp_path):
-    # The dead connection holds SQLite's write lock until it is collected; the next
-    # test's writer would otherwise wait out busy_timeout and fail "database is locked".
+    # The dead connection holds SQLite's write lock until it is freed; the next test's
+    # writer would otherwise wait out busy_timeout and fail "database is locked". On
+    # Python 3.12 only a collection frees it, so this catches a cleanup that skips the
+    # collection there; on 3.13 it is freed without one, which is why no catalog entry
+    # removes the collection (the mutation proof runs on 3.13).
     cp, _ = _child(
         f"{PROBES}::test_leaves_a_dead_writer_inside_a_write_transaction",
         f"{PROBES}::test_writes_after_a_dead_writer_held_the_lock",

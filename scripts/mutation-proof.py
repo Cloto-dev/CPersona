@@ -9331,16 +9331,6 @@ MUTATIONS += [
         expect='test_suite_order_and_leaks.py::test_a_test_that_moves_the_database_is_named_and_the_next_test_is_on_the_pinned_file',
     ),
     Mutation(
-        id='M919',
-        tests=('tests/test_suite_order_and_leaks.py',),
-        target='suite guard — dropping a dead writer collects it, releasing the SQLite lock it held',
-        file='tests/conftest.py',
-        find='    _forget_shared_connections()\n    gc.collect()\n\n\ndef _on_shared_connection',
-        replace='    _forget_shared_connections()\n\n\ndef _on_shared_connection',
-        breaks="a dead writer that died inside a write transaction keeps SQLite's write lock and the next test fails 'database is locked'",
-        expect='test_suite_order_and_leaks.py::test_a_dead_writer_inside_a_write_transaction_does_not_lock_out_the_next_test',
-    ),
-    Mutation(
         id='M920',
         tests=('tests/test_suite_order_and_leaks.py',),
         target='suite cleanup — calls on the shared connection after a test are bounded',

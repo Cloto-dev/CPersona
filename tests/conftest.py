@@ -375,8 +375,9 @@ def _close_shared_connections() -> None:
     hang the interpreter's exit (bug-124). A connection whose worker has ended is
     dropped instead, and each close is bounded for a worker that is ending but has not
     ended. Last, a collection: a dropped connection that had a write transaction open
-    holds SQLite's write lock until its object is collected, and until then the next
-    test's writer waits out busy_timeout and fails with "database is locked".
+    holds SQLite's write lock until its object is freed, and until then the next test's
+    writer waits out busy_timeout and fails with "database is locked". On Python 3.12
+    the dropped connection was freed only by a collection; on 3.13 it was freed without.
     """
     import asyncio
     import gc
