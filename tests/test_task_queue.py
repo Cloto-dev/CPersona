@@ -2,20 +2,9 @@
 
 import asyncio
 import json
-import os
-import tempfile
 
 import pytest
 import pytest_asyncio
-
-# Override DB path BEFORE importing server module
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_cpersona.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-os.environ["CPERSONA_TASK_QUEUE_ENABLED"] = "true"
-os.environ["CPERSONA_TASK_MAX_RETRIES"] = "3"
-os.environ["CPERSONA_TASK_RETRY_DELAY"] = "1"  # fast retry for tests
-os.environ["CPERSONA_LLM_PROXY_URL"] = "http://127.0.0.1:1/noop"  # will fail → triggers fallback
 
 from cpersona import admin_handlers # noqa: E402
 from cpersona import memory_handlers # noqa: E402
@@ -26,10 +15,16 @@ from cpersona.database import get_db  # noqa: E402
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def setup_db():
+async def setup_db(monkeypatch):
     """Initialize a fresh DB for each test."""
-    # Reset task queue (but keep DB connection alive across tests)
-    tasks._task_queue = None
+    # Through monkeypatch, so a queue a test installs is undone after it.
+    monkeypatch.setattr(tasks, "_task_queue", None)
+    # The queue settings these tests assume, on the copies the code reads
+    # (tasks and admin_handlers bind them by value at import); a short retry
+    # delay keeps a failing task from stalling a test.
+    monkeypatch.setattr(admin_handlers, "TASK_QUEUE_ENABLED", True)
+    monkeypatch.setattr(tasks, "TASK_MAX_RETRIES", 3)
+    monkeypatch.setattr(tasks, "TASK_RETRY_DELAY", 1)
     db = await get_db()
     # Clean tables
     await db.execute("DELETE FROM memories")

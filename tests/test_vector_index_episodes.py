@@ -335,7 +335,8 @@ async def test_an_episode_that_lost_its_embedding_is_read_live(corpus, taken):
 
     actual = await _search(corpus)
     assert taken["episodes"] == 1, "the change log names the row, so the index answers"
-    assert row[0][0] not in [r["id"] for r in actual]
+    # Memory and episode ids are numbered per table, so only episode rows can be the nulled one.
+    assert row[0][0] not in [r["id"] for r in _episode_rows(actual)]
     assert [r["id"] for r in actual] == [r["id"] for r in await _search_without_index(corpus)]
 
 

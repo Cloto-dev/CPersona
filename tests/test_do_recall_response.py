@@ -8,14 +8,9 @@ left undefined in do_recall's scope. Under CONFIDENCE_ENABLED every recall then 
 without a resident embedding server, so this exercises do_recall's full code path with a
 mocked DB + recall function instead, which runs in CI and catches this class of bug.
 """
-import os
-import tempfile
-
-os.environ.setdefault("CPERSONA_DB_PATH", os.path.join(tempfile.mkdtemp(), "x.db"))
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-os.environ["CPERSONA_CONFIDENCE_ENABLED"] = "true"  # the branch that regressed
-os.environ["CPERSONA_RECALL_MODE"] = "rsf"
-
+# The confidence branch that regressed and the rsf mode are pinned per test in
+# _patch(), on the by-value copies memory_handlers reads; conftest pins the
+# database path and the embedding mode.
 import httpx  # noqa: E402
 import pytest  # noqa: E402
 
@@ -118,12 +113,9 @@ def _patch(monkeypatch):
     monkeypatch.setattr(M, "connection", fake_cm)
     monkeypatch.setattr(M, "transaction", fake_cm)
     monkeypatch.setattr(M, "_recall_rsf", _fake_rsf)
-    # config.py reads the env once at import; memory_handlers binds CONFIDENCE_ENABLED /
-    # RECALL_MODE by value at that point, so the module-level env writes above only take
-    # effect when this file is imported before any other test imports config. Pin the two
-    # values here so the test is deterministic regardless of collection order (otherwise an
-    # alphabetically-earlier file that imports config first leaves CONFIDENCE off + mode rrf,
-    # the _recall_rsf patch goes unused, and do_recall returns no messages).
+    # memory_handlers binds CONFIDENCE_ENABLED / RECALL_MODE by value when it is
+    # imported, so pin them here: under the defaults (CONFIDENCE off, mode rrf) the
+    # _recall_rsf patch goes unused and do_recall returns no messages.
     monkeypatch.setattr(M, "CONFIDENCE_ENABLED", True)
     monkeypatch.setattr(M, "CONFIDENCE_ORDERING", "legacy")  # the pre-2.6.0a7 confidence ordering
     monkeypatch.setattr(M, "RECALL_MODE", "rsf")

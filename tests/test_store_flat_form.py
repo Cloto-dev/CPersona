@@ -224,6 +224,13 @@ async def test_lock_with_no_row_says_so(db):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _acl_state_restored(monkeypatch):
+    """Tests here activate an ACL config and ledger; put back whatever was active before."""
+    monkeypatch.setattr(acl, "_active_config", acl._active_config)
+    monkeypatch.setattr(acl, "_active_ledger", acl._active_ledger)
+
+
 def _activate(tmp_path, clients):
     path = tmp_path / "acl.json"
     path.write_text(json.dumps({"clients": clients}), encoding="utf-8")

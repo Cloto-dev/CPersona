@@ -7,27 +7,19 @@ Covers four upstream cloto-mcp-servers/servers/cpersona patches:
 - v2.4.14 (dee2ec8): episode boundary soft penalty
 """
 
-import os
-import tempfile
-
 import pytest
 import pytest_asyncio
 
-# Override DB path BEFORE importing server modules
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_recall_quality.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
-from cpersona import admin_handlers # noqa: E402
-from cpersona import config # noqa: E402
-from cpersona.database import get_db  # noqa: E402
-from cpersona.memory_handlers import (  # noqa: E402
+from cpersona import admin_handlers
+from cpersona import config
+from cpersona.database import get_db
+from cpersona.memory_handlers import (
     _apply_quality_gate,
     _autocut,
     _episode_boundary_factor,
     _get_episode_boundary_ts,
 )
-from cpersona.utils import _parse_timestamp_utc  # noqa: E402
+from cpersona.utils import _parse_timestamp_utc
 
 
 @pytest_asyncio.fixture(autouse=True)

@@ -75,6 +75,9 @@ def test_bug142_explicit_db_does_not_emit_unconfigured_notice(monkeypatch, capsy
     sqlite3.connect(str(db)).close()
 
     monkeypatch.setattr(checkup.asyncio, "run", lambda coro: (coro.close(), 0)[1])
+    # main() writes CPERSONA_DB_PATH from --db; registering the current value
+    # lets monkeypatch put it back.
+    monkeypatch.setenv("CPERSONA_DB_PATH", os.environ["CPERSONA_DB_PATH"])
     rc = checkup.main(["--db", str(db)])
 
     err = capsys.readouterr().err

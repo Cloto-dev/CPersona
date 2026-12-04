@@ -15,17 +15,12 @@ silently regress:
 
 import contextlib
 import inspect
-import os
-import tempfile
 
 import pytest
 import pytest_asyncio
 
-# Hermetic DB + embeddings-off before importing any cpersona module.
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_v2436.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
+# conftest.py pins a scratch database and CPERSONA_EMBEDDING_MODE=none before
+# cpersona is imported, so this module sets neither.
 from cpersona import session  # noqa: E402
 from cpersona import admin_handlers  # noqa: E402
 from cpersona import maintenance_handlers  # noqa: E402

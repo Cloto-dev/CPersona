@@ -537,9 +537,12 @@ def test_the_two_popcounts_agree():
 
 
 @pytest.mark.asyncio
-async def test_the_command_line_builds_and_reports(on, capsys, tmp_path):
+async def test_the_command_line_builds_and_reports(on, capsys, tmp_path, monkeypatch):
     import asyncio
 
+    # main() writes CPERSONA_DB_PATH from --db; registering the current value
+    # lets monkeypatch put it back.
+    monkeypatch.setenv("CPERSONA_DB_PATH", os.environ["CPERSONA_DB_PATH"])
     saved = (database._db, database.DB_PATH, config.DB_PATH)
     path = str(tmp_path / "cli.db")
     database._db = None

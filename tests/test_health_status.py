@@ -16,24 +16,15 @@ whose prose and its own assertions disagree teaches the wrong contract to the
 next reader.
 """
 
-import os
-import tempfile
-
 import pytest
 import pytest_asyncio
 
-# Hermetic DB + embeddings-off before importing any cpersona module (same pattern
-# as test_v2437_checkup.py — a stray real endpoint would let embed-triggered
-# checks flip severities under our feet).
-_tmpdir = tempfile.mkdtemp()
-os.environ["CPERSONA_DB_PATH"] = os.path.join(_tmpdir, "test_health_status.db")
-os.environ["CPERSONA_EMBEDDING_MODE"] = "none"
-
-from cpersona import session  # noqa: E402
-from cpersona import checks  # noqa: E402
-from cpersona import maintenance_handlers  # noqa: E402
-from cpersona import vector  # noqa: E402
-from cpersona.database import get_db  # noqa: E402
+# tests/conftest.py pins a scratch database and CPERSONA_EMBEDDING_MODE=none for the run.
+from cpersona import session
+from cpersona import checks
+from cpersona import maintenance_handlers
+from cpersona import vector
+from cpersona.database import get_db
 
 
 @pytest_asyncio.fixture(autouse=True)
