@@ -408,6 +408,24 @@ def _reset_calibration_authority() -> None:
     _clear_calibration_pending()
 
 
+def reset_calibration_for_tests() -> None:
+    """Put every calibration value this module holds back to a fresh process's.
+
+    Test-only; there is no runtime caller. The thresholds, gates and betas, and
+    the authority, pending and purge bookkeeping behind the sidecar, all start
+    empty. Containers are emptied in place rather than replaced, so a reference
+    another module holds to one sees the reset as well.
+    """
+    global _global_fused_gate, _fused_gate_signal
+    _agent_thresholds.clear()
+    _agent_fused_gates.clear()
+    _agent_betas.clear()
+    _global_fused_gate = None
+    _fused_gate_signal = None
+    _reset_calibration_authority()
+    _calibration_purges.clear()
+
+
 def _get_vector_threshold(agent_id: str) -> float:
     """Return the per-agent threshold when available, otherwise the global default."""
     return _agent_thresholds.get(agent_id, config.VECTOR_MIN_SIMILARITY)

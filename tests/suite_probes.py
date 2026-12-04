@@ -52,7 +52,73 @@ def test_leaves_an_environment_variable():
 def test_leaves_a_config_value():
     from cpersona import config
 
+    _record(f"RRF_K={config.RRF_K}")
     config.RRF_K = config.RRF_K + 1
+
+
+def test_finds_the_environment_as_it_was():
+    assert "CPERSONA_PROBE_LEFT" not in os.environ
+
+
+def test_records_the_config_value():
+    from cpersona import config
+
+    _record(f"RRF_K={config.RRF_K}")
+
+
+def test_finds_no_task_queue_left():
+    from cpersona import tasks
+
+    assert type(tasks._task_queue) is not object
+
+
+def test_leaves_fts_switched():
+    from cpersona import database
+
+    database.FTS_ENABLED = not database.FTS_ENABLED
+
+
+def test_leaves_boot_migrations_skipped():
+    from cpersona import database
+
+    database.SKIP_BOOT_MIGRATIONS = not database.SKIP_BOOT_MIGRATIONS
+
+
+def test_leaves_a_dead_write_connection():
+    from cpersona import database
+
+    db = asyncio.run(database.get_db())
+    # End the worker the way a closed loop does: a call whose answer cannot be delivered.
+    loop = asyncio.new_event_loop()
+    future = loop.create_future()
+    loop.close()
+    db._tx.put_nowait((future, lambda: 1))
+    db._thread.join(timeout=5)
+    assert not db._thread.is_alive()
+
+
+def test_opens_the_store_after_a_dead_writer():
+    from cpersona import database
+
+    db = asyncio.run(asyncio.wait_for(database.get_db(), 5))
+    assert database._serving(db)
+
+
+@pytest.fixture(scope="module")
+def caches_at_module_end():
+    yield
+    from cpersona import health, vector
+
+    fresh = health._consecutive_failures == 0 and vector._agent_thresholds == {} and vector._calibration_purges == {}
+    _record("caches-fresh" if fresh else "caches-left")
+
+
+def test_leaves_caches_for_the_module_end(caches_at_module_end):
+    from cpersona import health, vector
+
+    health._consecutive_failures = 5
+    vector._agent_thresholds["probe"] = 0.5
+    vector._calibration_purges["probe"] = 1
 
 
 def test_leaves_the_task_queue():
@@ -111,6 +177,9 @@ def test_leaves_health_and_calibration_changed():
     health._consecutive_failures = 5
     vector._agent_thresholds["probe"] = 0.5
     vector._global_fused_gate = 0.25
+    vector._calibration_authority["agent_thresholds"].add("probe")
+    vector._global_calibration_pending.add("global_fused_gate")
+    vector._calibration_purges["probe"] = 1
 
 
 def test_finds_health_and_calibration_fresh():
@@ -119,6 +188,9 @@ def test_finds_health_and_calibration_fresh():
     assert health._consecutive_failures == 0
     assert vector._agent_thresholds == {}
     assert vector._global_fused_gate is None
+    assert vector._calibration_authority["agent_thresholds"] == set()
+    assert vector._global_calibration_pending == set()
+    assert vector._calibration_purges == {}
 
 
 def test_commits_into_a_temporary_repository(tmp_path):

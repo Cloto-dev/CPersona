@@ -72,6 +72,12 @@ if os.environ.get(_PINNED_IN) != str(os.getpid()):
     # clients use, and the permissions check names (and can narrow) every record there.
     # The suite reads and writes a scratch directory instead of ~/.cpersona/services.
     os.environ["CPERSONA_SERVICE_DIR"] = tempfile.mkdtemp()
+    # server.main() schedules the update check, which fetches the package index from
+    # pypi.org, and five tests that start the server reached it. The suite does not
+    # depend on the network, and whether that background fetch finished before a test
+    # ended decided whether the test left a verdict behind. The update check's own
+    # tests turn it on per test and answer from a stub transport.
+    os.environ["CPERSONA_UPDATE_CHECK"] = "false"
     # git and httpx read the developer's shell too. An inherited GIT_DIR (set
     # inside a git hook, for one) overrides `git -C <dir>`, so the temporary
     # repositories tests build committed into the repository it named while the
@@ -372,7 +378,7 @@ def _no_queued_tasks_left_in_the_shared_database():
     from cpersona import database
 
     db = database._db
-    if db is None:
+    if db is None or not database._serving(db):  # never opened, or its worker ended
         return
 
     async def _clear() -> None:
@@ -465,7 +471,9 @@ def _no_leaked_schema_drift(request):
     from cpersona import checks, database
 
     db = database._db
-    if db is None:  # the test never opened the shared connection
+    # Never opened, or its worker ended (the shared-state guard names that test):
+    # a call on a connection with no worker waits forever.
+    if db is None or not database._serving(db):
         return
     issues = asyncio.run(checks.check_schema_objects(db, "", fix=True))
     if not issues:
@@ -503,22 +511,12 @@ def _close_singleton_db():
     yield
     from cpersona import database
 
-    for attr in ("_read_db", "_bg_read_db", "_side_read_db"):
-        rdb = getattr(database, attr)
-        if rdb is not None and rdb is not database._db:
-            try:
-                asyncio.run(rdb.close())
-            except Exception:
-                pass
-        setattr(database, attr, None)
-
-    db = database._db
-    if db is not None:
-        try:
-            asyncio.run(db.close())
-        except Exception:
-            pass
-        database._db = None
+    # close_db() closes the readers and the writer, and drops (rather than waits on)
+    # a connection whose worker thread has ended.
+    try:
+        asyncio.run(database.close_db())
+    except Exception:
+        pass
 
 
 
@@ -528,19 +526,30 @@ def _close_singleton_db():
 # Two kinds of shared state, handled two ways.
 #
 # Process caches the server itself changes as it works (the embedding health
-# state, no-persist pauses, calibration values) are reset before every test, like the scope-stats cache above: any test that
-# recalls moves the health state, and asking a hundred tests to put it back
-# would test nothing. Run in another order, a pause one test left made a later
-# store answer "skipped".
+# state, no-persist pauses, calibration values) are reset before and after every
+# test, like the scope-stats cache above: any test that recalls moves the health
+# state, and asking a hundred tests to put it back would test nothing. Run in
+# another order, a pause one test left made a later store answer "skipped". Each
+# module's own reset is called rather than its containers cleared here, so a
+# value a module adds is reset without this file having to learn its name.
 #
 # Everything else a test has no business leaving changed: the environment, the
-# config module, the database path, the task queue, the ACL configuration, the
-# embedding client. The fixtures above clean up after tests without saying who
-# left what, which is how an order dependence stays hidden; this guard compares
-# that state before and after every test and names the test that changed it and
-# did not put it back. monkeypatch has already undone its changes when the
-# comparison runs (it is a test's own fixture, torn down before the autouse
-# ones). State the fixtures above restore (config.DB_PATH) is left to them.
+# config module, the database path and flags, the task queue, the ACL
+# configuration, the embedding client, the update check. The fixtures above clean
+# up after tests without saying who left what, which is how an order dependence
+# stays hidden; this guard compares that state before and after every test and
+# names the test that changed it and did not put it back. It then puts the state
+# back, as CPython's own test runner does for a test that altered its
+# environment, so the tests after it run against what they would have found and
+# the one failure is not repeated down the run under other names. monkeypatch
+# has already undone its changes when the comparison runs (it is a test's own
+# fixture, torn down before the autouse ones). State the fixtures above restore
+# (config.DB_PATH) is left to them.
+#
+# A test that leaves the shared write connection without its worker thread (its
+# event loop closed while a call was in flight) is named the same way, and the
+# dead connection is dropped: every later test would otherwise fail on it with
+# "write connection stopped answering", far from the test that broke it.
 #
 # A test module that changes the environment while it is imported is named too:
 # collection imports every module before any test runs, so such a write reaches
@@ -548,36 +557,76 @@ def _close_singleton_db():
 #
 # CPERSONA_TEST_LEAKS: "fail" (default) errors the test at teardown (and stops
 # the run after collection for an import-time write), "warn" lists them at the
-# end of the run, "off" skips the comparison.
+# end of the run, "off" skips the comparison. "fail" and "warn" both put the
+# state back.
 # ---------------------------------------------------------------------------
 
 _LEAKS: list[tuple[str, list[str]]] = []
 
 
-def _snapshot_shared_state() -> dict:
-    import copy
+class _Same:
+    """A snapshot entry compared by identity, holding the object so its id cannot be reused."""
 
-    from cpersona import acl, block_index, config, database, tasks, update_check, vector
+    __slots__ = ("obj",)
 
-    def frozen(value):
-        try:
-            return copy.deepcopy(value)
-        except Exception:
-            return repr(value)
+    def __init__(self, obj):
+        self.obj = obj
+
+    def __eq__(self, other):
+        return isinstance(other, _Same) and other.obj is self.obj
+
+    def __repr__(self):
+        return f"_Same({self.obj!r})"
+
+
+def _watched_attributes() -> dict:
+    """name -> (module, attribute, compared by identity) for each module value a test must put back."""
+    from cpersona import acl, block_index, database, tasks, update_check, vector
 
     return {
-        "os.environ": {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"},
-        "config": {k: frozen(getattr(config, k)) for k in dir(config) if k.isupper() and k != "DB_PATH"},
-        "database.DB_PATH": database.DB_PATH,
-        "tasks._task_queue": id(tasks._task_queue) if tasks._task_queue is not None else None,
-        "update_check": (frozen(update_check._verdict), update_check._checked_at,
-                         id(update_check._transport) if update_check._transport is not None else None),
-        "acl": (id(acl._active_config) if acl._active_config is not None else None,
-                id(acl._active_ledger) if acl._active_ledger is not None else None),
-        "vector._embedding_client": (id(vector._embedding_client)
-                                     if vector._embedding_client is not None else None),
-        "block_index._declined_until": block_index._declined_until,
+        "database.DB_PATH": (database, "DB_PATH", False),
+        "database.FTS_ENABLED": (database, "FTS_ENABLED", False),
+        "database.SKIP_BOOT_MIGRATIONS": (database, "SKIP_BOOT_MIGRATIONS", False),
+        "tasks._task_queue": (tasks, "_task_queue", True),
+        "update_check._verdict": (update_check, "_verdict", False),
+        "update_check._checked_at": (update_check, "_checked_at", False),
+        "update_check._transport": (update_check, "_transport", True),
+        "acl._active_config": (acl, "_active_config", True),
+        "acl._active_ledger": (acl, "_active_ledger", True),
+        "vector._embedding_client": (vector, "_embedding_client", True),
+        "block_index._declined_until": (block_index, "_declined_until", False),
     }
+
+
+def _snapshot_shared_state() -> tuple[dict, dict]:
+    """(what to compare, what to put back) for the state a test must leave as it found it."""
+    import copy
+
+    from cpersona import config
+
+    def copied(value):
+        try:
+            return copy.deepcopy(value), True
+        except Exception:
+            return value, False
+
+    environ = {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
+    view: dict = {"os.environ": dict(environ), "config": {}}
+    originals: dict = {"os.environ": environ, "config": {}}
+    for key in (k for k in dir(config) if k.isupper() and k != "DB_PATH"):
+        value, ok = copied(getattr(config, key))
+        view["config"][key] = value if ok else repr(value)
+        originals["config"][key] = value
+    for name, (module, attribute, by_identity) in _watched_attributes().items():
+        current = getattr(module, attribute)
+        if by_identity:
+            view[name] = _Same(current)
+            originals[name] = current
+        else:
+            value, ok = copied(current)
+            view[name] = value if ok else repr(value)
+            originals[name] = value
+    return view, originals
 
 
 def _what_changed(before: dict, after: dict) -> list[str]:
@@ -593,17 +642,62 @@ def _what_changed(before: dict, after: dict) -> list[str]:
     return changed
 
 
+def _put_back(originals: dict, before: dict, after: dict) -> None:
+    """Restore every entry that differs between the two snapshots."""
+    from cpersona import config
+
+    watched = _watched_attributes()
+    for name, value in before.items():
+        if after[name] == value:
+            continue
+        if name == "os.environ":
+            saved = originals["os.environ"]
+            for key in set(saved) | set(after["os.environ"]):
+                if key not in saved:
+                    os.environ.pop(key, None)
+                elif os.environ.get(key) != saved[key]:
+                    os.environ[key] = saved[key]
+        elif name == "config":
+            saved = originals["config"]
+            for key in set(value) | set(after["config"]):
+                if value.get(key) == after["config"].get(key):
+                    continue
+                if key in saved:
+                    setattr(config, key, saved[key])
+                elif hasattr(config, key):
+                    delattr(config, key)
+        else:
+            module, attribute, _ = watched[name]
+            setattr(module, attribute, originals[name])
+
+
+def _write_connection_is_dead() -> bool:
+    from cpersona import database
+
+    return database._db is not None and not database._serving(database._db)
+
+
+def _drop_dead_write_connection() -> None:
+    """close_db() skips closing a connection with no worker (bug-923) and clears it."""
+    import asyncio
+
+    from cpersona import database
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(database.close_db())
+    else:  # a loop is running in this thread: close_db() cannot be awaited from here
+        database._db = None
+
+
 def _reset_server_caches() -> None:
     """Put the caches the server changes as it works back to a fresh process's."""
     from cpersona import health, session, vector
 
     health._reset()
     session.reset_pauses_for_tests()
-    vector._agent_thresholds.clear()
-    vector._agent_fused_gates.clear()
-    vector._agent_betas.clear()
-    vector._global_fused_gate = None
-    vector._fused_gate_signal = None
+    vector.reset_calibration_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -614,20 +708,39 @@ def _no_shared_state_left_behind(request):
     _reset_server_caches()
     if mode == "off":
         yield
+        _reset_server_caches()
         return
-    before = _snapshot_shared_state()
+    before, originals = _snapshot_shared_state()
     yield
-    changed = _what_changed(before, _snapshot_shared_state())
-    if not changed:
+    after, _ = _snapshot_shared_state()
+    changed = _what_changed(before, after)
+    if changed:
+        _put_back(originals, before, after)
+    dead_writer = _write_connection_is_dead()
+    if dead_writer:
+        _drop_dead_write_connection()
+    _reset_server_caches()
+    problems = list(changed)
+    if dead_writer:
+        problems.append("database._db: the write connection's worker thread ended")
+    if not problems:
         return
     if mode == "warn":
-        _LEAKS.append((request.node.nodeid, changed))
+        _LEAKS.append((request.node.nodeid, problems))
         return
-    pytest.fail(
-        "this test changed shared state and did not put it back (use monkeypatch, or "
-        "restore it in the test): " + "; ".join(changed),
-        pytrace=False,
-    )
+    messages = []
+    if changed:
+        messages.append(
+            "this test changed shared state and did not put it back (use monkeypatch, or "
+            "restore it in the test; it has been restored for the tests after it): " + "; ".join(changed)
+        )
+    if dead_writer:
+        messages.append(
+            "this test left the shared write connection without its worker thread (its event "
+            "loop closed while a call was in flight); the connection was dropped so the next "
+            "test opens a new one"
+        )
+    pytest.fail(" / ".join(messages), pytrace=False)
 
 
 _ENV_BEFORE_IMPORT: dict[str, dict] = {}
@@ -671,6 +784,8 @@ def pytest_terminal_summary(terminalreporter):
     for nodeid, changed in _LEAKS:
         terminalreporter.write_line(f"{nodeid}: {'; '.join(changed)}")
 
+
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     """Run the suite in another order when CPERSONA_TEST_ORDER asks for one.
 
@@ -680,6 +795,9 @@ def pytest_collection_modifyitems(config, items):
     order. ``reverse`` runs every test in the opposite order, inside files as
     well as between them. ``shuffle:<seed>`` runs them in a random order that
     the seed reproduces. Unset or empty keeps the usual order.
+
+    trylast: another plugin that reorders the items (by fixture scope or by
+    marker) runs first, so the order asked for here is the one that runs.
     """
     import random
 
