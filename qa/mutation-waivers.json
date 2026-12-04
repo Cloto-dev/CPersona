@@ -37,7 +37,7 @@
       "created": "2026-12-04",
       "reverify_by": "2027-03-04",
       "tool_version": "cosmic-ray==8.4.6",
-      "approved_by": null
+      "approved_by": "human"
     }
   ]
 }
