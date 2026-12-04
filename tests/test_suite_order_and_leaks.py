@@ -86,6 +86,8 @@ def test_an_order_the_switch_does_not_know_stops_the_run(tmp_path, order):
         ("test_leaves_the_task_queue", "tasks._task_queue"),
         ("test_leaves_fts_switched", "database.FTS_ENABLED"),
         ("test_leaves_boot_migrations_skipped", "database.SKIP_BOOT_MIGRATIONS"),
+        ("test_adds_a_config_attribute", "config: PROBE_ADDED"),
+        ("test_deletes_a_config_value_that_is_none", "config: RECONSTRUCT_FORCED_BUDGET"),
     ],
 )
 def test_a_test_that_leaves_shared_state_is_named_and_errored(tmp_path, probe, named):
@@ -98,18 +100,33 @@ def test_a_test_that_leaves_shared_state_is_named_and_errored(tmp_path, probe, n
 
 @pytest.mark.parametrize("leaks", ["fail", "warn"])
 def test_state_a_test_left_is_put_back_before_the_next_test(tmp_path, leaks):
-    pairs = [
-        ("test_leaves_an_environment_variable", "test_finds_the_environment_as_it_was"),
-        ("test_leaves_a_config_value", "test_records_the_config_value"),
-        ("test_leaves_the_task_queue", "test_finds_no_task_queue_left"),
+    # (test, leaves state behind) in run order; each "finds" test checks what it left.
+    sequence = [
+        ("test_leaves_an_environment_variable", True),
+        ("test_finds_the_environment_as_it_was", False),
+        ("test_changes_a_preset_variable", True),
+        ("test_deletes_a_preset_variable", True),
+        ("test_finds_the_preset_variables", False),
+        ("test_leaves_a_config_value", True),
+        ("test_records_the_config_value", False),
+        ("test_adds_a_config_attribute", True),
+        ("test_finds_no_added_config_attribute", False),
+        ("test_deletes_a_config_value_that_is_none", True),
+        ("test_finds_the_config_value_that_is_none", False),
+        ("test_leaves_the_task_queue", True),
+        ("test_finds_no_task_queue_left", False),
     ]
-    cp, ran = _child(*(f"{PROBES}::{name}" for pair in pairs for name in pair), tmp_path=tmp_path, leaks=leaks)
-    for leaves, finds in pairs:
-        assert f"FAILED {PROBES}::{finds}" not in cp.stdout, cp.stdout
-        if leaks == "fail":
-            assert f"ERROR {PROBES}::{leaves}" in cp.stdout, cp.stdout
-    assert "6 passed" in cp.stdout, cp.stdout
-    assert [line for line in ran if line.startswith("RRF_K=")] == [ran[0], ran[0]]  # read before, read after
+    cp, ran = _child(
+        *(f"{PROBES}::{name}" for name, _ in sequence), tmp_path=tmp_path, leaks=leaks,
+        extra_env={"CPERSONA_PROBE_PRESET": "before", "CPERSONA_PROBE_GONE": "before"},
+    )
+    for name, leaves in sequence:
+        assert f"FAILED {PROBES}::{name}" not in cp.stdout, cp.stdout
+        if leaks == "fail" and leaves:
+            assert f"ERROR {PROBES}::{name}" in cp.stdout, cp.stdout
+    assert f"{len(sequence)} passed" in cp.stdout, cp.stdout
+    read = [line for line in ran if line.startswith("RRF_K=")]
+    assert len(read) == 2 and read[0] == read[1]  # read before the change, read by the next test
 
 
 def test_a_test_that_leaves_a_dead_write_connection_is_named_and_the_next_opens_a_new_one(tmp_path):
@@ -121,6 +138,46 @@ def test_a_test_that_leaves_a_dead_write_connection_is_named_and_the_next_opens_
     assert f"ERROR {PROBES}::test_leaves_a_dead_write_connection" in cp.stdout
     assert "write connection without its worker thread" in cp.stdout
     assert f"FAILED {PROBES}::test_opens_the_store_after_a_dead_writer" not in cp.stdout, cp.stdout
+    assert "2 passed" in cp.stdout, cp.stdout
+
+
+def test_a_dead_writer_inside_a_write_transaction_does_not_lock_out_the_next_test(tmp_path):
+    # The dead connection holds SQLite's write lock until it is collected; the next
+    # test's writer would otherwise wait out busy_timeout and fail "database is locked".
+    cp, _ = _child(
+        f"{PROBES}::test_leaves_a_dead_writer_inside_a_write_transaction",
+        f"{PROBES}::test_writes_after_a_dead_writer_held_the_lock",
+        tmp_path=tmp_path,
+    )
+    assert f"ERROR {PROBES}::test_leaves_a_dead_writer_inside_a_write_transaction" in cp.stdout, cp.stdout
+    assert f"FAILED {PROBES}::test_writes_after_a_dead_writer_held_the_lock" not in cp.stdout, cp.stdout
+    assert "2 passed" in cp.stdout, cp.stdout
+
+
+def test_a_writer_still_busy_for_a_closed_loop_is_charged_to_the_test_that_left_it(tmp_path):
+    # Its worker is alive at the guard and ends after the cleanup has queued a call
+    # behind the slow one; the bounded cleanup errors this test, not the next.
+    cp, _ = _child(
+        f"{PROBES}::test_leaves_a_writer_busy_for_a_closed_loop", f"{PROBES}::test_opens_the_store_after_a_dead_writer",
+        tmp_path=tmp_path, extra_env={"CPERSONA_TEST_CLEANUP_SECONDS": "3"}, timeout=40,
+    )
+    assert f"ERROR {PROBES}::test_leaves_a_writer_busy_for_a_closed_loop" in cp.stdout, cp.stdout
+    assert "did not answer within 3s" in cp.stdout, cp.stdout
+    assert f"FAILED {PROBES}::test_opens_the_store_after_a_dead_writer" not in cp.stdout, cp.stdout
+    assert f"ERROR {PROBES}::test_opens_the_store_after_a_dead_writer" not in cp.stdout, cp.stdout
+
+
+def test_a_test_that_moves_the_database_is_named_and_the_next_test_is_on_the_pinned_file(tmp_path):
+    # Putting the path back is not enough: the writer opened on the other file is
+    # still cached, and the next test would write there while its readers open the
+    # pinned file.
+    cp, _ = _child(
+        f"{PROBES}::test_leaves_the_store_on_another_file", f"{PROBES}::test_finds_the_store_on_its_own_file",
+        tmp_path=tmp_path,
+    )
+    assert f"ERROR {PROBES}::test_leaves_the_store_on_another_file" in cp.stdout, cp.stdout
+    assert "database.DB_PATH" in cp.stdout, cp.stdout
+    assert f"FAILED {PROBES}::test_finds_the_store_on_its_own_file" not in cp.stdout, cp.stdout
     assert "2 passed" in cp.stdout, cp.stdout
 
 
@@ -193,10 +250,11 @@ def test_health_and_calibration_one_test_left_are_fresh_for_the_next(tmp_path):
     assert cp.returncode == 0, cp.stdout + cp.stderr
     assert "2 passed" in cp.stdout
 
-def test_caches_a_test_left_are_reset_after_it_as_well(tmp_path):
+@pytest.mark.parametrize("leaks", ["fail", "off"])
+def test_caches_a_test_left_are_reset_after_it_as_well(tmp_path, leaks):
     # A module-scoped fixture tears down after the test's own teardown, so what it
     # finds is what the last test of a run leaves for the session's teardown.
-    cp, ran = _child(f"{PROBES}::test_leaves_caches_for_the_module_end", tmp_path=tmp_path)
+    cp, ran = _child(f"{PROBES}::test_leaves_caches_for_the_module_end", tmp_path=tmp_path, leaks=leaks)
     assert cp.returncode == 0, cp.stdout + cp.stderr
     assert ran == ["caches-fresh"]
 

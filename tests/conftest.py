@@ -346,6 +346,69 @@ def _no_files_left_beside_the_shared_database():
             pass
 
 
+# The fixtures below query the shared write connection after a test. A call on a
+# connection whose worker thread has ended, or is still running a call for an event
+# loop that has closed and will end when it tries to answer, is never answered. Their
+# calls are bounded: past the limit the connection is dropped and the test whose
+# teardown met it is errored, rather than the run hanging until pytest-timeout and the
+# next test inheriting the connection. CPERSONA_TEST_CLEANUP_SECONDS shortens the
+# limit for the suite's own tests of this.
+_CLEANUP_SECONDS = float(os.environ.get("CPERSONA_TEST_CLEANUP_SECONDS", "10"))
+
+
+def _forget_shared_connections() -> None:
+    """Drop every cached connection without awaiting it (none of them can answer)."""
+    from cpersona import database
+
+    for attr in ("_db", "_read_db", "_read_db_owner", "_bg_read_db", "_bg_read_db_owner",
+                 "_side_read_db", "_side_read_db_owner"):
+        setattr(database, attr, None)
+
+
+def _close_shared_connections() -> None:
+    """close_db(), bounded, then a collection so an abandoned connection's SQLite lock goes.
+
+    close_db() closes the readers and the writer, and drops rather than waits on a
+    connection whose worker has ended (bug-923). Such a connection cannot be closed from
+    here, and a write transaction it had open holds SQLite's write lock until the
+    connection object is collected; until then the next test's writer waits out
+    busy_timeout and fails with "database is locked".
+    """
+    import asyncio
+    import gc
+
+    from cpersona import database
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            asyncio.run(asyncio.wait_for(database.close_db(), _CLEANUP_SECONDS))
+        except Exception:
+            _forget_shared_connections()
+    else:  # a loop is running in this thread: close_db() cannot be awaited from here
+        _forget_shared_connections()
+    gc.collect()
+
+
+def _on_shared_connection(coro):
+    """Run ``coro`` against the shared connection, bounded; past the limit, drop it and error the test."""
+    import asyncio
+    import gc
+
+    try:
+        return asyncio.run(asyncio.wait_for(coro, _CLEANUP_SECONDS))
+    except TimeoutError:
+        _forget_shared_connections()
+        gc.collect()
+        pytest.fail(
+            f"the shared write connection did not answer within {_CLEANUP_SECONDS:g}s in this "
+            "test's teardown (its worker was still running a call for an event loop that had "
+            "closed); it was dropped so the next test opens a new one",
+            pytrace=False,
+        )
+
+
 @pytest.fixture(autouse=True)
 def _no_queued_tasks_left_in_the_shared_database():
     """Delete the background-queue rows a test left in the shared database.
@@ -372,8 +435,6 @@ def _no_queued_tasks_left_in_the_shared_database():
     and when a transaction is still open on it, because committing the delete
     would also commit whatever that transaction holds.
     """
-    import asyncio
-
     yield
     from cpersona import database
 
@@ -388,7 +449,7 @@ def _no_queued_tasks_left_in_the_shared_database():
             await db.execute("DELETE FROM pending_memory_tasks")
             await db.commit()
 
-    asyncio.run(_clear())
+    _on_shared_connection(_clear())
 
 
 @pytest.fixture(autouse=True)
@@ -465,8 +526,6 @@ def _no_leaked_schema_drift(request):
     An object that could not be repaired is reported once and then muted, so
     exactly one test fails for it.
     """
-    import asyncio
-
     yield
     from cpersona import checks, database
 
@@ -475,7 +534,7 @@ def _no_leaked_schema_drift(request):
     # a call on a connection with no worker waits forever.
     if db is None or not database._serving(db):
         return
-    issues = asyncio.run(checks.check_schema_objects(db, "", fix=True))
+    issues = _on_shared_connection(checks.check_schema_objects(db, "", fix=True))
     if not issues:
         return
     unreported = [i for i in issues if i["object"] not in _UNREPAIRED_SCHEMA_DRIFT]
@@ -506,17 +565,8 @@ def _close_singleton_db():
     instead of exiting, which would wedge CI past its job timeout. Closing the singleton
     stops the worker thread so the process exits cleanly.
     """
-    import asyncio
-
     yield
-    from cpersona import database
-
-    # close_db() closes the readers and the writer, and drops (rather than waits on)
-    # a connection whose worker thread has ended.
-    try:
-        asyncio.run(database.close_db())
-    except Exception:
-        pass
+    _close_shared_connections()
 
 
 
@@ -526,7 +576,8 @@ def _close_singleton_db():
 # Two kinds of shared state, handled two ways.
 #
 # Process caches the server itself changes as it works (the embedding health
-# state, no-persist pauses, calibration values) are reset before and after every
+# state, no-persist pauses, calibration values, the update check's verdict and the
+# notices it has given) are reset before and after every
 # test, like the scope-stats cache above: any test that recalls moves the health
 # state, and asking a hundred tests to put it back would test nothing. Run in
 # another order, a pause one test left made a later store answer "skipped". Each
@@ -535,7 +586,7 @@ def _close_singleton_db():
 #
 # Everything else a test has no business leaving changed: the environment, the
 # config module, the database path and flags, the task queue, the ACL
-# configuration, the embedding client, the update check. The fixtures above clean
+# configuration, the embedding client, the update check's transport. The fixtures above clean
 # up after tests without saying who left what, which is how an order dependence
 # stays hidden; this guard compares that state before and after every test and
 # names the test that changed it and did not put it back. It then puts the state
@@ -549,7 +600,9 @@ def _close_singleton_db():
 # A test that leaves the shared write connection without its worker thread (its
 # event loop closed while a call was in flight) is named the same way, and the
 # dead connection is dropped: every later test would otherwise fail on it with
-# "write connection stopped answering", far from the test that broke it.
+# "write connection stopped answering", far from the test that broke it. When the
+# database path is put back, the connections opened on the other path are closed
+# too, so the next test's writer and readers are on the same file.
 #
 # A test module that changes the environment while it is imported is named too:
 # collection imports every module before any test runs, so such a write reaches
@@ -562,6 +615,7 @@ def _close_singleton_db():
 # ---------------------------------------------------------------------------
 
 _LEAKS: list[tuple[str, list[str]]] = []
+_MISSING = object()  # a key a snapshot does not have, which None cannot stand for
 
 
 class _Same:
@@ -635,15 +689,22 @@ def _what_changed(before: dict, after: dict) -> list[str]:
         if after[name] == value:
             continue
         if isinstance(value, dict) and isinstance(after[name], dict):
-            keys = sorted(k for k in set(value) | set(after[name]) if value.get(k) != after[name].get(k))
+            keys = sorted(
+                k for k in set(value) | set(after[name]) if value.get(k, _MISSING) != after[name].get(k, _MISSING)
+            )
             changed.append(f"{name}: {', '.join(keys)}")
         else:
             changed.append(name)
     return changed
 
 
-def _put_back(originals: dict, before: dict, after: dict) -> None:
-    """Restore every entry that differs between the two snapshots."""
+def _put_back(originals: dict, before: dict, after: dict) -> bool:
+    """Restore every entry that differs between the two snapshots.
+
+    Returns whether the database path was put back: the connections a test opened on
+    the path it set are still cached, and the caller closes them so that the writer
+    and the readers the next test opens both follow the restored path.
+    """
     from cpersona import config
 
     watched = _watched_attributes()
@@ -660,7 +721,7 @@ def _put_back(originals: dict, before: dict, after: dict) -> None:
         elif name == "config":
             saved = originals["config"]
             for key in set(value) | set(after["config"]):
-                if value.get(key) == after["config"].get(key):
+                if value.get(key, _MISSING) == after["config"].get(key, _MISSING):
                     continue
                 if key in saved:
                     setattr(config, key, saved[key])
@@ -669,6 +730,7 @@ def _put_back(originals: dict, before: dict, after: dict) -> None:
         else:
             module, attribute, _ = watched[name]
             setattr(module, attribute, originals[name])
+    return before["database.DB_PATH"] != after["database.DB_PATH"]
 
 
 def _write_connection_is_dead() -> bool:
@@ -677,27 +739,14 @@ def _write_connection_is_dead() -> bool:
     return database._db is not None and not database._serving(database._db)
 
 
-def _drop_dead_write_connection() -> None:
-    """close_db() skips closing a connection with no worker (bug-923) and clears it."""
-    import asyncio
-
-    from cpersona import database
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        asyncio.run(database.close_db())
-    else:  # a loop is running in this thread: close_db() cannot be awaited from here
-        database._db = None
-
-
 def _reset_server_caches() -> None:
     """Put the caches the server changes as it works back to a fresh process's."""
-    from cpersona import health, session, vector
+    from cpersona import health, session, update_check, vector
 
     health._reset()
     session.reset_pauses_for_tests()
     vector.reset_calibration_for_tests()
+    update_check._reset()
 
 
 @pytest.fixture(autouse=True)
@@ -714,11 +763,10 @@ def _no_shared_state_left_behind(request):
     yield
     after, _ = _snapshot_shared_state()
     changed = _what_changed(before, after)
-    if changed:
-        _put_back(originals, before, after)
+    moved_database = bool(changed) and _put_back(originals, before, after)
     dead_writer = _write_connection_is_dead()
-    if dead_writer:
-        _drop_dead_write_connection()
+    if dead_writer or moved_database:
+        _close_shared_connections()
     _reset_server_caches()
     problems = list(changed)
     if dead_writer:

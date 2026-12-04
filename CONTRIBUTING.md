@@ -42,13 +42,16 @@ hermetic and bounded, and the embedding path is exercised through fakes.
 The suite runs in one process, so a test must leave shared state as it found
 it. `tests/conftest.py` errors a test that changes the environment, the
 `config` module, the database path or its flags, the task queue, the ACL
-configuration, the embedding client or the update check and does not put it
-back (use `monkeypatch`), then puts it back so the tests after it are not
-affected. It also errors a test that leaves the shared write connection without
-its worker thread, and stops the run when a test module writes the environment
-while it is imported. To check that your tests do not depend on the order they
-run in, run the suite backwards or shuffled; CI runs it backwards on every pull
-request, and backwards and in three shuffled orders weekly:
+configuration, the embedding client or the update check's test transport and
+does not put it back (use `monkeypatch`), then puts it back so the tests after
+it are not affected. Caches the server changes as it works (embedding health,
+no-persist pauses, calibration, the update check's verdict and notices) are
+reset before and after every test instead. It also errors a test that leaves
+the shared write connection without its worker thread, and stops the run when a
+test module writes the environment while it is imported. To check that your
+tests do not depend on the order they run in, run the suite backwards or
+shuffled; CI runs it backwards on every pull request, and backwards and in
+three shuffled orders weekly:
 
 ```bash
 CPERSONA_TEST_ORDER=reverse uv run --frozen pytest
