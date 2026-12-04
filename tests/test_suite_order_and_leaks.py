@@ -181,6 +181,30 @@ def test_a_test_that_moves_the_database_is_named_and_the_next_test_is_on_the_pin
     assert "2 passed" in cp.stdout, cp.stdout
 
 
+def test_a_connection_close_db_leaves_open_is_closed_directly(monkeypatch):
+    # The shared-connection cleanup closes every cached connection itself after
+    # close_db(), so a close_db() that misses one cannot leave its non-daemon worker
+    # thread running and hang the interpreter's exit.
+    import asyncio
+
+    from cpersona import database
+
+    helpers = importlib.import_module("tests.conftest")
+    reader = asyncio.run(database._get_background_read_db())
+
+    async def close_nothing() -> None:
+        return None
+
+    try:
+        monkeypatch.setattr(database, "close_db", close_nothing)
+        helpers._close_shared_connections()
+        assert reader._connection is None, "the reader close_db left open was not closed"
+        assert database._bg_read_db is None
+    finally:
+        if reader._connection is not None:  # a cleanup that missed it must not leave its worker running
+            asyncio.run(reader.close())
+
+
 def test_with_the_guard_off_a_dead_write_connection_does_not_hang_the_run(tmp_path):
     # Nothing drops the dead writer here, so the fixtures that query the shared
     # connection after a test, and the session-end close, meet it. Each has to

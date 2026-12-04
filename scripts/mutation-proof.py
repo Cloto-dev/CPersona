@@ -9335,8 +9335,8 @@ MUTATIONS += [
         tests=('tests/test_suite_order_and_leaks.py',),
         target='suite guard — dropping a dead writer collects it, releasing the SQLite lock it held',
         file='tests/conftest.py',
-        find='        _forget_shared_connections()\n    gc.collect()\n\n\ndef _on_shared_connection',
-        replace='        _forget_shared_connections()\n\n\ndef _on_shared_connection',
+        find='    _forget_shared_connections()\n    gc.collect()\n\n\ndef _on_shared_connection',
+        replace='    _forget_shared_connections()\n\n\ndef _on_shared_connection',
         breaks="a dead writer that died inside a write transaction keeps SQLite's write lock and the next test fails 'database is locked'",
         expect='test_suite_order_and_leaks.py::test_a_dead_writer_inside_a_write_transaction_does_not_lock_out_the_next_test',
     ),
@@ -9379,6 +9379,16 @@ MUTATIONS += [
         replace='    vector.reset_calibration_for_tests()\n',
         breaks="a notice one test gave (or a verdict it stored) silences or changes the next test's notice",
         expect='test_suite_order_and_leaks.py::test_health_and_calibration_one_test_left_are_fresh_for_the_next',
+    ),
+    Mutation(
+        id='M924',
+        tests=('tests/test_suite_order_and_leaks.py',),
+        target='suite cleanup — every connection close_db() left is closed directly',
+        file='tests/conftest.py',
+        find='            if database._serving(conn):\n                try:\n                    asyncio.run(asyncio.wait_for(conn.close(), _CLEANUP_SECONDS))\n',
+        replace='            if False:\n                try:\n                    asyncio.run(asyncio.wait_for(conn.close(), _CLEANUP_SECONDS))\n',
+        breaks='a connection close_db() fails to close keeps its non-daemon worker running, and the process cannot exit',
+        expect='test_suite_order_and_leaks.py::test_a_connection_close_db_leaves_open_is_closed_directly',
     ),
 ]
 

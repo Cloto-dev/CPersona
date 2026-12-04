@@ -366,13 +366,17 @@ def _forget_shared_connections() -> None:
 
 
 def _close_shared_connections() -> None:
-    """close_db(), bounded, then a collection so an abandoned connection's SQLite lock goes.
+    """close_db(), then each connection it left, then a collection.
 
-    close_db() closes the readers and the writer, and drops rather than waits on a
-    connection whose worker has ended (bug-923). Such a connection cannot be closed from
-    here, and a write transaction it had open holds SQLite's write lock until the
-    connection object is collected; until then the next test's writer waits out
-    busy_timeout and fails with "database is locked".
+    close_db() closes the readers and the writer, drops rather than waits on a
+    connection whose worker has ended (bug-923), and replaces the locks of a loop that
+    has closed. Every connection still cached after it is then closed here directly, so
+    a defect in close_db() cannot leave a connection's non-daemon worker running and
+    hang the interpreter's exit (bug-124). A connection whose worker has ended is
+    dropped instead, and each close is bounded for a worker that is ending but has not
+    ended. Last, a collection: a dropped connection that had a write transaction open
+    holds SQLite's write lock until its object is collected, and until then the next
+    test's writer waits out busy_timeout and fails with "database is locked".
     """
     import asyncio
     import gc
@@ -385,9 +389,19 @@ def _close_shared_connections() -> None:
         try:
             asyncio.run(asyncio.wait_for(database.close_db(), _CLEANUP_SECONDS))
         except Exception:
-            _forget_shared_connections()
-    else:  # a loop is running in this thread: close_db() cannot be awaited from here
-        _forget_shared_connections()
+            pass
+        for attr in ("_read_db", "_bg_read_db", "_side_read_db", "_db"):
+            conn = getattr(database, attr)
+            if conn is None or (attr != "_db" and conn is database._db):
+                continue
+            if database._serving(conn):
+                try:
+                    asyncio.run(asyncio.wait_for(conn.close(), _CLEANUP_SECONDS))
+                except Exception:
+                    pass
+    # A loop is running in this thread when the branch above did not run: nothing can be
+    # awaited from here, so the connections are only dropped.
+    _forget_shared_connections()
     gc.collect()
 
 
