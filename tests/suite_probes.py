@@ -83,8 +83,10 @@ def test_finds_no_pause():
 async def _contend_on_the_write_lock():
     from cpersona import database
 
+    lock = database.write_lock()
+
     async def hold():
-        async with database._write_lock:
+        async with lock:
             await asyncio.sleep(0.01)
 
     await asyncio.gather(hold(), hold())
@@ -95,7 +97,7 @@ async def test_makes_the_write_lock_wait():
     from cpersona import database
 
     await _contend_on_the_write_lock()
-    assert getattr(database._write_lock, "_loop", None) is not None
+    assert getattr(database.write_lock(), "_loop", None) is not None
 
 
 @pytest.mark.asyncio

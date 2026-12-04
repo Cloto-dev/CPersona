@@ -528,8 +528,7 @@ def _close_singleton_db():
 # Two kinds of shared state, handled two ways.
 #
 # Process caches the server itself changes as it works (the embedding health
-# state, no-persist pauses, calibration values, the database locks' event loop)
-# are reset before every test, like the scope-stats cache above: any test that
+# state, no-persist pauses, calibration values) are reset before every test, like the scope-stats cache above: any test that
 # recalls moves the health state, and asking a hundred tests to put it back
 # would test nothing. Run in another order, a pause one test left made a later
 # store answer "skipped".
@@ -605,26 +604,6 @@ def _reset_server_caches() -> None:
     vector._agent_betas.clear()
     vector._global_fused_gate = None
     vector._fused_gate_signal = None
-    _unbind_database_locks()
-
-
-def _unbind_database_locks() -> None:
-    """Give each test database locks no earlier test's event loop has claimed.
-
-    database.py creates its locks at import. An asyncio.Lock binds to the loop
-    of the first acquire that has to wait and keeps it, and every test runs on
-    a loop of its own, so after one test made a lock wait, the next test that
-    waits on it raised "is bound to a different event loop". Production runs
-    one loop and never meets this.
-    """
-    import asyncio
-
-    from cpersona import database
-
-    for name in ("_write_lock", "_init_lock", "_read_lock"):
-        lock = getattr(database, name)
-        if getattr(lock, "_loop", None) is not None and not lock.locked():
-            setattr(database, name, asyncio.Lock())
 
 
 @pytest.fixture(autouse=True)
