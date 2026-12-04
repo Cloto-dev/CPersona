@@ -14358,6 +14358,48 @@
       "category": "compatibility",
       "fix_sketch": "Fall back to the connection itself when it is the Thread.",
       "fix_note": "_serving() uses the connection as the thread when it has no _thread attribute and is a threading.Thread (the aiosqlite 0.20/0.21 shape, checked against those tags' aiosqlite/core.py). test_a_connection_that_is_itself_the_thread_is_checked_too checks an unstarted, a running and a finished thread-shaped connection (M882). The suite runs on 0.22.1, so the older versions themselves are not run in CI."
+    },
+    {
+      "id": "bug-943",
+      "summary": "(LOW) Three fixtures in tests/conftest.py queried the shared write connection after every test without checking that it could answer: the queued-task cleanup and the schema-drift check sent it a query, and the session-end close called its close(). A call on an aiosqlite connection whose worker thread has ended is never answered, so a test that left the writer without its worker hung its own teardown until pytest-timeout (60 s), and the dead writer then failed every later test far from the cause. The same holds for a worker still running a call for an event loop that has closed, which ends when it tries to answer: it is alive when checked and answers nothing after.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "pattern": "def _on_shared_connection",
+      "fix_sketch": "Skip or drop a connection with no worker, bound every call the fixtures make on the shared connection, and error the test whose teardown met a connection that did not answer.",
+      "fix_note": "The queued-task cleanup and the schema-drift check skip a connection whose worker has ended and run their queries through _on_shared_connection, which bounds them (CPERSONA_TEST_CLEANUP_SECONDS, 10 s by default) and, past the limit, drops the cached connections and errors the current test. The session-end close and the shared-state guard go through _close_shared_connections (close_db() bounded, then gc.collect(), so a writer that died inside a write transaction releases SQLite's write lock). The shared-state guard also names and drops a dead writer. Pinned by test_with_the_guard_off_a_dead_write_connection_does_not_hang_the_run, test_a_writer_still_busy_for_a_closed_loop_is_charged_to_the_test_that_left_it, test_a_dead_writer_inside_a_write_transaction_does_not_lock_out_the_next_test and test_a_test_that_leaves_a_dead_write_connection_is_named_and_the_next_opens_a_new_one (tests/test_suite_order_and_leaks.py, M897, M898, M910-M912, M919-M921)."
+    },
+    {
+      "id": "bug-944",
+      "summary": "(LOW) The cache reset tests/conftest.py runs before every test cleared five of the ten calibration values cpersona/vector.py holds (thresholds, fused gates, betas, the global fused gate and its signal) and left the sidecar bookkeeping behind it: the per-axis authority and pending sets, the global authority and pending sets, and the purge counts. A test that calibrated or purged an agent therefore handed the next test claims on sidecar entries it never loaded and purge counts that make a calibration discard its result. The update check's notice flag and the sessions it had told were not reset either, so a notice one test gave silenced the next test's.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "pattern": "reset_calibration_for_tests",
+      "fix_sketch": "Give vector.py a test-only reset of every calibration value and call each module's own reset from conftest instead of listing its containers.",
+      "fix_note": "vector.reset_calibration_for_tests() empties all ten values in place (reusing _reset_calibration_authority), and conftest's cache reset calls it and update_check._reset() before and after every test. test_the_calibration_reset_reaches_every_calibration_value finds vector's calibration values by their name prefix, dirties each and compares the reset against a fresh interpreter's values, so a value added later must be reset too; test_health_and_calibration_one_test_left_are_fresh_for_the_next covers the bookkeeping and the update check's notices across two tests (M900, M907-M909, M923)."
+    },
+    {
+      "id": "bug-945",
+      "summary": "(LOW) The suite ran with the update check on, and server.main() schedules it in the background, so the five tests that start the server fetched https://pypi.org/simple/cpersona/ (measured with a probe that records every outbound httpx request). The suite depended on the network for nothing, and whether that background fetch finished before a test ended decided whether the test left an update-check verdict behind: with the request refused, one of them was errored by the shared-state guard.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "pattern": "CPERSONA_UPDATE_CHECK",
+      "fix_sketch": "Pin CPERSONA_UPDATE_CHECK=false for the test process; the update check's own tests turn it on per test against a stub transport.",
+      "fix_note": "tests/conftest.py sets CPERSONA_UPDATE_CHECK=false with the other once-per-process pins. Rerunning the whole suite with the request-recording probe found no request to an outside host (the two it intercepted, to an ASGI test host and to a deliberately foreign Host header, never leave the process). test_the_suite_runs_with_the_update_check_off checks the pin, and test_importing_tests_conftest_again_moves_nothing checks that a second import does not move it (M902)."
     }
   ]
 }
