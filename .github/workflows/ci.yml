@@ -155,17 +155,21 @@ jobs:
     # Every other job runs the suite in one order, file by file and top to
     # bottom, so a test that passes only because an earlier one left the state it
     # needs, or that breaks a later one, stays hidden until the order changes.
-    # Weekly, the suite runs backwards and in a random order seeded by the run
-    # number, which the log prints so a failure reproduces locally with the same
-    # CPERSONA_TEST_ORDER (tests/conftest.py). A job of its own rather than a
-    # dimension of `test`: adding one to that matrix would rename its checks.
-    if: github.event_name == 'schedule'
+    # On every pull request the suite also runs backwards: deterministic, and
+    # beside `test`, so it adds little to the time a pull request waits. Weekly it
+    # runs backwards and in three random orders seeded by the run number, which
+    # the log prints so a failure reproduces locally with the same
+    # CPERSONA_TEST_ORDER (tests/conftest.py). Random orders find dependences that
+    # reversing misses: of the first four found, reversing caught one and random
+    # orders all four. A job of its own rather than a dimension of `test`: adding
+    # one to that matrix would rename its checks.
+    if: github.event_name == 'schedule' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        order: ["reverse", "shuffle"]
+        order: ${{ fromJSON(github.event_name == 'schedule' && '["reverse", "shuffle-1", "shuffle-2", "shuffle-3"]' || '["reverse"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -176,7 +180,10 @@ jobs:
         run: uv sync --locked --dev --python 3.13
       - name: Run tests in another order
         run: |
-          if [ "${{ matrix.order }}" = shuffle ]; then order="shuffle:${{ github.run_number }}"; else order=reverse; fi
+          case "${{ matrix.order }}" in
+            reverse) order=reverse ;;
+            *) order="shuffle:${{ github.run_number }}.${{ matrix.order }}" ;;
+          esac
           echo "CPERSONA_TEST_ORDER=$order"
           CPERSONA_TEST_ORDER="$order" uv run pytest
 
