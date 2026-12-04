@@ -5025,11 +5025,21 @@ async def main():
             update_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await update_task
-        if tasks._task_queue:
-            await tasks._task_queue.stop()
-        await close_db()
-        if vector._embedding_client:
-            await vector._embedding_client.close()
+        # Each step runs whatever the one before it raised, and leaves nothing
+        # behind in the module that held it: a stopped queue or a closed client
+        # left set is what the next main() in the same process (a host that
+        # restarts the server, a test) would pick up.
+        try:
+            if tasks._task_queue:
+                await tasks._task_queue.stop()
+        finally:
+            tasks._task_queue = None
+            try:
+                await close_db()
+            finally:
+                client, vector._embedding_client = vector._embedding_client, None
+                if client:
+                    await client.close()
 
 
 def serve():

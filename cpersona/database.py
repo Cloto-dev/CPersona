@@ -6,6 +6,8 @@ import logging
 import os
 import sqlite3
 import stat
+import threading
+import weakref
 
 import aiosqlite
 
@@ -37,6 +39,7 @@ def write_lock() -> asyncio.Lock:
     ``transaction()`` instead, which owns the [lock … commit/rollback] boundary.
     Exported for tests only (the behavioural harnesses hold it to prove
     serialisation, e.g. test_harness_2500 [17])."""
+    _follow_running_loop()
     return _write_lock
 
 
@@ -353,6 +356,7 @@ async def transaction(scope_stats_neutral: bool = False):
     no error anywhere."""
     global _write_generation
     db = await get_db()
+    _follow_running_loop()
     async with _write_lock:
         try:
             # Take SQLite's write lock before the body runs. _write_lock only
@@ -1147,6 +1151,56 @@ _init_lock = asyncio.Lock()
 # reentrant). Ordering is always _read_lock → _init_lock, never the reverse.
 _read_lock = asyncio.Lock()
 
+# The loop the three locks above were made for. An asyncio.Lock binds to the
+# loop of the first acquire that has to wait and raises "is bound to a different
+# event loop" on every other loop, so a process that runs this module on one
+# loop after another (a script calling asyncio.run() more than once, a host that
+# closes the store and opens it again, a test suite) broke on the second loop's
+# first contended acquire. _follow_running_loop() makes new locks when the loop
+# changes. A weak reference, so a closed loop is not kept alive by it.
+_lock_loop: "weakref.ref[asyncio.AbstractEventLoop] | None" = None
+
+
+def _follow_running_loop() -> None:
+    """Make fresh locks when the running loop is not the one they were made for.
+
+    Called before every acquire of the module's locks. Two loops using the store
+    at the same time are not supported: a lock still held when the loop changes,
+    while the loop that took it is open, is an error rather than a fresh lock
+    that would let both in.
+
+    A loop that closed while it held the write lock left a transaction() body
+    that never reached its commit or rollback, so the shared write connection
+    may still carry its statements; a fresh lock would let the next writer
+    commit them with its own. That is an error too, until close_db() closes the
+    connection (which discards them) and makes new locks. The init and read
+    locks guard opening a connection, which publishes nothing until it is done,
+    so a closed loop's hold on them is simply replaced.
+    """
+    global _lock_loop, _write_lock, _init_lock, _read_lock
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    previous = _lock_loop() if _lock_loop is not None else None
+    if previous is loop:
+        return
+    held = [name for name, lock in (("write", _write_lock), ("init", _init_lock), ("read", _read_lock))
+            if lock.locked()]
+    if held and previous is not None and not previous.is_closed():
+        raise RuntimeError(
+            f"cpersona's database {', '.join(held)} lock is held by another event loop that is still "
+            "open: the store cannot be used from two event loops at the same time"
+        )
+    if _write_lock.locked() and _lock_loop is not None:
+        raise RuntimeError(
+            "an event loop closed while it held cpersona's database write lock, so the write "
+            "connection may still carry that loop's unfinished statements: call close_db() before "
+            "using the store again"
+        )
+    _write_lock, _init_lock, _read_lock = asyncio.Lock(), asyncio.Lock(), asyncio.Lock()
+    _lock_loop = weakref.ref(loop)
+
 
 def _serving(conn: aiosqlite.Connection) -> bool:
     """Whether ``conn`` still has the worker thread that answers its calls (bug-923).
@@ -1156,7 +1210,12 @@ def _serving(conn: aiosqlite.Connection) -> bool:
     yet the connection still reads as open: every later call is queued to no one and
     waits forever. A cached reader in that state is replaced, never awaited.
     """
+    # aiosqlite 0.22 keeps the worker in ``_thread``; before it, the connection
+    # was itself the Thread. Reading only ``_thread`` found nothing on those
+    # versions and called every connection serving.
     thread = getattr(conn, "_thread", None)
+    if thread is None and isinstance(conn, threading.Thread):
+        thread = conn
     return thread is None or thread.is_alive()
 
 
@@ -1171,6 +1230,7 @@ async def _get_read_db() -> aiosqlite.Connection:
     write_db = await get_db()
     if _read_db is not None and _read_db_owner is write_db and _serving(_read_db):
         return _read_db
+    _follow_running_loop()
     async with _read_lock:
         write_db = await get_db()
         if _read_db is not None and _read_db_owner is write_db and _serving(_read_db):
@@ -1198,6 +1258,7 @@ async def _get_background_read_db() -> aiosqlite.Connection:
     write_db = await get_db()
     if _bg_read_db is not None and _bg_read_db_owner is write_db and _serving(_bg_read_db):
         return _bg_read_db
+    _follow_running_loop()
     async with _read_lock:
         write_db = await get_db()
         if _bg_read_db is not None and _bg_read_db_owner is write_db and _serving(_bg_read_db):
@@ -1224,6 +1285,7 @@ async def _get_side_read_db() -> aiosqlite.Connection:
     write_db = await get_db()
     if _side_read_db is not None and _side_read_db_owner is write_db and _serving(_side_read_db):
         return _side_read_db
+    _follow_running_loop()
     async with _read_lock:
         write_db = await get_db()
         if _side_read_db is not None and _side_read_db_owner is write_db and _serving(_side_read_db):
@@ -1313,7 +1375,20 @@ async def get_db() -> aiosqlite.Connection:
     closed; a retried call re-runs the idempotent ladder."""
     global _db, _write_generation
     if _db is not None:
+        if not _serving(_db):
+            # The readers are replaced when this happens (bug-923); the writer is
+            # not. Opening a second write connection beside the dead one would
+            # leave whatever transaction the dead one had open, and SQLite's write
+            # lock with it, held by a connection nothing can close any more
+            # (sqlite3 refuses close() from another thread), and an in-memory
+            # store would come back empty. Every call waited forever instead.
+            raise RuntimeError(
+                "cpersona's database write connection stopped answering: its worker thread "
+                "ended, which happens when an event loop closes while one of its calls is in "
+                "flight. Restart the process."
+            )
         return _db
+    _follow_running_loop()
     async with _init_lock:
         if _db is not None:
             return _db
@@ -1731,7 +1806,7 @@ async def close_db():
     must go through this helper instead of assigning ``None`` directly.
     """
     global _db, _read_db, _read_db_owner, _bg_read_db, _bg_read_db_owner, _side_read_db, _side_read_db_owner
-    global _write_generation
+    global _write_generation, _lock_loop, _write_lock, _init_lock, _read_lock
     # The connections are going away; whatever was cached against them describes
     # a database this process may never see again.
     _write_generation += 1
@@ -1756,3 +1831,11 @@ async def close_db():
         if _serving(_db):
             await _db.close()
         _db = None
+    # Locks made for a loop that has closed go with the connection: a write lock
+    # that loop's abandoned writer still holds refuses the store until here
+    # (see _follow_running_loop), and closing the connection has just discarded
+    # the statements it was guarding.
+    previous = _lock_loop() if _lock_loop is not None else None
+    if _lock_loop is not None and (previous is None or previous.is_closed()):
+        _write_lock, _init_lock, _read_lock = asyncio.Lock(), asyncio.Lock(), asyncio.Lock()
+        _lock_loop = None

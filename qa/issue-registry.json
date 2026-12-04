@@ -14273,7 +14273,7 @@
       "status": "fixed",
       "category": "test-isolation",
       "fix_sketch": "Reset the caches the server changes as it works before every test; error a test that leaves anything else changed.",
-      "fix_note": "Before every test tests/conftest.py resets the health state, no-persist pauses and calibration values and replaces any database lock an earlier loop claimed. After every test it compares the environment, the config module, database.DB_PATH, tasks._task_queue, the ACL state, the embedding client, block_index._declined_until and update_check state with their values before the test and, with CPERSONA_TEST_LEAKS=fail (the default), errors the test that changed one and did not put it back. The leaking tests now restore through monkeypatch. CPERSONA_TEST_ORDER=reverse|shuffle:<seed> runs the suite in another order, and a weekly CI job runs both. Taking the comparison out fails test_a_test_that_leaves_shared_state_is_named_and_errored; dropping the pause or lock reset fails test_a_pause_one_test_left_is_gone_for_the_next and test_a_lock_one_test_made_wait_does_not_fail_the_next_loop (tests/test_suite_order_and_leaks.py, M857-M865, M868-M870)."
+      "fix_note": "Before every test tests/conftest.py resets the health state, no-persist pauses and calibration values (the database locks follow the running loop in cpersona/database.py since bug-939, so the suite no longer replaces them). After every test it compares the environment, the config module, database.DB_PATH, tasks._task_queue, the ACL state, the embedding client, block_index._declined_until and update_check state with their values before the test and, with CPERSONA_TEST_LEAKS=fail (the default), errors the test that changed one and did not put it back. The leaking tests now restore through monkeypatch. CPERSONA_TEST_ORDER=reverse|shuffle:<seed> runs the suite in another order, and a weekly CI job runs both. Taking the comparison out fails test_a_test_that_leaves_shared_state_is_named_and_errored; dropping the pause or lock reset fails test_a_pause_one_test_left_is_gone_for_the_next and test_a_lock_one_test_made_wait_does_not_fail_the_next_loop (tests/test_suite_order_and_leaks.py, M857-M864, M868-M870)."
     },
     {
       "id": "bug-937",
@@ -14302,6 +14302,62 @@
       "category": "test-isolation",
       "fix_sketch": "Clear the proxy variables for the test process and exempt loopback with NO_PROXY.",
       "fix_note": "tests/conftest.py removes HTTP_PROXY, HTTPS_PROXY and ALL_PROXY in both cases once per process and sets NO_PROXY and no_proxy to localhost,127.0.0.1,::1; a non-empty NO_PROXY also stops urllib from consulting the system proxy (urllib.request.getproxies returns the environment's answer when it has one). test_an_inherited_proxy_does_not_take_loopback_requests runs a probe that fetches from a 127.0.0.1 stub with a default httpx client in a child pytest given a proxy on a closed port, and test_proxy_and_git_variables_are_cleared_and_loopback_is_exempt checks each of the two settings (tests/test_suite_order_and_leaks.py, M873, M874). Product code is unchanged: production embedding endpoints may sit behind a proxy on purpose."
+    },
+    {
+      "id": "bug-939",
+      "summary": "(LOW) cpersona/database.py created its three asyncio locks (_write_lock, _init_lock, _read_lock) at import. An asyncio.Lock binds to the event loop of the first acquire that has to wait and raises 'is bound to a different event loop' on every other loop, so a process that runs the store on one loop after another broke on the second loop's first contended acquire: a script that calls asyncio.run() more than once (benchmarks/benchmark_latency.py and benchmarks/measurements/coarse_search_k.py do), a host that closes the store and opens it again (close_db's docstring names embedded re-init), and the test suite, where every test runs on a loop of its own and about ten test files swapped in a fresh lock by hand. A lock held by a loop that had closed was never released, and every later acquire waited for it. The server itself runs one loop, so it did not meet this.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/database.py",
+      "pattern": "def _follow_running_loop\\(",
+      "expected": "present",
+      "status": "fixed",
+      "category": "event-loop",
+      "fix_sketch": "Remember the loop the locks were made for and make new ones when the running loop changes; refuse a lock still held by an open loop, and a write lock a closed loop left held until close_db().",
+      "fix_note": "_follow_running_loop() runs before every acquire of the three locks (transaction(), write_lock(), get_db()'s opening path and the three reader paths). It keeps a weak reference to the loop the locks were made for and, when the running loop is another one, makes three new locks, with two exceptions that raise RuntimeError instead. A lock still held while the loop that took it is open: two loops using the store at the same time are not supported, and a fresh lock would let both write. A write lock that a loop which has closed (or been collected) still holds: that loop's transaction() body never reached commit or rollback, so the shared write connection may still carry its statements, and a fresh lock let the next writer commit them with its own (a review of the first version of this fix reproduced the half-written row being committed). close_db() closes the connection, which discards those statements, and makes new locks when theirs belonged to a closed loop. An init or read lock a closed loop held is replaced, since opening a connection publishes nothing until it is done. It reads no private attribute of asyncio. Each rule fails a test in tests/test_database_event_loops.py when removed, among them test_a_writer_a_closed_loop_abandoned_is_not_committed_by_the_next (M875-M880, M885-M888); tests/conftest.py no longer replaces the locks between tests."
+    },
+    {
+      "id": "bug-940",
+      "summary": "(LOW) database.get_db() returned the cached write connection without checking that its worker thread was alive. aiosqlite answers each call on the loop that made it, and when that loop has closed before the answer arrives the worker raises while answering and its thread ends (aiosqlite 0.22.1 _connection_worker_thread), yet the connection still reads as open. The three read connections are replaced in that state (bug-923); the write connection was handed out again, and every later call on it waited forever.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/database.py",
+      "pattern": "write connection stopped answering",
+      "expected": "present",
+      "status": "fixed",
+      "category": "connection-lifecycle",
+      "fix_sketch": "Raise a clear error from get_db() when the write connection's worker has ended, instead of returning it.",
+      "fix_note": "get_db() raises RuntimeError naming the cause and telling the operator to restart, rather than opening a second write connection beside the dead one: that would leave whatever transaction the dead connection had open, and SQLite's write lock with it, held by a connection nothing can close (sqlite3 refuses close() from another thread), and an in-memory store would come back empty. close_db() already skips a connection with no worker (bug-923). test_a_write_connection_whose_worker_ended_is_an_error_not_a_hang ends the worker the way a closed loop does and expects the error within five seconds on two calls in a row, with the dead connection still cached (M881, M889)."
+    },
+    {
+      "id": "bug-941",
+      "summary": "(LOW) server.main()'s shutdown stopped the task queue, closed the database and closed the embedding client one after another with nothing between them, so a queue whose stop() raised skipped close_db() and left the aiosqlite worker threads (non-daemon) running, which keeps the interpreter from exiting (the hang bug-124 describes for an orphaned connection). It also left the stopped queue in tasks._task_queue and the closed client in vector._embedding_client, where the next main() in the same process, or any code reading them, found them; the test suite saw the stopped queue change which write paths ran in later tests.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/server.py",
+      "pattern": "client, vector._embedding_client = vector._embedding_client, None",
+      "expected": "present",
+      "status": "fixed",
+      "category": "lifecycle",
+      "fix_sketch": "Nest the shutdown steps in try/finally and clear the queue and the client.",
+      "fix_note": "The shutdown steps are nested in try/finally, so close_db() and the client's close run whatever stopping the queue raised, and tasks._task_queue and vector._embedding_client are set to None. test_shutdown_clears_the_queue_and_the_client_even_when_stopping_fails drives main() with a queue whose stop() raises and checks all three; test_shutdown_closes_the_client_even_when_closing_the_database_fails makes close_db() raise and checks the client is still closed and cleared (M883, M884, M890)."
+    },
+    {
+      "id": "bug-942",
+      "summary": "(LOW) database._serving(), the liveness check bug-923 added for cached read connections, read the worker thread from the connection's _thread attribute. That attribute exists from aiosqlite 0.22; in 0.20 and 0.21, which pyproject.toml still allows (aiosqlite>=0.20.0), the connection is itself the Thread and has no _thread, so _serving() answered True for every connection and a reader whose worker had ended was handed out again, the hang bug-923 fixed.",
+      "severity": "LOW",
+      "discovered": "2026-12-04T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/database.py",
+      "pattern": "isinstance\\(conn, threading.Thread\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "compatibility",
+      "fix_sketch": "Fall back to the connection itself when it is the Thread.",
+      "fix_note": "_serving() uses the connection as the thread when it has no _thread attribute and is a threading.Thread (the aiosqlite 0.20/0.21 shape, checked against those tags' aiosqlite/core.py). test_a_connection_that_is_itself_the_thread_is_checked_too checks an unstarted, a running and a finished thread-shaped connection (M882). The suite runs on 0.22.1, so the older versions themselves are not run in CI."
     }
   ]
 }

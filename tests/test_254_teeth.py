@@ -115,7 +115,7 @@ async def test_main_actually_calls_the_filter_installer(monkeypatch):
 
     monkeypatch.setattr(server, "init_db", spy_init_db)
     monkeypatch.setattr(server, "close_db", spy_close_db)
-    # main() starts a task queue and its shutdown stops it but leaves it set.
+    # main() replaces the task queue; monkeypatch puts back what was there before.
     monkeypatch.setattr(tasks, "_task_queue", tasks._task_queue)
 
     with pytest.raises(ValueError, match="Unknown transport"):
