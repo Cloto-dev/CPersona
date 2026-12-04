@@ -20,6 +20,24 @@
       "reverify_by": "2026-10-24",
       "tool_version": "cosmic-ray==8.4.6",
       "approved_by": null
+    },
+    {
+      "id": "waiver-002",
+      "fingerprint": "d905e1aa4f60b54d",
+      "code_context_hash": "3fdb43549d9231c7",
+      "operator": "core/ReplaceComparisonOperator_Is_Eq",
+      "location": {
+        "file": "cpersona/database.py",
+        "definition": "_follow_running_loop",
+        "line_hint": 1186
+      },
+      "classification": "equivalent",
+      "reason": "The mutant turns `previous is loop` into `previous == loop`. asyncio's event loops do not define __eq__: the Unix loop's MRO is _UnixSelectorEventLoop -> BaseSelectorEventLoop -> BaseEventLoop -> AbstractEventLoop -> object, and the Windows proactor loop also derives from BaseEventLoop, so == falls back to object.__eq__, which is identity. uvloop is not a dependency (it is absent from uv.lock) and was not checked; a host that runs the store on another loop implementation should re-verify this waiver. `previous` is either None or a loop; None == loop is False exactly as None is loop is. The comparison therefore answers the same in every case and no test can tell the two apart. Writing a test with a loop subclass that overrides __eq__ would test the mutant, not the store.",
+      "evidence": "structural: [c.__name__ for c in type(asyncio.new_event_loop()).__mro__ if '__eq__' in c.__dict__] == ['object'] on CPython 3.12.13 (macOS); in that CPython's asyncio sources, ProactorEventLoop derives from proactor_events.BaseProactorEventLoop -> base_events.BaseEventLoop, and the only __eq__ in asyncio/events.py belongs to TimerHandle, not to a loop. The full in-scope run of all 33 mutants on this change killed 31; this one also survived the full suite.",
+      "created": "2026-12-04",
+      "reverify_by": "2027-03-04",
+      "tool_version": "cosmic-ray==8.4.6",
+      "approved_by": null
     }
   ]
 }

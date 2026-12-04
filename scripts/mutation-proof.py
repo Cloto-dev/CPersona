@@ -9065,6 +9065,16 @@ MUTATIONS += [
         breaks="on an aiosqlite that keeps its worker elsewhere, every liveness check raises AttributeError",
         expect="test_database_event_loops.py::test_a_connection_whose_worker_cannot_be_found_counts_as_serving",
     ),
+    Mutation(
+        id="M893",
+        tests=("tests/test_database_event_loops.py",),
+        target="database locks — close_db() keeps the locks of the loop that is still running",
+        file="cpersona/database.py",
+        find="    if _lock_loop is not None and (previous is None or previous.is_closed()):\n",
+        replace="    if _lock_loop is not None or (previous is None or previous.is_closed()):\n",
+        breaks="closing the store on its own loop hands the next writer a fresh lock while a writer still holds the old one",
+        expect="test_database_event_loops.py::test_closing_the_store_on_its_own_loop_keeps_a_held_write_lock_held",
+    ),
 ]
 
 

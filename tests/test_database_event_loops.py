@@ -133,6 +133,38 @@ def test_an_init_or_read_lock_a_closed_loop_left_held_is_replaced(which):
     assert not getattr(database, f"_{which}_lock").locked()
 
 
+def test_closing_the_store_on_its_own_loop_keeps_a_held_write_lock_held():
+    # close_db() makes new locks only when their loop has closed. On the loop that
+    # is still running, a writer that took the write lock before the close still
+    # holds it, and the next writer waits for it instead of getting a fresh lock
+    # beside it.
+    async def scenario() -> list[str]:
+        events: list[str] = []
+        holding, release = asyncio.Event(), asyncio.Event()
+
+        async def first() -> None:
+            async with database.write_lock():
+                events.append("first in")
+                holding.set()
+                await release.wait()
+                events.append("first out")
+
+        async def second() -> None:
+            async with database.write_lock():
+                events.append("second in")
+
+        a = asyncio.create_task(first())
+        await holding.wait()
+        await database.close_db()
+        b = asyncio.create_task(second())
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(a, b), 5)
+        return events
+
+    assert asyncio.run(scenario()) == ["first in", "first out", "second in"]
+
+
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_a_writer_a_closed_loop_abandoned_is_not_committed_by_the_next(tmp_path, monkeypatch):
     async def reopen():
