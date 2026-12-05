@@ -7557,13 +7557,13 @@
       "discovered": "2026-10-13T10:00:00Z",
       "version": "2.6.10",
       "file": "cpersona/memory_handlers.py",
-      "pattern": "rrf_threshold = min\\(rrf_threshold, 1\\.0 / \\(RRF_K \\+ 1\\)\\)",
+      "pattern": "rrf_threshold = min\\(rrf_threshold, _one_keyword_vote\\(",
       "expected": "present",
       "status": "fixed",
       "category": "silent-failure",
       "fix_sketch": "Make the heuristic rrf threshold reachable by a single rank-1 vote, for example by scaling it to the number of arms that can actually vote for the row's table and mode. Alternatively, give the default configuration a floor under which an exact lexical match is never silently dropped, independent of CONFIDENCE_ENABLED.",
       "note": "Found by the 2026-10-13 audit of 2.6.10; reproduced. Related: bug-216, whose floor of 0.5 is not reachable on the rrf scale by a single arm. The fix needs a scoring decision about the gate's scale.",
-      "fix_note": "_recall_rrf now flags the rows only one retriever could rank (_mark_single_arm_rows: no embedding client, a query that was not embedded with remote search unarmed, or a first-ranked keyword/episode-FTS row with a NULL embedding after the local scan ran). _apply_quality_gate caps the heuristic rrf threshold for those rows at the one-vote maximum 1/(RRF_K+1), so a lone retriever's rank-1 row passes on pools of 30 or fewer and lower ranks keep their old outcome. If this is reverted, tests/test_2611a1_u04.py::test_mode_none_returns_the_exact_match_on_a_small_pool, test_query_embed_failure_returns_the_exact_match, test_row_without_embedding_is_returned_while_the_vector_arm_runs and test_single_arm_cap_admits_the_first_rank_only go red, and so does tests/test_equivalence_252.py[m1-recall-cue-no-embedding]. The old open-state pattern 'else min_score \\* RRF_MAX_SCALE' is still present after the fix (the line is kept), so the entry needs this new anchor.",
+      "fix_note": "_recall_rrf now flags the rows only one retriever could rank (_mark_single_arm_rows: no embedding client, a query that was not embedded with remote search unarmed, or a first-ranked keyword/episode-FTS row with a NULL embedding after the local scan ran). _apply_quality_gate caps the heuristic rrf threshold for those rows at the one-vote maximum 1/(RRF_K+1), so a lone retriever's rank-1 row passes on pools of 30 or fewer and lower ranks keep their old outcome. If this is reverted, tests/test_2611a1_u04.py::test_mode_none_returns_the_exact_match_on_a_small_pool, test_query_embed_failure_returns_the_exact_match, test_row_without_embedding_is_returned_while_the_vector_arm_runs and test_single_arm_cap_admits_the_first_rank_only go red, and so does tests/test_equivalence_252.py[m1-recall-cue-no-embedding]. The old open-state pattern 'else min_score \\* RRF_MAX_SCALE' is still present after the fix (the line is kept), so the entry needs this new anchor. The cap is now _one_keyword_vote(), one first-place vote at the weight of the list that can rank the row (CPERSONA_RRF_KEYWORD_WEIGHT for the memory keyword list, 1 for the episode list), and the anchor follows it.",
       "fixed_in": "2.6.11a1"
     },
     {

@@ -1186,6 +1186,10 @@ RECONSTRUCT_DEFAULT_BUDGET = _parse_int(
 # this long, and the trace says it stopped at the limit. Milliseconds.
 RECALL_CUE_TIME_LIMIT_MS = max(0, _parse_int("CPERSONA_RECALL_CUE_TIME_LIMIT_MS", 1000))
 RRF_K = max(1, _parse_int("CPERSONA_RRF_K", 60))
+# The weight of the memory keyword list's vote in the RRF fusion, against 1.0 for the
+# vector and episode lists. 1.0 is the unweighted fusion. Kept within [0.1, 1.0]: at 0
+# a keyword-only row would score 0 and still be fused, as the far list did (bug-442).
+RRF_KEYWORD_WEIGHT = min(1.0, max(0.1, _parse_float("CPERSONA_RRF_KEYWORD_WEIGHT", 1.0)))
 RRF_THRESHOLD_FACTOR = _parse_float("CPERSONA_RRF_THRESHOLD_FACTOR", 0.5)
 # v2.4.12: Max theoretical _rrf_score ≈ num_retrievers / (RRF_K + 1), with 3
 # retrievers (vector, FTS episodes, FTS memories) at rank 0 each. Used by

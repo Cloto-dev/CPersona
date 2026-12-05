@@ -66,6 +66,7 @@ from cpersona.config import (
     RECALL_MODE,
     REMOTE_INDEX_TIMEOUT_SECS,
     RRF_K,
+    RRF_KEYWORD_WEIGHT,
     RRF_MAX_SCALE,
     RRF_THRESHOLD_FACTOR,
     STORE_BLOB,
@@ -872,6 +873,15 @@ async def _lexical_arms_read(
     return episodes, memories
 
 
+def _one_keyword_vote(kind: str) -> float:
+    """The most a single keyword list can give a row: its first place, at that list's weight.
+
+    A memory row is ranked by the memory keyword list (weighted by
+    CPERSONA_RRF_KEYWORD_WEIGHT), an episode row by the episode list (weight 1).
+    """
+    return (RRF_KEYWORD_WEIGHT if kind == "mem" else 1.0) / (RRF_K + 1)
+
+
 async def _mark_single_arm_rows(db, lexical: list[tuple[tuple, dict]], query_embedded: bool) -> None:
     """Flag the fused rows only one retriever could have ranked (``_rrf_single_arm``).
 
@@ -904,7 +914,7 @@ async def _mark_single_arm_rows(db, lexical: list[tuple[tuple, dict]], query_emb
     # The local scan ran, so a row it did not rank because it has no stored vector
     # could not have been ranked by it. Only a row a keyword list ranked first reaches
     # the one-vote score the gate's cap admits, so only those are looked up.
-    top = [(rid, r) for rid, r in lexical if r["_rrf_score"] >= 1.0 / (RRF_K + 1)]
+    top = [(rid, r) for rid, r in lexical if r["_rrf_score"] >= _one_keyword_vote(rid[0])]
     for kind, table in (("mem", "memories"), ("ep", "episodes")):
         by_id = {rid[1]: r for rid, r in top if rid[0] == kind}
         if not by_id:
@@ -1032,9 +1042,9 @@ async def _recall_rrf(
             rid = ("mem", row["id"])
             if rid not in doc_map:
                 doc_map[rid] = row
-            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.0 / (k + rank + 1)
+            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + RRF_KEYWORD_WEIGHT / (k + rank + 1)
             if votes is not None:
-                votes.setdefault(f"mem:{row['id']}", {})["memory_keyword"] = 1.0 / (k + rank + 1)
+                votes.setdefault(f"mem:{row['id']}", {})["memory_keyword"] = RRF_KEYWORD_WEIGHT / (k + rank + 1)
 
     sorted_rids = sorted(rrf_scores, key=rrf_scores.get, reverse=True)
     vector_rids = {row.get("_rid", ("mem", row["id"])) for row in (*vector_results, *far_results)}
@@ -1438,8 +1448,9 @@ def _apply_quality_gate(
                 # heuristic sits above that, and an exact match ranked first was blocked.
                 # Capped at the one-vote maximum: that retriever's first-ranked row is
                 # admitted, and its lower ranks score under the cap, so they pass
-                # exactly where they passed before.
-                rrf_threshold = min(rrf_threshold, 1.0 / (RRF_K + 1))
+                # exactly where they passed before. The one vote is at that list's
+                # weight (CPERSONA_RRF_KEYWORD_WEIGHT for the memory keyword list).
+                rrf_threshold = min(rrf_threshold, _one_keyword_vote("ep" if _is_episode_result(r) else "mem"))
             if rrf >= rrf_threshold:
                 filtered.append(r)
                 stats["rrf"] += 1
