@@ -11,7 +11,9 @@ description: >-
   store / recall / archive workflow, diagnosing and repairing a degraded
   embedding backend, and persisting the memory policy into the user's
   always-loaded instructions file (CLAUDE.md, AGENTS.md, …) so the triggers
-  survive without this skill loaded.
+  survive without this skill loaded. Bringing memories over from another
+  memory system (ChatGPT, Gemini or Claude memory, MEMORY.md, Obsidian, …) is
+  the cpersona-onboarding skill's job.
 ---
 
 # CPersona — persistent memory for Claude
@@ -48,6 +50,10 @@ Activate this skill when any of the following is true:
   bug finding, or a session boundary (start/end).
 - A `recall` response carries an `advisory` field, a `store` response comes back
   `embedded: false`, or the user reports that memory search has got worse.
+
+If the user is coming from another memory system and wants those memories in
+CPersona, set up here first, then use the `cpersona-onboarding` skill for the
+move.
 
 If CPersona tools are **not** connected and the user wants memory, go to
 **Setup**. If they are connected, go to **Usage** — or to **When recall is
@@ -260,6 +266,10 @@ than a general "it works":
 - The policy block from step 4 is in the always-loaded file with the chosen
   `agent_id` — or the user declined it, and knows that without it the next
   session has no way to learn which `agent_id` to use.
+
+Then ask whether the user keeps memories in another system (a chat
+assistant's memory, a `MEMORY.md`, an Obsidian vault, another memory server).
+If they do, the `cpersona-onboarding` skill brings them over.
 
 ---
 

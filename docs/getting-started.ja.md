@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:ca412f1464822071a5a86831a50ddf0838e269de -->
+<!-- i18n-source: docs/getting-started.md@blob:8cf78243ec22e95a2e61ad75ff8b5e2561954e1a -->
 
 # はじめに
 
@@ -33,12 +33,7 @@ Claude Code か Codex に、[公式サイト](https://cpersona.cloto.dev/ja/#set
 
 ## エージェント用のプラグインを入れる (Claude Code と Codex) { #let-the-agent-do-it-claude-code }
 
-このリポジトリは Claude Code と Codex のプラグインの配布元 (marketplace) も兼ねています。
-配布しているプラグインは `cpersona` の 1 つです。中身は 2 つあります。1 つは
-[Agent Skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory)
-で、エージェントにインストール手順を案内し、その後 *いつ* store / recall / archive すべきかを教えます。
-もう 1 つは、エージェントが忘れがちな時点で知らせる 3 つのフックです (下の表)。サーバー本体は
-プラグインに入っていません。いつもどおり手順 3 でつなぐので、どの方法で入れてもツールの名前は同じです。
+このリポジトリは Claude Code と Codex のプラグインの配布元 (marketplace) も兼ねており、`cpersona` というプラグインを 1 つ配布しています。このプラグインには 3 つのものが含まれており、1 つ目の skill [`cpersona-memory`](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory) は、エージェントにインストール手順を案内し、その後いつ store / recall / archive すべきかを教えます。2 つ目の skill [`cpersona-onboarding`](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-onboarding) は、チャットの AI の記憶機能、`MEMORY.md`、Obsidian の vault、ほかの記憶サーバーなど、すでにほかの場所に記憶がある人のためのものです。エージェントにたとえば *「私の記憶を CPersona に取り込んで。」* のように頼むと、記憶を見つけて計画を見せ、元の記憶には手を触れずに CPersona へ移すか索引にします。3 つ目は、エージェントが忘れがちな時点で知らせる 3 つのフックで、詳しくはこの節の下の表にまとめています。なお、サーバー本体はこのプラグインには入っておらず、いつもどおり手順 3 でつなぐため、どの方法で入れてもツールの名前は同じです。
 
 Claude Code (2.1.275 以降) では、次の 1 行で入ります。
 
@@ -91,15 +86,15 @@ agent_id を名指します。使われるのはプラグインの `agent_id` �
 残すなら、重なるプラグインのフックを `CPERSONA_HOOKS_DISABLE` で止めます。ツールの名前 (`mcp__cpersona__*`)
 を使うフックや設定は、どちらでもそのまま動きます。プラグインはサーバーを含まないので、ツールの名前は変わりません。
 
-skill だけなら、フックなしでも配っています。ほかのクライアントで使う時や、手で写す時に使ってください。
+2 つの skill は、フックなしでも配っています。ほかのクライアントで使う時や、手で写す時に使ってください。
 
 ```bash
 # PyPI からインストール済みなら、skill は wheel の中にあります (clone 不要):
-python -c "import cpersona,pathlib,shutil; s=pathlib.Path(cpersona.__file__).parent/'skills'/'cpersona-memory'; shutil.copytree(s, pathlib.Path.home()/'.claude/skills/cpersona-memory', dirs_exist_ok=True)"
+python -c "import cpersona,pathlib,shutil; d=pathlib.Path(cpersona.__file__).parent/'skills'; [shutil.copytree(d/n, pathlib.Path.home()/'.claude/skills'/n, dirs_exist_ok=True) for n in ('cpersona-memory','cpersona-onboarding')]"
 
 # uvx (隔離環境) で動かしている、またはまだ入れていない場合:
 git clone --depth 1 https://github.com/Cloto-dev/cpersona.git /tmp/cpersona
-mkdir -p ~/.claude/skills && cp -r /tmp/cpersona/plugin/skills/cpersona-memory ~/.claude/skills/
+mkdir -p ~/.claude/skills && cp -r /tmp/cpersona/plugin/skills/cpersona-memory /tmp/cpersona/plugin/skills/cpersona-onboarding ~/.claude/skills/
 ```
 
 以下の手動手順は、それ以外のクライアント向け、および手で設定したい人向けです。

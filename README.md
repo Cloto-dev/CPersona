@@ -49,6 +49,9 @@ can write to as it works and read from before it acts.
 Then say *"Set up CPersona."* The plugin carries the setup skill and the hooks that remind the
 agent to recall before it acts and to store as it goes. (Claude Code 2.1.275 or later. In Codex:
 `codex plugin marketplace add Cloto-dev/cpersona`, then `codex plugin add cpersona@cpersona`.)
+Already keeping memories elsewhere — ChatGPT, Gemini or Claude memory, a `MEMORY.md`, an Obsidian
+vault? Say *"Bring my memories into CPersona."* The plugin's onboarding skill finds them, shows a
+plan, and moves or indexes them without touching the originals.
 
 **By hand**, in three steps:
 

@@ -267,6 +267,7 @@ def test_the_plugin_bundles_no_server_and_no_executables():
     # claude.ai and Cowork do not install a plugin with a top-level bin/.
     assert not (PLUGIN / "bin").exists()
     assert (PLUGIN / "skills" / "cpersona-memory" / "SKILL.md").is_file()
+    assert (PLUGIN / "skills" / "cpersona-onboarding" / "SKILL.md").is_file()
 
 
 def test_the_plugin_version_is_the_package_version():

@@ -77,6 +77,12 @@ DOC_FILES = [
     # reader pairs with a client memory file, and it is read while someone is
     # about to move a corpus, so a stale argument name there costs data.
     ROOT / "plugin" / "skills" / "cpersona-memory" / "references" / "always-loaded-index.md",
+    # The onboarding skill and its references name store arguments, tool names
+    # and file locations for someone about to move a whole corpus, so a stale
+    # one there writes data to the wrong place or under the wrong key.
+    ROOT / "plugin" / "skills" / "cpersona-onboarding" / "SKILL.md",
+    ROOT / "plugin" / "skills" / "cpersona-onboarding" / "references" / "sources.md",
+    ROOT / "plugin" / "skills" / "cpersona-onboarding" / "references" / "cloud-memories.md",
     ROOT / "docs" / "index.md",
     ROOT / "docs" / "getting-started.md",
     ROOT / "docs" / "architecture.md",
