@@ -34,17 +34,27 @@ What this does NOT do — deliberately:
 
 Usage:
     translate-i18n-drift.py [--dry-run] [--model MODEL] [--effort LEVEL]
+    translate-i18n-drift.py [--dry-run] --command CMD
 
-Runs through the Claude Code CLI rather than the API directly, so the work is
-billed to a Claude subscription instead of per-token API usage. That is the
-only reason for the indirection — `--json-schema` gives the same validated
-object the API's structured outputs give, and the CLI additionally re-prompts
-on a schema mismatch before giving up.
+By default it runs through the Claude Code CLI rather than the API directly,
+so the work is billed to a Claude subscription instead of per-token API usage.
+That is the only reason for the indirection — `--json-schema` gives the same
+validated object the API's structured outputs give, and the CLI additionally
+re-prompts on a schema mismatch before giving up. It requires `claude` on PATH
+and logged in.
 
-Requires `claude` on PATH, authenticated. In CI that means a
-CLAUDE_CODE_OAUTH_TOKEN secret (`claude setup-token` mints one, valid a year);
-locally it means an ordinary login. Exits non-zero if any stale page could not
-be updated, so a CI step fails loudly rather than pushing a partial re-sync.
+`--command CMD` sends each request to another translator instead. CMD is split
+like a shell command line and run once per stale page, with one JSON document
+on stdin: `{"system": ..., "prompt": ..., "schema": ...}` (the system prompt,
+the request, and the JSON Schema of the answer). It must print one JSON object
+matching that schema on stdout and exit 0. The answer is checked here against
+the schema's shape, since no CLI has validated it, and a missing `edits` list
+is a failure rather than an empty one. `--model` and `--effort` do not apply.
+
+The translations are a maintainer's step, not a CI job: when a pull request
+fails the drift check, run this locally and review the result before
+committing it. Exits non-zero if any stale page could not be updated, so a
+partial re-sync is never mistaken for a finished one.
 """
 
 from __future__ import annotations
@@ -53,6 +63,7 @@ import argparse
 import difflib
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -278,6 +289,75 @@ def extract_edits(payload: dict, page: str) -> list[dict]:
     return structured["edits"]
 
 
+def build_prompt(diff: str, japanese: str, page: str) -> str:
+    """The request for one page: the English diff and the whole Japanese page."""
+    return (
+        f"The English page `{page}` changed as follows:\n\n"
+        f"```diff\n{diff}\n```\n\n"
+        "Here is the current Japanese translation in full:\n\n"
+        f"```markdown\n{japanese}\n```\n\n"
+        "Return the search/replace edits that apply the same change to the Japanese page."
+    )
+
+
+def validate_edits(answer: object, page: str) -> list[dict]:
+    """Check a translator's answer against the shape of EDITS_SCHEMA, or explain why not.
+
+    The Claude Code path gets this from `--json-schema`; a `--command` translator
+    gets no such check, so it is done here. The distinction extract_edits draws
+    holds here too: `{"edits": []}` is a legitimate answer (the English change
+    needs no Japanese change), while an object without an `edits` list is no
+    answer at all, and reading it as an empty list would re-stamp the marker on a
+    page nobody translated.
+    """
+    if not isinstance(answer, dict) or set(answer) != {"edits"}:
+        keys = sorted(answer) if isinstance(answer, dict) else type(answer).__name__
+        raise RuntimeError(
+            f"{page}: the translator's answer is not an object holding only `edits` (got {keys}). "
+            "That is no answer, not an empty edit list."
+        )
+    edits = answer["edits"]
+    if not isinstance(edits, list):
+        raise RuntimeError(f"{page}: `edits` is {type(edits).__name__}, not a list.")
+    fields = set(EDITS_SCHEMA["properties"]["edits"]["items"]["required"])
+    for n, edit in enumerate(edits):
+        if not isinstance(edit, dict) or set(edit) != fields:
+            got = sorted(edit) if isinstance(edit, dict) else type(edit).__name__
+            raise RuntimeError(f"{page}: edit {n} must have exactly {sorted(fields)}, got {got}.")
+        bad = [k for k in sorted(fields) if not isinstance(edit[k], str)]
+        if bad:
+            raise RuntimeError(f"{page}: edit {n} has non-string {bad}.")
+    return edits
+
+
+def request_edits_via_command(command: str, diff: str, japanese: str, page: str) -> list[dict]:
+    """Send one page's request to a translator command and check what comes back."""
+    request = {"system": SYSTEM, "prompt": build_prompt(diff, japanese, page), "schema": EDITS_SCHEMA}
+    try:
+        proc = subprocess.run(
+            shlex.split(command),
+            input=json.dumps(request, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"{page}: could not run the translator command ({exc}).") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"{page}: the translator command exited {proc.returncode}.\n"
+            f"  stderr: {proc.stderr.strip()[:400] or '(empty)'}\n"
+            f"  stdout: {proc.stdout.strip()[:400] or '(empty)'}"
+        )
+    try:
+        answer = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"{page}: the translator command did not print one JSON object ({exc}). "
+            f"First 200 characters: {proc.stdout[:200]!r}"
+        ) from exc
+    return validate_edits(answer, page)
+
+
 def request_edits(model: str, effort: str, diff: str, japanese: str, page: str) -> list[dict]:
     """Ask Claude Code for the edits, with as little else in the context as possible.
 
@@ -306,13 +386,7 @@ def request_edits(model: str, effort: str, diff: str, japanese: str, page: str) 
     * ``--system-prompt`` (not ``--append-``) — replaces the default rather than
       adding to it, for the same reason.
     """
-    prompt = (
-        f"The English page `{page}` changed as follows:\n\n"
-        f"```diff\n{diff}\n```\n\n"
-        "Here is the current Japanese translation in full:\n\n"
-        f"```markdown\n{japanese}\n```\n\n"
-        "Return the search/replace edits that apply the same change to the Japanese page."
-    )
+    prompt = build_prompt(diff, japanese, page)
     with tempfile.TemporaryDirectory() as scratch:
         proc = subprocess.run(
             [
@@ -427,6 +501,11 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="report without writing")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--effort", default=DEFAULT_EFFORT, help="low | medium | high | xhigh | max")
+    parser.add_argument(
+        "--command",
+        help="send each request to this translator command instead of the Claude Code CLI "
+        "(JSON request on stdin, JSON answer on stdout; see the module docstring)",
+    )
     args = parser.parse_args()
 
     pages = stale_pages()
@@ -466,9 +545,14 @@ def main() -> int:
             continue
 
         try:
-            edits = request_edits(
-                args.model, args.effort, diff, translation.read_text(), page["english"]
-            )
+            if args.command:
+                edits = request_edits_via_command(
+                    args.command, diff, translation.read_text(), page["english"]
+                )
+            else:
+                edits = request_edits(
+                    args.model, args.effort, diff, translation.read_text(), page["english"]
+                )
             updated = apply_edits(translation.read_text(), edits, page["translation"])
             updated = restamp(updated, page["english"], page["current_blob"], page["translation"])
         except (RuntimeError, json.JSONDecodeError) as exc:
