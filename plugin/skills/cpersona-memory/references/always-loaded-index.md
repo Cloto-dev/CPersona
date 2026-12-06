@@ -7,8 +7,8 @@ one-line rule that belongs in every session lives in the policy block in
 `SKILL.md`.
 
 Read this before moving any existing memory. **The migration is not a setup
-step and this skill will not perform it for you** — see "Moving existing
-memories" below for why.
+step, and this skill does not perform it.** The `cpersona-onboarding` skill
+does, on the terms in "Moving existing memories" below.
 
 ## Why pair them at all
 
@@ -48,7 +48,7 @@ line tells the agent exactly what to ask for:
 store(
   agent_id="<AGENT_ID>",
   message={
-    "id": "memory-index:<slug>",          # dedup key: re-storing edits, never duplicates
+    "id": "memory-index:<slug>",          # dedup key: a re-store with this id is skipped, never duplicated
     "content": "[<slug>] <the full memory>",
   },
 )
@@ -123,8 +123,11 @@ So decide the rule before you need it:
 
 ## Moving existing memories
 
-**Ask before moving anything, and do the move yourself rather than having the
-agent do it unattended.** This skill deliberately does not automate it:
+**Ask before moving anything, and never let a move run unattended.** This
+skill does not move memories; the `cpersona-onboarding` skill does, and it is
+built around the three hazards below — it never deletes or rewrites the old
+copy, gives every record a stable id so a re-run skips what already came
+across, and shows a plan before it writes and a count after:
 
 - It is destructive in a way that is hard to see. If the bodies are deleted
   from their old location after being stored, the old location is the only

@@ -1114,22 +1114,56 @@ def test_shipped_skill_lists_every_registered_tool():
 # --------------------------------------------------------------------------------------
 
 
+def _shipped_skill_dirs():
+    skills = sorted(p.parent for p in (PKG.parent / "plugin" / "skills").glob("*/SKILL.md"))
+    # Both shipped skills must be in the scan; a glob that silently matched fewer
+    # would turn every check below into a pass over nothing.
+    assert {p.name for p in skills} >= {"cpersona-memory", "cpersona-onboarding"}, skills
+    return skills
+
+
 def test_shipped_skill_relative_links_resolve():
     import re
 
-    skill_dir = PKG.parent / "plugin" / "skills" / "cpersona-memory"
-    skill = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
-    targets = [
-        m.group(1)
-        for m in re.finditer(r"\]\(([^)#:]+\.md)\)", skill)
-        if not m.group(1).startswith(("http", "/"))
-    ]
-    assert targets, "gate collapsed — no relative links found in the shipped skill"
-    broken = sorted(t for t in targets if not (skill_dir / t).is_file())
+    targets = []
+    for skill_dir in _shipped_skill_dirs():
+        skill = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        targets += [
+            (skill_dir, m.group(1))
+            for m in re.finditer(r"\]\(([^)#:]+\.md)\)", skill)
+            if not m.group(1).startswith(("http", "/"))
+        ]
+    assert targets, "gate collapsed — no relative links found in the shipped skills"
+    broken = sorted(f"{d.name}/{t}" for d, t in targets if not (d / t).is_file())
     assert not broken, (
-        "the shipped agent skill links to files that do not exist beside it, so a reader "
+        "a shipped agent skill links to files that do not exist beside it, so a reader "
         f"following them lands nowhere: {broken}"
     )
+
+
+# Gate 10c: every shipped skill's frontmatter stays inside the limits the skill format
+# documents (name: at most 64 characters, lowercase letters, digits and hyphens, no
+# reserved words; description: non-empty, at most 1,024 characters, no XML tags).
+# Only name and description reach the agent before a skill loads, so a description past
+# the limit, or a name the host rejects, is a skill that is never chosen — and no other
+# gate reads the frontmatter.
+def test_shipped_skill_frontmatter_is_within_the_documented_limits():
+    import re
+
+    for skill_dir in _shipped_skill_dirs():
+        text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        assert text.startswith("---\n"), skill_dir.name
+        frontmatter = text.split("---\n", 2)[1]
+        name = re.search(r"^name:\s*(\S+)\s*$", frontmatter, re.M).group(1)
+        folded = re.search(r"^description:\s*>-\n((?:[ ]{2}.*\n?)+)", frontmatter, re.M)
+        assert folded, f"{skill_dir.name}: description is not the folded block this gate reads"
+        description = " ".join(line.strip() for line in folded.group(1).splitlines())
+        assert name == skill_dir.name, (name, skill_dir.name)
+        assert len(name) <= 64 and re.fullmatch(r"[a-z0-9-]+", name), name
+        assert not re.search(r"anthropic|claude", name), name
+        assert description, skill_dir.name
+        assert len(description) <= 1024, (skill_dir.name, len(description))
+        assert not re.search(r"<[A-Za-z/][^>]*>", description), skill_dir.name
 
 
 # --------------------------------------------------------------------------------------

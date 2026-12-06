@@ -1,7 +1,7 @@
 {
   "name": "cpersona",
   "version": "2.7.0a1",
-  "description": "Hooks and an agent skill that make an agent use CPersona's memory at the right moments: look before the first action and before each answer, store as it goes, and restore the task after the conversation is compacted. Connect the CPersona MCP server separately.",
+  "description": "Hooks and agent skills that make an agent use CPersona's memory at the right moments: look before the first action and before each answer, store as it goes, and restore the task after the conversation is compacted. A second skill brings memories over from another memory system. Connect the CPersona MCP server separately.",
   "author": {
     "name": "Cloto-dev",
     "url": "https://github.com/Cloto-dev"
