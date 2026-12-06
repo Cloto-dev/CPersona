@@ -47,7 +47,6 @@ on:
       # the one that has to reach the published pages without waiting for the
       # daily run.
       - "cpersona/__init__.py"
-      - "scripts/translate-i18n-drift.py"
       - "docs-versions.json"
       - "scripts/build-all-versions.py"
       - "scripts/build-docs.sh"
@@ -90,7 +89,6 @@ on:
       # the one that has to reach the published pages without waiting for the
       # daily run.
       - "cpersona/__init__.py"
-      - "scripts/translate-i18n-drift.py"
       - "docs-versions.json"
       - "scripts/build-all-versions.py"
       - "scripts/build-docs.sh"
@@ -287,103 +285,12 @@ jobs:
         with:
           path: public/
 
-  # Draft the missing translation on the same branch, so the blocking check above
-  # has something to go green against.
-  #
-  # Three constraints shaped this, all learned the hard way elsewhere:
-  #
-  #   * It pushes to the PR's own branch, never a second PR. The i18n check is
-  #     blocking, so a fix that arrives as a separate PR leaves the original red
-  #     and waiting on a merge that is waiting on it.
-  #   * It pushes with a PAT, not GITHUB_TOKEN. A commit pushed with GITHUB_TOKEN
-  #     does not trigger workflows, so the blocking check would never re-run and
-  #     the PR would sit red forever with a green fix already committed to it.
-  #     The symptom is "the check just never updates", which reads as a hung
-  #     runner rather than a token policy.
-  #   * It never merges. No gate here reads meaning: a translation that reverses
-  #     a MUST, drops a negation, or quietly changes a threshold passes the
-  #     anchor check, the drift check, and the site build. What is automated is
-  #     the first draft; the fidelity review against the English is a person's.
-  translate:
-    if: >-
-      !cancelled() &&
-      github.event_name == 'pull_request' &&
-      needs.build.result == 'failure' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !contains(github.event.pull_request.labels.*.name, 'i18n-defer')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Check that the credentials exist
-        id: creds
-        env:
-          HAS_KEY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
-          HAS_TOKEN: ${{ secrets.I18N_SYNC_TOKEN != '' }}
-        run: |
-          if [ "$HAS_KEY" != "true" ] || [ "$HAS_TOKEN" != "true" ]; then
-            # A warning, not a notice: this job goes green when it is not
-            # configured, so an unconfigured run and a run with nothing to do
-            # look identical in the checks list. Observed during setup — a
-            # secret that had been set to an empty string read as "configured"
-            # at a glance, because the job was green and the notice sat in a
-            # collapsed log. A warning is surfaced on the run summary.
-            echo "::warning::Automatic translation is not configured (CLAUDE_CODE_OAUTH_TOKEN / I18N_SYNC_TOKEN). Re-sync docs/*.ja.md by hand, or label this PR i18n-defer."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@v4
-        if: steps.creds.outputs.configured == 'true'
-        with:
-          # The PAT is what makes the pushed commit re-trigger this workflow.
-          token: ${{ secrets.I18N_SYNC_TOKEN }}
-          ref: ${{ github.event.pull_request.head.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          fetch-depth: 0
-      - name: Install uv
-        if: steps.creds.outputs.configured == 'true'
-        uses: astral-sh/setup-uv@v5
-      - name: Install Claude Code
-        if: steps.creds.outputs.configured == 'true'
-        # Pinned like every other tool this workflow runs. The npm package ships
-        # the same native binary as the standalone installer — Node is used to
-        # place it, not to run it.
-        run: npm install -g @anthropic-ai/claude-code@2.1.240
-      - name: Draft the missing translations
-        if: steps.creds.outputs.configured == 'true'
-        # Subscription auth, not an API key: the token is what `claude
-        # setup-token` mints, and the work is billed to the subscription rather
-        # than per-token. It can only make model requests, which is all this
-        # needs.
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: python3 scripts/translate-i18n-drift.py
-      - name: Verify the result the same way a human edit is verified
-        if: steps.creds.outputs.configured == 'true'
-        run: |
-          python3 scripts/check-i18n-drift.py --strict
-          uvx --with mkdocs-material==9.7.7 --with mkdocs-static-i18n==1.3.1 mkdocs build --strict
-          python3 scripts/check-doc-anchors.py site
-          python3 scripts/check-heading-parity.py site
-      - name: Commit to the PR branch
-        if: steps.creds.outputs.configured == 'true'
-        run: |
-          if [ -z "$(git status --porcelain -- docs/)" ]; then
-            echo "::notice::No translation changes to commit."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/
-          # Two -m flags rather than one multi-line string: a YAML block scalar
-          # strips only the common indent, so a body indented past `run:` keeps
-          # the extra spaces on every line of the commit message.
-          git commit \
-            -m "docs: draft the Japanese side of this change" \
-            -m "Generated from the English diff of this branch. The wording is a first draft: read it against the English before merging. No automated gate here reads meaning, so a reversed MUST or a dropped negation passes every check."
-          git push
+  # Translations are not drafted here. When the drift check above fails, a
+  # maintainer runs scripts/translate-i18n-drift.py locally, reviews the draft
+  # against the English, and commits it to the pull request -- or labels the
+  # pull request i18n-defer. A CI job did this until 2.7 and needed two
+  # secrets (a model token and a personal access token, so that its push would
+  # re-run this workflow); the review was never automated in either case.
 
   deploy:
     # Kept in step with the artifact upload above; see the note there.

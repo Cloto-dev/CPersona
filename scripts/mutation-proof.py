@@ -9390,6 +9390,37 @@ MUTATIONS += [
         breaks='a git-clone install serves in its own process beside the local service',
         expect='test_local_service.py::test_every_documented_launch_makes_the_command_s_choice',
     ),
+    Mutation(
+        id='M926',
+        tests=('tests/test_translate_i18n_drift.py',),
+        target='scripts/translate-i18n-drift.py — a --command answer without an edits list is no answer, not an empty one',
+        file='scripts/translate-i18n-drift.py',
+        find='    if not isinstance(answer, dict) or set(answer) != {"edits"}:\n',
+        replace='    if not isinstance(answer, dict):\n',
+        also=(('    edits = answer["edits"]\n', '    edits = answer.get("edits", [])\n'),),
+        breaks='an answer with no edits list reads as an empty one, and the marker is re-stamped on a page nobody translated',
+        expect='test_translate_i18n_drift.py::test_an_answer_without_an_edits_list_is_no_answer_not_an_empty_one',
+    ),
+    Mutation(
+        id='M927',
+        tests=('tests/test_translate_i18n_drift.py',),
+        target='scripts/translate-i18n-drift.py — each --command edit has exactly search, replace and why',
+        file='scripts/translate-i18n-drift.py',
+        find='        if not isinstance(edit, dict) or set(edit) != fields:\n',
+        replace='        if not isinstance(edit, dict) or not fields <= set(edit):\n',
+        breaks='an edit carrying keys outside the schema is accepted',
+        expect='test_translate_i18n_drift.py::test_an_edit_off_the_schema_is_refused',
+    ),
+    Mutation(
+        id='M928',
+        tests=('tests/test_translate_i18n_drift.py',),
+        target='scripts/translate-i18n-drift.py — --command routes every request away from the Claude Code CLI',
+        file='scripts/translate-i18n-drift.py',
+        find='            if args.command:\n',
+        replace='            if False:\n',
+        breaks='--command is accepted and ignored, and the requests still go to the Claude Code CLI',
+        expect='test_translate_i18n_drift.py::test_main_sends_a_stale_page_to_the_command_and_applies_its_answer',
+    ),
 ]
 
 
