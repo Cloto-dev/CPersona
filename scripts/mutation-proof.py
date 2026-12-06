@@ -9380,6 +9380,16 @@ MUTATIONS += [
         breaks='a connection close_db() fails to close keeps its non-daemon worker running, and the process cannot exit',
         expect='test_suite_order_and_leaks.py::test_a_connection_close_db_leaves_open_is_closed_directly',
     ),
+    Mutation(
+        id='M925',
+        tests=('tests/test_local_service.py',),
+        target='local service — python server.py from a git clone makes the command\'s choice',
+        file='server.py',
+        find='from cpersona.entry import run\n',
+        replace='from cpersona.server import run\n',
+        breaks='a git-clone install serves in its own process beside the local service',
+        expect='test_local_service.py::test_every_documented_launch_makes_the_command_s_choice',
+    ),
 ]
 
 

@@ -12,11 +12,13 @@ import http.server
 import json
 import logging
 import os
+import runpy
 import socket
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -773,6 +775,32 @@ def test_the_command_relays_only_a_stdio_launch(monkeypatch, env, expected):
     monkeypatch.setattr(service, "run_relay", lambda: ran.append("relay"))
     monkeypatch.setattr(server, "serve", lambda: ran.append("serve"))
     entry.run()
+    assert ran == [expected]
+
+
+@pytest.mark.parametrize("launch", ["server.py", "python -m cpersona"])
+@pytest.mark.parametrize(("env", "expected"), [({}, "relay"), ({"CPERSONA_LOCAL_SERVICE": "off"}, "serve")])
+def test_every_documented_launch_makes_the_command_s_choice(monkeypatch, launch, env, expected):
+    """A git-clone install starts ``python server.py`` from the repository root, and
+    ``python -m cpersona`` is the other documented launch. Both must make the choice
+    the console script makes: a stdio launch relays to the local service. The root
+    shim of 2.7.0a1 imported the server's own ``run`` and served in its process, so
+    every client started that way was a second processing path beside the service."""
+    for name in ("CPERSONA_TRANSPORT", "CPERSONA_LOCAL_SERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    ran = []
+    monkeypatch.setattr(sys, "argv", [launch])
+    monkeypatch.setattr(service, "run_relay", lambda: ran.append("relay"))
+    monkeypatch.setattr(server, "serve", lambda: ran.append("serve"))
+    # Recorded rather than run, so a shim that bypasses the entry fails here
+    # instead of starting a real stdio server and waiting on the test's stdin.
+    monkeypatch.setattr(server, "run", lambda: ran.append("server.run, in process"))
+    if launch == "server.py":
+        runpy.run_path(str(Path(__file__).resolve().parents[1] / "server.py"), run_name="__main__")
+    else:
+        runpy.run_module("cpersona", run_name="__main__")
     assert ran == [expected]
 
 
