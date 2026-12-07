@@ -14456,6 +14456,20 @@
       "category": "performance",
       "fix_note": "The join names the primary key's index (`INDEXED BY sqlite_autoindex_record_blocks_1`), as the examined read in cpersona/blocks.py already does for the same table (bug-504), so the filter can no longer choose the access path. On the measured store the statement went from 146 s to 0.05 s for the global pool and returned the same 5,131 rows; for the other two filters the plan and the rows are unchanged. tests/test_block_index.py::test_the_changed_records_rows_are_looked_up_by_key_under_every_filter pins the plan for seven filters and fails for the two global-pool ones with the index name removed; the plan needs no rows to show, because without statistics it does not depend on what the tables hold. Rejected: a unary plus on the filter's columns, which would have to be written into the shared isolation helper or repeated at this call site in a second spelling of the filter; and dropping or reordering idx_record_blocks_axes, which other reads use.",
       "note": "The other statements a recall runs were checked for the same shape, a lookup by key or id that the filter moves onto an index leading with agent_id. The by-id hydrates take such an index for some id counts; there it costs one walk of the agent's rows per statement (0.1 to 8.8 ms on the measured store) rather than one per changed record, and they are left as they are. bug-417 records the same planner behaviour for the lost-embedding probe."
+    },
+    {
+      "id": "bug-950",
+      "summary": "(LOW) `python scripts/capture-behaviour.py --check` reports 2,080 changed lines on an unchanged tree, so it cannot tell a behaviour change from a difference that is already accepted. The recall trace moved to version 2 on 2026-11-02 (numbers cut to four significant digits, repeated fields dropped). The replay test was taught that difference (tests/test_equivalence_252.py compares against `_recorded_traces_as_v2` and allows the rounding inside a trace), and the capture script's `_reconciled` was not, although its docstring says the two readers apply the same transforms. Measured on the tree that merged #630: 13 of the 107 scenarios differ, the m1-recall-cue-* and m1-reconstruct-* scenarios that return a trace, and every differing value sits under `result.trace`; nothing outside a trace differs, and the replay test passes on the same tree. Run without --check, the script would rewrite those 13 recorded traces.",
+      "severity": "LOW",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "scripts/capture-behaviour.py",
+      "pattern": "captured = to_json\\(_reconciled\\(observed, recorded\\)\\)",
+      "expected": "present",
+      "status": "open",
+      "category": "test-teeth",
+      "fix_sketch": "Not decided. Either apply the replay test's trace transform in `_reconciled`, so that --check is silent on an unchanged tree again, or record the 13 traces as version 2 and take the allowance out of the replay test. The second leaves one reader's rule fewer to keep in step.",
+      "routing": "with the next change that regenerates the behaviour golden"
     }
   ]
 }
