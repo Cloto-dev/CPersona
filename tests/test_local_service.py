@@ -616,6 +616,78 @@ def _found(started, url="http://127.0.0.1:2/mcp/", token="new"):
 
 
 @pytest.mark.asyncio
+async def test_a_recovery_that_waited_in_vain_is_not_waited_for_again(monkeypatch):
+    # The service this relay used still holds its store but cannot be reached. The
+    # first message that fails waits for it. The messages after it look once and
+    # are answered at once, until a service is found; a failure of that one is
+    # waited for again.
+    attempts = [
+        service.ServiceError("it holds the store and does not answer"),
+        service.ServiceError("it holds the store and does not answer"),
+        _found(started=True),
+        service.ServiceError("the new one does not answer either"),
+    ]
+    asked = []
+
+    def ensure(**kwargs):
+        asked.append(kwargs)
+        found = attempts.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    client, out = _Client(fail_first=99), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    for number in range(1, 5):
+        line = b'{"jsonrpc":"2.0","id":%d,"method":"x"}' % number
+        await proxy_stdio._forward(client, line, {}, out, None, target)
+    # ensure() waits unless it is told not to.
+    assert [found.get("patient", True) for found in asked] == [True, False, False, True]
+    assert all(found["connection"] == "c1" for found in asked)
+    answers = [out.get_nowait().message for _ in range(4)]
+    stopped = "The local CPersona service stopped and could not be started again: "
+    assert answers == [
+        stopped + "it holds the store and does not answer",
+        stopped + "it holds the store and does not answer",
+        service.RESTARTED,
+        stopped + "the new one does not answer either",
+    ]
+    # Nothing was sent twice: each message went out once, the last one to the new service.
+    assert [url[:2] for url in client.urls] == [("http://127.0.0.1:1/mcp/", "Bearer old")] * 3 + [
+        ("http://127.0.0.1:2/mcp/", "Bearer new")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_service_that_answered_again_is_waited_for_the_next_time_it_fails(monkeypatch):
+    # The recovery that looked once found the same service answering after all. That
+    # ends the looking-once: the next failure is a new one, and is waited for.
+    same = _found(started=False, url="http://127.0.0.1:1/mcp/", token="old")
+    attempts = [service.ServiceError("not yet"), same, service.ServiceError("gone again")]
+    asked = []
+
+    def ensure(**kwargs):
+        asked.append(kwargs)
+        found = attempts.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    client, out = _Client(fail_first=99), asyncio.Queue()
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    for number in range(1, 4):
+        line = b'{"jsonrpc":"2.0","id":%d,"method":"x"}' % number
+        await proxy_stdio._forward(client, line, {}, out, None, target)
+    assert [found.get("patient", True) for found in asked] == [True, False, True]
+    answers = [out.get_nowait().message for _ in range(3)]
+    assert answers[0].endswith("not yet") and answers[2].endswith("gone again")
+    # The second message was sent again to the service that answered, and that send failed.
+    assert answers[1].startswith("Remote request failed") and len(client.urls) == 4
+
+
+@pytest.mark.asyncio
 async def test_a_request_is_not_resent_to_a_service_started_anew(monkeypatch):
     # A new service holds none of the in-memory state the old one had for this
     # connection (a keyless no-persist pause), so the client is told before

@@ -808,13 +808,17 @@ def _recoverer(connection: str):
     ``sent_with=None`` is a relay that has had no service yet: the service found is
     the first this client uses, so there is no state to lose and the message goes
     to it. Each such message looks once rather than waiting for a service that is
-    busy or ending; the relay's first attempt already waited.
+    busy or ending; the relay's first attempt already waited. So does a message
+    that fails after a recovery waited for the same service and could not have it.
     """
     import asyncio
 
     lock = asyncio.Lock()
+    # Whether a recovery has waited for this store's service and could not have it.
+    waited_in_vain = False
 
     async def recover(target, sent_with: str | None) -> str | None:
+        nonlocal waited_in_vain
         async with lock:
             if sent_with is None:
                 if target.url:
@@ -827,11 +831,18 @@ def _recoverer(connection: str):
                 target.url, target.token = service.url, service.token
                 logger.info("found the CPersona service (pid %d)", service.pid)
                 return None
+            # A recovery that waited for the service and still could not have it
+            # has done the waiting. The messages that fail after it look once, as
+            # a relay with no service does, so each is answered at once: waiting
+            # again would hold every one of them, one behind the other, for up to
+            # 32 seconds apiece for as long as the service stays unusable.
             try:
-                service = await asyncio.to_thread(ensure, connection=connection)
+                service = await asyncio.to_thread(ensure, connection=connection, patient=not waited_in_vain)
             except ServiceError as e:
+                waited_in_vain = True
                 logger.error("%s", e)
                 return f"The local CPersona service stopped and could not be started again: {e}"
+            waited_in_vain = False
             target.url, target.token = service.url, service.token
             if service.started:
                 logger.info("started the CPersona service again (pid %d)", service.pid)
