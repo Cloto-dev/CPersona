@@ -192,7 +192,11 @@ jobs:
     # allows — so a defect in how the contiguous index is held while it is
     # rebuilt cannot show on the Ubuntu jobs. A production user runs on Windows.
     # It also runs the Claude Code hook example, whose point is to survive a
-    # Windows console's encoding. The rest of the suite assumes POSIX file modes.
+    # Windows console's encoding, and the local-service tests: how a service
+    # is started detached, found, told apart from a dead one and stopped is
+    # different code on Windows (no fork, no sessions, a lock a second handle
+    # cannot take), and a stdio launch depends on all of it. The rest of the
+    # suite assumes POSIX file modes.
     if: github.event_name != 'schedule'  # locked/pinned — see lint
     runs-on: windows-latest
     timeout-minutes: 15
@@ -205,8 +209,10 @@ jobs:
       - name: Sync dependencies (incl. test toolchain)
         run: uv sync --locked --dev --python 3.13
       - name: Run the index tests
-        # pyproject's timeout_method is "signal", which needs SIGALRM; Windows has none.
+        # The thread timeout is named because pytest-timeout's signal method needs SIGALRM; Windows has none.
         run: uv run pytest tests/test_vector_index_rebuild_while_loaded.py tests/test_vector_index_builder.py tests/test_agent_plugin.py tests/test_dashboard_shortcut.py::test_a_block_spanning_lines_runs_in_windows_powershell -q -o timeout_method=thread
+      - name: Run the local-service tests
+        run: uv run pytest tests/test_local_service.py -q -o timeout_method=thread
 
   docs-facts:
     # Goal: hand-written numbers in current-state docs (README, the bundled
