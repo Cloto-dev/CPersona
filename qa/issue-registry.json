@@ -14442,6 +14442,20 @@
       "category": "robustness",
       "fix_sketch": "Not decided. A service that stops when its record is gone lets the next client start a fresh one, but every connected client then loses its in-memory state (a no-persist pause, for one) whenever the record cannot be read for a moment. A service that writes its record again would keep that state; whether a running service holds everything a record needs has not been checked.",
       "routing": "the next pre-release of the local service"
+    },
+    {
+      "id": "bug-949",
+      "summary": "(MEDIUM) A recall or reconstruct scoped to an agent's global pool (project_id='') took minutes on a store whose block index file had fallen behind, while the same question with no project filter or with a named project answered in under a second. The statement that reads the rows of the records changed since the file was built (`_live_statement` in cpersona/block_index.py) joins record_blocks on (parent_kind, parent_id) and carries the isolation filter in the join. For the global pool that filter is `agent_id = ? AND project_id = ?`, both leading columns of idx_record_blocks_axes compared by equality, and a planner with no statistics (nothing in this package runs ANALYZE) reads the join through that index instead of the primary key: every block of the agent's global pool, once per changed record. A named project binds `project_id IN (?, '')` and no filter binds nothing, and both kept the primary key. Measured on a store of 134,072 blocks with 2,772 changed records in the log: this one statement took 146 s under SQLite 3.40.1 and 10.9 s under 3.50.4 on a faster machine, against 0.02 to 0.14 s for the other two filters. The cost grows with the change log, which is pruned only by a build, and a file that the log can still reconcile is never rebuilt, so the statement gets slower for as long as the store is written to. The block index file is on by default.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-07T00:00:00Z",
+      "version": "2.6.18",
+      "file": "cpersona/block_index.py",
+      "pattern": "bug-949: the join names the key's own index",
+      "expected": "present",
+      "status": "fixed",
+      "category": "performance",
+      "fix_note": "The join names the primary key's index (`INDEXED BY sqlite_autoindex_record_blocks_1`), as the examined read in cpersona/blocks.py already does for the same table (bug-504), so the filter can no longer choose the access path. On the measured store the statement went from 146 s to 0.05 s for the global pool and returned the same 5,131 rows; for the other two filters the plan and the rows are unchanged. tests/test_block_index.py::test_the_changed_records_rows_are_looked_up_by_key_under_every_filter pins the plan for seven filters and fails for the two global-pool ones with the index name removed; the plan needs no rows to show, because without statistics it does not depend on what the tables hold. Rejected: a unary plus on the filter's columns, which would have to be written into the shared isolation helper or repeated at this call site in a second spelling of the filter; and dropping or reordering idx_record_blocks_axes, which other reads use.",
+      "note": "The other statements a recall runs were checked for the same shape, a lookup by key or id that the filter moves onto an index leading with agent_id. The by-id hydrates take such an index for some id counts; there it costs one walk of the agent's rows per statement (0.1 to 8.8 ms on the measured store) rather than one per changed record, and they are left as they are. bug-417 records the same planner behaviour for the lost-embedding probe."
     }
   ]
 }

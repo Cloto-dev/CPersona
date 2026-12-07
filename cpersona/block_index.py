@@ -581,13 +581,25 @@ def _live_statement(iso) -> str:
     — deleted, rebuilt to nothing, moved to another agent — still comes back, as a
     row of NULLs, and its rows in the file are still dropped. The clock is the left
     side of the outer join, so the statement returns a row when nothing changed.
+
+    bug-949: the join names the key's own index. The rows wanted are those of the
+    changed records, which is a lookup by (parent_kind, parent_id). When the
+    filter compares both leading columns of ``idx_record_blocks_axes`` by
+    equality, which it does for an agent's global pool (``project_id = ''``), a
+    planner with no statistics takes that index instead and walks every block of
+    the pool once per changed record. Measured on a store of 134,072 blocks with
+    2,772 changed records under SQLite 3.40.1: 146 s for this statement, against
+    0.05 s through the key, with the same rows returned. A named project binds
+    ``project_id IN (?, '')`` and no filter binds nothing, and both kept the key
+    already, so only the global pool was slow.
     """
     return (
         "WITH changed AS ("
         "SELECT DISTINCT parent_kind, parent_id FROM record_block_changes WHERE seq > ?"
         "), live AS ("
         "SELECT d.parent_kind, d.parent_id, b.block_index, b.embedding_bits FROM changed AS d"
-        " LEFT JOIN record_blocks AS b ON b.parent_kind = d.parent_kind AND b.parent_id = d.parent_id"
+        " LEFT JOIN record_blocks AS b INDEXED BY sqlite_autoindex_record_blocks_1"
+        " ON b.parent_kind = d.parent_kind AND b.parent_id = d.parent_id"
         f" AND b.embedding_bits IS NOT NULL AND b.embedding_model IN (?, ?){iso.and_clause}"
         " LIMIT ?"
         ") SELECT c.logging, c.generation, c.head, c.pruned_through,"

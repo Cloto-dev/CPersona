@@ -243,6 +243,44 @@ async def test_random_writes_after_a_build_read_the_same_rows(seed, on, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "axes",
+    [
+        {"agent_id": "a"},
+        {"agent_id": "a", "project_id": ""},
+        {"agent_id": "a", "project_id": "", "channel": "c1"},
+        {"agent_id": "a", "project_id": "p1"},
+        {"agent_id": "a", "project_id": "p1", "channel": "c1"},
+        {"agent_id": None, "project_id": ""},
+        {"agent_id": None},
+    ],
+    ids=lambda axes: ",".join(f"{k}={v!r}" for k, v in axes.items()),
+)
+async def test_the_changed_records_rows_are_looked_up_by_key_under_every_filter(axes):
+    """bug-949: the rows of the changed records are a lookup by the record's key.
+
+    An agent's global pool binds ``agent_id = ? AND project_id = ?``, both leading
+    columns of the axes index by equality, and a planner with no statistics then
+    read the join through that index: every block of the pool, once per changed
+    record. The statement names the key's index, so the filter cannot choose the
+    access path. No rows are needed to see it: with no statistics the plan does
+    not depend on what the tables hold.
+    """
+    async with _database() as db:
+        iso = isolation_where(**axes)
+        plan = [
+            step[3]
+            for step in await db.execute_fetchall(
+                "EXPLAIN QUERY PLAN " + block_index._live_statement(iso), (0, "m", "", *iso.params, 10)
+            )
+        ]
+    reads_of_the_blocks = [step for step in plan if " b " in f"{step} "]
+    assert len(reads_of_the_blocks) == 1, plan
+    assert "sqlite_autoindex_record_blocks_1 (parent_kind=? AND parent_id=?)" in reads_of_the_blocks[0], plan
+    assert "idx_record_blocks_axes" not in " ".join(plan), plan
+
+
+@pytest.mark.asyncio
 async def test_a_record_moved_to_another_key_leaves_its_old_rows_behind(on):
     """Scenario B of the premise check: the UPDATE logs both records."""
     async with _database() as db:
