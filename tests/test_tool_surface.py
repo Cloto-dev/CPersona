@@ -550,6 +550,9 @@ def test_a_store_on_the_full_list_by_default_is_told_once_a_day(unset):
     first = tool_surface.notice(_NOON)
     assert first["kind"] == "tool_surface" and first["surface"] == "full"
     assert "CPERSONA_TOOL_SURFACE=default" in first["message"] and "CPERSONA_TOOL_SURFACE=full" in first["message"]
+    # What was measured is the size of the definitions, and that is all the message claims.
+    assert "tool definitions are about a third the size" in first["message"]
+    assert "tokens in each session" not in first["message"]
     assert first["choices"] == {"default": "CPERSONA_TOOL_SURFACE=default", "full": "CPERSONA_TOOL_SURFACE=full"}
     assert tool_surface.notice(_NOON + timedelta(hours=23, minutes=59)) is None
     tool_surface._reset()  # the day is the store's, not the process's
@@ -612,3 +615,10 @@ async def test_another_suggestion_goes_first_and_the_notice_keeps_its_turn(unset
     monkeypatch.setattr(config, "TOOL_SURFACE", "")
     monkeypatch.setattr(config, "DB_PATH", str(unset))
     assert tool_surface.notice(_NOON) is not None
+
+
+def test_the_default_lists_definitions_are_about_a_third_of_the_full_lists():
+    """The notice says so to the user; a definition that grew must not leave it saying it."""
+    size = lambda names: sum(len(json.dumps(_tool(name).model_dump(exclude_none=True))) for name in names)  # noqa: E731
+    ratio = size(CORE | GATEWAYS) / size(_registered() - GATEWAYS)
+    assert 0.25 <= ratio <= 0.42, ratio

@@ -180,10 +180,10 @@ def notice(now: datetime | None = None) -> dict | None:
         "message": (
             "This memory store was in use before CPersona's default tool list changed, so it "
             "still shows every tool. The default list now shows six tools and reaches the rest "
-            "through read_ops, write_ops and destructive_ops, which takes about a third of the "
-            f"tokens in each session. Tell the user they can set {ENV}=default in this client's "
-            "CPersona MCP settings to switch, after updating any instructions that call the "
-            f"other tools by name, or set {ENV}=full to keep every tool and stop this notice. "
+            "through read_ops, write_ops and destructive_ops; its tool definitions are about a "
+            f"third the size of the full list's. Tell the user they can set {ENV}=default in this "
+            "client's CPersona MCP settings to switch, after updating any instructions that call "
+            f"the other tools by name, or set {ENV}=full to keep every tool and stop this notice. "
             "Change nothing unless they ask."
         ),
         "choices": {DEFAULT: f"{ENV}={DEFAULT}", FULL: f"{ENV}={FULL}"},

@@ -866,8 +866,8 @@ SERVER_INSTRUCTIONS = (
     "reconstruct when a session starts and whenever a question depends on something "
     "from before this conversation; use store when something should outlive this "
     "conversation, and archive_episode when the session ends. get_contents reads a "
-    "quoted record further. The maintenance tools (check_health, list_memories, "
-    "list_episodes) are for when the user asks about the store itself."
+    "quoted record further. check_health, list_memories and list_episodes answer "
+    "questions about the store itself, through read_ops where the list omits them."
 )
 
 
@@ -1454,10 +1454,9 @@ registry.auto_tool(
     "quality gate and the below-gate lexical matches were returned: treat them as "
     "low-confidence. That rescue runs only with CPERSONA_CONFIDENCE_ENABLED=true and "
     "CPERSONA_CONFIDENCE_ORDERING=legacy; otherwise an all-below-gate recall is empty. "
-    "`suggestion` (absent otherwise, at most once per session) is something only the "
-    "user can decide: that this scope has outgrown the scan window with no coarse index "
-    "for a time cue to search the rest. Relay its message, and run its fix only if the "
-    "user agrees. "
+    "`suggestion` (absent otherwise) is something only the user can decide, such as "
+    "building the coarse index a time cue needs once this scope has outgrown the scan "
+    "window. Relay its message, and run the fix it names, if any, only if the user agrees. "
     "Content is a preview of the record's start by default. A row the preview cut also "
     # Rendered from the configuration, which is what bounds the served excerpt.
     "carries `excerpt`, the part of the record that matched the query (at most "
