@@ -14400,6 +14400,20 @@
       "pattern": "CPERSONA_UPDATE_CHECK",
       "fix_sketch": "Pin CPERSONA_UPDATE_CHECK=false for the test process; the update check's own tests turn it on per test against a stub transport.",
       "fix_note": "tests/conftest.py sets CPERSONA_UPDATE_CHECK=false with the other once-per-process pins. Rerunning the whole suite with the request-recording probe found no request to an outside host (the two it intercepted, to an ASGI test host and to a deliberately foreign Host header, never leave the process). test_the_suite_runs_with_the_update_check_off checks the pin, and test_importing_tests_conftest_again_moves_nothing checks that a second import does not move it (M902)."
+    },
+    {
+      "id": "bug-946",
+      "summary": "(LOW) Four tools that write were annotated readOnlyHint=False with no destructiveHint: check_health and deep_check (fix=true deletes rows), migrate_channel_axis (dry_run=false rewrites the channel of every matching row) and check_update (apply=true installs software). The protocol reads a missing destructiveHint as destructive, so a host that follows the default already asked before these calls; a host that reads a missing hint as not destructive ran them unasked. Every other tool that writes stated the hint.",
+      "severity": "LOW",
+      "discovered": "2026-12-07T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/server.py",
+      "expected": "present",
+      "status": "fixed",
+      "category": "contract-drift",
+      "pattern": "# fix=true deletes rows \\(duplicate_content, empty_content\\) and rewrites others\\.",
+      "fix_sketch": "State destructiveHint on the four tools, with the value the worst call each can make deserves, and test that no tool that writes leaves the hint out.",
+      "fix_note": "The four tools are annotated destructiveHint=True, the worst thing one call can do, as declare_associations and merge_memories already are. For a host that follows the protocol's default nothing changes; no gate is lowered. migrate_channel_axis deletes nothing, and its description now says that instead of calling itself non-destructive, because a bulk rewrite is not the additive update a False hint would claim. tests/test_tool_annotations.py::test_a_tool_that_writes_says_whether_it_is_destructive fails when any tool that writes leaves the hint out, and test_a_tool_one_argument_makes_destructive_is_annotated_for_that_call fails when one of the four says False; tests/test_associations_declare.py pins the set of tools annotated destructive with the four added (M929-M933)."
     }
   ]
 }

@@ -2678,7 +2678,11 @@ registry.auto_tool(
     },
     do_check_health,
     [("agent_id", str, ""), ("fix", bool, False), ("checks", list, []), ("session_key", str, "")],
-    annotations=ToolAnnotations(readOnlyHint=False),
+    # fix=true deletes rows (duplicate_content, empty_content) and rewrites others.
+    # The hint is written out, not left to the protocol's default: a host that
+    # reads a missing destructiveHint as "not destructive" would run those
+    # repairs without asking.
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
 )
 
 registry.auto_tool(
@@ -2794,7 +2798,9 @@ registry.auto_tool(
     },
     do_deep_check,
     [("agent_id", str), ("fix", bool, False), ("checks", list, []), ("session_key", str, "")],
-    annotations=ToolAnnotations(readOnlyHint=False),
+    # fix=true deletes every unlocked row the short_content check reports. The
+    # hint states that worst case, so no host reads its absence as safe.
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
 )
 
 registry.auto_tool(
@@ -2803,8 +2809,8 @@ registry.auto_tool(
     "flip prep). Memories the kernel filed under the bridge type ('discord') are "
     "rewritten to the concrete channel recovered from the stored session_id "
     "('{channel_id}:{user_id}:{chunk}' | '{channel_id}:shared' → channel_id), so "
-    "per-channel recall can match them. Non-destructive (only the channel column "
-    "changes) and idempotent (re-running is a no-op once moved). dry_run=true "
+    "per-channel recall can match them. Deletes nothing (only the channel column "
+    "changes) and is idempotent (re-running is a no-op once moved). dry_run=true "
     "(default) reports the recoverable count, the channels that would be recovered, "
     "and an unrecoverable bucket (channel='discord' rows with no snowflake "
     "session_id) without mutating. globalize_unrecoverable=true moves the "
@@ -2838,7 +2844,12 @@ registry.auto_tool(
         ("globalize_unrecoverable", bool, False),
         ("session_key", str, ""),
     ],
-    annotations=ToolAnnotations(readOnlyHint=False),
+    # dry_run=false rewrites the channel of every matching row in one call, and
+    # globalize_unrecoverable=true widens which channel-scoped recalls match the
+    # rows it moves. It deletes nothing, but the rewrite is not additive, and
+    # that is what the hint asks; written out so that no host reads its absence
+    # as safe.
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
 )
 
 registry.auto_tool(
@@ -2897,7 +2908,9 @@ registry.auto_tool(
     # the worst case the tool can be called with, not the common one, so a host
     # gating on the hint cannot be walked past by an argument (the bug-054
     # annotation-truthfulness class).
-    annotations=ToolAnnotations(readOnlyHint=False),
+    # destructiveHint is written out so that a host reading its absence as
+    # "not destructive" still asks before apply=true.
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
 )
 
 
