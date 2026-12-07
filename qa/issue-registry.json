@@ -14428,6 +14428,20 @@
       "pattern": "patient=not waited_in_vain",
       "fix_sketch": "Remember that a recovery waited and failed, and look once for the messages that fail after it, until a service is found.",
       "fix_note": "The relay's recovery keeps one flag: set when a recovery that waited could not get a service, cleared when one is found. While it is set, a failing message looks once (ensure(patient=False)), the rule a relay without a service already followed. No second service can start because of it: the liveness lock is checked on every look, waited for or not. tests/test_local_service.py::test_a_recovery_that_waited_in_vain_is_not_waited_for_again fails without the flag, and test_a_service_that_answered_again_is_waited_for_the_next_time_it_fails fails when the flag is not cleared (M941)."
+    },
+    {
+      "id": "bug-948",
+      "summary": "(LOW) The local service checks once, a fixed time after it starts, that its record names it, and never again (_record_watch). If the record is removed or replaced later while the service runs, the service keeps running where no new client can find it. The liveness lock stops a second service from starting, so a new client is refused, with the instructions for ending the service, while the clients already connected go on using it. Their heartbeats count as use, so the service does not reach its idle period and the state lasts for as long as one of them stays open.",
+      "severity": "LOW",
+      "discovered": "2026-12-01T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/server.py",
+      "pattern": "info = service\\._read_info\\(key\\)",
+      "expected": "present",
+      "status": "open",
+      "category": "robustness",
+      "fix_sketch": "Not decided. A service that stops when its record is gone lets the next client start a fresh one, but every connected client then loses its in-memory state (a no-persist pause, for one) whenever the record cannot be read for a moment. A service that writes its record again would keep that state; whether a running service holds everything a record needs has not been checked.",
+      "routing": "the next pre-release of the local service"
     }
   ]
 }
