@@ -7,6 +7,8 @@ arguments and the environment alone.
 
 - ``cpersona dashboard [...]`` opens the read-only dashboard.
 - ``cpersona service list|stop [KEY]`` lists or stops local services.
+- ``cpersona import ROOT --profile NAME`` reads another system's memories and
+  reports what bringing them in would carry.
 - ``cpersona`` under stdio (the default transport) relays to the local service,
   unless ``CPERSONA_LOCAL_SERVICE=off``.
 - Anything else starts the server in this process, as before.
@@ -40,6 +42,10 @@ def run() -> None:
         sys.exit(dashboard_main(sys.argv[2:]))
     if sys.argv[1:2] == ["service"]:
         sys.exit(_service_command(sys.argv[2:]))
+    if sys.argv[1:2] == ["import"]:
+        from cpersona.importer.cli import main as import_main
+
+        sys.exit(import_main(sys.argv[2:]))
     from cpersona import service
 
     if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio" and service.enabled():

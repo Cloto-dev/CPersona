@@ -1,0 +1,178 @@
+"""What a run would change, and the report of what it read.
+
+A conversion is trusted by its numbers: how much was read, how much of each
+field came across, what was left out and why. The report carries those for
+every run, and when an earlier run's records are given it also says what a
+rebuild would add, update, move and delete.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+
+from cpersona.importer.markdown_tree import Tree
+from cpersona.importer.records import FORMAT, FORMAT_VERSION, Record, Run
+
+
+class FormatError(ValueError):
+    """A records file is not one this version reads."""
+
+
+@dataclass
+class Changes:
+    """A rebuild against an earlier run, in the ids the store already holds."""
+
+    add: list[str] = field(default_factory=list)
+    update: list[str] = field(default_factory=list)
+    unchanged: list[str] = field(default_factory=list)
+    delete: list[str] = field(default_factory=list)
+    # (kept id, new ref): the text is the same and only the place changed, so
+    # the row is kept, with everything the store has attached to it since.
+    moved: list[tuple[str, str]] = field(default_factory=list)
+
+    def to_json(self) -> dict:
+        return {
+            "add": self.add,
+            "update": self.update,
+            "unchanged": len(self.unchanged),
+            "delete": self.delete,
+            "moved": [{"id": kept, "ref": ref} for kept, ref in self.moved],
+        }
+
+
+def read_records(text: str) -> dict[str, dict]:
+    """The records of an earlier run's file, by id."""
+    lines = [line for line in text.split("\n") if line.strip()]
+    try:
+        header = json.loads(lines[0]) if lines else {}
+        rows = [json.loads(line) for line in lines[1:]]
+    except ValueError as error:
+        raise FormatError(f"not a records file: {error}") from None
+    if header.get("format") != FORMAT:
+        raise FormatError(f"not a records file: the first line does not say format {FORMAT!r}")
+    if header.get("version") != FORMAT_VERSION:
+        raise FormatError(
+            f"records format version {header.get('version')!r}; this version reads {FORMAT_VERSION}"
+        )
+    return {row["id"]: row for row in rows}
+
+
+def compare(previous: dict[str, dict], current: list[Record]) -> Changes:
+    """What a rebuild does to the rows an earlier run wrote.
+
+    A record that is gone and one that is new are the same memory moved when
+    their text is identical; then the row keeps its id and only its place is
+    corrected. That holds only while the text identifies one record on each
+    side: two gone records with the same text cannot be told apart, so they
+    are deleted and added as written.
+    """
+    changes = Changes()
+    now = {record.id: record for record in current}
+    gone = [row for key, row in previous.items() if key not in now]
+    new = [record for record in current if record.id not in previous]
+    gone_hashes = Counter(row["content_hash"] for row in gone)
+    new_hashes = Counter(record.content_hash for record in new)
+    gone_by_hash = {row["content_hash"]: row for row in gone}
+    moved_from: set[str] = set()
+    for record in current:
+        before = previous.get(record.id)
+        if before is not None:
+            same = before["content_hash"] == record.content_hash and before["ref"] == record.ref
+            (changes.unchanged if same else changes.update).append(record.id)
+            continue
+        digest = record.content_hash
+        if gone_hashes[digest] == 1 and new_hashes[digest] == 1:
+            kept = gone_by_hash[digest]["id"]
+            moved_from.add(kept)
+            changes.moved.append((kept, record.ref))
+        else:
+            changes.add.append(record.id)
+    changes.delete = [row["id"] for row in gone if row["id"] not in moved_from]
+    return changes
+
+
+def build_report(tree: Tree, run: Run, *, length_cap: int, changes: Changes | None = None) -> dict:
+    records = tree.records
+    held = [record for record in records if record.held]
+    carried = {
+        "timestamp": sum(1 for record in records if record.timestamp),
+        "category": sum(1 for record in records if record.category),
+        "title": sum(1 for record in records if record.title),
+        "summary": sum(1 for record in records if record.summary),
+    }
+    links = [link for record in records for link in record.links]
+    return {
+        **run.header(),
+        "files_read": tree.files_read,
+        "records": len(records),
+        "would_write": len(records) - len(held),
+        "written": 0,
+        "held_back": [
+            {"id": record.id, "ref": record.ref, "lines": [finding.to_json() for finding in record.held]}
+            for record in held
+        ],
+        "skipped": tree.skipped,
+        "fields": {
+            name: {"in_source": tree.in_source.get(name, 0), "carried": carried[name]}
+            for name in sorted(tree.in_source)
+        },
+        "without_time": sum(1 for record in records if not record.timestamp),
+        "links": {"found": len(links), "to_a_record_in_this_run": sum(1 for link in links if link.target_id)},
+        "frontmatter_partly_read": tree.frontmatter_partial,
+        "over_length_cap": {
+            "cap": length_cap,
+            "refs": [record.ref for record in records if len(run.content(record)) > length_cap],
+        },
+        "index": tree.index.to_json() if tree.index else None,
+        "changes": changes.to_json() if changes else None,
+    }
+
+
+def _listed(items: list[str], limit: int = 5) -> str:
+    shown = ", ".join(items[:limit])
+    return shown + (f", and {len(items) - limit} more" if len(items) > limit else "")
+
+
+def render(report: dict) -> str:
+    """The report as the lines a person reads."""
+    out = [
+        f"{report['source']} ({report['mode']}, profile {report['profile']} v{report['profile_version']})",
+        f"  files read: {report['files_read']}",
+        f"  records: {report['records']}",
+        f"  would be written: {report['would_write']}",
+        f"  held back: {len(report['held_back'])}",
+    ]
+    for item in report["held_back"]:
+        for line in item["lines"]:
+            out.append(f"    {item['ref']}:{line['line']}  {line['reason']}  {line['detail']}")
+    out.append(f"  skipped: {len(report['skipped'])}")
+    for item in report["skipped"]:
+        out.append(f"    {item['ref']}  {item['reason']}")
+    for name, counts in report["fields"].items():
+        out.append(f"  {name}: {counts['carried']} carried of {counts['in_source']} in the source")
+    out.append(f"  records without a time: {report['without_time']}")
+    links = report["links"]
+    out.append(f"  links: {links['found']} found, {links['to_a_record_in_this_run']} to a record in this run")
+    if report["frontmatter_partly_read"]:
+        out.append(f"  frontmatter partly read: {_listed(report['frontmatter_partly_read'])}")
+    over = report["over_length_cap"]
+    if over["refs"]:
+        out.append(
+            f"  longer than the store keeps ({over['cap']} characters, the end would be cut): {_listed(over['refs'])}"
+        )
+    index = report["index"]
+    if index:
+        out.append(
+            f"  {index['file']}: {index['entries']} entries, {len(index['without_file'])} name a file "
+            f"that was not read, {len(index['not_listed'])} files read are not listed"
+        )
+    changes = report["changes"]
+    if changes:
+        out.append(
+            f"  against the earlier run: {len(changes['add'])} to add, {len(changes['update'])} to update, "
+            f"{len(changes['moved'])} moved, {len(changes['delete'])} to delete, {changes['unchanged']} unchanged"
+        )
+    out.append("Nothing was written to CPersona: this command reads the source and reports.")
+    return "\n".join(out)

@@ -1,0 +1,25 @@
+{
+  "profile": "claude-code-auto-memory",
+  "version": 1,
+  "source": "Claude Code auto-memory",
+  "reader": "markdown-tree",
+  "mode": "index",
+  "include": ["*.md"],
+  "exclude": ["MEMORY.md"],
+  "index": {
+    "file": "MEMORY.md",
+    "entry": "^- \\[[^\\]]*\\]\\((?P<path>[^)\\s]+)\\)"
+  },
+  "split": "file",
+  "id": "memory-index:{stem}",
+  "content_prefix": "[{stem}] ",
+  "fields": {
+    "timestamp": ["metadata.modified"],
+    "category": ["metadata.type", "type"],
+    "title": ["name"],
+    "summary": ["description"]
+  },
+  "links": "wikilink",
+  "link_id": "memory-index:{target}",
+  "tested_with": "one project's memory folder of 124 files, kept by Claude Code releases up to 2.1.337"
+}
