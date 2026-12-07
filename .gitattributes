@@ -1,3 +1,7 @@
 # The tokenizer vocabulary is checked against a SHA-256 of its bytes, so git must
 # never convert its line endings on checkout (core.autocrlf=true on Windows).
 cpersona/vocab/*.tiktoken -text
+
+# These are files another tool wrote, kept byte for byte: the point of a real
+# sample is that nothing on the way to the test rewrote it.
+tests/samples/** -text

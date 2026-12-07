@@ -21,5 +21,5 @@
   },
   "links": "wikilink",
   "link_id": "memory-index:{target}",
-  "tested_with": "one project's memory folder of 124 files, kept by Claude Code releases up to 2.1.337"
+  "tested_with": "Claude Code 2.1.337: a folder it wrote for the tests (tests/samples), and one project's memory folder of 124 files kept by releases up to that one"
 }

@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -297,6 +298,52 @@ def test_exclude_matches_a_path_or_a_file_name(tmp_path):
     profile = _custom(tmp_path, split="file", id="notes:{relpath}", exclude=["skip/*", "README.md"])
     tree = _read(_folder(tmp_path / "notes", files), profile)
     assert [record.ref for record in tree.records] == ["keep.md"]
+
+
+# Written by Claude Code 2.1.337 itself, not by hand: one non-interactive session
+# was asked to save three made-up memories, and the folder it left is copied
+# here unchanged. A sample built by hand only shows that the reader agrees with
+# its author's idea of the format.
+_REAL_SAMPLE = Path(__file__).parent / "samples" / "claude-code-auto-memory-2.1.337"
+
+
+def test_the_profile_reads_a_folder_claude_code_wrote():
+    tree = _read(_REAL_SAMPLE)
+    assert tree.files_read == 3 and tree.skipped == [] and tree.frontmatter_partial == []
+    by_id = {record.id: record for record in tree.records}
+    assert sorted(by_id) == [
+        "memory-index:billing-export-rewrite-deadline",
+        "memory-index:commit-message-style",
+        "memory-index:staging-deploy-reference",
+    ]
+    assert {record.id.split(":")[1]: record.category for record in tree.records} == {
+        "billing-export-rewrite-deadline": "project",
+        "commit-message-style": "feedback",
+        "staging-deploy-reference": "reference",
+    }
+    # Every field the profile maps was there to carry, and was carried.
+    assert tree.in_source == {"timestamp": 3, "category": 3, "title": 3, "summary": 3}
+    assert all(record.timestamp and record.time_source == TIME_RECORDED for record in tree.records)
+    deadline = by_id["memory-index:billing-export-rewrite-deadline"]
+    assert deadline.timestamp == "2026-12-07T12:42:54.097000+00:00"
+    assert deadline.title == "billing-export-rewrite-deadline"
+    assert deadline.summary == (
+        "Billing-export rewrite must ship before the January 15, 2027 invoice run; depends on staging deploy"
+    )
+    assert deadline.text.startswith("---\nname: billing-export-rewrite-deadline\n")
+    assert deadline.text.endswith("so verify that deploy path early.")
+    # The notes name each other by file name, which is what the profile resolves.
+    links = {record.id.split(":")[1]: [(link.target, link.target_id) for link in record.links] for record in tree.records}
+    assert links == {
+        "billing-export-rewrite-deadline": [("staging-deploy-reference", "memory-index:staging-deploy-reference")],
+        "commit-message-style": [("staging-deploy-reference", "memory-index:staging-deploy-reference")],
+        "staging-deploy-reference": [
+            ("billing-export-rewrite-deadline", "memory-index:billing-export-rewrite-deadline")
+        ],
+    }
+    assert all(record.held == [] for record in tree.records)
+    # Its index lists exactly the files beside it.
+    assert tree.index.to_json() == {"file": "MEMORY.md", "entries": 3, "without_file": [], "not_listed": []}
 
 
 def test_every_shipped_profile_loads_and_says_what_it_was_tested_with():
