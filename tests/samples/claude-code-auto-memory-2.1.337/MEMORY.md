@@ -1,0 +1,3 @@
+- [Commit message style](commit-message-style.md) — imperative subject ≤72 chars, body explains why
+- [Staging deploy reference](staging-deploy-reference.md) — `make deploy-staging`; release checklist in docs/release.md
+- [Billing-export rewrite deadline](billing-export-rewrite-deadline.md) — must ship before Jan 15, 2027 invoice run; needs staging deploy
