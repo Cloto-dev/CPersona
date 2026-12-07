@@ -726,6 +726,14 @@ LOGICAL_DIRECTORY = _parse_bool("CPERSONA_LOGICAL_DIRECTORY", False)
 # the tables exist either way (schema 21) and stay empty.
 DECLARED_FOLDERS = _parse_bool("CPERSONA_DECLARED_FOLDERS", False)
 
+# Which tools `tools/list` shows (server.py, where the list is answered).
+# `default` shows the tools a session uses and the gateways that reach the rest;
+# `full` shows every tool. The list is all this changes: a tool it leaves out
+# still answers a call by its own name, so instructions written against the
+# full list keep working.
+TOOL_SURFACES = ("default", "full")
+TOOL_SURFACE = _parse_choice("CPERSONA_TOOL_SURFACE", "default", TOOL_SURFACES)
+
 # The open_dashboard tool (2.6.15, on by default): an agent opens the read-only
 # dashboard for the database this process serves and hands its address to the
 # person. Registered only under the stdio transport, where the server runs on the

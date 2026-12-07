@@ -95,6 +95,13 @@ dependencies = [
     # tokens.py carries (unchanged through 0.14.0) and the first with wheels
     # for Python 3.13; the ceiling is the usual bet on a major.
     "tiktoken>=0.8.0,<1",
+    # The gateways (cpersona/server.py) check an operation's arguments against
+    # that operation's schema with the validator the SDK applies to a call by
+    # the tool's own name, so the two paths refuse the same arguments. Imported
+    # directly, so declared, for the reason given at pyjwt above; `mcp` already
+    # requires it, and the floor is `mcp`'s own. The ceiling is the usual bet on
+    # a major that does not exist yet.
+    "jsonschema>=4.20.0,<5",
 ]
 
 [project.urls]

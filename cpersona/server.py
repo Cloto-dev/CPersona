@@ -35,8 +35,9 @@ from collections.abc import Callable
 from typing import NamedTuple
 from urllib.parse import urlparse
 
+import jsonschema
 from mcp.server.stdio import stdio_server
-from mcp.types import ToolAnnotations
+from mcp.types import ListToolsRequest, ServerResult, ToolAnnotations
 from pydantic import AnyHttpUrl, ValidationError
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
@@ -3351,6 +3352,241 @@ if config.DASHBOARD and (config.serves_local_user() or config.DASHBOARD_REMOTE):
     _enable_dashboard(registry)
 
 
+# =============================================================================
+# The gateways: the tools the default list leaves out, reached by name
+# =============================================================================
+
+# The tools a session uses. `tools/list` shows these and the gateways by default
+# (config.TOOL_SURFACE, below the guards); every other tool is an operation of one
+# gateway, under the name it has as a tool, so an instruction that names it still
+# leads to it.
+CORE_TOOLS = ("store", "reconstruct", "get_contents", "archive_episode", "update_memory", "delete_memory")
+
+# One gateway per kind of effect, because a host decides from a tool's annotations
+# whether to ask before running it: a call that only reads should not wait behind
+# the question asked of one that deletes.
+READ_GATEWAY, WRITE_GATEWAY, DESTRUCTIVE_GATEWAY = "read_ops", "write_ops", "destructive_ops"
+GATEWAYS = (READ_GATEWAY, WRITE_GATEWAY, DESTRUCTIVE_GATEWAY)
+
+# What each operation is for, in the words of its gateway's description. A tool
+# outside CORE_TOOLS without a line here fails the import, so a new tool cannot be
+# registered and left unreachable from the default list.
+_OPERATION_SUMMARIES = {
+    "recall": "search memories, returned as rows (reconstruct is the usual way to answer from memory)",
+    "recall_with_context": "recall, merged with the conversation turns you pass",
+    "traverse": "the declared relations around one entity",
+    "list_memories": "an agent's recent memories",
+    "list_episodes": "an agent's archived episodes",
+    "get_profile": "an agent's stored profile",
+    "get_recall_precision": "an agent's recall precision",
+    "get_operating_context": "the operating guidance this server serves",
+    "get_session_findings": "storage-integrity findings over the whole store",
+    "get_queue_status": "the background task queue",
+    "persistence_status": "whether writes are paused",
+    "open_dashboard": "the address of the read-only dashboard",
+    "check_health": "check the store's integrity",
+    "deep_check": "heuristic data-quality analysis",
+    "check_update": "whether a newer release exists",
+    "lock_memory": "protect a memory from edits and deletion",
+    "unlock_memory": "lift that protection",
+    "update_profile": "save an agent's profile",
+    "pause_persistence": "stop writes for a period (no-persist)",
+    "resume_persistence": "end that pause",
+    "calibrate_threshold": "recompute an agent's vector search threshold",
+    "set_recall_precision": "set an agent's recall precision and recalibrate",
+    "declare_associations": "declare entities and relations, or retract them",
+    "organize_folders": "create, rename, move and delete folders, and file records",
+    "delete_episode": "delete one episode",
+    "delete_agent_data": "delete everything an agent has stored",
+    "export_memories": "write an agent's records to a JSONL file",
+    "import_memories": "load records from a JSONL file",
+    "merge_memories": "copy or move one agent's records into another",
+    "migrate_channel_axis": "re-channel bridge-type memories",
+}
+
+# A tool that only reads when called bare, and whose one argument makes the call
+# repair or install. It is annotated for that argument, which would put a health
+# check behind the question a host asks before deleting. So the gateways split it:
+# the reading form keeps the tool's name and refuses the argument, and the form
+# that sets it has a name of its own among the destructive operations. One name,
+# one effect.
+_ESCALATIONS = {
+    "check_health": ("fix", "repair_health", "check the store's integrity and repair what it finds"),
+    "deep_check": ("fix", "repair_deep_check", "data-quality analysis that repairs what it finds"),
+    "check_update": ("apply", "apply_update", "install the newer release"),
+}
+
+_DESCRIBE = "describe"
+
+
+class _Operation(NamedTuple):
+    name: str  #: what a caller passes as `op`
+    tool: str  #: the registered tool that runs it
+    gateway: str
+    schema: dict  #: what `args` is checked against
+    summary: str
+    refuses: str = ""  #: an argument this form does not take
+    sets: tuple = ()  #: the argument this form always sends, as (name, value)
+
+
+def _without_property(schema: dict, name: str) -> dict:
+    properties = {key: value for key, value in (schema.get("properties") or {}).items() if key != name}
+    trimmed = {**schema, "properties": properties}
+    if "required" in schema:
+        trimmed["required"] = [key for key in schema["required"] if key != name]
+    return trimmed
+
+
+def _gateway_of(tool) -> str:
+    if tool.annotations.readOnlyHint:
+        return READ_GATEWAY
+    return DESTRUCTIVE_GATEWAY if tool.annotations.destructiveHint else WRITE_GATEWAY
+
+
+def _operations(tools) -> dict[str, _Operation]:
+    operations: dict[str, _Operation] = {}
+    for tool in tools:
+        if tool.name in CORE_TOOLS:
+            continue
+        summary = _OPERATION_SUMMARIES[tool.name]
+        if tool.name in _ESCALATIONS:
+            argument, repair, repair_summary = _ESCALATIONS[tool.name]
+            schema = _without_property(tool.inputSchema, argument)
+            operations[tool.name] = _Operation(tool.name, tool.name, READ_GATEWAY, schema, summary, refuses=argument)
+            operations[repair] = _Operation(
+                repair, tool.name, DESTRUCTIVE_GATEWAY, schema, repair_summary, refuses=argument, sets=(argument, True)
+            )
+        else:
+            operations[tool.name] = _Operation(tool.name, tool.name, _gateway_of(tool), tool.inputSchema, summary)
+    return operations
+
+
+_OPERATIONS = _operations(registry._tools)
+_TOOLS_BY_NAME = {tool.name: tool for tool in registry._tools}
+
+
+def _signature(operation: _Operation) -> str:
+    properties = list(operation.schema.get("properties") or {})
+    required = [name for name in properties if name in (operation.schema.get("required") or [])]
+    optional = [name for name in properties if name not in required]
+    arguments = ", ".join(required + ([f"[{', '.join(optional)}]"] if optional else []))
+    return f"- {operation.name}({arguments}): {operation.summary}"
+
+
+_GATEWAY_OPENINGS = {
+    READ_GATEWAY: "Run one of CPersona's read-only operations that the tool list does not show.",
+    WRITE_GATEWAY: "Run one of CPersona's operations that change settings or state and delete nothing, and that the tool list does not show.",
+    DESTRUCTIVE_GATEWAY: "Run one of CPersona's operations that can delete or overwrite records or files, or install software, and that the tool list does not show.",
+}
+_GATEWAY_USE = (
+    " Give its name in `op` and its own arguments in `args`; required arguments come first below,"
+    " optional ones in brackets."
+)
+_DESCRIBE_HERE = (
+    f" `{_DESCRIBE}` returns the full description and argument schema of any operation of"
+    f" {READ_GATEWAY}, {WRITE_GATEWAY} or {DESTRUCTIVE_GATEWAY} without running it."
+)
+_DESCRIBE_THERE = f" {READ_GATEWAY}'s `{_DESCRIBE}` returns an operation's full description and argument schema."
+_DESCRIBE_LINE = f"- {_DESCRIBE}(op): the full description and argument schema of an operation"
+
+
+def _gateway_description(gateway: str) -> str:
+    lines = [_signature(operation) for operation in _OPERATIONS.values() if operation.gateway == gateway]
+    if gateway == READ_GATEWAY:
+        return "\n".join([_GATEWAY_OPENINGS[gateway] + _GATEWAY_USE + _DESCRIBE_HERE, _DESCRIBE_LINE, *lines])
+    return "\n".join([_GATEWAY_OPENINGS[gateway] + _GATEWAY_USE + _DESCRIBE_THERE, *lines])
+
+
+def _described(operation: _Operation) -> dict:
+    """An operation as `describe` returns it, and as a refused `args` is answered."""
+    described = {
+        "op": operation.name,
+        "gateway": operation.gateway,
+        "description": _TOOLS_BY_NAME[operation.tool].description,
+        "arguments": operation.schema,
+    }
+    if operation.sets:
+        described["sets"] = dict([operation.sets])
+    return described
+
+
+def _unknown_operation(gateway: str, op) -> dict:
+    here = sorted(name for name, operation in _OPERATIONS.items() if operation.gateway == gateway)
+    if gateway == READ_GATEWAY:
+        here = [_DESCRIBE, *here]
+    if isinstance(op, str) and op in _OPERATIONS:
+        elsewhere = _OPERATIONS[op].gateway
+        return error_response(f"{op} is an operation of {elsewhere}, not of {gateway}", use=elsewhere, operations=here)
+    return error_response(f"{gateway} has no operation {op!r}", operations=here)
+
+
+def _describe(arguments: dict) -> dict:
+    name = arguments.get("op")
+    if not isinstance(name, str) or name not in _OPERATIONS:
+        return error_response(f"no operation {name!r} to describe", operations=sorted(_OPERATIONS))
+    return {"ok": True, **_described(_OPERATIONS[name])}
+
+
+def _gateway_handler(gateway: str):
+    async def run(op: str, args: dict) -> dict:
+        if gateway == READ_GATEWAY and op == _DESCRIBE:
+            return _describe(args)
+        operation = _OPERATIONS.get(op)
+        if operation is None or operation.gateway != gateway:
+            return _unknown_operation(gateway, op)
+        if operation.refuses and operation.refuses in args and not operation.sets:
+            # The reading form of a tool whose one argument repairs or installs:
+            # that argument is not this form's to take, whatever value it carries.
+            if args[operation.refuses] not in (None, False):
+                argument, repair, _ = _ESCALATIONS[operation.tool]
+                return error_response(
+                    f"{operation.name} through {gateway} only reads; {argument} belongs to {repair}",
+                    use=DESTRUCTIVE_GATEWAY,
+                    op=repair,
+                )
+        call = {key: value for key, value in args.items() if key != operation.refuses}
+        try:
+            jsonschema.validate(instance=call, schema=operation.schema)
+        except jsonschema.ValidationError as invalid:
+            return error_response(f"{operation.name} does not take these arguments: {invalid.message}", **_described(operation))
+        if operation.sets:
+            call[operation.sets[0]] = operation.sets[1]
+        # The operation's own handler, as the guards below leave it: the call is
+        # authorised and read exactly as a call to the tool by its own name is.
+        return await registry._handlers[operation.tool](call)
+
+    return run
+
+
+_OP_PROPERTY = {"type": "string", "description": "The operation to run, by name."}
+_ARGS_PROPERTY = {"type": "object", "description": "The operation's own arguments."}
+
+registry.auto_tool(
+    "read_ops",
+    _gateway_description(READ_GATEWAY),
+    {"type": "object", "properties": {"op": _OP_PROPERTY, "args": _ARGS_PROPERTY}, "required": ["op"]},
+    _gateway_handler(READ_GATEWAY),
+    [("op", str), ("args", dict, None)],
+    annotations=ToolAnnotations(readOnlyHint=True),
+)
+registry.auto_tool(
+    "write_ops",
+    _gateway_description(WRITE_GATEWAY),
+    {"type": "object", "properties": {"op": _OP_PROPERTY, "args": _ARGS_PROPERTY}, "required": ["op"]},
+    _gateway_handler(WRITE_GATEWAY),
+    [("op", str), ("args", dict, None)],
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False),
+)
+registry.auto_tool(
+    "destructive_ops",
+    _gateway_description(DESTRUCTIVE_GATEWAY),
+    {"type": "object", "properties": {"op": _OP_PROPERTY, "args": _ARGS_PROPERTY}, "required": ["op"]},
+    _gateway_handler(DESTRUCTIVE_GATEWAY),
+    [("op", str), ("args", dict, None)],
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False),
+)
+
+
 # Below the last registration and above the capability guard, so a call is
 # authorised before its arguments are read.
 _install_surrogate_guard(registry)
@@ -3377,6 +3613,37 @@ ALWAYS_LOADED_TOOLS = ("reconstruct", "store", "archive_episode")
 for _tool in registry._tools:
     if _tool.name in ALWAYS_LOADED_TOOLS:
         _tool.meta = {**(_tool.meta or {}), "anthropic/alwaysLoad": True}
+
+
+# The tools `tools/list` shows (config.TOOL_SURFACE). Every definition in the list
+# is read by every session of a client that loads the list whole, and some clients
+# print the definition of each tool an agent looks up, every time it looks; most
+# sessions call the same few tools. So the default list carries those and the
+# gateways that reach the rest, and the full list carries every tool by its own
+# name.
+#
+# Only the answer to `tools/list` is narrowed. Every tool stays registered: the
+# SDK validates a call against its own cache of definitions, which the handler
+# below fills with all of them before the answer is cut. That keeps a caller that
+# speaks the protocol directly working against either list. It does not carry an
+# agent past the list: a client builds the tools its model may call from
+# `tools/list`, so a name the list leaves out never reaches this server from one.
+SHOWN_BY_DEFAULT = frozenset(CORE_TOOLS + GATEWAYS)
+
+_list_every_tool = registry.server.request_handlers[ListToolsRequest]
+
+
+async def _list_the_shown_tools(req):
+    listed = (await _list_every_tool(req)).root
+    if config.TOOL_SURFACE == "full":
+        # Every tool under its own name; the gateways would only say each one twice.
+        shown = [tool for tool in listed.tools if tool.name not in GATEWAYS]
+    else:
+        shown = [tool for tool in listed.tools if tool.name in SHOWN_BY_DEFAULT]
+    return ServerResult(listed.model_copy(update={"tools": shown}))
+
+
+registry.server.request_handlers[ListToolsRequest] = _list_the_shown_tools
 
 
 # =============================================================================

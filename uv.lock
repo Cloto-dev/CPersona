@@ -519,6 +519,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
     { name = "httpx" },
+    { name = "jsonschema" },
     { name = "mcp" },
     { name = "numpy" },
     { name = "pyjwt", extra = ["crypto"] },
@@ -539,6 +540,7 @@ mutation = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20.0,<1.0" },
     { name = "httpx", specifier = ">=0.27.0,<1.0" },
+    { name = "jsonschema", specifier = ">=4.20.0,<5" },
     { name = "mcp", specifier = ">=1.30.0,<2" },
     { name = "numpy", specifier = ">=1.24.0,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.14.0,<3" },

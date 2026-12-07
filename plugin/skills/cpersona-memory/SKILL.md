@@ -510,6 +510,7 @@ of the whole site is at <https://cloto-dev.github.io/CPersona/llms.txt>.
 | Dashboard | `open_dashboard` (deprecated, removed in 2.7) — when the person wants to see their memories, open the read-only dashboard and give them the `url` it returns; also tell them `cpersona dashboard` opens it without an agent |
 | Server version | `check_update` — is a newer (or a withdrawn) release of the server itself in play; installing one is opt-in and needs a restart |
 | Operator context | `get_operating_context` |
+| Gateways | `read_ops`, `write_ops`, `destructive_ops` — when the tool list shows only `store`, `reconstruct`, `get_contents`, `archive_episode`, `update_memory`, `delete_memory` and these three, every other tool above is an operation of one of them under the same name: `read_ops(op="list_memories", args={...})`. `read_ops(op="describe", args={"op": "<name>"})` returns an operation's full description and arguments |
 
 Argument details live in each tool's MCP description; the grouped reference
 with the contract each tool can surprise you with is

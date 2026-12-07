@@ -58,10 +58,12 @@ async def test_the_b1_refusal_contract_survives_the_transport(registry_server):
 
 
 @pytest.mark.asyncio
-async def test_the_advertised_schema_matches_what_the_handler_reads(registry_server):
+async def test_the_advertised_schema_matches_what_the_handler_reads(registry_server, monkeypatch):
     """The inert-in-production class: a handler can accept an argument the tool
     never advertises, so a client has no way to send it. Pin the two schemas the
     2.5.2 work depends on."""
+    # The default list leaves recall_with_context out; the full one advertises it.
+    monkeypatch.setattr(cpersona_server.config, "TOOL_SURFACE", "full")
     async with create_connected_server_and_client_session(registry_server) as session:
         listed = await session.list_tools()
     tools = {t.name: t for t in listed.tools}

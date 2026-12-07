@@ -325,6 +325,8 @@ _DESTRUCTIVE_TOOLS = {
     "check_health", "check_update", "declare_associations", "deep_check",
     "delete_agent_data", "delete_episode", "delete_memory", "export_memories",
     "import_memories", "merge_memories", "migrate_channel_axis",
+    # The gateway that reaches the destructive tools the default list leaves out.
+    "destructive_ops",
 }
 
 

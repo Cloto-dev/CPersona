@@ -629,6 +629,14 @@ ACL_CLASSIFICATION: dict[str, Demands] = {
     "migrate_channel_axis": _scoped(PERM_WRITE),
     # Read at baseline, read-write with apply=true (see _update_demands).
     "check_update": _update_demands,
+    # The gateways (server.py) each run the operation named in `op` through that
+    # operation's own guarded handler, so the demand that decides a call is the
+    # operation's, computed from the operation's arguments. Addressing a gateway
+    # asks only for a principal: what it answers on its own -- the names of its
+    # operations and their definitions -- is what `tools/list` shows anyone.
+    "read_ops": lambda args: _AUTHENTICATED_ONLY,
+    "write_ops": lambda args: _AUTHENTICATED_ONLY,
+    "destructive_ops": lambda args: _AUTHENTICATED_ONLY,
 }
 
 # Tools registered only under a setting, so each row exists only when its tool
