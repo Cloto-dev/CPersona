@@ -14414,6 +14414,20 @@
       "pattern": "# fix=true deletes rows \\(duplicate_content, empty_content\\) and rewrites others\\.",
       "fix_sketch": "State destructiveHint on the four tools, with the value the worst call each can make deserves, and test that no tool that writes leaves the hint out.",
       "fix_note": "The four tools are annotated destructiveHint=True, the worst thing one call can do, as declare_associations and merge_memories already are. For a host that follows the protocol's default nothing changes; no gate is lowered. migrate_channel_axis deletes nothing, and its description now says that instead of calling itself non-destructive, because a bulk rewrite is not the additive update a False hint would claim. tests/test_tool_annotations.py::test_a_tool_that_writes_says_whether_it_is_destructive fails when any tool that writes leaves the hint out, and test_a_tool_one_argument_makes_destructive_is_annotated_for_that_call fails when one of the four says False; tests/test_associations_declare.py pins the set of tools annotated destructive with the four added (M929-M933)."
+    },
+    {
+      "id": "bug-947",
+      "summary": "(LOW) When the local service a relay was using could no longer be had (it held its store's liveness lock without answering, or its record was unusable), every message that failed waited for it again before being answered: up to 32 seconds for a busy service, 10 for one expected to end. The recoveries run one at a time, so several messages sent together were answered one wait after another, for as long as the service stayed unusable. A relay that never had a service already looked once per message, because its first attempt had waited.",
+      "severity": "LOW",
+      "discovered": "2026-12-01T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/service.py",
+      "expected": "present",
+      "status": "fixed",
+      "category": "resource-budget",
+      "pattern": "patient=not waited_in_vain",
+      "fix_sketch": "Remember that a recovery waited and failed, and look once for the messages that fail after it, until a service is found.",
+      "fix_note": "The relay's recovery keeps one flag: set when a recovery that waited could not get a service, cleared when one is found. While it is set, a failing message looks once (ensure(patient=False)), the rule a relay without a service already followed. No second service can start because of it: the liveness lock is checked on every look, waited for or not. tests/test_local_service.py::test_a_recovery_that_waited_in_vain_is_not_waited_for_again fails without the flag, and test_a_service_that_answered_again_is_waited_for_the_next_time_it_fails fails when the flag is not cleared (M941)."
     }
   ]
 }

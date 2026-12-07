@@ -9541,6 +9541,16 @@ MUTATIONS += [
         breaks='a record with an unreadable date is stored as written today, and every search by time is misled',
         expect='test_import_markdown_tree.py::test_a_time_that_cannot_be_read_is_counted_as_lost_not_invented',
     ),
+    Mutation(
+        id='M941',
+        tests=('tests/test_local_service.py',),
+        target='relay recovery — after a recovery waited in vain, the messages that fail look once (bug-947)',
+        file='cpersona/service.py',
+        find='patient=not waited_in_vain)',
+        replace='patient=True)',
+        breaks='every message that fails waits for the unusable service again, one behind the other',
+        expect='test_local_service.py::test_a_recovery_that_waited_in_vain_is_not_waited_for_again',
+    ),
 ]
 
 
