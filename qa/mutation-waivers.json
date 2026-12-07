@@ -38,6 +38,24 @@
       "reverify_by": "2027-03-04",
       "tool_version": "cosmic-ray==8.4.6",
       "approved_by": "human"
+    },
+    {
+      "id": "waiver-003",
+      "fingerprint": "08d8ddd50ae20d21",
+      "code_context_hash": "36e8d8d952894f33",
+      "operator": "core/ReplaceBinaryOperator_BitOr_Mul",
+      "location": {
+        "file": "cpersona/importer/markdown_tree.py",
+        "definition": "_first",
+        "line_hint": 193
+      },
+      "classification": "operator_noise",
+      "reason": "The '|' being mutated is inside the return annotation `-> str | None` of `_first`. cpersona/importer/markdown_tree.py opens with `from __future__ import annotations`, so the annotation is stored as a string and never evaluated. The BitOr->Mul mutant (`str * None`) has no runtime effect and no test can observe it: the same annotation-`|` noise waiver-001 describes.",
+      "evidence": "structural: `from __future__ import annotations` at the top of cpersona/importer/markdown_tree.py. Measured: with the annotation rewritten to `-> str * None` the module imports and the package's 46 tests pass.",
+      "created": "2026-12-07",
+      "reverify_by": "2027-03-07",
+      "tool_version": "cosmic-ray==8.4.6",
+      "approved_by": null
     }
   ]
 }
