@@ -1161,6 +1161,10 @@ class _Listener:
         class Handler(http.server.BaseHTTPRequestHandler):
             def _answer(self):
                 listener.requests.append((self.command, self.path, dict(self.headers)))
+                # Read what was sent before answering. A socket closed with bytes
+                # still unread is reset, and the reset can reach the client before
+                # it has read the answer.
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 if len(listener.requests) == 1 and delay_first:
                     time.sleep(delay_first)
                 data = json.dumps(body).encode()
