@@ -978,6 +978,23 @@ def test_the_liveness_lock_is_held_per_open_file_and_freed_with_its_holder(tmp_p
                 os.close(fd)
 
 
+def _lock_frees(fd: int) -> bool:
+    """Whether ``fd`` can take the lock once its holder has been killed and reaped.
+
+    On POSIX the lock is gone by the time the holder is reaped, so this asks
+    once. On Windows the process a test starts from a virtual environment is
+    its launcher, and the interpreter that holds the lock is the launcher's
+    child: the child ends when the launcher does, and its lock with it, a few
+    milliseconds later (measured on a hosted Windows runner: 1 to 6 ms).
+    """
+    deadline = time.monotonic() + (10.0 if os.name == "nt" else 0.0)
+    while not fileperms.try_lock_file(fd):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
 def test_a_holder_that_is_killed_lets_go_of_the_liveness_lock(tmp_path):
     path = str(tmp_path / "k.alive")
     holder = subprocess.Popen(
@@ -991,7 +1008,7 @@ def test_a_holder_that_is_killed_lets_go_of_the_liveness_lock(tmp_path):
         assert fileperms.try_lock_file(fd) is False
         holder.kill()
         holder.wait(10)
-        assert fileperms.try_lock_file(fd) is True
+        assert _lock_frees(fd)
     finally:
         os.close(fd)
         if holder.poll() is None:
