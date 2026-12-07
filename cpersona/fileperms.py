@@ -316,7 +316,7 @@ def owned_paths() -> list[OwnedPath]:
     """
     import glob as _glob
 
-    from cpersona import block_index, coarse_index, config, recall_log, update_check, vector_index
+    from cpersona import block_index, coarse_index, config, recall_log, tool_surface, update_check, vector_index
     from cpersona.dashboard import remote as dashboard_remote
 
     db = config.DB_PATH
@@ -330,6 +330,7 @@ def owned_paths() -> list[OwnedPath]:
         OwnedPath(f"{db}-shm", "file", "the shared-memory index for the write-ahead log"),
         OwnedPath(sidecar, "file", "the calibrated thresholds that decide recall breadth"),
         OwnedPath(update_check.cache_path(), "file", "the cached release verdict"),
+        OwnedPath(tool_surface.record_path(), "file", "whether the store is new, which decides the tools it shows"),
         OwnedPath(config.alias_ledger_path(), "file", "which memory space each caller reaches"),
     ]
     out += [

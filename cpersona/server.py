@@ -66,6 +66,7 @@ from cpersona._vendored_mcp_common.validation import validate_int, validate_str
 from cpersona import service
 from cpersona import session
 from cpersona import tasks
+from cpersona import tool_surface
 from cpersona import vector
 from cpersona import vector_index
 from cpersona.admin_handlers import (
@@ -3615,7 +3616,7 @@ for _tool in registry._tools:
         _tool.meta = {**(_tool.meta or {}), "anthropic/alwaysLoad": True}
 
 
-# The tools `tools/list` shows (config.TOOL_SURFACE). Every definition in the list
+# The tools `tools/list` shows (cpersona/tool_surface.py). Every definition in the list
 # is read by every session of a client that loads the list whole, and some clients
 # print the definition of each tool an agent looks up, every time it looks; most
 # sessions call the same few tools. So the default list carries those and the
@@ -3635,7 +3636,7 @@ _list_every_tool = registry.server.request_handlers[ListToolsRequest]
 
 async def _list_the_shown_tools(req):
     listed = (await _list_every_tool(req)).root
-    if config.TOOL_SURFACE == "full":
+    if tool_surface.surface() == tool_surface.FULL:
         # Every tool under its own name; the gateways would only say each one twice.
         shown = [tool for tool in listed.tools if tool.name not in GATEWAYS]
     else:
@@ -3644,6 +3645,20 @@ async def _list_the_shown_tools(req):
 
 
 registry.server.request_handlers[ListToolsRequest] = _list_the_shown_tools
+
+
+def _tool_surface_of_the_request() -> str:
+    """What the client asked to be shown, from the header its relay sends; "" when
+    the request carries none or there is no request."""
+    try:
+        request = registry.server.request_context.request
+    except LookupError:
+        return ""
+    headers = getattr(request, "headers", None)
+    return (headers.get(tool_surface.HEADER, "") if headers is not None else "").strip().lower()
+
+
+tool_surface.read_connection_choice_with(_tool_surface_of_the_request)
 
 
 # =============================================================================
