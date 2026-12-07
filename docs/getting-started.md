@@ -6,7 +6,7 @@
 > wins.
 
 CPersona is an [MCP](https://modelcontextprotocol.io/) server. You install it,
-point an MCP client at it, and the client's agent gains `store` / `recall`
+point an MCP client at it, and the client's agent gains `store` / `reconstruct`
 tools that survive across sessions. Nothing else in your stack changes.
 
 ## Let your agent set it up
@@ -518,13 +518,20 @@ the session boundary is the whole point:
 >
 > …then, in a fresh session: "What did I tell you about the deploy runbook?"
 
+A new install shows the agent six tools and three gateways, and every other
+tool on this page is an operation of a gateway under the same name:
+`check_health` is `read_ops(op="check_health", args={...})`, and the repair is
+`repair_health` under `destructive_ops`. A store that was already in use keeps
+the full list. [`CPERSONA_TOOL_SURFACE`](configuration.md#core-settings)
+chooses.
+
 Two checks worth running once the corpus is real:
 
 - `check_health` — the registry-driven health check. `status` is the verdict;
   issues are severity-tagged (`critical` / `warn` / `info`), and
   `check_health(fix=true)` repairs the mechanical ones.
-- Watch recall responses for an `advisory` field. It means vector search is
-  not contributing. The severity says why: a `hint` means embeddings are
+- Watch `reconstruct` and `recall` responses for an `advisory` field. It means
+  vector search is not contributing. The severity says why: a `hint` means embeddings are
   unconfigured (`mode=none`), and a fault means a configured endpoint stopped
   answering. See
   [detecting a dead embedding server](operations.md#detecting-a-dead-embedding-server).

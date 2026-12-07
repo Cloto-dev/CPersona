@@ -278,6 +278,15 @@ If they do, the `cpersona-onboarding` skill brings them over.
 Once connected, follow these triggers **proactively** — do not wait to be asked.
 Use the `agent_id` chosen at setup (step 3) on every call.
 
+Your tool list is one of two. A store created by a recent server shows six tools
+(`store`, `reconstruct`, `get_contents`, `archive_episode`, `update_memory`,
+`delete_memory`) and three gateways; every other tool this skill names is then an
+operation of a gateway under the same name — `read_ops(op="list_memories",
+args={...})`, `write_ops(op="lock_memory", args={...})` — and `read_ops(op="describe",
+args={"op": "<name>"})` returns its full description. A store that was already in
+use shows every tool directly. `CPERSONA_TOOL_SURFACE` (`default` / `full`) in the
+client's MCP entry chooses; do not change it unless the user asks.
+
 ### Mandatory triggers
 
 1. **Session start** → `recall(agent_id, query="<keywords from the user's
@@ -423,7 +432,8 @@ afterwards.
 ### Maintenance (low frequency)
 
 - `check_health(agent_id, fix=true)` — deterministic integrity-check registry
-  + auto-repair. The tool description states the current check count and which
+  + auto-repair (through the gateways the repairing form is
+  `destructive_ops(op="repair_health")`, and `read_ops`'s `check_health` only reads). The tool description states the current check count and which
   findings gate; the verdict is `status` (healthy / degraded / unhealthy).
 - `deep_check(agent_id, fix=true)` — semantic quality pass.
 - `get_session_findings()` — pull the findings `check_health` computes, whole-database
