@@ -322,8 +322,9 @@ async def test_retract_refuses_a_json_boolean_as_an_id(clean_db, flag):
 # of them is a decision someone makes on purpose. It records the current
 # declarations; it is not a review of every tool left off it.
 _DESTRUCTIVE_TOOLS = {
-    "declare_associations", "delete_agent_data", "delete_episode", "delete_memory",
-    "export_memories", "import_memories", "merge_memories",
+    "check_health", "check_update", "declare_associations", "deep_check",
+    "delete_agent_data", "delete_episode", "delete_memory", "export_memories",
+    "import_memories", "merge_memories", "migrate_channel_axis",
 }
 
 
