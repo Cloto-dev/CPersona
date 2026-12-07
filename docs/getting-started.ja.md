@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:402ac90b33efeb7074a7116a1cb043b3c22a6d6c -->
+<!-- i18n-source: docs/getting-started.md@blob:ac08f03c34bf20d6415141f30a6fe62a06f461da -->
 
 # はじめに
 
@@ -10,7 +10,7 @@
 
 CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。インストールして
 MCP クライアントの接続先にすれば、クライアントのエージェントは、セッションをまたいで
-残る記憶を扱う `store` / `recall` ツールを使えるようになります。それ以外の構成は何も変わりません。
+残る記憶を扱う `store` / `reconstruct` ツールを使えるようになります。それ以外の構成は何も変わりません。
 
 ## エージェントに任せる { #let-your-agent-set-it-up }
 
@@ -476,15 +476,22 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 >
 > …そして新しいセッションで: 「デプロイ手順について何か言っていたよね?」
 
+新規インストールでは、エージェントに 6 つのツールと 3 つのゲートウェイが表示されます。
+このページにあるそれ以外のツールは、すべて同じ名前でゲートウェイの操作になります。
+`check_health` は `read_ops(op="check_health", args={...})` で、修復は
+`destructive_ops` の `repair_health` です。既に使っていたストアは、ツールの
+一覧をすべてそのまま保ちます。どちらにするかは
+[`CPERSONA_TOOL_SURFACE`](configuration.md#core-settings) で選びます。
+
 コーパスが実運用に入ったら、一度は走らせておきたい確認が 2 つあります。
 
 - `check_health`: 登録された検査の一覧 (レジストリ) に沿ったヘルスチェック。判定は `status`、検出項目は
   重大度つき (`critical` / `warn` / `info`) で、`check_health(fix=true)` が機械的な
   ものを修復します。
-- recall 応答に `advisory` フィールドが出ていないか。これはベクトル検索が寄与
-  していないという報告です。理由は重大度で区別します。`hint` は埋め込みが未設定
-  (`mode=none`) であること、fault は設定済みのエンドポイントが応答しなくなった
-  ことを意味します。
+- `reconstruct` と `recall` の応答に `advisory` フィールドが出ていないか。これは
+  ベクトル検索が寄与していないという報告です。理由は重大度で区別します。`hint` は
+  埋め込みが未設定 (`mode=none`) であること、fault は設定済みのエンドポイントが
+  応答しなくなったことを意味します。
   [埋め込みサーバーの死活検知](operations.md#detecting-a-dead-embedding-server)
   を参照してください。
 
