@@ -534,7 +534,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   starts no service and reads the file itself, read-only. The settings include API keys, so the
   list is used only when it is your own private file; otherwise the dashboard
   stops and says how to fix it (`chmod 600`). Left open past the service's idle
-  stop, the page starts the service again on its next read. With
+  stop, the page starts the service again on its next read, with the settings
+  noted by then. With
   `CPERSONA_LOCAL_SERVICE=off` the dashboard reads the file itself.
 - **A shortcut, and an app**: `cpersona dashboard --install-shortcut` makes a
   shortcut that opens that database's dashboard with a double-click: on Windows

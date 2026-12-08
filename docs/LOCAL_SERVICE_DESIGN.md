@@ -36,8 +36,9 @@ before launches the relay now.
    store's service, check its settings ([next section](#which-service-a-client-uses))
    and use it.
 3. If none runs, start one, detached from the client
-   ([how](#starting-a-service-that-outlives-its-client)), wait until it answers,
-   and record it. A service that runs but cannot be used (its record is missing or
+   ([how](#starting-a-service-that-outlives-its-client)), wait until it answers
+   as the service it started (with its settings digested under the salt it was
+   given, which nothing else on the machine knows), and record it. A service that runs but cannot be used (its record is missing or
    is not the owner's own file, or it does not answer as this store's service) is
    reported, and no second one is started: two services would both write the store.
 4. Forward the client's messages to it over loopback HTTP, with the existing stdio
@@ -141,10 +142,12 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   (`403`). `health` answers only a caller who reads every agent. A per-subject
   connection reads nothing yet (`403`). Only the local service's unnarrowed owner
   is told where the store is on disk, in an error or a failed health check.
-- **What it answers**: GET and HEAD. Any other method is `405`, and a path below
-  `/api/v1/` that names no route is `404` and never reaches the MCP endpoint. A
-  number too large for the store (an `id` or an `offset`) is `400`. One `health`
-  check runs at a time; one asked while another runs is `429`.
+- **What it answers**: GET and HEAD. A path below `/api/v1/` that names no route,
+  in whatever spelling (`/api/v1/memories/` and `/api/v1//memories` among them),
+  is `404` and never reaches the MCP endpoint; any other method on a route is
+  `405`. A number too large for the store (an `id` or an `offset`) is `400`. One
+  `health` check runs at a time, and it counts until it has finished even when the
+  caller that asked for it has gone; one asked meanwhile is `429`.
 - **One contract**: `tests/test_api_v1.py` sends every route to the local service
   and to an HTTP server as the server builds each, and compares each answer with
   the dashboard's.
@@ -152,9 +155,13 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 The command line's dashboard (`cpersona dashboard`) is the first client: it asks
 the store's service for every answer instead of opening the database file
 (`cpersona/dashboard/client.py`). It joins the running service whatever its
-settings, since a read does not depend on them, and finds it again for every read,
-so a page left open past the service's idle stop never sends a read to a program
-that took the port since. When none runs it starts one, and a terminal has none of
+settings, since a read does not depend on them. It tells that service from a
+program that took the port after the service stopped by the settings digests the
+service answers with: they are salted with a value only the service's record
+(owner-only) holds, and the record holds them too. It finds the service again for
+every read, and reads the note below again for every service it starts, so a page
+left open for days starts one with the settings the store's clients use then.
+When none runs it starts one, and a terminal has none of
 the settings a client's configuration gives its server, so each service notes the
 store's settings it runs with beside the store's path in the list the dashboard
 reads (`~/.cpersona/stores.json`, owner-only, API keys among the settings), and the
@@ -164,8 +171,10 @@ path spelled another way finds its clients' note.
 Settings choose the environment a service starts in, so they are trusted only from
 this user's private regular file and only under a store's setting names
 (`CPERSONA_*` and `EMBEDDING_*`, less the per-connection ones). A list that is not
-that file stops the dashboard with the reason, and a note rewriting it does not
-carry its settings over.
+that file stops the dashboard with the reason, before the dashboard notes the
+store in it; a note a server writes over it does not carry its settings over. The
+list is written through a temp file no other writer holds, which a failed write
+removes.
 
 With no settings noted (no client has used the store through its service yet, as
 right after an upgrade), the dashboard starts no service and reads the file

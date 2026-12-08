@@ -101,6 +101,14 @@ def main(argv: list[str] | None = None) -> int:
     except store.StoreError as e:
         print(e, file=sys.stderr)
         return 2
+    # Before the list is written again: a list this user does not keep private
+    # would be replaced by a private one without the settings it notes, so the
+    # dashboard would read the file itself and never say why.
+    try:
+        reader = client.reader_for(db)
+    except stores.UnusableNote as e:
+        print(f"The dashboard reads {db} through its CPersona service, whose settings are not known: {e}", file=sys.stderr)
+        return 2
     stores.remember(db)  # named once with --db, it opens without it next time
     if args.install_shortcut or args.remove_shortcut:
         from cpersona.dashboard import shortcut
@@ -144,13 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     sessions = local.Sessions(db)
     # The page's data comes from the store's local service (client.py), found or
-    # started once the port is held, so a port in use starts no service. None when
-    # the dashboard reads the file itself.
-    try:
-        reader = client.reader_for(db)
-    except stores.UnusableNote as e:
-        print(f"The dashboard reads {db} through its CPersona service, whose settings are not known: {e}", file=sys.stderr)
-        return 2
+    # started at the page's first read, once the port is held, so a port in use
+    # starts no service. None when the dashboard reads the file itself.
     try:
         server, url = web.make_server(
             db,

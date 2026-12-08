@@ -118,8 +118,9 @@ def make_app(
     name = store_name(db_path)
     # One health check at a time: each runs the whole of check_health and holds a
     # worker thread while it waits, so callers sending many at once would take the
-    # threads every other read needs.
-    checking = asyncio.Lock()
+    # threads every other read needs. The check is held here rather than by the
+    # request, so one whose caller went away still counts until it has finished.
+    checking = {"now": None}  # the running check's future, once one has run
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
@@ -140,15 +141,16 @@ def make_app(
         # Whether the router strips the mount point or not, read the path below it.
         if path.startswith(PREFIX):
             path = path[len(PREFIX):]
-        route = path.strip("/")
+        # One spelling per route: "/memories", not "//memories" or "/memories/".
+        route = path[1:] if path.startswith("/") else path
         if beside and route in beside:
             if scope.get("method") in beside[route]:
                 return await as_json(404, {"ok": False, "error": "not found"})
             return await as_json(405, {"ok": False, "error": "Method not allowed."}, beside[route])
-        if scope.get("method") not in ("GET", "HEAD"):
-            return await as_json(405, {"ok": False, "error": "This part of the API only reads."})
         if route != "health" and route not in ROUTES:
             return await as_json(404, {"ok": False, "error": "not found"})
+        if scope.get("method") not in ("GET", "HEAD"):
+            return await as_json(405, {"ok": False, "error": "This part of the API only reads."})
         reach, why = viewer()
         if reach is None:
             return await as_json(403, {"ok": False, "error": why})
@@ -157,16 +159,16 @@ def make_app(
             # reads every agent sees it.
             if health is None or not reach.everything:
                 return await as_json(404, {"ok": False, "error": "Store health is not shown here."})
-            if checking.locked():
+            if checking["now"] is not None and not checking["now"].done():
                 return await as_json(429, {"ok": False, "error": "A health check is running; ask again when it has finished."})
-            async with checking:
-                try:
-                    report = health(asyncio.get_running_loop())
-                    out = await asyncio.to_thread(report)
-                except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
-                    # The exception's text may name the store's path; only the owner's is told it.
-                    said = f": {e}" if local and reach.grants is None else "."
-                    return await as_json(502, {"ok": False, "error": f"The health check did not finish{said}"})
+            checking["now"] = asyncio.ensure_future(asyncio.to_thread(health(asyncio.get_running_loop())))
+            try:
+                # Shielded: a caller that goes away cancels its wait, not the check.
+                out = await asyncio.shield(checking["now"])
+            except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
+                # The exception's text may name the store's path; only the owner's is told it.
+                said = f": {e}" if local and reach.grants is None else "."
+                return await as_json(502, {"ok": False, "error": f"The health check did not finish{said}"})
             return await as_json(200, out)
         q = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
         passed = None if local and reach.grants is None else reach

@@ -180,6 +180,18 @@ async def test_a_path_that_names_no_route_never_reaches_the_mcp_endpoint(db, whe
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("where", ["local", "remote"])
+async def test_a_route_has_one_spelling(db, where):
+    apps, reached = _apps()
+    assert (await _get(apps[where], "/api/v1/memories")).status_code == 200
+    # Other spellings of it name no route, so a rule kept for the one spelling (in
+    # front of the server, say) is not walked around.
+    for path in ("/api/v1/memories/", "/api/v1//memories", "/api/v1/%2Fmemories", "/api/v1/memories//"):
+        assert (await _get(apps[where], path)).status_code == 404, (where, path)
+    assert reached == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["local", "remote"])
 async def test_only_reads_are_answered(db, where):
     apps, reached = _apps()
     for method in ("POST", "PUT", "DELETE", "PATCH"):
@@ -398,6 +410,59 @@ async def test_one_health_check_runs_at_a_time(db, monkeypatch):
     assert (await first).status_code == 200
     # Once it has finished, the next one runs.
     assert (await _get(apps["local"], "/api/v1/health")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_health_check_whose_caller_went_away_counts_until_it_has_finished(db, monkeypatch):
+    import asyncio
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow(loop):
+        def report():
+            started.set()
+            release.wait(10)
+            return {"status": "healthy"}
+        return report
+
+    monkeypatch.setattr(server, "_dashboard_health", slow)
+    apps, _ = _apps()
+    gone = asyncio.create_task(_get(apps["local"], "/api/v1/health"))
+    assert await asyncio.to_thread(started.wait, 10)
+    gone.cancel()  # the caller closed its connection; its check runs on in its thread
+    with contextlib.suppress(asyncio.CancelledError):
+        await gone
+    assert (await _get(apps["local"], "/api/v1/health")).status_code == 429
+    release.set()
+    for _ in range(200):
+        answer = await _get(apps["local"], "/api/v1/health")
+        if answer.status_code != 429:
+            break
+        await asyncio.sleep(0.01)
+    assert answer.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_dashboard_health_check_given_up_on_stops(monkeypatch):
+    import asyncio
+
+    stopped = asyncio.Event()
+
+    async def slow():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+
+    monkeypatch.setattr(server, "do_check_health", slow)
+    monkeypatch.setattr(server, "DASHBOARD_HEALTH_TIMEOUT_SECS", 0.05)
+    report = server._dashboard_health(asyncio.get_running_loop())
+    with pytest.raises(TimeoutError):
+        await asyncio.to_thread(report)
+    # Not left running beside the next check.
+    await asyncio.wait_for(stopped.wait(), 5)
 
 
 @pytest.mark.asyncio

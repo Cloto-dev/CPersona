@@ -130,6 +130,20 @@ def test_without_a_note_the_dashboard_reads_the_file_itself(stores_file, tmp_pat
     assert seen["read"] is None and seen["health"] is None
 
 
+def test_the_list_is_written_through_a_temp_file_no_other_writer_holds(stores_file, monkeypatch, tmp_path):
+    db = str(tmp_path / "a.db")
+    # A file at the name a writer would derive from the list's name and its process.
+    planted = tmp_path / f"stores.json.tmp.{os.getpid()}"
+    planted.write_text("planted")
+    known_stores.remember(db, {"CPERSONA_DB_PATH": db})
+    assert planted.read_text() == "planted"
+    assert known_stores.settings_of(db) == {"CPERSONA_DB_PATH": db}
+    # A write that fails leaves no temp file holding the list's keys behind.
+    monkeypatch.setattr(known_stores.os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("disk full")))
+    known_stores.remember(db, {"CPERSONA_DB_PATH": db, "EMBEDDING_API_URL": "http://127.0.0.1:18000"})
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("stores.json")) == ["stores.json", planted.name]
+
+
 # ---- The page's data comes from the reader it is given
 
 def test_the_handler_answers_from_the_reader_it_is_given_and_not_the_file(tmp_path):
@@ -177,7 +191,8 @@ def test_each_read_finds_the_service_again_and_goes_through_no_proxy(monkeypatch
 def test_a_route_that_is_not_one_word_is_not_sent(monkeypatch, tmp_path):
     reader = client.ServiceReader({})
     monkeypatch.setattr(service, "ensure", lambda env, **kw: pytest.fail("the service was asked"))
-    for route in ("/api/../../mcp/", "/api/x/../instance", "/api/overview/", "/api/Overview"):
+    # The service's own routes are not the read API's: instance names the store's path.
+    for route in ("/api/../../mcp/", "/api/x/../instance", "/api/overview/", "/api/Overview", "/api/instance", "/api/stop"):
         assert reader.answer("", route, {}, "")[0] == 404, route
 
 
@@ -239,6 +254,44 @@ def test_with_the_service_turned_off_the_dashboard_reads_the_file(monkeypatch, t
     monkeypatch.setattr(web, "make_server", lambda path, port, **kw: seen.update(kw) or (_ for _ in ()).throw(OSError("stop here")))
     assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
     assert seen["read"] is None and seen["health"] is None
+
+
+def test_a_service_the_page_starts_later_gets_the_settings_noted_by_then(stores_file, monkeypatch, tmp_path):
+    monkeypatch.delenv("CPERSONA_LOCAL_SERVICE", raising=False)
+    db = str(tmp_path / "a.db")
+    known_stores.remember(db, {"CPERSONA_DB_PATH": db, "EMBEDDING_API_URL": "http://127.0.0.1:18000"})
+    reader = client.reader_for(db, {})
+    # While the page was open, the store's clients moved to another embedding server
+    # and their service noted it; the clients would refuse a service on the old one.
+    known_stores.remember(db, {"CPERSONA_DB_PATH": db, "EMBEDDING_API_URL": "http://127.0.0.1:18001"})
+    started = []
+    monkeypatch.setattr(service, "ensure", lambda env, **kw: started.append(env) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
+    reader.connect()
+    assert started[-1]["EMBEDDING_API_URL"] == "http://127.0.0.1:18001"
+    if fileperms.mode_bits_are_enforced():
+        # A list widened meanwhile is reported on the page, not used.
+        os.chmod(stores_file, 0o644)
+        with pytest.raises(service.ServiceError, match="chmod 600"):
+            reader.connect()
+        assert len(started) == 1
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_a_list_this_user_does_not_keep_private_stops_the_dashboard_before_it_is_written(stores_file, monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("CPERSONA_LOCAL_SERVICE", raising=False)
+    db = str(tmp_path / "a.db")
+    known_stores.remember(db, {"CPERSONA_DB_PATH": db, "EMBEDDING_API_URL": "http://127.0.0.1:18000"})
+    os.chmod(stores_file, 0o644)
+    before = stores_file.read_text()
+    monkeypatch.setattr(store, "open_store", lambda path: type("C", (), {"close": lambda self: None})())
+    monkeypatch.setattr(local, "probe", lambda port: None)
+    monkeypatch.setattr(web, "make_server", lambda *a, **kw: pytest.fail("the dashboard started"))
+    assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
+    assert "chmod 600" in capsys.readouterr().err
+    # Left as it was: noting the store again would have replaced it with a private
+    # list without its settings, and the dashboard would have read the file instead.
+    assert stores_file.read_text() == before
+    assert os.stat(stores_file).st_mode & 0o777 == 0o644
 
 
 # ---- Real services

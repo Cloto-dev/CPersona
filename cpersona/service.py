@@ -650,7 +650,10 @@ def _running(
                 "was not started: two would both write the store. Try again once it answers; if it never "
                 f"does, {_how_to_end(key)}."
             )
-    if state != ANSWERED or seen is None or seen.get("key") != key:
+    # A client with settings tells its own service by them (below); one that takes
+    # the service whatever its settings tells it by the record.
+    unproven = settings is None and not _answers_as_recorded(info, seen or {})
+    if state != ANSWERED or seen is None or seen.get("key") != key or unproven:
         if _ended(key, end_wait):
             return None
         raise _held_but_unreachable(
@@ -671,9 +674,24 @@ def _running(
     return Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid, False, _idle_minutes(seen))
 
 
+def _answers_as_recorded(info: dict, seen: dict) -> bool:
+    """Whether the answer on the recorded port is the recorded service's own.
+
+    The key it answers with is derived from the store's path and anyone can work it
+    out; the settings it answers with are digests salted with the record's salt,
+    which only this user can read. After a service stops, its port is free for any
+    program on the machine to take, and a client that compares no settings (the
+    dashboard, which joins a service whatever its settings) would otherwise send
+    its reads, and the record's token, to whatever answers there.
+    """
+    recorded = info.get("settings")
+    return isinstance(recorded, dict) and seen.get("settings") == recorded
+
+
 def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], connection: str | None) -> Service:
     """Start the service for ``key``, wait for it to answer, and record it."""
     port, token, salt = _free_port(), secrets.token_urlsafe(32), secrets.token_hex(16)
+    digest = settings_digest(settings, salt)
     child = dict(env)
     child.update(
         {
@@ -682,7 +700,7 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
             "CPERSONA_HTTP_PORT": str(port),
             "CPERSONA_SERVICE_TOKEN": token,
             "CPERSONA_SERVICE_KEY": key,
-            "CPERSONA_SERVICE_SETTINGS": json.dumps(settings_digest(settings, salt), sort_keys=True),
+            "CPERSONA_SERVICE_SETTINGS": json.dumps(digest, sort_keys=True),
             "CPERSONA_DB_PATH": store,
         }
     )
@@ -698,7 +716,9 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
         deadline = time.monotonic() + START_TIMEOUT_SECS
         while True:
             state, seen = _probe(port, token, connection, timeout=1.0)
-            if state == ANSWERED and seen is not None and seen.get("key") == key:
+            # The port was free a moment ago and anything could have taken it since:
+            # only the service given this salt answers with these digests.
+            if state == ANSWERED and seen is not None and seen.get("key") == key and seen.get("settings") == digest:
                 break
             if not started.alive() or time.monotonic() > deadline:
                 tail = _log_tail(key)
@@ -716,6 +736,7 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
                 "pid": started.pid,
                 "token": token,
                 "salt": salt,
+                "settings": digest,
                 "version": __version__,
                 "started_at": time.time(),
             },
@@ -740,7 +761,7 @@ def known_services() -> list[dict]:
             info = _read_info(name[: -len(".json")])
             if info is not None:
                 running = instance(info["port"], info.get("token", ""), timeout=1.0) is not None
-                rows.append({k: v for k, v in info.items() if k not in ("token", "salt")} | {"running": running})
+                rows.append({k: v for k, v in info.items() if k not in ("token", "salt", "settings")} | {"running": running})
     return rows
 
 

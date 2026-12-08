@@ -25,6 +25,7 @@ copied into the private file a note writes. ``CPERSONA_DASHBOARD_STORES=false``
 stops the notes; a list already there is still read.
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -119,11 +120,18 @@ def remember(db_path: str, settings: dict[str, str] | None = None) -> None:
             row["settings"] = kept
         rows.insert(0, row)
         fileperms.makedirs_private(os.path.dirname(file))
-        # Written whole and swapped in, so a reader never sees half a list.
-        tmp = f"{file}.tmp.{os.getpid()}"
-        with fileperms.open_private(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"stores": rows[:MAX_STORES]}, fh, indent=1)
-        os.replace(tmp, file)
+        # Written whole and swapped in, so a reader never sees half a list. The
+        # list holds API keys: the temp file is one no other writer holds, and it
+        # is not left behind when the write fails.
+        tmp = fileperms.temp_beside(file)
+        try:
+            with fileperms.open_private(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"stores": rows[:MAX_STORES]}, fh, indent=1)
+            os.replace(tmp, file)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
     except Exception as e:  # noqa: BLE001 - a note for the dashboard, never a reason to stop
         logger.debug("could not note the store for the dashboard: %s", e)
 

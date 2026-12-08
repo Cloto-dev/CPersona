@@ -3207,12 +3207,22 @@ _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
 )
 
 
+#: How long the dashboard waits for its health report before it gives the check up.
+DASHBOARD_HEALTH_TIMEOUT_SECS = 120
+
+
 def _dashboard_health(loop: asyncio.AbstractEventLoop):
     """The dashboard's health report: check_health without repairs, on the server's
     loop (the page runs in another thread), cut to what the page shows."""
 
     def report() -> dict:
-        result = asyncio.run_coroutine_threadsafe(do_check_health(), loop).result(timeout=120)
+        running = asyncio.run_coroutine_threadsafe(do_check_health(), loop)
+        try:
+            result = running.result(timeout=DASHBOARD_HEALTH_TIMEOUT_SECS)
+        except BaseException:
+            # A check given up on stops too, rather than run on beside the next one.
+            running.cancel()
+            raise
         return {
             "status": result.get("status"),
             "severity_summary": result.get("severity_summary"),

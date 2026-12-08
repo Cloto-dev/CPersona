@@ -1755,3 +1755,72 @@ def test_a_service_directory_that_cannot_be_made_is_reported_to_the_client(isola
     assert sorted(reply["id"] for reply in replies) == [7, 8]
     for reply in replies:
         assert str(services) in reply["error"]["message"] and "Permission denied" in reply["error"]["message"]
+
+
+# --- who answers on the recorded port -----------------------------------------------
+
+
+def test_a_reader_that_takes_any_settings_does_not_take_a_stranger_on_the_recorded_port(isolated, no_spawn):
+    key = service.service_key(service.store_path(isolated))
+    # The service stopped and left its record; another program took its port and
+    # answers as the store's service would, with the key anyone can work out.
+    stranger = _Listener({"service": "cpersona", "key": key, "settings": {}, "idle_minutes": 30})
+    try:
+        _record(isolated, stranger.port)
+        with pytest.raises(service.ServiceError):
+            service.ensure(isolated, any_settings=True)
+        assert stranger.requests  # it was asked, and not taken: a service of its own was started
+        assert len(no_spawn) == 1
+    finally:
+        stranger.close()
+    # The service the record names answers with the digests the record holds, and
+    # is taken whatever its settings.
+    digest = service.settings_digest({"CPERSONA_MAX_MEMORIES": "7"}, "s")
+    own = _Listener({"service": "cpersona", "key": key, "settings": digest, "idle_minutes": 30})
+    try:
+        service._write_info(key, {"key": key, "port": own.port, "pid": os.getpid(), "token": "t", "salt": "s", "settings": digest})
+        found = service.ensure(isolated, any_settings=True)
+        assert found.url == f"http://127.0.0.1:{own.port}/mcp/" and not found.started
+        assert len(no_spawn) == 1
+    finally:
+        own.close()
+
+
+def test_a_start_does_not_take_what_answers_on_the_port_before_its_service_does(isolated, monkeypatch):
+    key = service.service_key(service.store_path(isolated))
+    # The port was free when it was chosen; another program bound it before the
+    # service did, and answers with the store's key.
+    stranger = _Listener({"service": "cpersona", "key": key, "settings": {}, "idle_minutes": 30})
+    ended = []
+
+    class Child:
+        pid = 4242
+
+        def alive(self):
+            return True
+
+        def end(self):
+            ended.append(self.pid)
+
+    monkeypatch.setattr(service, "_free_port", lambda: stranger.port)
+    monkeypatch.setattr(service, "_spawn", lambda env, log: Child())
+    monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.5)
+    try:
+        with pytest.raises(service.ServiceError, match="did not start"):
+            service.ensure(isolated)
+    finally:
+        stranger.close()
+    assert stranger.requests and ended == [4242]
+    assert not os.path.exists(os.path.join(service.service_dir(), f"{key}.json"))
+
+
+def test_the_service_list_leaves_out_what_tells_a_service_apart(isolated):
+    key = service.service_key(service.store_path(isolated))
+    fileperms.makedirs_private(service.service_dir())
+    digest = service.settings_digest({"CPERSONA_MAX_MEMORIES": "7"}, "s")
+    service._write_info(key, {"key": key, "port": 1, "pid": os.getpid(), "token": "t", "salt": "s", "settings": digest})
+    rows = service.known_services()
+    assert [row["key"] for row in rows] == [key] and rows[0]["running"] is False
+    # The digests prove the service to a reader that compares no settings; the
+    # token, the salt and they stay in the owner-only record.
+    assert not {"token", "salt", "settings"} & set(rows[0])

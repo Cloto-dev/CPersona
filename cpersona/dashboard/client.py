@@ -24,12 +24,12 @@ clients then serve themselves (until 2.7.0b1 removes the setting).
 """
 
 import os
-import re
 import threading
 
 import httpx
 
 from cpersona import known_stores, service
+from cpersona.dashboard import api
 
 #: How long one read may take: the pictures and groups of a large store are slow.
 READ_TIMEOUT_SECS = 120.0
@@ -48,7 +48,12 @@ def reader_for(db_path: str, environ: dict[str, str] | None = None) -> "ServiceR
     noted = known_stores.settings_of(db_path)
     if noted is None:
         return None
-    return ServiceReader(environ_for(db_path, noted, env))
+    return ServiceReader(environ_for(db_path, noted, env), renote=lambda: _noted_environ(db_path, env))
+
+
+def _noted_environ(db_path: str, environ) -> dict[str, str] | None:
+    noted = known_stores.settings_of(db_path)
+    return None if noted is None else environ_for(db_path, noted, environ)
 
 
 def _store_setting(name: str) -> bool:
@@ -74,14 +79,25 @@ class ServiceReader:
     report the dashboard's handler is given.
     """
 
-    def __init__(self, environ: dict[str, str]):
+    def __init__(self, environ: dict[str, str], renote=None):
         self.environ = environ
+        self._renote = renote
         self._lock = threading.Lock()
         self._service: service.Service | None = None
 
     def connect(self) -> service.Service:
         """Find the store's service, or start it. Raises :class:`service.ServiceError`."""
         with self._lock:
+            if self._renote is not None:
+                # Read again each time: a page stays open for days, and a service it
+                # starts gets the settings the store's clients use now, not the ones
+                # they used when the page opened (which those clients would refuse).
+                try:
+                    fresh = self._renote()
+                except known_stores.UnusableNote as e:
+                    raise service.ServiceError(str(e)) from None
+                if fresh is not None:
+                    self.environ = fresh
             self._service = service.ensure(self.environ, any_settings=True)
             return self._service
 
@@ -116,9 +132,10 @@ class ServiceReader:
     def answer(self, db_path: str, route: str, q: dict, name: str) -> tuple[int, object]:
         """One data request, ``route`` as the dashboard names it (``/api/<route>``)."""
         name = route.removeprefix("/api/")
-        # A route is one word; anything else (a dot segment, a slash) would reach
-        # another path of the service with the service's token.
-        if not re.fullmatch(r"[a-z]+", name):
+        # Only a route of the read API; anything else (the service's own instance or
+        # stop, a dot segment, a slash) would reach another path of the service with
+        # the service's token.
+        if name != "health" and name not in api.ROUTES:
             return 404, {"ok": False, "error": "not found"}
         try:
             response = self._get(name, q)
