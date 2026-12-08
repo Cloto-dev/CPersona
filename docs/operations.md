@@ -530,9 +530,12 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   which each local service notes in `stores.json` beside the path: a terminal has
   none of the settings an MCP client gives its server, and a service started
   without them would refuse the clients that come after it until it stops. With
-  no settings noted, it starts the service with the terminal's own. Left open past
-  the service's idle stop, the page starts the service again on its next read.
-  With `CPERSONA_LOCAL_SERVICE=off` the dashboard reads the file itself.
+  no settings noted, it starts the service with the terminal's own, and that
+  service does not note them as the store's. The settings include API keys, so the
+  list is used only when it is your own private file; otherwise the dashboard
+  stops and says how to fix it (`chmod 600`). Left open past the service's idle
+  stop, the page starts the service again on its next read. With
+  `CPERSONA_LOCAL_SERVICE=off` the dashboard reads the file itself.
 - **A shortcut, and an app**: `cpersona dashboard --install-shortcut` makes a
   shortcut that opens that database's dashboard with a double-click: on Windows
   on the desktop and in the Start menu (pin it to the taskbar from there), on

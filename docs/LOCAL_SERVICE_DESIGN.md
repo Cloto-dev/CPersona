@@ -143,7 +143,8 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   is told where the store is on disk, in an error or a failed health check.
 - **What it answers**: GET and HEAD. Any other method is `405`, and a path below
   `/api/v1/` that names no route is `404` and never reaches the MCP endpoint. A
-  number too large for the store (an `id` or an `offset`) is `400`.
+  number too large for the store (an `id` or an `offset`) is `400`. One `health`
+  check runs at a time; one asked while another runs is `429`.
 - **One contract**: `tests/test_api_v1.py` sends every route to the local service
   and to an HTTP server as the server builds each, and compares each answer with
   the dashboard's.
@@ -151,13 +152,21 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 The command line's dashboard (`cpersona dashboard`) is the first client: it asks
 the store's service for every answer instead of opening the database file
 (`cpersona/dashboard/client.py`). It joins the running service whatever its
-settings, since a read does not depend on them. When none runs it starts one, and
-a terminal has none of the settings a client's configuration gives its server, so
-each service notes the store's settings it runs with beside the store's path in
-the list the dashboard reads (`~/.cpersona/stores.json`, owner-only), and the
-dashboard starts the service with those. The list is read back only when it is this
-user's private regular file: settings someone else placed there would choose where
-the service sends what it embeds.
+settings, since a read does not depend on them, and finds it again for every read,
+so a page left open past the service's idle stop never sends a read to a program
+that took the port since. When none runs it starts one, and a terminal has none of
+the settings a client's configuration gives its server, so each service notes the
+store's settings it runs with beside the store's path in the list the dashboard
+reads (`~/.cpersona/stores.json`, owner-only, API keys among the settings), and the
+dashboard starts the service with those. The store is matched by the file, so a
+path spelled another way finds its clients' note.
+
+Settings choose the environment a service starts in, so they are trusted only from
+this user's private regular file and only under a store's setting names
+(`CPERSONA_*` and `EMBEDDING_*`, less the per-connection ones). A list that is not
+that file stops the dashboard with the reason, and a note rewriting it does not
+carry its settings over. With no settings noted, the dashboard starts the service
+with its own, and that service does not note them as the store's.
 
 ## Callers that declare no session key
 
