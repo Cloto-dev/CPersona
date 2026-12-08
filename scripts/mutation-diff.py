@@ -30,6 +30,9 @@ Three mutation surfaces coexist in this repo; keep them distinct:
     diff; advisory only.
 
 What this lane deliberately does NOT do:
+  * It does not run mutants inside annotations Python never evaluates: no test
+    can kill them, so they are left out before the sample is drawn and counted
+    apart (UNEVALUATED_ANNOTATION_OUTPUT).
   * It is not a mutation-adequacy score. Survivors are recorded, never required
     to be killed. Triage vocabulary and waivers are L2 (#295).
   * It does not catch test-only regressions. A diff that only touches tests
@@ -52,6 +55,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -97,6 +101,18 @@ ENGINE_VERSION = "8.4.6"
 # same sample, so a re-run of the same commit measures the same mutants.
 NOT_SAMPLED_OUTPUT = "mutation-diff: not sampled (over the mutant limit)"
 DEFAULT_SEED = "cpersona-mutation-diff"
+
+# A mutant inside an annotation that Python never evaluates changes text that
+# nothing runs, so no test can kill it, and the waiver registry, which takes one
+# operator on one line at a time, chased the same annotation through one
+# operator after another as the sample moved with the diff. Such mutants are left
+# out before the sample is drawn and counted apart, like the other filters.
+# Which annotations are never evaluated (measured on Python 3.11 and 3.13): in a
+# module with `from __future__ import annotations` (PEP 563), every one; without
+# it, those of local variables inside a function. Every other annotation is
+# evaluated when its definition runs, so a mutant there fails on import and is
+# no noise: it is left in.
+UNEVALUATED_ANNOTATION_OUTPUT = "mutation-diff: inside an annotation that is never evaluated"
 
 # cosmic-ray records a test command it stopped at the timeout as KILLED, with this
 # as its output. A surviving mutant runs the whole command, so a survivor cut off
@@ -293,6 +309,89 @@ def pending_specs(session: Path) -> list[tuple[str, str, int, str]]:
         con.close()
 
 
+def unevaluated_annotations(source: str) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+    """The spans of the annotations in ``source`` that Python never evaluates, as
+    ``((row, col), (end_row, end_col))``: rows from 1 and columns in characters from
+    0, the positions cosmic-ray records for a mutant (``ast`` counts columns in
+    UTF-8 bytes, so they are converted)."""
+    tree = ast.parse(source)
+    postponed = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in tree.body
+    )
+    lines = source.splitlines()
+
+    def column(row: int, offset: int) -> int:
+        return len(lines[row - 1].encode("utf-8")[:offset].decode("utf-8", errors="replace"))
+
+    spans: list[tuple[tuple[int, int], tuple[int, int]]] = []
+
+    def add(node: ast.expr) -> None:
+        spans.append(
+            (
+                (node.lineno, column(node.lineno, node.col_offset)),
+                (node.end_lineno, column(node.end_lineno, node.end_col_offset)),
+            )
+        )
+
+    def walk(node: ast.AST, in_function: bool) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and postponed:
+            arguments = node.args
+            for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg):
+                if arg is not None and arg.annotation is not None:
+                    add(arg.annotation)
+            if node.returns is not None:
+                add(node.returns)
+        if isinstance(node, ast.AnnAssign) and (postponed or in_function):
+            add(node.annotation)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inside = True
+        elif isinstance(node, ast.ClassDef):
+            inside = False  # a class body is its own scope; its annotations are evaluated
+        else:
+            inside = in_function
+        for child in ast.iter_child_nodes(node):
+            walk(child, inside)
+
+    walk(tree, False)
+    return spans
+
+
+def mark_unevaluated_annotations(session: Path, repo: Path) -> int:
+    """Record each pending mutant that lies wholly inside an annotation Python never
+    evaluates as SKIPPED, so it is neither sampled nor run. Returns how many."""
+    con = sqlite3.connect(str(session))
+    try:
+        pending = con.execute(
+            "SELECT ms.job_id, ms.module_path, ms.start_pos_row, ms.start_pos_col, "
+            "       ms.end_pos_row, ms.end_pos_col "
+            "FROM mutation_specs ms "
+            "LEFT JOIN work_results wr ON wr.job_id = ms.job_id "
+            "WHERE wr.job_id IS NULL"
+        ).fetchall()
+        spans_of: dict[str, list] = {}
+        left_out = []
+        for job_id, module_path, row, col, end_row, end_col in pending:
+            if module_path not in spans_of:
+                try:
+                    spans_of[module_path] = unevaluated_annotations((repo / module_path).read_text(encoding="utf-8"))
+                except (OSError, SyntaxError, UnicodeDecodeError):
+                    spans_of[module_path] = []  # unreadable: leave its mutants to run
+            start, end = (row, col), (end_row, end_col)
+            if any(first <= start and end <= last for first, last in spans_of[module_path]):
+                left_out.append(job_id)
+        con.executemany(
+            "INSERT INTO work_results (job_id, worker_outcome, output) VALUES (?, 'SKIPPED', ?)",
+            [(job_id, UNEVALUATED_ANNOTATION_OUTPUT) for job_id in left_out],
+        )
+        con.commit()
+        return len(left_out)
+    finally:
+        con.close()
+
+
 def _tiebreak(seed: str, *parts: object) -> str:
     return hashlib.sha256("\x1f".join([seed, *map(str, parts)]).encode("utf-8")).hexdigest()
 
@@ -368,6 +467,7 @@ def apply_limit(session: Path, limit: int, seed: str) -> dict | None:
 def classify(session: Path, repo: Path, active: dict[str, dict]) -> dict:
     counts = {
         "skipped_by_filter": 0,
+        "skipped_unevaluated_annotation": 0,
         "not_sampled": 0,
         "killed": 0,
         "survived": 0,
@@ -397,6 +497,8 @@ def classify(session: Path, repo: Path, active: dict[str, dict]) -> dict:
             counts["not_executed"] += 1
         elif w == "SKIPPED" and output == NOT_SAMPLED_OUTPUT:
             counts["not_sampled"] += 1
+        elif w == "SKIPPED" and output == UNEVALUATED_ANNOTATION_OUTPUT:
+            counts["skipped_unevaluated_annotation"] += 1
         elif w == "SKIPPED":
             counts["skipped_by_filter"] += 1
         elif w != "NORMAL":
@@ -511,6 +613,12 @@ def write_summary(report: dict, path: str | None) -> None:
                 f"**killed by the timeout:** {report['killed_by_timeout']} of the killed mutants were stopped at the "
                 f"{report.get('timeout_seconds')}s limit, not by a failing test — cosmic-ray counts them as killed, "
                 "but no test was seen to notice them.",
+                "",
+            ]
+        if c.get("skipped_unevaluated_annotation"):
+            lines += [
+                f"**left out:** {c['skipped_unevaluated_annotation']} mutants inside annotations Python never "
+                "evaluates (no test can kill them), before the sample was drawn.",
                 "",
             ]
         cov = report.get("line_coverage") or {}
@@ -669,6 +777,8 @@ def main(argv: list[str] | None = None) -> int:
     # so enabling exclusions later needs no wiring change. Note the positional
     # arg order (session then config) — unlike cr-filter-git's --config flag.
     run(["cr-filter-operators", str(session), str(run_config)], check=False)
+    # Before the limit, so the sample is drawn from mutants a test could kill.
+    mark_unevaluated_annotations(session, REPO)
 
     pending = count_pending(session)
 
