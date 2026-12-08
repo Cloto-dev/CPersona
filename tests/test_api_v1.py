@@ -195,6 +195,45 @@ async def test_the_local_services_own_routes_still_answer_ahead_of_the_api(db):
     apps, _ = _apps()
     response = await _get(apps["local"], "/api/v1/instance")
     assert response.status_code == 200 and response.json()["service"] == "cpersona"
+    # The API's mount is handed every path below the prefix that no route matched
+    # in full, these routes with another method among them: refused as they would be.
+    refused = await _get(apps["local"], "/api/v1/stop")
+    assert refused.status_code == 405 and refused.headers["allow"] == "POST"
+    assert (await _get(apps["local"], "/api/v1/instance", method="POST")).status_code == 405
+    # Another spelling of their paths names nothing here, and stops nothing.
+    assert (await _get(apps["local"], "/api/v1/instance/")).status_code == 404
+    assert (await _get(apps["local"], "/api/v1/stop/", method="POST")).status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["local", "remote"])
+async def test_a_number_too_large_for_the_store_is_a_bad_request(db, where):
+    await _two_agents(db)
+    apps, _ = _apps()
+    for route, params in (("memory", {"id": "9" * 30}), ("memories", {"offset": "9" * 30}), ("graph", {"around": "9" * 30})):
+        response = await _get(apps[where], f"/api/v1/{route}", params=params)
+        assert response.status_code == 400 and response.json()["ok"] is False, (where, route)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_health_check_tells_only_the_owner_why(db, monkeypatch):
+    def broken(loop):
+        def report():
+            raise RuntimeError("cannot read /srv/secret/store.db")
+        return report
+
+    monkeypatch.setattr(server, "_dashboard_health", broken)
+    apps, _ = _apps()
+    remote = await _get(apps["remote"], "/api/v1/health")
+    assert remote.status_code == 502 and "/srv/secret" not in remote.text
+    local = await _get(apps["local"], "/api/v1/health")
+    assert local.status_code == 502 and "/srv/secret" in local.text
+
+
+def test_the_store_is_named_by_its_file_whichever_separator_its_path_uses():
+    assert api.store_name("/srv/data/store.db") == "store.db"
+    assert api.store_name("C:\\Users\\me\\store.db") == "store.db"
+    assert api.store_name("store.db") == "store.db"
 
 
 @pytest.mark.asyncio
@@ -251,6 +290,24 @@ async def test_a_client_that_reads_every_agent_sees_both(db):
     apps, _ = _apps()
     listed = json.dumps((await _get(apps["remote"], "/api/v1/memories", token="tok-v")).json())
     assert "alpha note" in listed and "bravo secret" in listed
+
+
+@pytest.mark.asyncio
+async def test_with_an_acl_the_local_service_reads_what_the_local_principal_may(db):
+    # Every request to the local service is the reserved "local" principal, as the
+    # stdio process was: the read API shows it no more than its tools would.
+    ids = await _two_agents(db)
+    acl.activate(acl.AclConfig(grants_by_client={"local": {"a": acl.PERM_READ}}, token_entries=()))
+    apps, _ = _apps()
+    app = apps["local"]
+    listed = json.dumps((await _get(app, "/api/v1/memories")).json())
+    assert "alpha note" in listed and "bravo" not in listed
+    assert (await _get(app, "/api/v1/memory", params={"id": str(ids["b"])})).status_code == 404
+    assert (await _get(app, "/api/v1/health")).status_code == 404
+    # A table with no row for the local principal grants it nothing.
+    acl.activate(acl.AclConfig(grants_by_client={"v": {"*": acl.PERM_READ}}, token_entries=(("tok-v", "v"),)))
+    apps, _ = _apps()
+    assert (await _get(apps["local"], "/api/v1/memories")).status_code == 403
 
 
 @pytest.mark.asyncio

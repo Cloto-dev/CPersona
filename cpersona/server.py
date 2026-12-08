@@ -4764,7 +4764,7 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
 
     reads = dashboard_api.make_app(
         config.DB_PATH,
-        dashboard_api.owner_viewer,
+        dashboard_api.caller_viewer,
         _dashboard_health,
         local=True,
         beside={"instance": ("GET", "HEAD"), "stop": ("POST",)},

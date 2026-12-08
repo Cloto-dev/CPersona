@@ -10,7 +10,9 @@ Who can read it is settled before a request reaches this app, by the server it i
 mounted in: the local service's token and loopback Host check, or an HTTP server's
 bearer token and access table. What a caller sees is then narrowed the way the
 remote dashboard narrows it (``Scope``): to the agents their grants let them read,
-and the store's health only to a caller who reads every agent.
+and the store's health only to a caller who reads every agent. With an access
+table, the local service's caller is the reserved ``local`` principal, narrowed to
+its grants as its tools are.
 
 Only GET and HEAD are answered. A path that names no route answers 404 here and
 never falls through to the MCP endpoint mounted beside it.
@@ -18,6 +20,7 @@ never falls through to the MCP endpoint mounted beside it.
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from urllib.parse import parse_qs
 
@@ -56,11 +59,12 @@ NO_GRANTS = "This client has no grants."
 
 
 def caller_viewer() -> tuple[Scope | None, str]:
-    """The current caller's reach on an HTTP server, or None and why it has none.
+    """The current caller's reach, or None and why it has none.
 
-    Without an access table the server has one owner (or none who authenticates),
-    who reads everything, as every tool lets them. With one, the principal the
-    bearer check resolved is narrowed to its client's grants.
+    Without an access table the store has one owner (or, on an HTTP server, none
+    who authenticates), who reads everything, as every tool lets them. With one,
+    the principal the server put on the request is narrowed to its client's
+    grants: the one the bearer check resolved, or the local service's ``local``.
     """
     config = acl.active_config()
     if config is None:
@@ -76,9 +80,10 @@ def caller_viewer() -> tuple[Scope | None, str]:
     return Scope(grants), ""
 
 
-def owner_viewer() -> tuple[Scope | None, str]:
-    """The local service's caller: the store's owner, who reads everything."""
-    return Scope(None), ""
+def store_name(db_path: str) -> str:
+    """The file name of the store, whichever separator its path uses: the rest of
+    the path is not a remote caller's to see."""
+    return re.split(r"[\\/]", db_path)[-1]
 
 
 def make_app(
@@ -97,17 +102,20 @@ def make_app(
     loop, so it runs in a worker thread.
 
     ``local`` is True on the local service, whose caller is the store's owner on
-    this machine: an error may then say where the store is. Anywhere else the
-    caller's reach is passed on even when it is everything, which keeps the path
-    out of what a remote caller is told, as the remote dashboard does.
+    this machine: an error may then say where the store is. Anywhere else, and on
+    the local service when an access table narrows its caller, the caller's reach
+    is passed on, which keeps the path out of what a remote caller is told, as the
+    remote dashboard does.
 
     ``beside`` names the routes the server serves next to this app under the same
     prefix, with the methods each takes (the local service's ``instance`` and
     ``stop``). The router hands this app every path below the prefix that no route
     matched in full, so a request to one of those with another method lands here,
-    and is answered 405 as that route's own refusal would have been.
+    and is answered 405 as that route's own refusal would have been. A request
+    with a method the route takes lands here only on another spelling of its path
+    (a trailing slash), which names no route here: 404.
     """
-    name = db_path.rsplit("/", 1)[-1]
+    name = store_name(db_path)
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
@@ -130,6 +138,8 @@ def make_app(
             path = path[len(PREFIX):]
         route = path.strip("/")
         if beside and route in beside:
+            if scope.get("method") in beside[route]:
+                return await as_json(404, {"ok": False, "error": "not found"})
             return await as_json(405, {"ok": False, "error": "Method not allowed."}, beside[route])
         if scope.get("method") not in ("GET", "HEAD"):
             return await as_json(405, {"ok": False, "error": "This part of the API only reads."})
@@ -147,9 +157,12 @@ def make_app(
                 report = health(asyncio.get_running_loop())
                 return await as_json(200, await asyncio.to_thread(report))
             except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
-                return await as_json(502, {"ok": False, "error": f"The health check did not finish: {e}"})
+                # The exception's text may name the store's path; only the owner's is told it.
+                said = f": {e}" if local and reach.grants is None else "."
+                return await as_json(502, {"ok": False, "error": f"The health check did not finish{said}"})
         q = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
-        code, out = await asyncio.to_thread(web.answer, db_path, f"/api/{route}", q, name, None if local else reach)
+        passed = None if local and reach.grants is None else reach
+        code, out = await asyncio.to_thread(web.answer, db_path, f"/api/{route}", q, name, passed)
         return await as_json(code, out)
 
     return app

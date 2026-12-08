@@ -172,7 +172,8 @@ def answer(db_path: str, route: str, q: dict, name: str, scope=None) -> tuple[in
                     raise ValueError(f"lens is one of {', '.join(overall.LENSES)}")
             else:
                 return _err(404, "not found")
-    except ValueError as e:
+    except (ValueError, OverflowError) as e:
+        # OverflowError: a number too large for SQLite, given as an id or an offset.
         return _err(400, str(e))
     except sqlite3.Error as e:
         return _err(500, f"The database could not be read: {e}" if scope is None else "The database could not be read.")
