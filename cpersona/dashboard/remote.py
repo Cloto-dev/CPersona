@@ -261,7 +261,7 @@ def make_app(
     ``health`` makes the store's health report for the server's running loop; the
     report waits on that loop, so it is called from a worker thread.
     """
-    name = api.store_name(db_path)
+    name = api.store_name(db_path)  # bug-861: cut at either separator
 
     async def app(scope, receive, send):
         if scope["type"] != "http":

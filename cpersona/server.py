@@ -5305,14 +5305,14 @@ async def main():
         # Note the database for `cpersona dashboard`, which a terminal or a desktop
         # shortcut runs without the MCP client's configuration (known_stores.py).
         # A local service notes the settings it runs with too: the dashboard starts
-        # the service with them when none is running.
+        # the service with them when none is running. Not one the dashboard started
+        # with its own settings for want of a note: those are a guess.
         from cpersona import known_stores
         from cpersona import service as local_service
 
         transport = config.transport()
-        known_stores.remember(
-            config.DB_PATH, local_service.store_settings() if transport == "local-service" else None
-        )
+        noted = transport == "local-service" and os.environ.get(local_service.GUESSED_SETTING) != "1"
+        known_stores.remember(config.DB_PATH, local_service.store_settings() if noted else None)
 
         if transport == "stdio":
             await _run_stdio_server()

@@ -15,11 +15,14 @@ clients configured it rather than with no settings at all. A service started wit
 other settings would refuse the clients that come after it.
 
 The list is ``~/.cpersona/stores.json`` (``CPERSONA_DASHBOARD_STORES_PATH`` moves
-it), owner-only, and holds paths, times and those settings: nothing read from a
-store. The settings are read back only from a private regular file of this user's
-own: settings planted by someone else would choose where the service sends
-what it embeds. ``CPERSONA_DASHBOARD_STORES=false`` stops the notes; a list already
-there is still read.
+it), owner-only, and holds paths, times and those settings, API keys among them:
+nothing read from a store. Settings choose the environment a service starts in,
+what it runs and where it sends what it embeds, so they are used only from this
+user's private regular file, and only under the names a store's settings have
+(``CPERSONA_*`` and ``EMBEDDING_*``, less the ones that describe one connection).
+A list that is not that file has its paths read but its settings neither used nor
+copied into the private file a note writes. ``CPERSONA_DASHBOARD_STORES=false``
+stops the notes; a list already there is still read.
 """
 
 import json
@@ -50,6 +53,46 @@ def _read(file: str) -> list[dict]:
     return [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("path"), str)]
 
 
+class UnusableNote(Exception):
+    """The list cannot be trusted with settings; the message says why and what to do."""
+
+
+def _private_rows(file: str) -> list[dict] | None:
+    """The list's rows when it is this user's private regular file (none when it is
+    missing or unreadable as a list); None when it is something else."""
+    try:
+        text = fileperms.read_private(file)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    rows = data.get("stores") if isinstance(data, dict) else None
+    return [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("path"), str)]
+
+
+def _store_setting(name, value) -> bool:
+    """Whether ``name`` is one of a store's settings, the only names read back."""
+    from cpersona import service  # noqa: PLC0415 - the relay's names, without its import at startup
+
+    return (
+        isinstance(name, str)
+        and isinstance(value, str)
+        and name.startswith(service.SETTING_PREFIXES)
+        and name not in service.CONNECTION_SETTINGS
+    )
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def remember(db_path: str, settings: dict[str, str] | None = None) -> None:
     """Note that a server opens ``db_path`` now, with ``settings`` when it is a local
     service (None keeps the settings noted before). Never raises: a server starts
@@ -61,7 +104,11 @@ def remember(db_path: str, settings: dict[str, str] | None = None) -> None:
     try:
         full = os.path.abspath(db_path)
         file = path()
-        rows = _read(file)
+        rows = _private_rows(file)
+        if rows is None:
+            # Not this user's private file: its paths are kept, its settings are not
+            # carried into the private file written below, which would vouch for them.
+            rows = [{k: v for k, v in r.items() if k != "settings"} for r in _read(file)]
         before = next((r for r in rows if r["path"] == full), {})
         rows = [r for r in rows if r["path"] != full]
         row = {"path": full, "last_used": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -89,18 +136,24 @@ def known() -> list[dict]:
 
 
 def settings_of(db_path: str) -> dict[str, str] | None:
-    """The settings the last local service of ``db_path`` ran with, or None when
-    none is noted or the list is not this user's private file."""
+    """The store settings the last local service of ``db_path`` ran with, its
+    ``CPERSONA_DB_PATH`` spelled as its clients spell the file; None when none
+    are noted.
+
+    The file is matched by what it is, so a path spelled another way (a link, a
+    relative path) finds its clients' note. Raises :class:`UnusableNote` when the
+    list is not this user's private file: settings are then not known, and a
+    caller that would act on them stops rather than guess.
+    """
+    file = path()
+    rows = _private_rows(file)
+    if rows is None:
+        raise UnusableNote(
+            f"{file} is not this user's private file, so the settings it notes are not used. "
+            f"If it is your own and only its permissions were widened, `chmod 600 {file}` makes it usable again."
+        )
     full = os.path.abspath(db_path)
-    try:
-        data = json.loads(fileperms.read_private(path()))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as e:
-        logger.warning("not using the settings noted in %s: %s", path(), e)
-        return None
-    rows = data.get("stores") if isinstance(data, dict) else None
-    for row in rows or []:
-        if isinstance(row, dict) and row.get("path") == full and isinstance(row.get("settings"), dict):
-            return {k: v for k, v in row["settings"].items() if isinstance(k, str) and isinstance(v, str)}
+    for row in rows:
+        if isinstance(row.get("settings"), dict) and (row["path"] == full or _same_file(row["path"], full)):
+            return {k: v for k, v in row["settings"].items() if _store_setting(k, v)}
     return None

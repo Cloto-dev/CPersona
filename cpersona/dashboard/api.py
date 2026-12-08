@@ -116,6 +116,10 @@ def make_app(
     (a trailing slash), which names no route here: 404.
     """
     name = store_name(db_path)
+    # One health check at a time: each runs the whole of check_health and holds a
+    # worker thread while it waits, so callers sending many at once would take the
+    # threads every other read needs.
+    checking = asyncio.Lock()
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
@@ -153,13 +157,17 @@ def make_app(
             # reads every agent sees it.
             if health is None or not reach.everything:
                 return await as_json(404, {"ok": False, "error": "Store health is not shown here."})
-            try:
-                report = health(asyncio.get_running_loop())
-                return await as_json(200, await asyncio.to_thread(report))
-            except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
-                # The exception's text may name the store's path; only the owner's is told it.
-                said = f": {e}" if local and reach.grants is None else "."
-                return await as_json(502, {"ok": False, "error": f"The health check did not finish{said}"})
+            if checking.locked():
+                return await as_json(429, {"ok": False, "error": "A health check is running; ask again when it has finished."})
+            async with checking:
+                try:
+                    report = health(asyncio.get_running_loop())
+                    out = await asyncio.to_thread(report)
+                except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
+                    # The exception's text may name the store's path; only the owner's is told it.
+                    said = f": {e}" if local and reach.grants is None else "."
+                    return await as_json(502, {"ok": False, "error": f"The health check did not finish{said}"})
+            return await as_json(200, out)
         q = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
         passed = None if local and reach.grants is None else reach
         code, out = await asyncio.to_thread(web.answer, db_path, f"/api/{route}", q, name, passed)

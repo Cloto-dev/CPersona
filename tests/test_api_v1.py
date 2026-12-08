@@ -371,6 +371,32 @@ async def test_store_health_is_shown_only_to_a_caller_who_reads_every_agent(db, 
 
 
 @pytest.mark.asyncio
+async def test_one_health_check_runs_at_a_time(db, monkeypatch):
+    import asyncio
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow(loop):
+        def report():
+            started.set()
+            release.wait(10)
+            return {"status": "healthy"}
+        return report
+
+    monkeypatch.setattr(server, "_dashboard_health", slow)
+    apps, _ = _apps()
+    first = asyncio.create_task(_get(apps["local"], "/api/v1/health"))
+    assert await asyncio.to_thread(started.wait, 10)
+    second = await _get(apps["local"], "/api/v1/health")
+    assert second.status_code == 429
+    release.set()
+    assert (await first).status_code == 200
+    # Once it has finished, the next one runs.
+    assert (await _get(apps["local"], "/api/v1/health")).status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_with_the_remote_dashboard_off_an_http_server_has_no_read_api(db, monkeypatch):
     await _two_agents(db)
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", False)

@@ -144,7 +144,11 @@ def main(argv: list[str] | None = None) -> int:
     sessions = local.Sessions(db)
     # The page's data comes from the store's local service (client.py), found or
     # started once the port is held, so a port in use starts no service.
-    reader = client.ServiceReader(db) if client.wanted() else None
+    try:
+        reader = client.ServiceReader(db) if client.wanted() else None
+    except stores.UnusableNote as e:
+        print(f"The dashboard reads {db} through its CPersona service, whose settings are not known: {e}", file=sys.stderr)
+        return 2
     try:
         server, url = web.make_server(
             db,

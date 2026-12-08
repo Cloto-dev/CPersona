@@ -13143,13 +13143,15 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "cpersona/dashboard/remote.py",
-      "pattern": "name = db_path\\.rsplit\\(\"/\", 1\\)\\[-1\\]",
+      "pattern": "name = api\\.store_name\\(db_path\\)  # bug-861",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "portability",
       "fix_sketch": "Use Path(db_path).name (or os.path.basename) as the loopback dashboard does. Add a test that the overview's db field is a bare file name for both slash and backslash paths, using PureWindowsPath semantics or a patched separator.",
-      "note": "Found by an independent second review during the 2026-11-24 audit of 2.6.18a1; reproduced by a test that fails at 869e2d2.",
-      "routing": "2.7"
+      "note": "Found by an independent second review during the 2026-11-24 audit of 2.6.18a1; reproduced by a test that fails at 869e2d2. Found again by the review of the read API (/api/v1), which copied the same cut.",
+      "routing": "2.7",
+      "fixed_in": "2.7.0a2",
+      "fix_note": "Both the remote dashboard and the read API take the name through cpersona.dashboard.api.store_name, which cuts the path at either separator. Not Path(db_path).name or os.path.basename as sketched: on a POSIX server those cut at '/' only, and the server's own separator is not what decides how the configured path was written. Pinned by tests/test_api_v1.py::test_the_store_is_named_by_its_file_whichever_separator_its_path_uses and mutation M983."
     },
     {
       "id": "bug-862",
@@ -13293,7 +13295,7 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "cpersona/known_stores.py",
-      "pattern": "rows = \\[r for r in _read\\(file\\) if r\\[\"path\"\\] != full\\]",
+      "pattern": "rows = \\[r for r in rows if r\\[\"path\"\\] != full\\]",
       "expected": "present",
       "status": "open",
       "category": "concurrency",

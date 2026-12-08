@@ -7,17 +7,22 @@ answer instead of opening the database file itself, so the page shows what the
 service holds and can show the service's own health check.
 
 Which service: the one running for the store, whatever its settings, since a read
-does not depend on them. When none runs, the dashboard starts it with the settings
-the store's last service ran with (``known_stores.settings_of``): a terminal has
-none of the settings an MCP client gives its server, and a service started without
-them would refuse every client that comes after it. With none noted (no client has
-used the store through a service yet), the dashboard starts it with its own.
+does not depend on them. It is asked again for every read, so a page left open
+past the service's idle stop never sends a read to whatever took the port since.
+When none runs, the dashboard starts it with the settings the store's last service
+ran with (``known_stores.settings_of``): a terminal has none of the settings an MCP
+client gives its server, and a service started without them would refuse every
+client that comes after it. With none noted (no client has used the store through
+a service yet), the dashboard starts it with its own, and that service does not
+note them as the store's. When the list that would hold them cannot be trusted,
+the dashboard stops and says so rather than guess.
 
 With ``CPERSONA_LOCAL_SERVICE=off`` the dashboard reads the file itself, as the
 clients then serve themselves (until 2.7.0b1 removes the setting).
 """
 
 import os
+import re
 import threading
 
 import httpx
@@ -34,20 +39,29 @@ def wanted(environ: dict[str, str] | None = None) -> bool:
     return service.enabled(os.environ if environ is None else environ)
 
 
+def _store_setting(name: str) -> bool:
+    return name.startswith(service.SETTING_PREFIXES) and name not in service.CONNECTION_SETTINGS
+
+
 def environ_for(db_path: str, environ: dict[str, str] | None = None) -> dict[str, str]:
     """The environment a service for ``db_path`` is found or started with: this
     process's own, with the store's settings replaced by the ones its last service
-    ran with when they are noted."""
+    ran with when they are noted (the store then named as its clients name it).
+
+    Raises ``known_stores.UnusableNote`` when the list cannot be trusted.
+    """
     env = dict(os.environ if environ is None else environ)
+    env.pop(service.GUESSED_SETTING, None)
     noted = known_stores.settings_of(db_path)
-    if noted is not None:
-        env = {
-            k: v
-            for k, v in env.items()
-            if not k.startswith(service.SETTING_PREFIXES) or k in service.CONNECTION_SETTINGS
-        }
-        env.update(noted)
-    env["CPERSONA_DB_PATH"] = os.path.abspath(db_path)
+    if noted is None:
+        env["CPERSONA_DB_PATH"] = os.path.abspath(db_path)
+        env[service.GUESSED_SETTING] = "1"
+        return env
+    env = {k: v for k, v in env.items() if not _store_setting(k)}
+    # Only a store's settings: the list holds no other names, and a name that
+    # reached it otherwise would choose what the service runs (PYTHONPATH, say).
+    env.update({k: v for k, v in noted.items() if _store_setting(k)})
+    env.setdefault("CPERSONA_DB_PATH", os.path.abspath(db_path))
     return env
 
 
@@ -82,7 +96,10 @@ class ServiceReader:
         )
 
     def _get(self, route: str, query: dict) -> httpx.Response:
-        svc = self._service or self.connect()
+        # Found again for every read: the service may have stopped and the port
+        # been taken by another program, which the service's record and its
+        # answer to /api/v1/instance tell apart.
+        svc = self.connect()
         try:
             response = self._send(svc, route, query)
         except (httpx.ConnectError, httpx.RemoteProtocolError):
@@ -96,8 +113,13 @@ class ServiceReader:
 
     def answer(self, db_path: str, route: str, q: dict, name: str) -> tuple[int, object]:
         """One data request, ``route`` as the dashboard names it (``/api/<route>``)."""
+        name = route.removeprefix("/api/")
+        # A route is one word; anything else (a dot segment, a slash) would reach
+        # another path of the service with the service's token.
+        if not re.fullmatch(r"[a-z]+", name):
+            return 404, {"ok": False, "error": "not found"}
         try:
-            response = self._get(route.removeprefix("/api/"), q)
+            response = self._get(name, q)
         except service.ServiceError as e:
             return 503, {"ok": False, "error": f"The CPersona service for this store could not be used: {e}"}
         except httpx.HTTPError as e:
