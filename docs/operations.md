@@ -511,8 +511,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
 - **From a terminal or a shortcut**: `cpersona dashboard` opens the database
   `--db` or `CPERSONA_DB_PATH` names, else the one a CPersona server opened last:
   each server notes the database it opens in `~/.cpersona/stores.json` when it
-  starts (paths and times only, owner-only; `CPERSONA_DASHBOARD_STORES_PATH` moves
-  it). It listens on port 48700 and runs until `cpersona dashboard --stop`. Run
+  starts (owner-only; `CPERSONA_DASHBOARD_STORES_PATH` moves it). It listens on
+  port 48700 and runs until `cpersona dashboard --stop`. Run
   again for the same database, it starts nothing and opens the running one; a
   port held by another database or program is reported, and `--port` picks
   another. The browser signs in with a one-time code for a session cookie, so a
@@ -522,6 +522,17 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   sends the cookie to every program on 127.0.0.1, whatever its port, so on a
   machine other people log in to, stop the dashboard when you are not using it.
   `CPERSONA_DASHBOARD_STORES=false` stops the servers' notes.
+- **Where the page's data comes from** (2.7): the dashboard asks the store's
+  [local service](LOCAL_SERVICE_DESIGN.md#the-read-api) for every answer rather
+  than opening the database file, so its status page shows the service's own
+  check. It joins the service running for the store, whatever its settings. When
+  none runs, it starts one with the settings the store's last service ran with,
+  which each local service notes in `stores.json` beside the path: a terminal has
+  none of the settings an MCP client gives its server, and a service started
+  without them would refuse the clients that come after it until it stops. With
+  no settings noted, it starts the service with the terminal's own. Left open past
+  the service's idle stop, the page starts the service again on its next read.
+  With `CPERSONA_LOCAL_SERVICE=off` the dashboard reads the file itself.
 - **A shortcut, and an app**: `cpersona dashboard --install-shortcut` makes a
   shortcut that opens that database's dashboard with a double-click: on Windows
   on the desktop and in the Start menu (pin it to the taskbar from there), on

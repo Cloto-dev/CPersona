@@ -142,6 +142,17 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   and to an HTTP server as the server builds each, and compares each answer with
   the dashboard's.
 
+The command line's dashboard (`cpersona dashboard`) is the first client: it asks
+the store's service for every answer instead of opening the database file
+(`cpersona/dashboard/client.py`). It joins the running service whatever its
+settings, since a read does not depend on them. When none runs it starts one, and
+a terminal has none of the settings a client's configuration gives its server, so
+each service notes the store's settings it runs with beside the store's path in
+the list the dashboard reads (`~/.cpersona/stores.json`, owner-only), and the
+dashboard starts the service with those. The list is read back only when it is this
+user's private regular file: settings someone else placed there would choose where
+the service sends what it embeds.
+
 ## Callers that declare no session key
 
 A caller that sends no `session_key` used to land in the stdio process's one
@@ -214,8 +225,6 @@ The key is a hash of the store path and the version.
 
 ## What is not here yet
 
-- **2.7.0a2**: the dashboard as a client of the [read API](#the-read-api) instead
-  of reading the database file.
 - **2.7.0a3**: one browser sign-in for the local service and remote servers.
 - **2.7.0b1**: the in-process stdio server and `CPERSONA_LOCAL_SERVICE` are removed,
   with `open_dashboard` and the dashboard's own server and sign-in.
