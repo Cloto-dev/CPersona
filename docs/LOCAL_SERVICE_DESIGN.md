@@ -129,15 +129,21 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 
 - **Who may ask**: on the local service, the holder of the service's token, as
   for every other path. On an HTTP server, a caller with the bearer token, and
-  only with `CPERSONA_DASHBOARD_REMOTE` on: the read API goes with the remote
-  dashboard and has no switch of its own.
-- **What a caller sees**: on an HTTP server with an ACL, only the agents the
-  client's grants let it read, narrowed as the remote dashboard narrows them (no
-  id of a hidden record in a mention, relation or neighbour). `health` answers
-  only a caller who reads every agent. A per-subject connection reads nothing yet
-  (`403`). An error never names where the store is on the server's disk.
+  only with `CPERSONA_DASHBOARD_REMOTE` on (and `CPERSONA_DASHBOARD`, which is on
+  by default): the read API goes with the remote dashboard and has no switch of
+  its own. It does not need `CPERSONA_DASHBOARD_PUBLIC_URL`, which only the
+  dashboard's sign-in links use.
+- **What a caller sees**: with an ACL, only the agents the caller's grants let it
+  read, narrowed as the remote dashboard narrows them (no id of a hidden record in
+  a mention, relation or neighbour). On an HTTP server the caller is the client
+  its token or OAuth grant names; on the local service it is the reserved `local`
+  principal, as for its tools, and a table with no row for it grants it nothing
+  (`403`). `health` answers only a caller who reads every agent. A per-subject
+  connection reads nothing yet (`403`). Only the local service's unnarrowed owner
+  is told where the store is on disk, in an error or a failed health check.
 - **What it answers**: GET and HEAD. Any other method is `405`, and a path below
-  `/api/v1/` that names no route is `404` and never reaches the MCP endpoint.
+  `/api/v1/` that names no route is `404` and never reaches the MCP endpoint. A
+  number too large for the store (an `id` or an `offset`) is `400`.
 - **One contract**: `tests/test_api_v1.py` sends every route to the local service
   and to an HTTP server as the server builds each, and compares each answer with
   the dashboard's.
