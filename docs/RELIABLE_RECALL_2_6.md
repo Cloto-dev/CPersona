@@ -535,6 +535,12 @@ effective_budget = min(budget_base, max_budget)
     sit past the 10 the floor reaches unless the window holds fewer than 10. A
     call that names no mode quotes heads in item order, so its held items come
     last and are cut first.
+  - With `CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first` (2.7, off by default) the
+    floor holds the first item's record only, in both modes. The records of
+    later items, held items included, are quoted by their passages, which
+    compete in the evidence order; a record with no current block set keeps its
+    place in the floor
+    ([evidence allocation](EVIDENCE_ALLOCATION_DESIGN.md#the-first-record-only)).
   - Both ask their candidate recall for one **keyword seat** (2.6.9), and so
     does a call that names no mode from 2.6.12: a place
     held, like the block arm's reservation, for a row only the keyword arms
