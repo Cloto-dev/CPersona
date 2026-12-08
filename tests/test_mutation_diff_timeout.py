@@ -151,10 +151,17 @@ def test_a_passing_unmutated_run_is_priced(tmp_path):
     assert note.startswith("measured")
 
 
-def _main(monkeypatch, tmp_path, measured):
-    """Run main() with the git and cosmic-ray edges replaced; return (report, calls)."""
+def _main(monkeypatch, tmp_path, measured, events=None):
+    """Run main() with the git and cosmic-ray edges replaced; return (report, calls).
+
+    ``events``, when given, receives each step in the order main took it."""
     calls: list[list[str]] = []
     limits: list[float | None] = []
+    events = [] if events is None else events
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        events.append(cmd[0] if cmd[0] != "cosmic-ray" else f"cosmic-ray {cmd[1]}")
 
     def fake_measure(config_path, limit_seconds=None):
         limits.append(limit_seconds)
@@ -163,9 +170,10 @@ def _main(monkeypatch, tmp_path, measured):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setattr(lane, "production_diff_files", lambda base: ["cpersona/x.py"])
     monkeypatch.setattr(lane, "measure_mutant_cost", fake_measure)
-    monkeypatch.setattr(lane, "run", lambda cmd, **kw: calls.append(list(cmd)))
+    monkeypatch.setattr(lane, "run", fake_run)
+    monkeypatch.setattr(lane, "mark_unevaluated_annotations", lambda session, repo: events.append("annotations") or 0)
     monkeypatch.setattr(lane, "count_pending", lambda session: 0)
-    monkeypatch.setattr(lane, "apply_limit", lambda session, limit, seed: None)
+    monkeypatch.setattr(lane, "apply_limit", lambda session, limit, seed: events.append("sample") or None)
     monkeypatch.setattr(
         lane,
         "classify",
@@ -215,3 +223,12 @@ def test_every_cosmic_ray_step_runs_under_the_derived_timeout(monkeypatch, tmp_p
     }
     for step, path in configs.items():
         assert _toml(Path(path))["cosmic-ray"]["timeout"] == 300.0, step
+
+
+def test_mutants_in_unevaluated_annotations_are_left_out_after_the_filters_and_before_the_sample(monkeypatch, tmp_path):
+    events: list[str] = []
+    _main(monkeypatch, tmp_path, (100.0, "measured `pytest` at 100s"), events=events)
+    # After the session holds the filtered mutants, and before the sample is drawn
+    # from them, so the limit is spent on mutants a test could kill.
+    assert events.index("cr-filter-operators") < events.index("annotations") < events.index("sample")
+    assert events.index("sample") < events.index("cosmic-ray exec")
