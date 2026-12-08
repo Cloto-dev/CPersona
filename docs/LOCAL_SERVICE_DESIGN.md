@@ -36,8 +36,9 @@ before launches the relay now.
    store's service, check its settings ([next section](#which-service-a-client-uses))
    and use it.
 3. If none runs, start one, detached from the client
-   ([how](#starting-a-service-that-outlives-its-client)), wait until it answers,
-   and record it. A service that runs but cannot be used (its record is missing or
+   ([how](#starting-a-service-that-outlives-its-client)), wait until it answers
+   as the service it started (with its settings digested under the salt it was
+   given, which nothing else on the machine knows), and record it. A service that runs but cannot be used (its record is missing or
    is not the owner's own file, or it does not answer as this store's service) is
    reported, and no second one is started: two services would both write the store.
 4. Forward the client's messages to it over loopback HTTP, with the existing stdio
@@ -92,8 +93,8 @@ relay sets. It differs from a deployment of the HTTP transport in what it lets i
   web page that points a name of its own at `127.0.0.1` sends that name, and is
   refused.
 - No CORS, no OAuth discovery, and no catch-all route: `/mcp/`,
-  `/api/v1/instance` and `/api/v1/stop` are all there is, and any other path is
-  404.
+  `/api/v1/instance`, `/api/v1/stop` and the [read API](#the-read-api) are all
+  there is, and any other path is 404.
 - With an ACL file, every request is the reserved `local` principal, as the
   stdio process was ([ACL design §5.4](ACL_DESIGN.md)).
 - It serves the person on its own machine, so it behaves as the stdio server did
@@ -102,7 +103,86 @@ relay sets. It differs from a deployment of the HTTP transport in what it lets i
 `/api/v1/instance` answers what the service is (the package version, its key,
 store, process id, the settings hashes and the idle period), and `503` once it is
 stopping, so a relay does not hand a client to a service that is about to close.
-`/api/v1/stop` asks it to stop. The versioned API grows from these two in 2.7.0a2.
+`/api/v1/stop` asks it to stop. A request to either with another method is
+answered 405.
+
+## The read API
+
+From 2.7.0a2 the service also answers the dashboard's reads under `/api/v1/`, and
+an HTTP server answers the same routes, so a client reads a store on this machine
+and one on a server in the same way. The answers are the dashboard's own: the
+route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
+(`cpersona/dashboard/api.py`).
+
+| Route | Answers |
+|---|---|
+| `overview` | what the store holds and when it was written, with the latest memories and the ones recalled most |
+| `state` | what the store says about itself: the records a vector search cannot reach, the files beside it, the calibration it keeps |
+| `tree`, `memories`, `memory` | one folder's children (`path`, a JSON list of folder names), the memories of a folder or a search (`q`, `path`, `month`, `limit`, `offset`), one memory (`id`) |
+| `search` | the full-text search (`q`, `case`, `sort`, `limit`, `offset`) |
+| `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) |
+| `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) |
+| `profiles` | the profiles (`agent`) |
+| `recalls`, `recall` | the recall log (`q`, `limit`, `offset`), one logged recall (`id`) |
+| `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`) |
+| `map` | the whole store by `lens`: `tree`, `entities` or `clusters` |
+| `health` | the server's check, the same as `check_health` without repairs |
+
+- **Who may ask**: on the local service, the holder of the service's token, as
+  for every other path. On an HTTP server, a caller with the bearer token, and
+  only with `CPERSONA_DASHBOARD_REMOTE` on (and `CPERSONA_DASHBOARD`, which is on
+  by default): the read API goes with the remote dashboard and has no switch of
+  its own. It does not need `CPERSONA_DASHBOARD_PUBLIC_URL`, which only the
+  dashboard's sign-in links use.
+- **What a caller sees**: with an ACL, only the agents the caller's grants let it
+  read, narrowed as the remote dashboard narrows them (no id of a hidden record in
+  a mention, relation or neighbour). On an HTTP server the caller is the client
+  its token or OAuth grant names; on the local service it is the reserved `local`
+  principal, as for its tools, and a table with no row for it grants it nothing
+  (`403`). `health` answers only a caller who reads every agent. A per-subject
+  connection reads nothing yet (`403`). Only the local service's unnarrowed owner
+  is told where the store is on disk, in an error or a failed health check.
+- **What it answers**: GET and HEAD. A path below `/api/v1/` that names no route,
+  in whatever spelling (`/api/v1/memories/` and `/api/v1//memories` among them),
+  is `404` and never reaches the MCP endpoint; any other method on a route is
+  `405`. A number too large for the store (an `id` or an `offset`) is `400`. One
+  `health` check runs at a time, and it counts until it has finished even when the
+  caller that asked for it has gone; one asked meanwhile is `429`.
+- **One contract**: `tests/test_api_v1.py` sends every route to the local service
+  and to an HTTP server as the server builds each, and compares each answer with
+  the dashboard's.
+
+The command line's dashboard (`cpersona dashboard`) is the first client: it asks
+the store's service for every answer instead of opening the database file
+(`cpersona/dashboard/client.py`). It joins the running service whatever its
+settings, since a read does not depend on them. It tells that service from a
+program that took the port after the service stopped by the settings digests the
+service answers with: they are salted with a value only the service's record
+(owner-only) holds, and the record holds them too. It finds the service again for
+every read, and reads the note below again for every service it starts, so a page
+left open for days starts one with the settings the store's clients use then.
+When none runs it starts one, and a terminal has none of
+the settings a client's configuration gives its server, so each service notes the
+store's settings it runs with beside the store's path in the list the dashboard
+reads (`~/.cpersona/stores.json`, owner-only, API keys among the settings), and the
+dashboard starts the service with those. The store is matched by the file, so a
+path spelled another way finds its clients' note.
+
+Settings choose the environment a service starts in, so they are trusted only from
+this user's private regular file and only under a store's setting names
+(`CPERSONA_*` and `EMBEDDING_*`, less the per-connection ones). A list that is not
+that file stops the dashboard with the reason, before the dashboard notes the
+store in it; a note a server writes over it does not carry its settings over. The
+list is written through a temp file no other writer holds, which a failed write
+removes.
+
+With no settings noted (no client has used the store through its service yet, as
+right after an upgrade), the dashboard starts no service and reads the file
+itself, read-only, as up to 2.6. A service it started would have only the
+terminal's settings: the client that came next would be refused until that
+service stopped, and the service would have run its start-up work on settings no
+client chose. The first client to use the store notes its settings, and from then
+on the dashboard reads through the service.
 
 ## Callers that declare no session key
 
@@ -176,8 +256,6 @@ The key is a hash of the store path and the version.
 
 ## What is not here yet
 
-- **2.7.0a2**: the versioned `/api/v1` contract, and the dashboard as a client of it
-  instead of reading the database file.
 - **2.7.0a3**: one browser sign-in for the local service and remote servers.
 - **2.7.0b1**: the in-process stdio server and `CPERSONA_LOCAL_SERVICE` are removed,
   with `open_dashboard` and the dashboard's own server and sign-in.

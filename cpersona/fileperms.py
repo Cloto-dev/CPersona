@@ -377,4 +377,9 @@ def owned_paths() -> list[OwnedPath]:
     ):
         out += [OwnedPath(p, "file", holds) for p in sorted(_glob.glob(os.path.join(_glob.escape(services), pattern)))]
     out.append(OwnedPath(services, "dir", "the local services' records and logs"))
+    # The dashboard's list of stores (known_stores.py) holds the settings each
+    # store's local service runs with, API keys among them.
+    from cpersona import known_stores
+
+    out.append(OwnedPath(known_stores.path(), "file", "the stores the dashboard opens, and the settings their services run with"))
     return out

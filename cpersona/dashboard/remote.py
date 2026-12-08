@@ -36,7 +36,7 @@ from collections.abc import Callable
 from urllib.parse import parse_qs
 
 from cpersona import acl, fileperms
-from cpersona.dashboard import web
+from cpersona.dashboard import api, web
 from cpersona.dashboard.scope import Scope
 
 logger = logging.getLogger(__name__)
@@ -261,7 +261,7 @@ def make_app(
     ``health`` makes the store's health report for the server's running loop; the
     report waits on that loop, so it is called from a worker thread.
     """
-    name = db_path.rsplit("/", 1)[-1]
+    name = api.store_name(db_path)  # bug-861: cut at either separator
 
     async def app(scope, receive, send):
         if scope["type"] != "http":

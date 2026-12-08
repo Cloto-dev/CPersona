@@ -172,7 +172,8 @@ def answer(db_path: str, route: str, q: dict, name: str, scope=None) -> tuple[in
                     raise ValueError(f"lens is one of {', '.join(overall.LENSES)}")
             else:
                 return _err(404, "not found")
-    except ValueError as e:
+    except (ValueError, OverflowError) as e:
+        # OverflowError: a number too large for SQLite, given as an id or an offset.
         return _err(400, str(e))
     except sqlite3.Error as e:
         return _err(500, f"The database could not be read: {e}" if scope is None else "The database could not be read.")
@@ -187,6 +188,7 @@ def make_handler(
     port_ref: list[int],
     health: Callable[[], dict] | None = None,
     local=None,
+    read: Callable[[str, str, dict, str], tuple[int, object]] | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     """A request handler bound to one database and one token.
 
@@ -195,8 +197,13 @@ def make_handler(
 
     ``health`` reports the store's health. Only the running server can judge it
     (whether a long record should have nodes depends on the embedding server's
-    token counts, and whether a missing vector is wrong depends on its settings),
-    so the dashboard started from a terminal has none and ``/api/health`` says so.
+    token counts, and whether a missing vector is wrong depends on its settings):
+    the command line's dashboard asks the local service for it, and a dashboard
+    with none says so on ``/api/health``.
+
+    ``read`` answers a data request in the place of :func:`answer`, which opens the
+    file: the command line's dashboard asks the local service's read API instead
+    (``client.ServiceReader``).
 
     ``local`` (``local.Sessions``) is given when the command line started it: a
     session cookie then stands in for the token, and the routes the command line
@@ -315,7 +322,7 @@ def make_handler(
                         502, {"error": f"The health check did not finish: {e}"}
                     )
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
-            code, out = answer(db_path, url.path, q, name)
+            code, out = (read or answer)(db_path, url.path, q, name)
             return self._json(code, out)
 
         def _refuse(self):
@@ -363,12 +370,13 @@ def make_server(
     token: str | None = None,
     health: Callable[[], dict] | None = None,
     local=None,
+    read: Callable[[str, str, dict, str], tuple[int, object]] | None = None,
 ) -> tuple[ThreadingHTTPServer, str]:
     """Bind the dashboard; returns the server and the address to open (with its token)."""
     token = token or secrets.token_urlsafe(32)
     port_ref = [port]
     server = ThreadingHTTPServer(
-        (HOST, port), make_handler(db_path, token, port_ref, health, local)
+        (HOST, port), make_handler(db_path, token, port_ref, health, local, read)
     )
     server.daemon_threads = True
     port_ref[0] = server.server_address[1]

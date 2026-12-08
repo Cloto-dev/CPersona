@@ -560,7 +560,13 @@ def _idle_minutes(seen: dict) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def ensure(environ: dict[str, str] | None = None, *, connection: str | None = None, patient: bool = True) -> Service:
+def ensure(
+    environ: dict[str, str] | None = None,
+    *,
+    connection: str | None = None,
+    patient: bool = True,
+    any_settings: bool = False,
+) -> Service:
     """Find the service for this client's store, starting one if none is running.
 
     Raises :class:`SettingsMismatch` when the running service has other settings,
@@ -568,6 +574,10 @@ def ensure(environ: dict[str, str] | None = None, *, connection: str | None = No
     directory included. ``patient=False`` looks once instead of waiting for a
     running service that is slow to answer or about to end: for a relay that
     asks again with every request after its first attempt failed.
+
+    ``any_settings=True`` takes the running service whatever its settings: for a
+    client that only reads what the store holds (the dashboard), which the
+    settings do not change. A service it starts still gets ``environ``'s settings.
     """
     env = dict(os.environ if environ is None else environ)
     store = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
@@ -578,7 +588,7 @@ def ensure(environ: dict[str, str] | None = None, *, connection: str | None = No
         key = service_key(store)
         settings = store_settings(env)
         with _locked(key):
-            running = _running(key, store, settings, connection, patient)
+            running = _running(key, store, None if any_settings else settings, connection, patient)
             return running if running is not None else _start(key, store, settings, env, connection)
     except OSError as e:
         # An unwritable or missing directory, a record that cannot be written, or
@@ -590,10 +600,10 @@ def ensure(environ: dict[str, str] | None = None, *, connection: str | None = No
 
 
 def _running(
-    key: str, store: str, settings: dict[str, str], connection: str | None, patient: bool = True
+    key: str, store: str, settings: dict[str, str] | None, connection: str | None, patient: bool = True
 ) -> Service | None:
     """The running service for ``key``; None when no service is running for the store,
-    so one may be started.
+    so one may be started. ``settings`` None takes it whatever its settings.
 
     Raises :class:`ServiceError` when a service holds the store's liveness lock but
     cannot be used: none is started while it runs. Where it is about to end, or
@@ -640,14 +650,20 @@ def _running(
                 "was not started: two would both write the store. Try again once it answers; if it never "
                 f"does, {_how_to_end(key)}."
             )
-    if state != ANSWERED or seen is None or seen.get("key") != key:
+    # A client with settings tells its own service by them (below); one that takes
+    # the service whatever its settings tells it by the record.
+    unproven = settings is None and not _answers_as_recorded(info, seen or {})
+    if state != ANSWERED or seen is None or seen.get("key") != key or unproven:
         if _ended(key, end_wait):
             return None
         raise _held_but_unreachable(
             key, store, f"does not answer as this store's service on port {port}, the port its record names"
         )
-    mine = settings_digest(settings, str(info.get("salt", "")))
-    different = differing_settings(mine, seen.get("settings") or {})
+    different = (
+        []
+        if settings is None
+        else differing_settings(settings_digest(settings, str(info.get("salt", ""))), seen.get("settings") or {})
+    )
     if different:
         raise SettingsMismatch(
             f"the CPersona service for {store} is running with other settings: "
@@ -658,9 +674,24 @@ def _running(
     return Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid, False, _idle_minutes(seen))
 
 
+def _answers_as_recorded(info: dict, seen: dict) -> bool:
+    """Whether the answer on the recorded port is the recorded service's own.
+
+    The key it answers with is derived from the store's path and anyone can work it
+    out; the settings it answers with are digests salted with the record's salt,
+    which only this user can read. After a service stops, its port is free for any
+    program on the machine to take, and a client that compares no settings (the
+    dashboard, which joins a service whatever its settings) would otherwise send
+    its reads, and the record's token, to whatever answers there.
+    """
+    recorded = info.get("settings")
+    return isinstance(recorded, dict) and seen.get("settings") == recorded
+
+
 def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], connection: str | None) -> Service:
     """Start the service for ``key``, wait for it to answer, and record it."""
     port, token, salt = _free_port(), secrets.token_urlsafe(32), secrets.token_hex(16)
+    digest = settings_digest(settings, salt)
     child = dict(env)
     child.update(
         {
@@ -669,7 +700,7 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
             "CPERSONA_HTTP_PORT": str(port),
             "CPERSONA_SERVICE_TOKEN": token,
             "CPERSONA_SERVICE_KEY": key,
-            "CPERSONA_SERVICE_SETTINGS": json.dumps(settings_digest(settings, salt), sort_keys=True),
+            "CPERSONA_SERVICE_SETTINGS": json.dumps(digest, sort_keys=True),
             "CPERSONA_DB_PATH": store,
         }
     )
@@ -685,7 +716,9 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
         deadline = time.monotonic() + START_TIMEOUT_SECS
         while True:
             state, seen = _probe(port, token, connection, timeout=1.0)
-            if state == ANSWERED and seen is not None and seen.get("key") == key:
+            # The port was free a moment ago and anything could have taken it since:
+            # only the service given this salt answers with these digests.
+            if state == ANSWERED and seen is not None and seen.get("key") == key and seen.get("settings") == digest:
                 break
             if not started.alive() or time.monotonic() > deadline:
                 tail = _log_tail(key)
@@ -703,6 +736,7 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
                 "pid": started.pid,
                 "token": token,
                 "salt": salt,
+                "settings": digest,
                 "version": __version__,
                 "started_at": time.time(),
             },
@@ -727,7 +761,7 @@ def known_services() -> list[dict]:
             info = _read_info(name[: -len(".json")])
             if info is not None:
                 running = instance(info["port"], info.get("token", ""), timeout=1.0) is not None
-                rows.append({k: v for k, v in info.items() if k not in ("token", "salt")} | {"running": running})
+                rows.append({k: v for k, v in info.items() if k not in ("token", "salt", "settings")} | {"running": running})
     return rows
 
 

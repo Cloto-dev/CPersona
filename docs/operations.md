@@ -511,8 +511,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
 - **From a terminal or a shortcut**: `cpersona dashboard` opens the database
   `--db` or `CPERSONA_DB_PATH` names, else the one a CPersona server opened last:
   each server notes the database it opens in `~/.cpersona/stores.json` when it
-  starts (paths and times only, owner-only; `CPERSONA_DASHBOARD_STORES_PATH` moves
-  it). It listens on port 48700 and runs until `cpersona dashboard --stop`. Run
+  starts (owner-only; `CPERSONA_DASHBOARD_STORES_PATH` moves it). It listens on
+  port 48700 and runs until `cpersona dashboard --stop`. Run
   again for the same database, it starts nothing and opens the running one; a
   port held by another database or program is reported, and `--port` picks
   another. The browser signs in with a one-time code for a session cookie, so a
@@ -522,6 +522,21 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   sends the cookie to every program on 127.0.0.1, whatever its port, so on a
   machine other people log in to, stop the dashboard when you are not using it.
   `CPERSONA_DASHBOARD_STORES=false` stops the servers' notes.
+- **Where the page's data comes from** (2.7): the dashboard asks the store's
+  [local service](LOCAL_SERVICE_DESIGN.md#the-read-api) for every answer rather
+  than opening the database file, so its status page shows the service's own
+  check. It joins the service running for the store, whatever its settings. When
+  none runs, it starts one with the settings the store's last service ran with,
+  which each local service notes in `stores.json` beside the path: a terminal has
+  none of the settings an MCP client gives its server, and a service started
+  without them would refuse the clients that come after it until it stops. With
+  no settings noted (no AI app has used the store through its service yet), it
+  starts no service and reads the file itself, read-only. The settings include API keys, so the
+  list is used only when it is your own private file; otherwise the dashboard
+  stops and says how to fix it (`chmod 600`). Left open past the service's idle
+  stop, the page starts the service again on its next read, with the settings
+  noted by then. With
+  `CPERSONA_LOCAL_SERVICE=off` the dashboard reads the file itself.
 - **A shortcut, and an app**: `cpersona dashboard --install-shortcut` makes a
   shortcut that opens that database's dashboard with a double-click: on Windows
   on the desktop and in the Start menu (pin it to the taskbar from there), on
@@ -567,6 +582,10 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     per-subject connection cannot open it yet.
   - **What it answers**: GET and HEAD only. Everything outside `/dashboard/`,
     the bare `/dashboard` included, still needs the bearer token.
+  - **The read API**: the same switch serves the dashboard's reads under
+    `/api/v1/` to a caller with the bearer token, for a program rather than a
+    browser, with the same reach as the page
+    ([the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)).
   - **The session is the cookie**, signed by the server: it names the client and
     when it ends, and its signature covers the client's current bearer token
     (the server's token without an ACL). A restart keeps it. Replacing the

@@ -11,13 +11,18 @@ it is stopped (``--stop``) so that a shortcut or a bookmark finds it again. Run 
 second time for the same store, it starts nothing: the running dashboard gives a
 sign-in code and the browser opens on it.
 
+The page's data comes from the store's local service, which the dashboard finds,
+or starts with the settings the store's last service ran with (``client``), so the
+dashboard does not open the database file beside the service. With no settings
+noted, and with the service turned off, it reads the file itself, read-only.
+
 ``--install-shortcut`` makes a desktop shortcut that runs this for one database
 (``shortcut``), so the dashboard opens with a double-click.
 
 Exit codes: 0 when the dashboard ran, was opened or was stopped, or a shortcut was
 made or removed; 1 when ``--stop`` found none of this store; 2 when the database
-cannot be read, the port is taken, the running dashboard refused to stop, or a
-shortcut could not be made.
+cannot be read, the port is taken, the store's service could not be found or
+started, the running dashboard refused to stop, or a shortcut could not be made.
 """
 
 import argparse
@@ -28,7 +33,8 @@ import sys
 import webbrowser
 
 from cpersona import known_stores as stores
-from cpersona.dashboard import local, store, web
+from cpersona import service
+from cpersona.dashboard import client, local, store, web
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -95,6 +101,14 @@ def main(argv: list[str] | None = None) -> int:
     except store.StoreError as e:
         print(e, file=sys.stderr)
         return 2
+    # Before the list is written again: a list this user does not keep private
+    # would be replaced by a private one without the settings it notes, so the
+    # dashboard would read the file itself and never say why.
+    try:
+        reader = client.reader_for(db)
+    except stores.UnusableNote as e:
+        print(f"The dashboard reads {db} through its CPersona service, whose settings are not known: {e}", file=sys.stderr)
+        return 2
     stores.remember(db)  # named once with --db, it opens without it next time
     if args.install_shortcut or args.remove_shortcut:
         from cpersona.dashboard import shortcut
@@ -137,11 +151,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Port {args.port} is used by {what}. Pass --port <n> to use another.", file=sys.stderr)
         return 2
     sessions = local.Sessions(db)
+    # The page's data comes from the store's local service (client.py), found or
+    # started at the page's first read, once the port is held, so a port in use
+    # starts no service. None when the dashboard reads the file itself.
     try:
-        server, url = web.make_server(db, args.port, local=sessions)
+        server, url = web.make_server(
+            db,
+            args.port,
+            local=sessions,
+            read=reader.answer if reader else None,
+            health=reader.health if reader else None,
+        )
     except OSError as e:
         print(f"Cannot listen on port {args.port}: {e}. Pass --port <n> to use another.", file=sys.stderr)
         return 2
+    if reader is not None:
+        try:
+            reader.connect()
+        except service.ServiceError as e:
+            server.server_close()
+            print(f"The dashboard reads {db} through its CPersona service, which could not be used: {e}", file=sys.stderr)
+            return 2
     port = server.server_address[1]
     # The token address stays valid while this process runs; the browser opens on a
     # one-time code instead, which signs it in for later visits.
