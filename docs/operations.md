@@ -530,8 +530,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   which each local service notes in `stores.json` beside the path: a terminal has
   none of the settings an MCP client gives its server, and a service started
   without them would refuse the clients that come after it until it stops. With
-  no settings noted, it starts the service with the terminal's own, and that
-  service does not note them as the store's. The settings include API keys, so the
+  no settings noted (no AI app has used the store through its service yet), it
+  starts no service and reads the file itself, read-only. The settings include API keys, so the
   list is used only when it is your own private file; otherwise the dashboard
   stops and says how to fix it (`chmod 600`). Left open past the service's idle
   stop, the page starts the service again on its next read. With

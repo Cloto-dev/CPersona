@@ -165,8 +165,15 @@ Settings choose the environment a service starts in, so they are trusted only fr
 this user's private regular file and only under a store's setting names
 (`CPERSONA_*` and `EMBEDDING_*`, less the per-connection ones). A list that is not
 that file stops the dashboard with the reason, and a note rewriting it does not
-carry its settings over. With no settings noted, the dashboard starts the service
-with its own, and that service does not note them as the store's.
+carry its settings over.
+
+With no settings noted (no client has used the store through its service yet, as
+right after an upgrade), the dashboard starts no service and reads the file
+itself, read-only, as up to 2.6. A service it started would have only the
+terminal's settings: the client that came next would be refused until that
+service stopped, and the service would have run its start-up work on settings no
+client chose. The first client to use the store notes its settings, and from then
+on the dashboard reads through the service.
 
 ## Callers that declare no session key
 

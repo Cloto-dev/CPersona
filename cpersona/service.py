@@ -84,18 +84,9 @@ CONNECTION_SETTINGS = frozenset(
         # Which tools the client is shown (cpersona/tool_surface.py): a view of
         # the store, so clients of one service may differ in it.
         "CPERSONA_TOOL_SURFACE",
-        # Set by the dashboard on a service it starts without knowing the store's
-        # settings (GUESSED_SETTING): about how the service was started, not the store.
-        "CPERSONA_SERVICE_SETTINGS_GUESSED",
     }
 )
 SETTING_PREFIXES = ("CPERSONA_", "EMBEDDING_")
-
-#: Set to "1" in the environment of a service the dashboard starts with its own
-#: settings because none were noted for the store: such a service does not note
-#: them as the store's (known_stores.py), so a guess is not taken for the clients'
-#: settings by the next dashboard.
-GUESSED_SETTING = "CPERSONA_SERVICE_SETTINGS_GUESSED"
 
 #: The header a relay names its connection with. The service uses it as the bucket
 #: of a caller that declares no session key, which is what the stdio process was.

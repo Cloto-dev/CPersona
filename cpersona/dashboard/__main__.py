@@ -13,7 +13,8 @@ sign-in code and the browser opens on it.
 
 The page's data comes from the store's local service, which the dashboard finds,
 or starts with the settings the store's last service ran with (``client``), so the
-dashboard does not open the database file beside the service.
+dashboard does not open the database file beside the service. With no settings
+noted, and with the service turned off, it reads the file itself, read-only.
 
 ``--install-shortcut`` makes a desktop shortcut that runs this for one database
 (``shortcut``), so the dashboard opens with a double-click.
@@ -143,9 +144,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     sessions = local.Sessions(db)
     # The page's data comes from the store's local service (client.py), found or
-    # started once the port is held, so a port in use starts no service.
+    # started once the port is held, so a port in use starts no service. None when
+    # the dashboard reads the file itself.
     try:
-        reader = client.ServiceReader(db) if client.wanted() else None
+        reader = client.reader_for(db)
     except stores.UnusableNote as e:
         print(f"The dashboard reads {db} through its CPersona service, whose settings are not known: {e}", file=sys.stderr)
         return 2

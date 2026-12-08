@@ -12,12 +12,14 @@ past the service's idle stop never sends a read to whatever took the port since.
 When none runs, the dashboard starts it with the settings the store's last service
 ran with (``known_stores.settings_of``): a terminal has none of the settings an MCP
 client gives its server, and a service started without them would refuse every
-client that comes after it. With none noted (no client has used the store through
-a service yet), the dashboard starts it with its own, and that service does not
-note them as the store's. When the list that would hold them cannot be trusted,
+client that comes after it. When the list that would hold them cannot be trusted,
 the dashboard stops and says so rather than guess.
 
-With ``CPERSONA_LOCAL_SERVICE=off`` the dashboard reads the file itself, as the
+The dashboard reads the file itself, read-only as up to 2.6, in two cases. With
+none noted (no client has used the store through a service yet, as right after an
+upgrade), a service it started would have only the terminal's settings: the
+clients that come after it would be refused, and the service would run its
+start-up work on those settings. And with ``CPERSONA_LOCAL_SERVICE=off``, as the
 clients then serve themselves (until 2.7.0b1 removes the setting).
 """
 
@@ -33,31 +35,31 @@ from cpersona import known_stores, service
 READ_TIMEOUT_SECS = 120.0
 
 
-def wanted(environ: dict[str, str] | None = None) -> bool:
-    """Whether the dashboard reads through the local service (it does unless the
-    service is turned off)."""
-    return service.enabled(os.environ if environ is None else environ)
+def reader_for(db_path: str, environ: dict[str, str] | None = None) -> "ServiceReader | None":
+    """The reader of ``db_path``'s service, or None when the dashboard reads the file
+    itself: the service is turned off, or no settings are noted for the store.
+
+    Raises ``known_stores.UnusableNote`` when the list that would note them cannot
+    be trusted.
+    """
+    env = os.environ if environ is None else environ
+    if not service.enabled(env):
+        return None
+    noted = known_stores.settings_of(db_path)
+    if noted is None:
+        return None
+    return ServiceReader(environ_for(db_path, noted, env))
 
 
 def _store_setting(name: str) -> bool:
     return name.startswith(service.SETTING_PREFIXES) and name not in service.CONNECTION_SETTINGS
 
 
-def environ_for(db_path: str, environ: dict[str, str] | None = None) -> dict[str, str]:
+def environ_for(db_path: str, noted: dict[str, str], environ: dict[str, str] | None = None) -> dict[str, str]:
     """The environment a service for ``db_path`` is found or started with: this
-    process's own, with the store's settings replaced by the ones its last service
-    ran with when they are noted (the store then named as its clients name it).
-
-    Raises ``known_stores.UnusableNote`` when the list cannot be trusted.
-    """
-    env = dict(os.environ if environ is None else environ)
-    env.pop(service.GUESSED_SETTING, None)
-    noted = known_stores.settings_of(db_path)
-    if noted is None:
-        env["CPERSONA_DB_PATH"] = os.path.abspath(db_path)
-        env[service.GUESSED_SETTING] = "1"
-        return env
-    env = {k: v for k, v in env.items() if not _store_setting(k)}
+    process's own, with the store's settings replaced by ``noted``, the ones its last
+    service ran with (the store then named as its clients name it)."""
+    env = {k: v for k, v in (os.environ if environ is None else environ).items() if not _store_setting(k)}
     # Only a store's settings: the list holds no other names, and a name that
     # reached it otherwise would choose what the service runs (PYTHONPATH, say).
     env.update({k: v for k, v in noted.items() if _store_setting(k)})
@@ -72,8 +74,8 @@ class ServiceReader:
     report the dashboard's handler is given.
     """
 
-    def __init__(self, db_path: str, environ: dict[str, str] | None = None):
-        self.environ = environ_for(db_path, environ)
+    def __init__(self, environ: dict[str, str]):
+        self.environ = environ
         self._lock = threading.Lock()
         self._service: service.Service | None = None
 

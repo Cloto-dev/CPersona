@@ -86,8 +86,7 @@ def test_only_a_stores_settings_are_read_back(stores_file, tmp_path, monkeypatch
     )
     assert known_stores.settings_of(db) == {"CPERSONA_DB_PATH": db, "EMBEDDING_MODE": "http"}
     # The dashboard keeps to those names too, whatever the list hands it.
-    monkeypatch.setattr(known_stores, "settings_of", lambda path: {"CPERSONA_DB_PATH": db, "PYTHONPATH": "/x"})
-    env = client.environ_for(db, {"PATH": "/bin"})
+    env = client.environ_for(db, {"CPERSONA_DB_PATH": db, "PYTHONPATH": "/x"}, {"PATH": "/bin"})
     assert "PYTHONPATH" not in env and env["CPERSONA_DB_PATH"] == db
 
 
@@ -99,17 +98,7 @@ def test_a_store_named_another_way_finds_its_clients_note(stores_file, tmp_path)
     known_stores.remember(str(real), {"CPERSONA_DB_PATH": str(real), "EMBEDDING_MODE": "http"})
     assert known_stores.settings_of(str(link))["EMBEDDING_MODE"] == "http"
     # The service is found under the name its clients use, which is its key.
-    assert client.environ_for(str(link), {})["CPERSONA_DB_PATH"] == str(real)
-
-
-def test_a_dashboard_without_a_note_marks_its_settings_as_a_guess(stores_file, tmp_path):
-    db = str(tmp_path / "a.db")
-    guessed = client.environ_for(db, {"EMBEDDING_MODE": "none"})
-    assert guessed[service.GUESSED_SETTING] == "1" and guessed["EMBEDDING_MODE"] == "none"
-    known_stores.remember(db, {"CPERSONA_DB_PATH": db})
-    assert service.GUESSED_SETTING not in client.environ_for(db, {service.GUESSED_SETTING: "1"})
-    # It describes how a service was started, not the store: never a setting to match.
-    assert service.GUESSED_SETTING in service.CONNECTION_SETTINGS
+    assert client.reader_for(str(link), {}).environ["CPERSONA_DB_PATH"] == str(real)
 
 
 def test_the_list_is_among_the_files_the_permission_check_reads(stores_file):
@@ -120,14 +109,25 @@ def test_the_service_is_found_with_the_noted_settings_in_place_of_its_own(stores
     db = str(tmp_path / "a.db")
     known_stores.remember(db, {"CPERSONA_DB_PATH": db, "EMBEDDING_API_URL": "http://noted"})
     terminal = {"PATH": "/bin", "CPERSONA_SERVICE_DIR": "/svc", "EMBEDDING_MODE": "none", "EMBEDDING_API_URL": "http://mine"}
-    env = client.environ_for(db, terminal)
+    env = client.reader_for(db, terminal).environ
     assert env["EMBEDDING_API_URL"] == "http://noted"
     assert "EMBEDDING_MODE" not in env  # a store setting the noted service did not have
     assert env["PATH"] == "/bin" and env["CPERSONA_SERVICE_DIR"] == "/svc"  # not settings of the store
     assert env["CPERSONA_DB_PATH"] == db
-    # With none noted, the dashboard's own settings are what it has.
-    other = str(tmp_path / "b.db")
-    assert client.environ_for(other, terminal)["EMBEDDING_API_URL"] == "http://mine"
+
+
+def test_without_a_note_the_dashboard_reads_the_file_itself(stores_file, tmp_path, monkeypatch):
+    # No client has used the store through a service yet (right after an upgrade,
+    # say): a service started with the terminal's settings would refuse the client
+    # that comes next, so none is started.
+    db = str(tmp_path / "a.db")
+    assert client.reader_for(db, {"EMBEDDING_MODE": "none"}) is None
+    monkeypatch.setattr(store, "open_store", lambda path: type("C", (), {"close": lambda self: None})())
+    monkeypatch.setattr(local, "probe", lambda port: None)
+    seen = {}
+    monkeypatch.setattr(web, "make_server", lambda path, port, **kw: seen.update(kw) or (_ for _ in ()).throw(OSError("stop here")))
+    assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
+    assert seen["read"] is None and seen["health"] is None
 
 
 # ---- The page's data comes from the reader it is given
@@ -155,7 +155,7 @@ def test_the_handler_answers_from_the_reader_it_is_given_and_not_the_file(tmp_pa
 
 
 def test_each_read_finds_the_service_again_and_goes_through_no_proxy(monkeypatch, tmp_path):
-    reader = client.ServiceReader(str(tmp_path / "a.db"), {})
+    reader = client.ServiceReader({})
     found = []
     monkeypatch.setattr(service, "ensure", lambda env, **kw: found.append(kw) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
     calls = []
@@ -175,14 +175,14 @@ def test_each_read_finds_the_service_again_and_goes_through_no_proxy(monkeypatch
 
 
 def test_a_route_that_is_not_one_word_is_not_sent(monkeypatch, tmp_path):
-    reader = client.ServiceReader(str(tmp_path / "a.db"), {})
+    reader = client.ServiceReader({})
     monkeypatch.setattr(service, "ensure", lambda env, **kw: pytest.fail("the service was asked"))
     for route in ("/api/../../mcp/", "/api/x/../instance", "/api/overview/", "/api/Overview"):
         assert reader.answer("", route, {}, "")[0] == 404, route
 
 
 def test_a_read_answered_by_a_stopping_service_is_sent_to_the_next_one(monkeypatch, tmp_path):
-    reader = client.ServiceReader(str(tmp_path / "a.db"), {})
+    reader = client.ServiceReader({})
     monkeypatch.setattr(service, "ensure", lambda env, **kw: service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
     answers = [httpx.Response(503, json={"stopping": True}), httpx.Response(200, json={"rows": []})]
     monkeypatch.setattr(reader, "_send", lambda svc, route, query: answers.pop(0))
@@ -191,7 +191,7 @@ def test_a_read_answered_by_a_stopping_service_is_sent_to_the_next_one(monkeypat
 
 
 def test_a_read_is_sent_again_once_after_the_service_went_away(monkeypatch, tmp_path):
-    reader = client.ServiceReader(str(tmp_path / "a.db"), {})
+    reader = client.ServiceReader({})
     found = []
     monkeypatch.setattr(service, "ensure", lambda env, **kw: found.append(kw) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
     sent = []
@@ -224,6 +224,7 @@ def test_the_command_line_reports_a_service_it_cannot_use(monkeypatch, tmp_path,
     monkeypatch.setattr(local, "probe", lambda port: None)
     monkeypatch.setattr(client.ServiceReader, "connect", lambda self: (_ for _ in ()).throw(service.ServiceError("no room")))
     monkeypatch.setattr(known_stores, "remember", lambda *a, **k: None)
+    monkeypatch.setattr(known_stores, "settings_of", lambda path: {"CPERSONA_DB_PATH": db})
     assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
     assert "no room" in capsys.readouterr().err
 
@@ -261,12 +262,9 @@ def isolated(tmp_path, monkeypatch, stores_file):
 def test_the_dashboard_starts_the_service_as_the_stores_clients_did_and_reads_through_it(isolated, monkeypatch):
     db = isolated["CPERSONA_DB_PATH"]
     terminal = {k: v for k, v in isolated.items() if k != "CPERSONA_MAX_MEMORIES"}
-    # Opened before any client has used the store, the dashboard starts the service
-    # with its own settings, and the service does not note that guess.
-    guessed = client.ServiceReader(db, terminal).connect()
-    assert guessed.started and known_stores.settings_of(db) is None
-    service.stop(guessed.key)
-    assert service._ended(guessed.key, service.END_WAIT_SECS)
+    # Opened before any client has used the store, the dashboard starts no service.
+    assert client.reader_for(db, terminal) is None
+    assert service.known_services() == []
 
     first = service.ensure(isolated)  # a client's relay
     assert known_stores.settings_of(db)["CPERSONA_MAX_MEMORIES"] == "777"
@@ -274,17 +272,16 @@ def test_the_dashboard_starts_the_service_as_the_stores_clients_did_and_reads_th
 
     assert service._ended(first.key, service.END_WAIT_SECS)
     # A terminal with none of the store's settings opens the dashboard.
-    reader = client.ServiceReader(db, terminal)
+    reader = client.reader_for(db, terminal)
     started = reader.connect()
     assert started.started and started.pid != first.pid
     # The client that comes next is not refused: the service has its settings.
     joined = service.ensure(isolated)
     assert (joined.pid, joined.started) == (started.pid, False)
-    # A dashboard with other settings and none noted reads from the running service
-    # rather than being refused: a read does not depend on them.
-    with monkeypatch.context() as m:
-        m.setattr(known_stores, "settings_of", lambda path: None)
-        stranger = client.ServiceReader(db, terminal).connect()
+    # A dashboard whose noted settings differ from the running service's (a client
+    # changed them since) reads from it rather than being refused: a read does not
+    # depend on them.
+    stranger = client.ServiceReader(client.environ_for(db, {"CPERSONA_DB_PATH": db, "CPERSONA_MAX_MEMORIES": "5"}, terminal)).connect()
     assert (stranger.pid, stranger.started) == (started.pid, False)
 
     name = os.path.basename(db)

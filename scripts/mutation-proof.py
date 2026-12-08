@@ -10023,26 +10023,6 @@ MUTATIONS += [
         expect='test_dashboard_client.py::test_a_store_named_another_way_finds_its_clients_note',
     ),
     Mutation(
-        id='M989',
-        tests=('tests/test_dashboard_client.py',),
-        target="local service — a guess is not noted as the store's settings",
-        file='cpersona/server.py',
-        find='        noted = transport == "local-service" and os.environ.get(local_service.GUESSED_SETTING) != "1"\n',
-        replace='        noted = transport == "local-service"\n',
-        breaks="a service the dashboard started with a terminal's settings notes them, and the next dashboard takes them for the clients'",
-        expect='test_dashboard_client.py::test_the_dashboard_starts_the_service_as_the_stores_clients_did_and_reads_through_it',
-    ),
-    Mutation(
-        id='M990',
-        tests=('tests/test_dashboard_client.py',),
-        target='dashboard — marks a start without a note as a guess',
-        file='cpersona/dashboard/client.py',
-        find='        env[service.GUESSED_SETTING] = "1"\n',
-        replace='',
-        breaks="a service the dashboard started with a terminal's settings notes them as the store's",
-        expect='test_dashboard_client.py::test_a_dashboard_without_a_note_marks_its_settings_as_a_guess',
-    ),
-    Mutation(
         id='M991',
         tests=('tests/test_dashboard_client.py',),
         target='dashboard — the service is found again for every read',
@@ -10111,6 +10091,16 @@ MUTATIONS += [
         replace='',
         breaks='the permission check does not report a list of stores, API keys among its settings, that others can read',
         expect='test_dashboard_client.py::test_the_list_is_among_the_files_the_permission_check_reads',
+    ),
+    Mutation(
+        id='M998',
+        tests=('tests/test_dashboard_client.py',),
+        target='dashboard — with no settings noted, reads the file itself',
+        file='cpersona/dashboard/client.py',
+        find='    if noted is None:\n        return None\n',
+        replace='    if noted is None:\n        noted = {}\n',
+        breaks="a dashboard opened before any client used the store starts a service with the terminal's settings, which refuses the client that comes next",
+        expect='test_dashboard_client.py::test_without_a_note_the_dashboard_reads_the_file_itself',
     ),
 ]
 
