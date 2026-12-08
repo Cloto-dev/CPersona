@@ -340,6 +340,11 @@ def test_each_description_lists_its_own_operations_and_no_other_gateways():
     # An argument a form refuses or always sends is not among the ones it shows.
     assert "- check_health([agent_id, checks, session_key])" in _tool("read_ops").description
     assert "- repair_health([agent_id, checks, session_key])" in _tool("destructive_ops").description
+    # A required argument that is not text carries its type: `args` has no schema of
+    # its own to hold a caller to it.
+    assert "- lock_memory(memory_id: int, [agent_id, session_key])" in _tool("write_ops").description
+    assert "- delete_episode(episode_id: int, [agent_id, session_key])" in _tool("destructive_ops").description
+    assert "- traverse(agent_id, entity, [" in _tool("read_ops").description
     # The key that scopes a pause is shown where it decides whose writes stop.
     assert "- pause_persistence([ttl_seconds, session_key])" in _tool("write_ops").description
 

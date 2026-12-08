@@ -3465,11 +3465,19 @@ _OPERATIONS = _operations(registry._tools)
 _TOOLS_BY_NAME = {tool.name: tool for tool in registry._tools}
 
 
+# A required argument that is not text says so in its operation's line: `args` is
+# an object of any shape to the client, which therefore cannot hold a model to
+# the type the operation's own schema asks for. An id sent as "3" is refused, and
+# naming the type here is cheaper than the round trip the refusal costs.
+_TYPE_NAMES = {"integer": "int", "number": "number", "boolean": "bool", "array": "list", "object": "object"}
+
+
 def _signature(operation: _Operation) -> str:
-    properties = list(operation.schema.get("properties") or {})
+    properties = operation.schema.get("properties") or {}
     required = [name for name in properties if name in (operation.schema.get("required") or [])]
     optional = [name for name in properties if name not in required]
-    arguments = ", ".join(required + ([f"[{', '.join(optional)}]"] if optional else []))
+    typed = [f"{name}: {_TYPE_NAMES[kind]}" if (kind := properties[name].get("type")) in _TYPE_NAMES else name for name in required]
+    arguments = ", ".join(typed + ([f"[{', '.join(optional)}]"] if optional else []))
     return f"- {operation.name}({arguments}): {operation.summary}"
 
 
