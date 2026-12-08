@@ -831,9 +831,15 @@ async def do_recall_with_context_boundary(
 # outcome follows check_project_id: a warning, none under enforce='off', and a
 # refusal only for a write under enforce='reject' (a bad read filter loses
 # nothing, a bad write pollutes a bucket).
+#
+# bug-186: with no operating context (the default, or an unparsable sidecar)
+# the sentinel is not resolved, and a caller that trusted it files writes under
+# a literal '@auto' bucket. The second sentence is that warning; the first is
+# all the rest a caller acts on, since a response names its own
+# operating_context_warning when there is one.
 _AUTO_PROJECT_ID_CLAUSE = (
-    "v2.5.1: pass '@auto' to resolve this agent's default from the server's operating context, echoed as resolved_project_id. An unmapped agent gets '' with operating_context_warning; enforce='off' omits the warning, and enforce='reject' refuses a write. "
-    "bug-186: resolution requires a configured operating context. With none (the default, or an unparsable sidecar) '@auto' is NOT resolved: it is stored and filtered as a literal project_id, resolved_project_id echoes '@auto', and no warning is raised. Check resolved_project_id before relying on it."
+    "'@auto' takes this agent's default from the server's operating context and echoes it as resolved_project_id. "
+    "With no operating context configured it is NOT resolved: it is stored and filtered as the literal '@auto', so check resolved_project_id before relying on it."
 )
 
 # MCP Tool Registry
@@ -1167,26 +1173,21 @@ registry.auto_tool(
 
 registry.auto_tool(
     "store",
-    "Store a memory for future recall: put the text in content. agent_id may be omitted on "
-    "a connection that can write to exactly one agent (the agent used is echoed as "
-    "resolved_agent_id), and source defaults to that agent. lock:true also locks the "
-    "memory, as lock_memory does, and the response says locked:true|false. "
+    # This text is loaded with every session, so it says each thing once: what an
+    # argument takes is in that argument's description, and here is what the
+    # response means. Fields that explain themselves when they appear (embedded,
+    # nodes) are not introduced.
+    "Store a memory for later recall: put the text in content. "
     # b1-1 (2.5.2b1, CONTRACT BREAK): `result` replaces the old `skipped` flag.
     "Every response carries result, the one field to branch on: "
-    "'stored' (a new row: id, and embedded, whether a vector was kept; truncated:true when "
-    "content was shortened to the length cap; nodes:{status:'queued'} when the text runs "
-    "past the embedding window and its overflow-tree nodes were queued), "
-    "'skipped' (nothing written and nothing wrong: a duplicate id, or content already stored "
-    "under the same source id, echoes the existing row's id, except reason='duplicate "
-    "(unique index)', a concurrent-write race, "
-    "which has none), or "
+    "'stored' (a new row, with its id; truncated:true when the text was cut to the "
+    "length cap), 'skipped' (nothing written and nothing wrong: a duplicate id, or "
+    "content already stored under the same source id), or "
     "'rejected' (ok:false, nothing written; reason is human-readable, not a stable token). "
     # bug-141: the no-persist branch has its own shape — document it so
     # consumers branch on `persisted`, not on key presence.
-    "Under pause_persistence the write is skipped and the response carries persisted:false "
-    "(id:'no-persist'), which tells a paused write from a duplicate. "
-    "The older message={content, id, source, timestamp, metadata} form still works; use "
-    "it or the top level, not both.",
+    "While pause_persistence is in force nothing is written and the response carries "
+    "persisted:false, which tells a paused write from a duplicate.",
     {
         "type": "object",
         "properties": {
@@ -1199,7 +1200,7 @@ registry.auto_tool(
             },
             "agent_id": {
                 "type": "string",
-                "description": "Agent identifier. May be omitted when this connection can write to exactly one agent.",
+                "description": "Agent identifier. May be omitted when this connection can write to exactly one agent; the response names the one used as resolved_agent_id.",
             },
             "id": {
                 "type": "string",
@@ -1251,7 +1252,7 @@ registry.auto_tool(
             },
             "lock": {
                 "type": "boolean",
-                "description": "Also lock the memory against edits and deletion. Default false.",
+                "description": "Also lock the memory against edits and deletion, as lock_memory does; the response says locked. Default false.",
                 "default": False,
             },
             "message": {
@@ -1259,7 +1260,7 @@ registry.auto_tool(
                 # the top-level ones above. source keeps the shapes the write seam
                 # folds (bug-233 / bug-398: a bare 'user' / 'assistant' word, null).
                 "type": "object",
-                "description": "The older form of content, id, source, timestamp and metadata.",
+                "description": "The older form of content, id, source, timestamp and metadata. Use it or those, not both.",
                 "properties": {
                     "content": {"type": "string"},
                     "id": {"type": "string", "maxLength": config.MAX_KEY_FIELD_LENGTH},
@@ -1282,10 +1283,8 @@ registry.auto_tool(
                 "type": "string",
                 "maxLength": config.MAX_KEY_FIELD_LENGTH,
                 "description": (
-                    "Isolation bucket; omit or '' for the global pool (a recall in 'X' reads "
-                    "'X' and the global pool). '@auto' resolves this agent's default from the "
-                    "operating context, echoed as resolved_project_id; with no operating "
-                    "context configured it is stored as the literal '@auto'."
+                    "Isolation bucket; omit or '' for the global pool (a read in 'X' returns "
+                    "'X' and the global pool). " + _AUTO_PROJECT_ID_CLAUSE
                 ),
             },
             "session_key": _SESSION_KEY_PROPERTY_SHORT,
@@ -1757,37 +1756,29 @@ registry.auto_tool(
 
 registry.auto_tool(
     "get_contents",
-    "Fetch full, untrimmed content for recall preview refs. Use after a preview-tier "
-    "recall to expand only the rows that matter instead of opting the whole recall "
-    "out with full_content=true. Bounded twice: at most 20 refs per call, and a "
-    "40,000-character budget across the batch (2.5.4a2) that does not move when "
-    "CPERSONA_MAX_CONTENT_LENGTH does. Rows are never cut to fit — when the budget "
-    "is spent the remaining refs come back in `deferred` (absent otherwise) "
-    "alongside `budget_chars`; re-fetch them in a second call. A single row larger "
-    "than the budget is still returned in full, because this tool is the only path "
-    "back to a row's complete text. "
-    "RANGES: a ref may instead be an object that names part of its record -- "
-    "{ref, node: i} or {ref, node: [first, last]} (inclusive) for overflow-tree nodes, "
-    "e.g. the `node.index` of a reconstruct quote and its neighbours, or {ref, span: "
-    "[start, end]} for characters. Offsets are in the stored text (a memory's content, "
-    "an episode's summary without the '[Episode] ' label). The item then carries that "
-    "slice as `content` and `range` = {span, content_len, and node + of when nodes "
-    "were named, or block + of when blocks were}; a span end past the text is clamped and "
-    "`range.span` says what was served. A ref may also carry `revision`, the digest a "
-    "reconstruct quote's `expand` hands out for the text its offsets were measured in: "
-    "a record rewritten since refuses rather than serving different characters under the "
-    "same numbers. A range that cannot be served exactly is never widened to the whole "
-    "row: it comes back in `unresolved` (absent otherwise) as {ref, reason}, reason one of "
-    "invalid_range, no_current_nodes (the record has no complete node set -- short "
-    "records have none, and a new long one gets them shortly after store), "
-    "node_out_of_range, span_out_of_range, no_current_blocks, block_out_of_range, "
-    "stale_revision. Only the slice counts against the budget.",
+    # What a caller needs to form a ref and to read what comes back. The reasons an
+    # exact range can be refused are named by the response; the two given here are
+    # the ones a caller can do something about.
+    "Read stored records in full, or the part of one that a range names. A ref is "
+    "'mem:<id>' / 'ep:<id>' as reconstruct and recall return them, an item's `expand` "
+    "passed as it is, or a range object: {ref, node: i} or {ref, node: [first, last]} "
+    "(inclusive; `block` likewise) for the numbered pieces of a long record, e.g. a "
+    "reconstruct quote's index and its neighbours, or {ref, span: [start, end]} for "
+    "characters of the stored text (an episode's summary without its '[Episode] ' "
+    "label). A range's item carries the slice as `content`, and `range` says what was "
+    "served. A range that cannot be served exactly is never widened to the whole "
+    "record: it comes back in `unresolved` as {ref, reason}, e.g. no_current_nodes (a "
+    "short record has no nodes, and a new long one gets them shortly after store) or "
+    "stale_revision (the record was rewritten since the `revision` its `expand` "
+    "carried). The batch shares a 40,000-character budget: records are never cut to "
+    "fit, refs past it come back in `deferred` for a second call, and one record "
+    "larger than the budget is still returned whole.",
     {
         "type": "object",
         "properties": {
             "agent_id": {
                 "type": "string",
-                "description": "Agent identifier (ownership check — another agent's refs come back in `missing`)",
+                "description": "Agent identifier; another agent's refs come back in `missing`",
             },
             "refs": {
                 "type": "array",
@@ -1834,10 +1825,8 @@ registry.auto_tool(
                 },
                 "maxItems": 20,
                 "description": (
-                    "Refs from recall messages ('mem:<id>' / 'ep:<id>'), or range objects such as "
-                    "{'ref': 'mem:<id>', 'node': [2, 3]} / {'ref': 'ep:<id>', 'span': [0, 800]} / "
-                    "{'ref': 'mem:<id>', 'block': 4, 'revision': '<from an expand>'} (max 20 per call). "
-                    "At most one of node / span / block"
+                    "Refs, `expand` objects or range objects, at most 20 per call; a range "
+                    "object names at most one of node / span / block"
                 ),
             },
         },
@@ -1850,29 +1839,23 @@ registry.auto_tool(
 
 registry.auto_tool(
     "reconstruct",
-    # Claude Code shows a tool description only up to 2,048 characters, so this keeps
-    # what a caller acts on, most important first, and the contract lives in
-    # docs/RELIABLE_RECALL_2_6.md section 7. The text this replaced ran to 9,189
-    # characters, and nothing after its first 2,048 reached an agent.
-    "The recommended way to answer a question from memory. Returns up to `count` "
-    "ITEMS (10 by default): units of memory, each quoting verbatim its most relevant "
-    "record. `content` is the parts of that record that matched the query; pass "
-    "`head_ref`, or an item's `expand` as it is, to get_contents to read more. No model "
-    "is called and nothing is summarised; stored rows are never modified. "
+    # Claude Code shows a tool description only up to 2,048 characters, and this text
+    # is loaded with every session, so it keeps what a caller acts on, most important
+    # first, and says each thing once: an argument's own rules are in that argument's
+    # description. The contract lives in docs/RELIABLE_RECALL_2_6.md section 7.
+    "The way to answer a question from memory. Returns up to `count` ITEMS (10 by "
+    "default): units of memory, each quoting verbatim its most relevant record. "
+    "`content` is the parts of that record that matched the query. No model is called "
+    "and nothing is summarised. "
     "COUNT IS A CEILING, not a fill target or a search depth: fewer items is a normal "
-    "result and carries `shortfall_reason`, and nothing is padded. `reserved_count` "
-    "held items (block, cue, far, mode seats) may trail the window. Breadth is set apart "
-    "from count: raise `top_k` when items are missing evidence; `max_hops` and "
-    "`max_evidence` bound the declared-relation walk and the rows kept per item. "
-    "BUDGET bounds the characters of quoted text (`content` plus `excerpts`), where "
-    "count bounds items: excerpts are omitted before items, and raising the budget "
-    "never removes an item or an excerpt. Omit it for the server default. "
-    "`mode` (lite / pro) caps the tokens returned (see it). "
+    "result and carries `shortfall_reason`, and a few reserved items (`reserved_count`) "
+    "may follow the window. When items are missing evidence raise `top_k`, not `count`. "
     # A quote carries `node` or `block` by how its record is split (reconstruct._quote);
     # a filled head quote carries neither, and its `expand` is the next read.
-    "READ FURTHER IN STEPS, smallest first: an item's `expand`, then the neighbours "
+    "READ FURTHER IN STEPS with get_contents, smallest first: an item's `expand` as it "
+    "is, then the neighbours "
     "of a quote's `node` or `block` index ({ref, node: [i-1, i+1]}, or block), and "
-    "the bare ref, the whole record, last. "
+    "the bare `head_ref`, the whole record, last. "
     "ITEM: `claims` lists the retained rows newest first (`ref`, `as_of`, `why`, `hops`, "
     "`roles`); `excerpts` quote the other claims. `roles[].role` names what the "
     "REFERENCED row is to this claim (supports / supersedes / corrects / qualifies / "
@@ -1880,10 +1863,8 @@ registry.auto_tool(
     "appears only when two rows cannot be ordered. "
     "A response adds fields only when the server did something other than asked "
     "(count_policy, budget_policy, `bounds`, gate_fallback); their absence does not "
-    "say the items suffice or that the whole store was searched. `trace=true` returns "
-    "the full audit. Declared associations widen the lexical search and add walked "
-    "evidence inside items, never items. Full contract: docs/RELIABLE_RECALL_2_6.md "
-    "section 7.",
+    "say the items suffice or that the whole store was searched. Full contract: "
+    "docs/RELIABLE_RECALL_2_6.md section 7.",
     {
         "type": "object",
         "properties": {
@@ -1893,12 +1874,8 @@ registry.auto_tool(
                 "type": "integer",
                 "minimum": 0,
                 "description": (
-                    "Ceiling on recall items returned -- not a fill target, not a search depth. "
-                    "Declare per call; omit to take the server default (10 unless configured). "
-                    "An operator-forced value overrides both. Requesting 5 with only 2 valid "
-                    "items returns 2; neither setting requires filling the window. "
-                    "Clamped to the server maximum, and the clamp is reported in count_policy "
-                    "rather than applied silently."
+                    "Ceiling on the items returned. Omit to take the server default (10 "
+                    "unless configured)."
                 ),
             },
             "top_k": {
@@ -1906,9 +1883,8 @@ registry.auto_tool(
                 "minimum": 1,
                 "maximum": 100,
                 "description": (
-                    "Candidate depth: how many rows the retrieval hands to bundling. This is the "
-                    "breadth knob; it is independent of `count` and is what to raise when items "
-                    "are missing evidence."
+                    "Candidate depth: how many rows the retrieval hands to bundling, "
+                    "independently of `count`."
                 ),
             },
             "max_hops": {
@@ -1917,10 +1893,8 @@ registry.auto_tool(
                 "maximum": associations_module.TRAVERSE_MAX_HOPS,
                 "description": (
                     "Relation hops the walk may follow from an item's candidates through declared "
-                    "entity -> entity relations. 0, or any mode, adds no walked evidence. A relation left "
-                    "unfollowed at the bound is named in bounds.omitted. At most "
-                    f"{associations_module.TRAVERSE_MAX_HOPS}, as for traverse: a larger value is "
-                    "lowered to it, and bounds.max_hops then states the value applied."
+                    "entity -> entity relations, at most "
+                    f"{associations_module.TRAVERSE_MAX_HOPS}. 0, or any mode, adds no walked evidence."
                 ),
             },
             "max_evidence": {
@@ -1928,43 +1902,40 @@ registry.auto_tool(
                 "minimum": 1,
                 "maximum": associations_module.TRAVERSE_MAX_LIMIT,
                 "description": (
-                    "Maximum retained rows per item, bounding its claims and role targets. A cut "
-                    "is named in bounds.omitted and counted in the item's claims_omitted. At most "
-                    f"{associations_module.TRAVERSE_MAX_LIMIT}, as traverse's limit: a larger value "
-                    "is lowered to it, and bounds.max_evidence then states the value applied."
+                    "Maximum retained rows per item, at most "
+                    f"{associations_module.TRAVERSE_MAX_LIMIT}. A cut is counted in the item's "
+                    "claims_omitted."
                 ),
             },
             "deep": {
                 "type": "boolean",
-                "description": "Deep recall for the candidate stage -- same semantics as in `recall`.",
+                "description": "Admit weaker matches to the candidates. It does not reach further back in time.",
             },
             "channel": {"type": "string", "description": "Memory channel filter"},
             "project_id": {
                 "type": "string",
                 "description": (
-                    "γ filter -- same semantics as in `recall`, including the '@auto' "
-                    "sentinel, which resolves this agent's default from the server's "
-                    "operating context and echoes the resolution as resolved_project_id. "
-                    "With no configured operating context the sentinel is NOT resolved: "
-                    "it is filtered as the literal project_id '@auto'. Read "
-                    "resolved_project_id before relying on the resolution."
+                    "Omit to read every project; '' reads the global pool only; 'X' reads "
+                    "'X' and the global pool. " + _AUTO_PROJECT_ID_CLAUSE
                 ),
             },
             "source_id": {
                 "type": "string",
-                "description": "Per-user source filter -- same semantics as in `recall`.",
+                "description": (
+                    "Keep only records whose source id is this value, or begins with it when "
+                    "it ends in a character that is not a letter or digit (e.g. 'discord:'). "
+                    "Episodes carry no source and are left out when this is set, unless "
+                    "channel is set too."
+                ),
             },
-            "trace": {"type": "boolean", "description": "Include candidate refs and cluster membership for local diagnosis, and the trace of the recall it made as trace.recall; no full text is added."},
+            "trace": {"type": "boolean", "description": "Add the audit for diagnosis: candidate refs, cluster membership and the candidate search's own trace. No text is added."},
             "budget": {
                 "type": "integer",
                 "minimum": 1,
                 "description": (
-                    "Payload budget: characters of quoted text (item `content` plus `excerpts`) "
-                    "the response may carry. Bounds depth, where `count` bounds breadth, and "
-                    "breadth wins: excerpts are omitted before any item is. Omit for the server "
-                    "default, which is never less than one quote per item of the window; "
-                    "an operator-forced value overrides both; clamped to the server "
-                    "maximum and raised to one head quote, and budget_policy says which."
+                    "Characters of quoted text (item `content` plus `excerpts`) the response "
+                    "may carry. Excerpts are omitted before any item is, so a small budget "
+                    "shortens items and never removes one. Omit for the server default."
                 ),
             },
             "session_key": {
@@ -1978,31 +1949,30 @@ registry.auto_tool(
             "time_cue": {
                 "type": "object",
                 "description": (
-                    "2.6: when the answer was stored, as far as you remember — the same object "
-                    "recall takes (see recall's time_cue), applied to the candidate recall this "
-                    "reconstruction reads. The response carries time_cue when one was applied."
+                    "When the answer was stored, only if the request itself says when (a date, "
+                    "a month, \"last week\"): {after and/or before: 'YYYY-MM-DD' or an ISO-8601 "
+                    "timestamp, or ago: {unit: 'days' | 'weeks' | 'months', value: N} or "
+                    "'long_ago'; confidence: 'sure' | 'likely' | 'vague'}. Rows stored in that "
+                    "period move up; none is removed. Never fill it with today's date or a "
+                    "guess: a period that starts within the last 24 hours is ignored."
                 ),
             },
             "mode": {
                 "type": "string",
                 "enum": ["lite", "pro"],
                 "description": (
-                    "A named answer size whose returned JSON is at most `cap` cl100k_base tokens, "
-                    "counted as sent (`used_tokens`). \"lite\" (cap 3,000) is for a "
-                    "question one or two records can answer: up to 2,800 characters unless `budget` "
-                    "is given, short records whole first, then the best-ranked passages of longer "
-                    "ones. \"pro\" (cap 5,000) reads 15 items by default and quotes as much as the "
-                    "cap holds. Both leave out `ranges`, `bounds` and the budget fields; an item whose "
-                    "only claim is its head carries that claim's `as_of` instead of `claims`. A larger "
-                    "cap never removes an item or an excerpt. Omit it for the default response, "
-                    "which has no cap. `trace=true` returns every field and is not held to the cap."
+                    "A named answer size whose returned JSON is at most `cap` cl100k_base tokens. "
+                    "\"lite\" (cap 3,000) is for a question one or two records can answer: "
+                    "up to 2,800 characters unless `budget` is given. "
+                    "\"pro\" (cap 5,000) reads 15 items by default and quotes as much as the "
+                    "cap holds. Both leave out `ranges`, `bounds` and the budget fields. Omit it "
+                    "for the default response, which has no cap."
                 ),
             },
             "lite": {
                 "type": "boolean",
                 "description": (
-                    "The same as `mode: \"lite\"`, which is the name to use; kept so that older "
-                    "callers keep working. Not together with `mode`. Default false."
+                    "The older spelling of `mode: \"lite\"`. Not together with `mode`."
                 ),
             },
         },
@@ -2078,25 +2048,24 @@ registry.auto_tool(
 
 registry.auto_tool(
     "archive_episode",
-    "Archive a conversation episode with pre-computed summary, keywords, and resolved status. "
-    "All LLM processing is performed by the caller. A summary that runs past the embedding "
-    "window adds nodes:{status:'queued'} to the response, as on store.",
+    "Archive a conversation as an episode. You write the summary and the keywords: the "
+    "server calls no model.",
     {
         "type": "object",
         "properties": {
             "agent_id": {"type": "string", "description": "Agent identifier"},
             "history": {
                 "type": "array",
-                "description": "Original conversation messages (used for start/end timestamp extraction; the episode embedding is computed from summary)",
+                "description": "The conversation's messages; only their timestamps are read, for the episode's start and end",
                 "items": {"type": "object"},
             },
             "summary": {
                 "type": "string",
-                "description": "Episode summary (pre-computed by caller)",
+                "description": "Episode summary, the text later searches read",
             },
             "keywords": {
                 "type": "string",
-                "description": "Space-separated keywords (pre-computed by caller)",
+                "description": "Space-separated keywords",
             },
             "resolved": {
                 "type": "boolean",
@@ -2105,15 +2074,14 @@ registry.auto_tool(
             "project_id": {
                 "type": "string",
                 "maxLength": config.MAX_KEY_FIELD_LENGTH,
-                "description": "v2.4.17 isolation axis. Omit or pass '' for the global pool. " + _AUTO_PROJECT_ID_CLAUSE,
+                "description": "Isolation bucket; omit or '' for the global pool. " + _AUTO_PROJECT_ID_CLAUSE,
             },
             "channel": {
                 "type": "string",
                 "maxLength": config.MAX_KEY_FIELD_LENGTH,
                 "description": (
-                    "v2.4.22 conversation-channel tag (e.g. a Discord channel id). "
-                    "Default '' (= unscoped). Channel-scoped recall returns episodes "
-                    "whose channel matches; this powers the per-channel episodic loop."
+                    "Conversation-channel tag (e.g. a Discord channel id). Default '' "
+                    "(= unscoped). A channel-scoped search returns episodes whose channel matches."
                 ),
             },
             "session_key": _SESSION_KEY_PROPERTY_SHORT,
@@ -2383,11 +2351,11 @@ registry.auto_tool(
 
 registry.auto_tool(
     "delete_memory",
-    "Delete a single memory by ID. Ownership is enforced when agent_id is provided.",
+    "Delete a single memory by ID. Refused when the memory is locked.",
     {
         "type": "object",
         "properties": {
-            "agent_id": {"type": "string", "description": "Agent ID for ownership verification (injected by kernel)"},
+            "agent_id": {"type": "string", "description": "Agent ID; when given, the memory must belong to it"},
             "memory_id": {"type": "integer", "description": "Memory ID to delete"},
             "session_key": _SESSION_KEY_PROPERTY_SHORT,
         },
@@ -2417,20 +2385,19 @@ registry.auto_tool(
 
 registry.auto_tool(
     "update_memory",
-    "Update memory content by ID. Rejects if memory is locked. Ownership enforced when "
+    "Replace a memory's content by ID. Refused when the memory is locked. "
     # bug-156 (C12): the edit path now applies the write path's content policy, so
     # state it here — the two seams used to disagree silently.
-    "agent_id provided. The new content passes through the same sanitizer as store: "
+    "The new content passes through the same sanitizer as store: "
     "it is capped at the content length limit (the response carries truncated:true "
     "when the cap bit) and [Memory from ...] annotations are stripped, so content "
     "consisting only of those is refused rather than written as an empty row. A new "
     "text that another memory in the same agent, project and channel already holds is "
-    "refused with ok:false naming that memory, since one copy is kept per bucket. A new "
-    "text that runs past the embedding window gets nodes:{status:'queued'}, as on store.",
+    "refused with ok:false naming that memory, since one copy is kept per bucket.",
     {
         "type": "object",
         "properties": {
-            "agent_id": {"type": "string", "description": "Agent ID for ownership verification"},
+            "agent_id": {"type": "string", "description": "Agent ID; when given, the memory must belong to it"},
             "memory_id": {"type": "integer", "description": "Memory ID to update"},
             "content": {"type": "string", "description": "New content for the memory"},
             "session_key": _SESSION_KEY_PROPERTY_SHORT,

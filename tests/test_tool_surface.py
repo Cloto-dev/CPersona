@@ -664,3 +664,70 @@ def test_the_default_lists_definitions_are_about_a_third_of_the_full_lists():
     size = lambda names: sum(len(json.dumps(_tool(name).model_dump(exclude_none=True))) for name in names)  # noqa: E731
     ratio = size(CORE | GATEWAYS) / size(_registered() - GATEWAYS)
     assert 0.25 <= ratio <= 0.42, ratio
+
+
+# ---------------------------------------------------------------------------
+# What the shown tools say has to be readable from the list that shows them.
+# ---------------------------------------------------------------------------
+
+
+def _texts(node, path=""):
+    """Every description in a tool's definition, with where it sits."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "description" and isinstance(value, str):
+                yield path or "description", value
+            else:
+                yield from _texts(value, f"{path}.{key}" if path else key)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _texts(value, path)
+
+
+def _defers_to(text: str, tool: str) -> bool:
+    """Whether a text leaves its own meaning to another tool's definition."""
+    import re
+
+    name = rf"`?{re.escape(tool)}`?"
+    return bool(
+        re.search(rf"[Ss]ame semantics as (in )?{name}(?![\w`])", text)
+        or re.search(rf"\b[Ss]ee {name}(?![\w`])", text)
+        or re.search(rf"\b{re.escape(tool)}'s\b", text)
+    )
+
+
+def test_the_check_for_a_deferral_reads_the_forms_these_texts_have_used():
+    assert _defers_to("Per-user source filter -- same semantics as in `recall`.", "recall")
+    assert _defers_to("the same object recall takes (see recall's time_cue)", "recall")
+    assert _defers_to("Same semantics as list_memories.", "list_memories")
+    assert not _defers_to("as reconstruct and recall return them", "recall")
+    assert not _defers_to("same semantics as in `recall_with_context`", "recall")
+
+
+def test_nothing_a_shown_tool_says_is_left_to_a_tool_the_list_does_not_show():
+    """A reader of the default list cannot open the definition of a tool it leaves out."""
+    hidden = _registered() - CORE - GATEWAYS
+    left = [
+        (shown, where, tool)
+        for shown in sorted(CORE | GATEWAYS)
+        for where, text in _texts(_tool(shown).model_dump(exclude_none=True))
+        for tool in sorted(hidden)
+        if _defers_to(text, tool)
+    ]
+    assert left == []
+
+
+def test_reconstruct_says_what_a_time_cue_is_made_of_and_when_to_leave_it_out():
+    """recall types the cue and reconstruct, which the default list shows, describes it in words."""
+    typed = _tool("recall").inputSchema["properties"]["time_cue"]
+    said = _tool("reconstruct").inputSchema["properties"]["time_cue"]["description"]
+    for key in typed["properties"]:
+        assert key in said, key
+    for confidence in typed["properties"]["confidence"]["enum"]:
+        assert f"'{confidence}'" in said, confidence
+    relative, far = typed["properties"]["ago"]["oneOf"]
+    for unit in relative["properties"]["unit"]["enum"]:
+        assert f"'{unit}'" in said, unit
+    assert f"'{far['enum'][0]}'" in said
+    for rule in ("only if the request itself says when", "Never fill it with today's date"):
+        assert rule in said, rule
