@@ -3545,6 +3545,17 @@ def _gateway_handler(gateway: str):
                     op=repair,
                 )
         call = {key: value for key, value in args.items() if key != operation.refuses}
+        if gateway != READ_GATEWAY:
+            # A gateway that can change something runs nothing it was not exactly
+            # asked for. A tool called by its own name ignores an argument it does
+            # not declare; here that let a call meant to read an operation's
+            # description -- `args: {op: "describe"}` under repair_health -- run the
+            # repair. The refusal carries the description the caller was after.
+            strangers = sorted(set(call) - set(operation.schema.get("properties") or {}))
+            if strangers:
+                return error_response(
+                    f"{operation.name} does not take {', '.join(strangers)}; nothing was run", **_described(operation)
+                )
         try:
             jsonschema.validate(instance=call, schema=operation.schema)
         except jsonschema.ValidationError as invalid:
@@ -3610,8 +3621,13 @@ acl.install(registry)
 # the cached prefix the next session reads back. Every session pays for these
 # definitions whether it calls them or not, so the list stays short.
 ALWAYS_LOADED_TOOLS = ("reconstruct", "store", "archive_episode")
+# The gateways are loaded with the session too. A client that defers definitions
+# shows an agent tool names alone, and a gateway's name says nothing of the
+# operations behind it: asked to save a profile with only `write_ops` in view, an
+# agent stored an ordinary memory and reported the profile saved. Their
+# descriptions are where the operations are named, so they have to be read.
 for _tool in registry._tools:
-    if _tool.name in ALWAYS_LOADED_TOOLS:
+    if _tool.name in ALWAYS_LOADED_TOOLS or _tool.name in GATEWAYS:
         _tool.meta = {**(_tool.meta or {}), "anthropic/alwaysLoad": True}
 
 

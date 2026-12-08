@@ -9722,6 +9722,26 @@ MUTATIONS += [
         breaks="a client's CPERSONA_TOOL_SURFACE is read by nothing",
         expect='test_tool_surface.py::test_a_relay_sends_the_choice_to_the_local_service_and_to_a_remote_server',
     ),
+    Mutation(
+        id='M959',
+        tests=('tests/test_tool_surface.py',),
+        target='gateways — one that can change something refuses an argument its operation does not take',
+        file='cpersona/server.py',
+        find='            if strangers:\n',
+        replace='            if False:\n',
+        breaks='a call meant to read a destructive operation\'s description runs the operation',
+        expect='test_tool_surface.py::test_a_gateway_that_can_change_something_runs_nothing_it_was_not_exactly_asked_for',
+    ),
+    Mutation(
+        id='M960',
+        tests=('tests/test_tool_surface.py',),
+        target='gateways — loaded with the session',
+        file='cpersona/server.py',
+        find='    if _tool.name in ALWAYS_LOADED_TOOLS or _tool.name in GATEWAYS:\n',
+        replace='    if _tool.name in ALWAYS_LOADED_TOOLS:\n',
+        breaks='a client that defers definitions shows an agent the gateways by name only, and the operations behind them go unseen',
+        expect='test_tool_surface.py::test_the_gateways_are_loaded_with_the_session_where_a_client_defers_definitions',
+    ),
 ]
 
 

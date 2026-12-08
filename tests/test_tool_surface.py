@@ -270,6 +270,43 @@ async def test_args_that_are_not_an_object_never_reach_an_operation(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "gateway, op, tool, args",
+    [
+        # What an agent sent when it meant to read the repair's description: the repair ran.
+        ("destructive_ops", "repair_health", "check_health", {"op": "describe", "agent_id": "alpha"}),
+        ("destructive_ops", "delete_agent_data", "delete_agent_data", {"agent_id": "alpha", "confirm": True}),
+        ("write_ops", "lock_memory", "lock_memory", {"agent_id": "alpha", "memory_id": 1, "describe": True}),
+    ],
+)
+async def test_a_gateway_that_can_change_something_runs_nothing_it_was_not_exactly_asked_for(monkeypatch, gateway, op, tool, args):
+    spy = _Spy(monkeypatch, tool)
+    refused = await _through(gateway, op, args)
+    assert refused["ok"] is False and "nothing was run" in refused["error"], refused
+    # The refusal is the description the caller may have been after.
+    assert refused["op"] == op and refused["description"] == _tool(tool).description
+    assert spy.calls == []
+    known = {key: value for key, value in args.items() if key in _tool(tool).inputSchema["properties"] and key != "fix"}
+    assert (await _through(gateway, op, known)) == {"ok": True, "ran": True}
+    assert len(spy.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_reading_gateway_takes_an_argument_it_does_not_know_as_the_tool_does(monkeypatch):
+    spy = _Spy(monkeypatch, "list_memories")
+    assert await _through("read_ops", "list_memories", {"agent_id": "alpha", "session_key": "s"}) == {"ok": True, "ran": True}
+    assert spy.calls == [{"agent_id": "alpha", "session_key": "s"}]
+
+
+@pytest.mark.asyncio
+async def test_the_gateways_are_loaded_with_the_session_where_a_client_defers_definitions():
+    async with create_connected_server_and_client_session(server.registry.server) as session:
+        listed = {tool.name: tool for tool in (await session.list_tools()).tools}
+    loaded = {name for name, tool in listed.items() if (tool.meta or {}).get("anthropic/alwaysLoad") is True}
+    assert loaded == GATEWAYS | {"reconstruct", "store", "archive_episode"}
+
+
+@pytest.mark.asyncio
 async def test_describe_returns_an_operation_of_any_gateway_and_runs_nothing(monkeypatch):
     spy = _Spy(monkeypatch, "merge_memories")
     described = await _through("read_ops", "describe", {"op": "merge_memories"})

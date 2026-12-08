@@ -43,7 +43,8 @@ def test_the_limit_check_sees_a_long_description():
 
 
 def test_the_session_tools_are_loaded_with_the_session_on_the_wire():
-    assert _always_loaded(server.registry._tools) == {"reconstruct", "store", "archive_episode"}
+    gateways = {"read_ops", "write_ops", "destructive_ops"}
+    assert _always_loaded(server.registry._tools) == {"reconstruct", "store", "archive_episode"} | gateways
     assert set(server.ALWAYS_LOADED_TOOLS) == {"reconstruct", "store", "archive_episode"}
 
 
