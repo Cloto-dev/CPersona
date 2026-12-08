@@ -198,6 +198,20 @@ async def test_the_local_services_own_routes_still_answer_ahead_of_the_api(db):
 
 
 @pytest.mark.asyncio
+async def test_a_service_on_its_way_out_sends_a_reader_to_the_next_one(db):
+    async def endpoint(scope, receive, send):
+        raise AssertionError("not reached")
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+
+    app = server._build_local_service_app(TOKEN, PORT, endpoint, lifespan, server._Activity(), lambda: None, lambda: True)
+    response = await _get(app, "/api/v1/overview")
+    assert response.status_code == 503 and response.json()["stopping"] is True
+
+
+@pytest.mark.asyncio
 async def test_the_local_service_refuses_a_page_that_rebinds_its_name(db):
     await _two_agents(db)
     apps, _ = _apps()

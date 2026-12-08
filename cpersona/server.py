@@ -4762,21 +4762,27 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
             return
         await mcp_endpoint(scope, receive, send)
 
+    reads = dashboard_api.make_app(
+        config.DB_PATH,
+        dashboard_api.owner_viewer,
+        _dashboard_health,
+        local=True,
+        beside={"instance": ("GET", "HEAD"), "stop": ("POST",)},
+    )
+
+    async def api(scope, receive, send):
+        if stopping():
+            # As for a message: a reader sent this answer asks the next service.
+            await JSONResponse({"service": "cpersona", "stopping": True}, status_code=503)(scope, receive, send)
+            return
+        await reads(scope, receive, send)
+
     return Starlette(
         routes=[
             Route("/api/v1/instance", instance, methods=["GET"]),
             Route("/api/v1/stop", stop_service, methods=["POST"]),
             # After the two routes above, which it would otherwise answer 404 for.
-            Mount(
-                dashboard_api.PREFIX,
-                app=dashboard_api.make_app(
-                    config.DB_PATH,
-                    dashboard_api.owner_viewer,
-                    _dashboard_health,
-                    local=True,
-                    beside={"instance": ("GET", "HEAD"), "stop": ("POST",)},
-                ),
-            ),
+            Mount(dashboard_api.PREFIX, app=api),
             Mount("/mcp", app=mcp),
         ],
         middleware=[
@@ -5298,11 +5304,16 @@ async def main():
 
         # Note the database for `cpersona dashboard`, which a terminal or a desktop
         # shortcut runs without the MCP client's configuration (known_stores.py).
+        # A local service notes the settings it runs with too: the dashboard starts
+        # the service with them when none is running.
         from cpersona import known_stores
-
-        known_stores.remember(config.DB_PATH)
+        from cpersona import service as local_service
 
         transport = config.transport()
+        known_stores.remember(
+            config.DB_PATH, local_service.store_settings() if transport == "local-service" else None
+        )
+
         if transport == "stdio":
             await _run_stdio_server()
         elif transport == "streamable-http":
