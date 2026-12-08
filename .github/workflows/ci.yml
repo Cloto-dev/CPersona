@@ -273,6 +273,12 @@ jobs:
       - name: Check the pages
         run: |
           uv run --frozen cpersona dashboard --db "$RUNNER_TEMP/sample.db" --port 48700 --no-browser > "$RUNNER_TEMP/dashboard.log" 2>&1 &
+          dashboard=$!
+          # Stop the dashboard when this step ends, pass or fail. Left running,
+          # its `uv run` keeps uv's cache in use, and setup-uv's post step (a
+          # `uv cache prune`, run only after a cache miss) waits for it until
+          # uv's 300-second lock timeout fails the job.
+          trap 'kill "$dashboard" 2>/dev/null || true; wait "$dashboard" 2>/dev/null || true' EXIT
           node scripts/dashboard-a11y.mjs --log "$RUNNER_TEMP/dashboard.log" \
             --axe "$RUNNER_TEMP/axe/node_modules/axe-core/axe.min.js" \
             --chrome "$(command -v google-chrome || command -v chromium)"
