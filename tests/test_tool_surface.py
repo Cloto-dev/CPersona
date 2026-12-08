@@ -729,5 +729,8 @@ def test_reconstruct_says_what_a_time_cue_is_made_of_and_when_to_leave_it_out():
     for unit in relative["properties"]["unit"]["enum"]:
         assert f"'{unit}'" in said, unit
     assert f"'{far['enum'][0]}'" in said
-    for rule in ("only if the request itself says when", "Never fill it with today's date"):
+    for rule in ("only if the request itself says when", "Leave it out when the request is about today", "never fill it with today's date"):
         assert rule in said, rule
+    # Measured: told where the server's 24-hour line is, agents asked about today moved
+    # the period's start a day back so that it would be used.
+    assert "24 hours" not in said

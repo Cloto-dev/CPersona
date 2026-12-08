@@ -1953,8 +1953,12 @@ registry.auto_tool(
                     "a month, \"last week\"): {after and/or before: 'YYYY-MM-DD' or an ISO-8601 "
                     "timestamp, or ago: {unit: 'days' | 'weeks' | 'months', value: N} or "
                     "'long_ago'; confidence: 'sure' | 'likely' | 'vague'}. Rows stored in that "
-                    "period move up; none is removed. Never fill it with today's date or a "
-                    "guess: a period that starts within the last 24 hours is ignored."
+                    # Says what to do, not where the server's line is: told that a period
+                    # starting within the last 24 hours is ignored, agents asked about today
+                    # started the period a day earlier so that it would be used. The server
+                    # still ignores such a cue (cue.recent_only) and says so in the response.
+                    "period move up; none is removed. Leave it out when the request is about "
+                    "today, and never fill it with today's date or a guess."
                 ),
             },
             "mode": {
