@@ -1382,7 +1382,8 @@ def returned_walk_cuts(walk_cuts: list[set], positions: list[int], returned: int
 
 
 def record_passages(
-    claim: _Candidate, block_entry: tuple | None, query_bits, query_grams: set[str], query_vec, cap: int
+    claim: _Candidate, block_entry: tuple | None, query_bits, query_grams: set[str], query_vec, cap: int,
+    divide_short: bool = False,
 ) -> tuple[str, str, list[tuple]]:
     """The candidate passages of one head record, best first inside the record (2.6.5a1).
 
@@ -1394,12 +1395,23 @@ def record_passages(
     cut to its first ``cap`` characters and ``cut_from`` names the end it was cut from.
     A record no longer than ``cap`` is one passage, whole; one that divides into a single
     block is its start, as a head quote is.
+
+    ``divide_short`` (CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first, for every item but the
+    first) divides a record no longer than ``cap`` too, when its current block set has
+    two blocks or more: its passages are ranked as a longer record's are, and none is
+    cut, since the whole record fits one quote. A record of one block stays one passage,
+    whole, and carries that block's cosine, so that it competes in the evidence order. A
+    record with no current block set stays whole and unscored.
     """
     # The stored text, as a filled head quote measures it (bug-456): an episode is shown with a
     # label its stored summary does not hold, and the spans are offsets into the stored text.
     text = _stored_text(claim) if block_entry is None else block_entry[0]
-    if len(text) <= cap:
-        return text, "whole", [(0, len(text), None, None)]
+    if len(text) <= cap and not (divide_short and block_entry is not None and len(block_entry[1]) > 1):
+        cosine = None
+        if divide_short and block_entry is not None:
+            cosines = _int8_cosines(block_entry[1], query_vec)
+            cosine = max(cosines) if cosines else None
+        return text, "whole", [(0, len(text), cosine, None)]
     if block_entry is not None:
         rows, basis, bits, vec = block_entry[1], "blocks", query_bits, query_vec
     else:
@@ -1487,6 +1499,23 @@ def whole_order(records: list[list[tuple]], whole: list[bool]) -> list[tuple[int
     order = evidence_order(records)
     firsts = sorted((entry for entry in order if whole[entry[0]]), key=lambda entry: entry[0])
     return firsts + [entry for entry in order if not whole[entry[0]]]
+
+
+def whole_floor(records: list[tuple], floor_items: int, first_only: bool) -> list[bool]:
+    """Which of ``records`` (``record_passages`` results, in item order) join the floor of
+    the "whole" sequence: a record quoted whole among the first ``floor_items`` items.
+
+    Under CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first a record still whole after the first
+    item is one of two kinds. A record of one block carries that block's cosine and is
+    left to the evidence order, where it competes as a passage does. A record with no
+    block set has no score to compete with and keeps its place in the floor, so a store
+    with no block index answers as it does under "short". The first item's record is
+    never divided and carries no score, so it joins the floor as before.
+    """
+    return [
+        basis == "whole" and i < floor_items and (not first_only or passages[0][2] is None)
+        for i, (_, basis, passages) in enumerate(records)
+    ]
 
 
 def held_long_last(
@@ -2008,9 +2037,15 @@ async def do_reconstruct(
             ]
         )
     if in_sequence:
+        # CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first: only the first item's record is quoted
+        # whole; the records of later items are divided (record_passages, divide_short).
+        first_only = sequence == SEQUENCE_WHOLE and config.RECONSTRUCT_WHOLE_RECORDS == "first"
         records = [
-            record_passages(head, block_sets.get(head.ref), query_bits, query_grams, query_vec, head_cap)
-            for _, head, _ in entries_claims
+            record_passages(
+                head, block_sets.get(head.ref), query_bits, query_grams, query_vec, head_cap,
+                divide_short=first_only and position > 0,
+            )
+            for position, (_, head, _) in enumerate(entries_claims)
         ]
         record_sets = [passages for _, _, passages in records]
         if sequence == SEQUENCE_WHOLE:
@@ -2023,9 +2058,7 @@ async def do_reconstruct(
             # keyword seat, whose record the window does not hold. Pro's 15 default items
             # put its held items past the first 10 the floor reaches.
             floor_items = PRO_WHOLE_FLOOR_ITEMS if mode == MODE_PRO else len(records)
-            order = whole_order(
-                record_sets, [basis == "whole" and i < floor_items for i, (_, basis, _) in enumerate(records)]
-            )
+            order = whole_order(record_sets, whole_floor(records, floor_items, first_only))
         else:
             order = evidence_order(record_sets)
         if mode == MODE_PRO:
