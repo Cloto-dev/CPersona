@@ -74,6 +74,7 @@ from cpersona.admin_handlers import (
     DIRECTORY_LEVELS,
     LIST_EPISODES_MAX_ROWS,
     LIST_MEMORIES_MAX_ROWS,
+    MERGE_MAX_SOURCE_ROWS,
     do_calibrate_threshold,
     do_delete_agent_data,
     do_delete_episode,
@@ -118,6 +119,7 @@ from cpersona.maintenance_handlers import (
     do_migrate_channel_axis,
 )
 from cpersona.memory_handlers import (
+    _key_field_too_long,
     do_archive_episode,
     do_get_contents,
     do_recall,
@@ -412,6 +414,13 @@ async def do_declare_associations_boundary(
             "declare_associations",
             key,
         )
+    # bug-1017: entities and relations are keyed on these three, as memories are.
+    # Only a declaration writes them; a retract deletes the caller's own rows, so
+    # a call that declares nothing is not refused.
+    if associations:
+        too_long = _key_field_too_long(agent_id=agent_id, channel=channel, project_id=resolved)
+        if too_long:
+            return _declare_refused(too_long)
     result: dict = {"ok": True, "result": "declared"}
     # An omitted object argument arrives as {} through MCP (see do_store_boundary);
     # an empty one declares and retracts nothing, so it is treated as absent.
@@ -1129,6 +1138,11 @@ async def do_get_operating_context(section: str = "") -> dict:
             reason = f"sidecar unusable: {state['parse_error']}"
         else:
             reason = f"no sidecar file at {state['path']}"
+        # bug-1011: where the sidecar lives is the operator's view. A caller without
+        # read on every agent gets its file name only, the copy of the path in an OS
+        # error included, as a check_health scoped to one agent does.
+        if not acl.caller_holds_every_agent(acl.PERM_READ):
+            reason = checks_module.without_host_path(reason, state["path"])
         return {"ok": False, "enabled": False, "error": f"operating context is dormant — {reason}"}
     if section:
         body = context.doctrine.get(section)
@@ -2529,6 +2543,9 @@ registry.auto_tool(
     "merge_memories",
     "Merge memories, episodes, profiles and declared associations from one agent into another. "
     "Atomic one-shot equivalent of export→import without intermediate files. "
+    "Every other write waits behind the one transaction, so a source agent of more than "
+    f"{MERGE_MAX_SOURCE_ROWS:,} rows is refused before anything is copied; move a larger agent "
+    "with export_memories and import_memories. "
     "Strategy 'skip' deduplicates by msg_id (memories) and summary (episodes).",
     {
         "type": "object",
@@ -2933,13 +2950,15 @@ _ORGANIZE_FOLDERS_DESCRIPTION = (
     "a record is in at most one folder, so filing it again moves it), unfile (ref), "
     "delete (path; empty folders only). Names compare case- and width-insensitively. "
     "A refused operation is listed in `dropped` with its reason, and a missing folder "
-    "names the folders that exist at that level. Filing changes no search result, and "
+    "names the folders that exist at that level (the first {existing} by name; "
+    "existing_omitted counts the rest). Filing changes no search result, and "
     "the records themselves are not written, so a locked record can be filed."
 )
 _STORE_FOLDER_DESCRIPTION = (
     " With `folder`, the stored memory is also filed into that declared folder "
     "(organize_folders creates folders); a folder that does not exist leaves it stored "
-    "but unfiled, and the response's `folder` names the folders that exist."
+    "but unfiled, and the response's `folder` names the folders that exist (the first "
+    "{existing} by name; existing_omitted counts the rest)."
 )
 _INCLUDE_FOLDERS_PROPERTY = {
     "type": "boolean",
@@ -2995,6 +3014,10 @@ async def do_organize_folders_boundary(
     key, _declared = resolve_session_key(session_key)
     if session.is_paused_for(key):
         return session.make_skipped_response({"ok": True, "applied": [], "dropped": []}, "organize_folders", key)
+    # bug-1017: folders are keyed on agent_id, so it takes store's bound.
+    too_long = _key_field_too_long(agent_id=agent_id)
+    if too_long:
+        return {**error_response(too_long), "applied": [], "dropped": []}
     result = {"ok": True, **await folders_module.organize(agent_id, operations, project_id=resolved)}
     return _oc_annotate(result, project_id, resolved, warning)
 
@@ -3008,7 +3031,9 @@ SETTING_GATED_TOOLS = {"organize_folders": "CPERSONA_DECLARED_FOLDERS", "open_da
 def _enable_declared_folders(registry) -> None:
     registry.auto_tool(
         "organize_folders",
-        _ORGANIZE_FOLDERS_DESCRIPTION.format(depth=config.FOLDER_MAX_DEPTH),
+        _ORGANIZE_FOLDERS_DESCRIPTION.format(
+            depth=config.FOLDER_MAX_DEPTH, existing=folders_module.MAX_EXISTING
+        ),
         {
             "type": "object",
             "properties": {
@@ -3047,7 +3072,11 @@ def _enable_declared_folders(registry) -> None:
             schema = copy.deepcopy(tool.inputSchema)
             schema["properties"]["folder"] = _STORE_FOLDER_PROPERTY
             registry._tools[index] = tool.model_copy(
-                update={"description": tool.description + _STORE_FOLDER_DESCRIPTION, "inputSchema": schema}
+                update={
+                    "description": tool.description
+                    + _STORE_FOLDER_DESCRIPTION.format(existing=folders_module.MAX_EXISTING),
+                    "inputSchema": schema,
+                }
             )
             break
     for index, tool in enumerate(registry._tools):
@@ -3193,6 +3222,8 @@ _REMOTE_DEPRECATED = (
     "Deprecated: open_dashboard is removed in CPersona 2.7. Over HTTP it is, for now, the "
     "only way to sign in to the dashboard; a way that does not need it comes before 2.7."
 )
+# bug-977: the link signs a browser in, so neither text has the agent put it in a
+# command's arguments.
 _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
     "Deprecated, removed in CPersona 2.7; over HTTP it is, for now, the only way to sign in "
     "to the dashboard, and a way that does not need it comes before 2.7. "
@@ -3201,9 +3232,10 @@ _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
     "memory in full with how it is split. It shows only the agents this connection "
     "can read and writes nothing. The link opens once, within ten minutes, and then "
     "the browser stays signed in for 30 days, so the person can bookmark the page; "
-    "each call makes a new link. If you can open a browser on the person's machine "
-    "(for example `open <url>` on macOS), open the url yourself right away; otherwise "
-    "give it to the person. open_browser is ignored here."
+    "each call makes a new link. Do not pass it to a command such as `open`: other "
+    "accounts on a machine can read a command's arguments. Give it to the person, or "
+    "open it in their browser through a file only they can read that forwards to it. "
+    "open_browser is ignored here."
 )
 
 
@@ -3282,9 +3314,11 @@ def _open_remote_dashboard() -> dict:
         "read_only": True,
         "expires_in_seconds": dashboard_remote.LINK_SECONDS,
         "hint": (
-            "Open this address in the person's browser yourself if you can; otherwise "
-            "give it to them. It opens once, within ten minutes, signs the browser in "
-            "for 30 days, and shows only the agents this connection can read."
+            "Give this address to the person, or open it in their browser through a file "
+            "only they can read that forwards to it. Do not pass it to a command: other "
+            "accounts on a machine can read a command's arguments. It opens once, within "
+            "ten minutes, signs the browser in for 30 days, and shows only the agents "
+            "this connection can read."
         ),
         "deprecated": _REMOTE_DEPRECATED,
     }
@@ -4035,11 +4069,10 @@ class RequestBodyBudgetMiddleware:
     unauthenticated flood is refused before this sees it — by the credential
     check, not by this budget.
 
-    ``mode`` decides what crossing the budget costs, and defaults to ``warn``
-    (config.HTTP_BODY_LIMIT_MODE): the body is delivered whole and the crossing
-    is reported. ``reject`` answers 413 and stops reading. Both paths are here
-    and both are tested, so turning enforcement on is a change of default rather
-    than a new code path written under release pressure.
+    ``mode`` decides what crossing the budget costs, and defaults to ``reject``
+    (config.HTTP_BODY_LIMIT_MODE): 413, and the rest is not read. ``warn``
+    delivers the body and reports the crossing; the MCP transport behind it is
+    handed the same budget and refuses the body itself (bug-959).
     """
 
     def __init__(self, app, max_bytes: int | None = None, mode: str | None = None):
@@ -4049,15 +4082,13 @@ class RequestBodyBudgetMiddleware:
         if self.mode not in ("warn", "reject", "off"):
             # An operator who misspells the mode gets the documented default and
             # is told, rather than silently getting whichever branch an unknown
-            # string happens to miss. Fail-safe, not fail-open: `warn` is the
-            # setting that changes nothing about what is served, and `off` — the
-            # other candidate for a fallback — would answer a typo by removing
-            # the measurement the typo was reaching for.
+            # string happens to miss. Fail-safe, not fail-open: `off` would answer
+            # a typo by removing the limit the typo was reaching for.
             logger.warning(
-                "CPERSONA_HTTP_BODY_LIMIT_MODE=%r is not one of warn/reject/off; using 'warn'",
+                "CPERSONA_HTTP_BODY_LIMIT_MODE=%r is not one of warn/reject/off; using 'reject'",
                 self.mode,
             )
-            self.mode = "warn"
+            self.mode = "reject"
         #: Requests whose body exceeded the budget, this process, all paths.
         self.over_budget_requests = 0
 
@@ -4089,8 +4120,9 @@ class RequestBodyBudgetMiddleware:
             (
                 "The request was answered 413 and the rest of the body was not read."
                 if self.mode == "reject"
-                else "The body was served in full; raise the budget if this traffic is "
-                "legitimate, or set CPERSONA_HTTP_BODY_LIMIT_MODE=reject to refuse it."
+                else "The body was passed on, and the MCP transport refuses a body over the "
+                "same budget; raise the budget if this traffic is legitimate, or set "
+                "CPERSONA_HTTP_BODY_LIMIT_MODE=reject to refuse it here."
             ),
         )
 
@@ -4330,10 +4362,9 @@ class BearerTokenMiddleware:
             # because every other path below must stay refused.
             await self.app(scope, receive, send)
             return
+        # bug-1021: OPTIONS is checked like every other method. CORSMiddleware,
+        # outside this one, answers a browser preflight before it gets here.
         request = Request(scope, receive)
-        if request.method == "OPTIONS":
-            await self.app(scope, receive, send)
-            return
         if self.acl_config is not None or self.auth_token:
             # bug-927: the transport requires the Origin check with credentials too.
             refusal = _foreign_origin_refusal(request.headers)
@@ -4556,14 +4587,19 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
     )
 
 
-# The SDK's own ceiling on a request body, set out of reach on purpose (bug-805).
-# From mcp 1.29.0 the session manager answers 413 to any body over 4 MiB before
-# the transport sees it. This server already budgets request bodies in
-# RequestBodyBudgetMiddleware, and a second, fixed limit behind it overrules
-# that setting: under the default `warn` a body over 4 MiB was refused while
-# the budget logged that it had been served in full, and a budget raised above
-# 4 MiB changed nothing. One limit decides, and it is the configurable one.
-_SDK_BODY_LIMIT = sys.maxsize
+def _sdk_body_limit() -> int:
+    """The SDK's own ceiling on a request body: the configured budget.
+
+    From mcp 1.29.0 the session manager answers 413 to a body over this limit,
+    and buffers the body whole below it. Its fixed 4 MiB default would overrule
+    CPERSONA_HTTP_MAX_BODY_BYTES (bug-805), so it is handed that budget instead.
+    bug-959: never sys.maxsize unless the mode is `off`, because under `warn` the
+    budget delivers the body, and this buffer is then the only bound on it.
+    """
+    if config.HTTP_BODY_LIMIT_MODE == "off":
+        return sys.maxsize
+    # The SDK refuses a limit below 1 at construction.
+    return max(config.HTTP_MAX_BODY_BYTES, 1)
 
 
 def _http_session_manager():
@@ -4579,7 +4615,7 @@ def _http_session_manager():
     return StreamableHTTPSessionManager(
         app=registry.server,
         stateless=True,
-        max_request_body_size=_SDK_BODY_LIMIT,
+        max_request_body_size=_sdk_body_limit(),
     )
 
 

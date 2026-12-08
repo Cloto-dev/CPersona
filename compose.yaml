@@ -59,8 +59,11 @@ services:
       CPERSONA_AUTH_TOKEN: ${CPERSONA_AUTH_TOKEN:?set CPERSONA_AUTH_TOKEN — the HTTP transport refuses to start without one}
       CPERSONA_EMBEDDING_MODE: http
       CPERSONA_EMBEDDING_URL: http://embedding:8401/embed
+    # bug-978: loopback only. The server speaks plain HTTP, so the bearer token
+    # and every memory cross the network as they are; another machine reaches it
+    # through a TLS-terminating reverse proxy in front of this port.
     ports:
-      - "${CPERSONA_PORT:-8402}:8402"
+      - "127.0.0.1:${CPERSONA_PORT:-8402}:8402"
     volumes:
       - cpersona-data:/data
     restart: unless-stopped

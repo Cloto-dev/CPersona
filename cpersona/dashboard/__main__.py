@@ -75,8 +75,15 @@ def _database(args) -> str:
     return seen[0]["path"] if seen else ""
 
 
+def _shown(no_browser: bool) -> bool:
+    """Whether an address may be printed with its token or code: to a terminal, or
+    with --no-browser, which asks for it. bug-1016: a shortcut starts this without a
+    terminal, and its output may go to a system log other accounts can read."""
+    return no_browser or (sys.stdout is not None and sys.stdout.isatty())
+
+
 def _open(url: str, no_browser: bool) -> None:
-    print(f"CPersona dashboard (read-only): {url}", flush=True)
+    print(f"CPersona dashboard (read-only): {url if _shown(no_browser) else url.partition('#')[0]}", flush=True)
     if not no_browser:
         webbrowser.open(web.browser_address(url))  # bug-918: not the code itself
 
@@ -96,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    # bug-981: one path for everything below. open_store expands "~"; the proof key,
+    # the instance check, the note and the shortcut must name the same file.
+    db = os.path.abspath(os.path.expanduser(db))
     try:
         store.open_store(db).close()
     except store.StoreError as e:
@@ -115,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             paths = shortcut.install(db, args.port) if args.install_shortcut else shortcut.remove(db)
-        except (OSError, subprocess.CalledProcessError) as e:
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:  # bug-990: a path a launcher cannot hold
             print(f"Could not {'make' if args.install_shortcut else 'remove'} the shortcut: {e}", file=sys.stderr)
             return 2
         verb = "Made" if args.install_shortcut else "Removed"
@@ -175,7 +185,8 @@ def main(argv: list[str] | None = None) -> int:
     port = server.server_address[1]
     # The token address stays valid while this process runs; the browser opens on a
     # one-time code instead, which signs it in for later visits.
-    print(f"Token address (for scripts): {url}", flush=True)
+    if _shown(args.no_browser):
+        print(f"Token address (for scripts): {url}", flush=True)
     _open(f"http://{local.HOST}:{port}/#c={sessions.issue()}", args.no_browser)
     stop = "cpersona dashboard --stop" + ("" if args.port == local.DEFAULT_PORT else f" --port {port}")
     print(f"It runs until stopped: {stop} (or Ctrl-C here).", flush=True)

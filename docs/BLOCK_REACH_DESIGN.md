@@ -73,6 +73,22 @@ the larger unit: an undivided sentence is a correct block, and a sentence cut
 before its negation is not. Only an input that exceeds the window is split by
 force, and a forced boundary is recorded as such.
 
+The number of blocks one record divides into is bounded by server policy
+(`MAX_BLOCKS_PER_RECORD`, 512). A record past it, such as one made of
+one-character sentences, has its blocks joined to their neighbours only as far
+as the bound needs, never past the length limit and never across a node
+boundary, so a long list just past the bound keeps blocks of one or two items.
+Every block is an embedding request item and two stored rows, so without the
+bound a record's cost followed its punctuation rather than its length. Prose
+stays under it: a record of the default maximum length (16,000 characters)
+reaches it only if its blocks average under about 31 characters, against the
+measured median of 45 in section 3.
+
+The bound is per record and per build, not per character. A record of up to 512
+one-character sentences still divides into one block per character: 512 blocks,
+1,024 stored rows and 8 embedding requests. The total therefore follows the
+number of writes, and the server does not limit how many writes a client makes.
+
 The resulting spans cover the parent's text with no gap and no overlap. Block
 boundaries are subordinate to node boundaries: a block does not cross a node,
 and a clause that a node boundary severs is served by the quoted context rather
@@ -468,6 +484,7 @@ is measured, never derived from the caller's request:
 | reservation size | how many result places block hits may fill |
 | construction queue limits | records, characters, embedding calls and elapsed time per backfill run |
 | maximum block length | when a forced boundary is taken |
+| blocks per record | how many blocks one record may divide into before its blocks are joined |
 
 The volume bound counts characters rather than tokens, for the reason the table
 in section 6 has no token count: the divider is offline, and a bound only

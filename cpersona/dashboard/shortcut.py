@@ -1,7 +1,7 @@
 """A desktop shortcut that opens one store's dashboard with a double-click.
 
 ``cpersona dashboard --install-shortcut`` makes it, ``--remove-shortcut`` takes it
-away. What it runs is ``python -m cpersona dashboard --db <the store>`` with no
+away. What it runs is ``python -P -m cpersona dashboard --db <the store>`` with no
 window of its own: the first run starts the dashboard, which then keeps running
 (``local``), and a later one opens the running dashboard in the default browser.
 The store is fixed when the shortcut is made, so a shortcut always opens the same
@@ -26,6 +26,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import unicodedata
 from importlib import resources
 
 from cpersona import fileperms
@@ -62,15 +63,21 @@ def interpreter(windowless: bool = False) -> str:
 
 
 def arguments(db_path: str, port: int = local.DEFAULT_PORT) -> list[str]:
-    args = ["-m", "cpersona", "dashboard", "--db", os.path.abspath(db_path)]
+    # bug-991: -P keeps the working directory off sys.path, so nothing there shadows CPersona
+    args = ["-P", "-m", "cpersona", "dashboard", "--db", os.path.abspath(db_path)]
     return args + ([] if port == local.DEFAULT_PORT else ["--port", str(port)])
 
 
 # ---- Windows
 
 
+# PowerShell ends a single-quoted string at any of these, not only at the apostrophe.
+_PS_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+
 def _ps(text: str) -> str:
-    return "'" + text.replace("'", "''") + "'"
+    # bug-995: each is doubled, which PowerShell reads as one inside the string
+    return "'" + "".join(c * 2 if c in _PS_QUOTES else c for c in text) + "'"
 
 
 def windows_script(db_path: str, port: int = local.DEFAULT_PORT, remove: bool = False) -> str:
@@ -94,7 +101,8 @@ def windows_script(db_path: str, port: int = local.DEFAULT_PORT, remove: bool = 
         "  $s = $shell.CreateShortcut($p)",
         f"  $s.TargetPath = {_ps(interpreter(windowless=True))}",
         f"  $s.Arguments = {_ps(args)}",
-        f"  $s.WorkingDirectory = {_ps(os.path.dirname(os.path.abspath(db_path)))}",
+        # bug-991: the interpreter's folder, not the store's, which others may write to
+        f"  $s.WorkingDirectory = {_ps(os.path.dirname(interpreter(windowless=True)))}",
         f"  $s.IconLocation = {_ps(_icon('cpersona.ico'))}",
         f"  $s.Description = {_ps('Open the CPersona dashboard of ' + os.path.abspath(db_path))}",
         "  $s.Save()",
@@ -161,15 +169,28 @@ def _desktop_quote(arg: str) -> str:
     return escaped.replace("%", "%%")
 
 
+def _desktop_string(value: str) -> str:
+    """A value as a desktop entry holds it (the freedesktop string escapes).
+
+    bug-990: written raw, a line break would start a new key or group. The spec's
+    escapes are written, and a value with any other control character, a line
+    separator or an undecodable byte, which the format cannot hold, is refused
+    before any file is made."""
+    if any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") and c not in "\n\r\t" for c in value):
+        raise ValueError(f"a launcher cannot hold a control character, line separator or undecodable byte: {value!r}")
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+
 def linux_entry(db_path: str, port: int = local.DEFAULT_PORT) -> str:
     command = " ".join(_desktop_quote(a) for a in [interpreter(), *arguments(db_path, port)])
+    # Exec is a string too: its reader removes these escapes before it reads the quoting.
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        f"Name={_name(db_path)}\n"
-        f"Comment=Open the CPersona dashboard of {os.path.abspath(db_path)}\n"
-        f"Exec={command}\n"
-        f"Icon={_icon('icon-512.png')}\n"
+        f"Name={_desktop_string(_name(db_path))}\n"
+        f"Comment={_desktop_string('Open the CPersona dashboard of ' + os.path.abspath(db_path))}\n"
+        f"Exec={_desktop_string(command)}\n"
+        f"Icon={_desktop_string(_icon('icon-512.png'))}\n"
         "Terminal=false\n"
         "Categories=Utility;\n"
     )

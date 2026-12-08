@@ -9,6 +9,7 @@ rebuild would add, update, move and delete.
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -130,8 +131,26 @@ def build_report(tree: Tree, run: Run, *, length_cap: int, changes: Changes | No
     }
 
 
+# bug-1012: names and text from the source folder reach a terminal. Controls
+# (C0, DEL, C1) and bidirectional controls in them are shown escaped, so a
+# file cannot move the cursor, rewrite a line of the report or reorder it.
+# So are lone surrogates: a byte of a file name that is not UTF-8 arrives as
+# one, and an output that writes it back as the byte would send a raw C1
+# control.
+_BIDI = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
+
+
+def _shown(text: str) -> str:
+    return "".join(
+        char.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(char) in ("Cc", "Cs") or ord(char) in _BIDI
+        else char
+        for char in text
+    )
+
+
 def _listed(items: list[str], limit: int = 5) -> str:
-    shown = ", ".join(items[:limit])
+    shown = ", ".join(_shown(item) for item in items[:limit])
     return shown + (f", and {len(items) - limit} more" if len(items) > limit else "")
 
 
@@ -146,10 +165,10 @@ def render(report: dict) -> str:
     ]
     for item in report["held_back"]:
         for line in item["lines"]:
-            out.append(f"    {item['ref']}:{line['line']}  {line['reason']}  {line['detail']}")
+            out.append(f"    {_shown(item['ref'])}:{line['line']}  {line['reason']}  {_shown(line['detail'])}")
     out.append(f"  skipped: {len(report['skipped'])}")
     for item in report["skipped"]:
-        out.append(f"    {item['ref']}  {item['reason']}")
+        out.append(f"    {_shown(item['ref'])}  {_shown(item['reason'])}")
     for name, counts in report["fields"].items():
         out.append(f"  {name}: {counts['carried']} carried of {counts['in_source']} in the source")
     out.append(f"  records without a time: {report['without_time']}")

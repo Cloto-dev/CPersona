@@ -32,7 +32,7 @@ def py(monkeypatch):
 
 def test_the_command_names_the_store_and_only_a_port_other_than_the_default(tmp_path):
     db = str(tmp_path / "a.db")
-    assert shortcut.arguments(db) == ["-m", "cpersona", "dashboard", "--db", db]
+    assert shortcut.arguments(db) == ["-P", "-m", "cpersona", "dashboard", "--db", db]
     assert shortcut.arguments(db, 48800)[-2:] == ["--port", "48800"]
     assert shortcut.arguments(db, local.DEFAULT_PORT) == shortcut.arguments(db)
 
@@ -55,7 +55,7 @@ def test_the_mac_app_runs_the_store_in_the_background_and_leaves_the_dock(tmp_pa
     line = [ln for ln in script.splitlines() if ln.startswith("nohup ")][0]
     # The shell reads back exactly the command: the odd path is one argument, unexpanded.
     words = shlex.split(line)
-    assert words[1:] == ["/opt/py/bin/python3", "-m", "cpersona", "dashboard", "--db", db, ">/dev/null", "2>&1", "&"]
+    assert words[1:] == ["/opt/py/bin/python3", "-P", "-m", "cpersona", "dashboard", "--db", db, ">/dev/null", "2>&1", "&"]
     assert oct((app / "Contents" / "MacOS" / "cpersona-dashboard").stat().st_mode & 0o777) == "0o700"
     info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
     assert info["CFBundleExecutable"] == "cpersona-dashboard" and info["LSUIElement"] is True
@@ -78,10 +78,11 @@ def test_the_linux_entry_keeps_an_odd_path_as_one_argument(tmp_path, py, monkeyp
                     str(home / "Desktop" / "cpersona-dashboard-my-store--home-100---x-.desktop")]
     entry = open(made[0]).read()
     exec_line = [ln for ln in entry.splitlines() if ln.startswith("Exec=")][0][len("Exec="):]
-    # The freedesktop rules: %% is a percent, and a quoted argument escapes " ` $ \.
+    # The freedesktop rules: %% is a percent, a quoted argument escapes " ` $ \, and
+    # the string escapes, which a reader removes first, write that backslash twice.
     assert exec_line == (
-        '/opt/py/bin/python3 -m cpersona dashboard --db '
-        + '"' + db.replace("$", "\\$").replace("`", "\\`").replace("%", "%%") + '" --port 48800'
+        '/opt/py/bin/python3 -P -m cpersona dashboard --db '
+        + '"' + db.replace("$", "\\\\$").replace("`", "\\\\`").replace("%", "%%") + '" --port 48800'
     )
     assert "Terminal=false" in entry and "Type=Application" in entry
     assert oct(os.stat(made[1]).st_mode & 0o777) == "0o700"

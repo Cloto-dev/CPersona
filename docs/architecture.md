@@ -97,6 +97,13 @@ memories channel as a fallback, and runs only when FTS is disabled or its
 `MATCH` returns nothing. It never merges alongside the FTS memories retriever
 — it stands in for it.
 
+The keyword work one query can ask for is bounded, because the query is the
+caller's and every recall's lexical arms share one connection. The full-text
+expression is built from the first 1,024 characters of the query and ORs at
+most 256 of its phrases (a question of 258 CJK characters, or 256 distinct
+words); later phrases are not matched. The `LIKE` fallback matches a term of
+at most 256 characters; a longer query is not matched by it.
+
 The **block arm is not a fourth retriever either**, for the opposite reason: it
 feeds nothing. Where `CPERSONA_BLOCK_RETRIEVAL_ENABLED` is on, it ranks a
 record's clause-sized blocks against the query and hands what it reaches to a

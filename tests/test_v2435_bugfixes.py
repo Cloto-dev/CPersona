@@ -100,8 +100,19 @@ async def test_auth_correct_token_is_accepted():
 
 
 @pytest.mark.asyncio
-async def test_auth_options_passes_through():
-    app_reached, sent = await _call_auth_middleware("s3cret", "Bearer wrong", method="OPTIONS")
+@pytest.mark.parametrize("header", [None, "Bearer wrong"])
+async def test_auth_options_without_the_token_is_rejected(header):
+    # bug-1021: a browser preflight is answered by CORSMiddleware, outside this
+    # middleware, so an OPTIONS that reaches it needs the token like any method.
+    app_reached, sent = await _call_auth_middleware("s3cret", header, method="OPTIONS")
+
+    assert app_reached is False
+    assert sent[0]["status"] == 401
+
+
+@pytest.mark.asyncio
+async def test_auth_options_with_the_token_passes_through():
+    app_reached, sent = await _call_auth_middleware("s3cret", "Bearer s3cret", method="OPTIONS")
 
     assert app_reached is True
     assert sent == []

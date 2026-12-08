@@ -53,7 +53,10 @@ RUN pip install --no-cache-dir /tmp/*.whl && rm -rf /tmp/*.whl
 # loopback: a published port would forward to a socket no one is listening on,
 # and the symptom is a connection refused that looks like a crash. Binding to
 # every interface is safe here for the reason the server's own guard states --
-# the bind address decides nothing, the token does.
+# the bind address decides nothing, the token does. The token crosses the
+# network in plain HTTP, though (bug-978): compose.yaml publishes the port on
+# 127.0.0.1 only, and another machine reaches it through a TLS-terminating
+# reverse proxy.
 ENV CPERSONA_DB_PATH=/data/cpersona.db \
     CPERSONA_TRANSPORT=streamable-http \
     CPERSONA_HTTP_HOST=0.0.0.0 \

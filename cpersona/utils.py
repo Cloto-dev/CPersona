@@ -4,11 +4,11 @@ No global mutable state; all functions are pure or depend only on imported
 config constants.
 """
 
+import array
 import bisect
 import hashlib
 import json
 import math
-import os
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -79,6 +79,17 @@ class ExcludeSet(frozenset):
     def __new__(cls, entries=()):
         self = super().__new__(cls, entries)
         self.prefix_entries = sorted(e for e in self if len(e) >= EXCLUDE_PREFIX_MIN_CHARS)
+        # bug-966: for each entry, the shortest entry it starts with (itself if
+        # none). In sorted order an entry follows every entry it starts with, and
+        # those are the chain the entry before it leaves on the stack, so one pass
+        # finds them all.
+        self.prefix_roots = []
+        chain: list[str] = []
+        for entry in self.prefix_entries:
+            while chain and not entry.startswith(chain[-1]):
+                chain.pop()
+            chain.append(entry)
+            self.prefix_roots.append(chain[0])
         return self
 
 
@@ -115,20 +126,14 @@ def _content_excluded(content: str, exclude_set: set[str]) -> bool:
     at = bisect.bisect_left(prefixed, normalized)
     if at < len(prefixed) and prefixed[at].startswith(normalized):
         return True
-    # An entry the row starts with. Take the greatest entry not above the row's
-    # head. When it is not a prefix of the head, no entry longer than their common
-    # prefix can be one (it would sort between the two), so the search goes on with
-    # that common prefix, which is strictly shorter than the head.
-    head = normalized
-    while len(head) >= EXCLUDE_PREFIX_MIN_CHARS:
-        at = bisect.bisect_right(prefixed, head) - 1
-        if at < 0:
-            return False
-        nearest = prefixed[at]
-        if head.startswith(nearest):
-            return True
-        head = head[: len(os.path.commonprefix((head, nearest)))]
-    return False
+    # An entry the row starts with. Such an entry sorts at or below the row, and
+    # every string between the two starts with it, so the greatest entry not above
+    # the row starts with it too. The row therefore starts with some entry exactly
+    # when it starts with the shortest entry that greatest one starts with
+    # (bug-966: one test, not a walk that could shorten the row one character a
+    # pass).
+    at = bisect.bisect_right(prefixed, normalized) - 1
+    return at >= 0 and normalized.startswith(index.prefix_roots[at])
 
 
 def _sanitize_with_cap(content: str, cap: int) -> tuple[str, bool]:
@@ -152,6 +157,70 @@ def _sanitize_with_cap(content: str, cap: int) -> tuple[str, bool]:
 
 
 _ANNOTATION_OPEN = "[Memory from "
+_WHITESPACE_RUN = re.compile(r"\s*")
+
+
+def _annotation_spans(text: str):
+    """Where ``_MEMORY_ANNOTATION_PATTERN`` matches ``text``, as (start, end), left to right.
+
+    bug-953: the pattern's greedy body runs from every opening it tries to the next
+    ']', or to the end of the text and back when there is none, so a text made of
+    many openings with no ']' after them cost the square of its length. An opening
+    with no ']' after it has none after any later opening either, so the scan ends
+    there and reads each character a bounded number of times.
+    """
+    at = 0
+    while (start := text.find(_ANNOTATION_OPEN, at)) != -1:
+        body = start + len(_ANNOTATION_OPEN)
+        close = text.find("]", body)
+        if close == -1:
+            return
+        if close == body:
+            # An empty body: no annotation starts here.
+            at = start + 1
+            continue
+        end = _WHITESPACE_RUN.match(text, close + 1).end()
+        yield start, end
+        at = end
+
+
+def _keep_range(ranges: array.array, start: int, end: int) -> None:
+    """Append [start, end) to ``ranges``, merged into the last range when they touch.
+
+    ``ranges`` holds each range as two numbers in a row, its start and its end.
+    """
+    if start == end:
+        return
+    if ranges and ranges[-1] == start:
+        ranges[-1] = end
+    else:
+        ranges.append(start)
+        ranges.append(end)
+
+
+def _ranges_tail(text: str, ranges: array.array, count: int) -> str:
+    """The last ``count`` characters of the text ``ranges`` select from ``text``."""
+    parts = []
+    i = len(ranges) - 2
+    while count > 0:
+        start, end = ranges[i], ranges[i + 1]
+        take = min(count, end - start)
+        parts.append(text[end - take:end])
+        count -= take
+        i -= 2
+    return "".join(reversed(parts))
+
+
+def _drop_ranges_tail(ranges: array.array, count: int) -> None:
+    """Remove the last ``count`` characters from the text ``ranges`` select."""
+    while count > 0:
+        start, end = ranges[-2], ranges[-1]
+        if end - start <= count:
+            del ranges[-2:]
+            count -= end - start
+        else:
+            ranges[-1] = end - count
+            count = 0
 
 
 def _strip_annotations(content: str) -> str:
@@ -168,47 +237,68 @@ def _strip_annotations(content: str) -> str:
     Ordinary content is a fixed point after one pass and gets exactly that pass's
     text. Otherwise the text is reduced in one left-to-right scan rather than by
     repeating the pass: each repeat removes as little as one nested layer, which
-    makes the repetition quadratic in a text built of many layers.
+    makes the repetition quadratic in a text built of many layers. Both run in time
+    linear in the text, which reaches here before any cap is applied (bug-953).
     """
     original = content
-    content = _MEMORY_ANNOTATION_PATTERN.sub("", content)
-    if not _MEMORY_ANNOTATION_PATTERN.search(content):
+    # One pass of the pattern, as ``_MEMORY_ANNOTATION_PATTERN.sub("", content)``.
+    parts = []
+    at = 0
+    for start, end in _annotation_spans(content):
+        parts.append(content[at:start])
+        at = end
+    if parts:
+        parts.append(content[at:])
+        content = "".join(parts)
+        # One slice per annotation removed, not held through the slow path (bug-1008).
+        del parts
+    if next(_annotation_spans(content), None) is None:
         return content
     # An annotation ends at the first ']' after its opening, so the text is scanned
-    # one ']'-terminated piece at a time into `kept`. `region` is where the kept
-    # text after its last ']' begins: an annotation can only start there. That text
-    # never holds a whole opening, so one can only start in its last `reach`
-    # characters and run on into the next piece.
+    # one ']'-terminated piece at a time. The kept text is held as ranges of
+    # `original` and `size` is its length. bug-1008: not as one list item per
+    # character, and not as an object per range either. A range that does not touch
+    # the one before it follows a removed annotation of at least 15 characters, so
+    # 16 bytes a range in a flat array stay within about a byte per character.
+    # `region` is where the kept text after its last ']' begins: an annotation can
+    # only start there. That text never holds a whole opening, so one can only start
+    # in its last `reach` characters and run on into the next piece.
     reach = len(_ANNOTATION_OPEN) - 1
-    kept: list[str] = []
+    kept = array.array("q")
+    size = 0
     region = 0
     after_removal = False
-    pieces = original.split("]")
-    for i, piece in enumerate(pieces):
+    at = 0
+    while True:
+        close = original.find("]", at)
+        stop = len(original) if close == -1 else close
         if after_removal:
             # The pattern's trailing \s* goes with the annotation it follows.
-            piece = piece.lstrip()
+            at = _WHITESPACE_RUN.match(original, at, stop).end()
             after_removal = False
-        if i == len(pieces) - 1:
-            kept.extend(piece)
+        if close == -1:
+            _keep_range(kept, at, stop)
             break
-        base = max(region, len(kept) - reach)
-        carried = len(kept) - base
-        look = "".join(kept[base:]) + piece
+        base = max(region, size - reach)
+        carried = size - base
+        look = _ranges_tail(original, kept, carried) + original[at:close]
         start = look.find(_ANNOTATION_OPEN)
         if start != -1 and start + len(_ANNOTATION_OPEN) < len(look):
             # The earliest opening with a non-empty body closes at this ']':
             # drop it and everything after it up to here.
             if start < carried:
-                del kept[base + start:]
+                _drop_ranges_tail(kept, carried - start)
+                size = base + start
             else:
-                kept.extend(piece[: start - carried])
+                _keep_range(kept, at, at + start - carried)
+                size += start - carried
             after_removal = True
         else:
-            kept.extend(piece)
-            kept.append("]")
-            region = len(kept)
-    return "".join(kept)
+            _keep_range(kept, at, close + 1)
+            size += close + 1 - at
+            region = size
+        at = close + 1
+    return "".join(original[kept[i]:kept[i + 1]] for i in range(0, len(kept), 2))
 
 
 def _strip_mentions(content: str) -> str:
@@ -649,6 +739,27 @@ def lone_surrogate_issue(**fields: object) -> str | None:
     return None
 
 
+# A UTF-16 surrogate code point, which no UTF-8 encoder accepts.
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _argument_path(stack: list, step) -> str:
+    """The name ``lone_surrogate_in`` gives the value ``step`` leads to from ``stack``.
+
+    A step is (whether its container is a dictionary, the key or index taken).
+    """
+    steps = [entry[0] for entry in stack[1:]]
+    if stack:
+        steps.append(step)
+    path = ""
+    for in_dict, key in steps:
+        if in_dict:
+            path = f"{path}.{key}" if path else str(key)
+        else:
+            path = f"{path}[{key}]"
+    return path
+
+
 def lone_surrogate_in(arguments: dict) -> str | None:
     """:func:`lone_surrogate_issue` over every string in a tool call's arguments.
 
@@ -658,26 +769,39 @@ def lone_surrogate_in(arguments: dict) -> str | None:
     anything under it, and is named by where it sits rather than by its own text,
     so the refusal never carries the character it refuses. Walked with a stack, so
     the depth of the arguments is not the depth of this call.
+
+    bug-957: the stack holds one entry per open container, with the step that led
+    to it and an iterator over its children, and a path is spelled out only for
+    the value refused. Building every child's path up front copied a long key once
+    for each child under it.
     """
-    pending: list[tuple[str, object]] = [("", arguments)]
-    while pending:
-        path, value = pending.pop()
+    # Each entry: (the step that led to the container, or None for the root,
+    # whether it is a dictionary, its children not yet read).
+    stack: list[tuple] = []
+    step = None
+    value: object = arguments
+    while True:
         if isinstance(value, str):
-            issue = lone_surrogate_issue(**{path: value})
-            if issue:
-                return issue
+            if _SURROGATE.search(value):
+                return lone_surrogate_issue(**{_argument_path(stack, step): value})
         elif isinstance(value, dict):
-            children = []
-            for key, item in value.items():
-                if isinstance(key, str):
-                    issue = lone_surrogate_issue(**{f"a key in {path or 'the arguments'}": key})
-                    if issue:
-                        return issue
-                children.append((f"{path}.{key}" if path else str(key), item))
-            pending.extend(reversed(children))
+            for key in value:
+                if isinstance(key, str) and _SURROGATE.search(key):
+                    path = _argument_path(stack, step)
+                    return lone_surrogate_issue(**{f"a key in {path or 'the arguments'}": key})
+            stack.append((step, True, iter(value.items())))
         elif isinstance(value, (list, tuple)):
-            pending.extend(reversed([(f"{path}[{i}]", item) for i, item in enumerate(value)]))
-    return None
+            stack.append((step, False, enumerate(value)))
+        while stack:
+            _, in_dict, children = stack[-1]
+            child = next(children, None)
+            if child is not None:
+                key, value = child
+                step = (in_dict, key)
+                break
+            stack.pop()
+        else:
+            return None
 
 
 def _try_parse_json(s: str) -> dict:

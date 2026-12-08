@@ -104,7 +104,7 @@ def _payload(**overrides) -> dict:
         "agent_thresholds": {AGENT: 0.41, "other": 0.42},
         "global_fused_gate": None,
         "agent_fused_gates": {AGENT: 0.31, "other": 0.33},
-        "fused_gate_signal": "rsf",
+        "fused_gate_signal": "rrf",  # bug-1015: the signal the live configuration measures
         "agent_betas": {AGENT: 0.5, "other": 2.0},
         "calibrated_at": OLD_STAMP,
     }
@@ -145,7 +145,7 @@ def _live_axes_for(agent_id: str) -> dict:
 
 def _gate_at(beta: float) -> dict:
     """A fused-gate measurement whose threshold names the beta it was taken at."""
-    return {"threshold": round(0.1 * beta, 4), "signal": "rsf", "beta": beta}
+    return {"threshold": round(0.1 * beta, 4), "signal": "rrf", "beta": beta}
 
 
 # ==========================================================================
@@ -328,7 +328,7 @@ async def test_the_startup_restore_honours_a_purge_whose_rewrite_failed(
 @pytest.mark.asyncio
 async def test_the_startup_restore_leaves_a_measured_unsaved_value_alone(sidecar, corpus):
     """A calibration that has measured and not yet saved is newer than the file."""
-    _write(sidecar, _payload(global_threshold=0.5, fused_gate_signal="rsf"))
+    _write(sidecar, _payload(global_threshold=0.5, fused_gate_signal="rrf"))
     config.VECTOR_MIN_SIMILARITY = 0.77
     vector._record_global_calibration_change("global_threshold")
     vector._agent_thresholds[AGENT] = 0.66

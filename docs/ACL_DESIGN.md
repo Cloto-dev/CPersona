@@ -242,7 +242,8 @@ The shape above is the minimum, not the maximum. A `detail` string joins it
 whenever the guard can name a cause the fields do not already carry: an
 unclassified tool, a non-string scope argument, a call that demanded every
 agent because it sent no scope at all, or a client with no entry in the grant
-table.
+table. A denial raised by the file at an import or export path carries a
+`detail` in place of `agent_id` when the caller cannot read that agent (§6).
 
 It is deliberately absent from the example's own case, where `agent_id` and
 `required` already say which agent was short of which level. Restating that in
@@ -335,6 +336,13 @@ Resolution rules the table relies on:
   destination, so it demands read-write on the agent named in that file's
   header, and on `"*"` when the file is not an export. A call that already
   demands read-write on `"*"` covers both, and the file is not read for it.
+  The file is read only after the call's own agent scope is authorized, so a
+  caller that may not write the target is refused before the file is opened,
+  and it is read once per call. A denial the file raises does not name an
+  agent the caller cannot read: `agent_id` is left out, `required` stays, and
+  `detail` says that the file at the path belongs to an agent this client
+  cannot read (the server log records which). A per-subject caller is not
+  told the agent either, since it is outside the caller's own space.
 - Conditional capability (`fix=true`) is resolved from arguments **before** the
   handler runs. The guard sees the same validated arguments the handler
   would.

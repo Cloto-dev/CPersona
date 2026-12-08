@@ -52,6 +52,12 @@ neighbour that qualifies it). Every record of every item contributes its
 blocks; a record with no current block set contributes the passages its quote
 is divided into at read time, as today. Overlapping governing ranges of one
 record are merged into one passage before ranking, so no text is offered twice.
+A range that is sure to overlap one already taken is not computed, and the
+context walks of one record stop once they have spanned 16 blocks per block of
+the record (2.7.0a2): the walk that reaches that total still runs, and the blocks
+ranked after it are not walked and offer no passage. On generated records of prose, code,
+lists and notes mixing them, the walks spanned about one block per block, and at
+most about 11.
 
 ## 3. One order across records (2.6.5a1)
 

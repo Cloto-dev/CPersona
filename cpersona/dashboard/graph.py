@@ -13,9 +13,10 @@ Three kinds of line join the points:
 
 Two views:
 
-- **A folder** (the same path and month as the list): every memory in it, with the
-  similar lines among them, as a notes app draws every note. ``MAX_NODES`` can bound
-  it to the newest few; unset, nothing is left out. The neighbours are found a block
+- **A folder** (the same path and month as the list): its memories, the newest
+  ``MAX_NODES``, with the similar lines among them, as a notes app draws its notes.
+  The answer says how many it holds, so the page says how many were left out.
+  Set to None, nothing is left out. The neighbours are found a block
   of ``NEIGHBOUR_BLOCK`` rows at a time, so the similarities held at once grow with
   the folder, not with its square.
 - **Around one memory**: the memory, its ``K`` nearest across the whole store, their
@@ -43,8 +44,13 @@ from cpersona.dashboard import store
 K = 3
 #: Cosine below which two memories are not called similar.
 FLOOR = 0.55
-#: Memories a folder view draws, the newest first; None draws every one.
-MAX_NODES: int | None = None
+#: Memories a folder view draws, the newest first; None draws every one. bug-968:
+#: bounded by default, since each one drawn is compared with every other. The page
+#: lays out more than 1,000 points by Barnes-Hut and strokes its lines in batches, so
+#: 5,000 points with their 20,000 or so lines stay drawable; a block of the
+#: neighbour search then holds 1,024 x 5,000 similarities (20 MB), whatever the
+#: store's size.
+MAX_NODES: int | None = 5_000
 #: Rows whose neighbours are found at once: bounds the similarities held to this many
 #: rows by the folder's size.
 NEIGHBOUR_BLOCK = 1024

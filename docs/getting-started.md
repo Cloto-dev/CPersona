@@ -119,8 +119,9 @@ for copying by hand:
 python -c "import cpersona,pathlib,shutil; d=pathlib.Path(cpersona.__file__).parent/'skills'; [shutil.copytree(d/n, pathlib.Path.home()/'.claude/skills'/n, dirs_exist_ok=True) for n in ('cpersona-memory','cpersona-onboarding')]"
 
 # Running via uvx (isolated environment), or not installed yet:
-git clone --depth 1 https://github.com/Cloto-dev/cpersona.git /tmp/cpersona
-mkdir -p ~/.claude/skills && cp -r /tmp/cpersona/plugin/skills/cpersona-memory /tmp/cpersona/plugin/skills/cpersona-onboarding ~/.claude/skills/
+d=$(mktemp -d)  # a new folder only you can use, not a fixed name in /tmp
+git clone --depth 1 https://github.com/Cloto-dev/cpersona.git "$d/cpersona" &&
+  mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-onboarding" ~/.claude/skills/
 ```
 
 The manual steps below are for every other client, and for anyone who prefers
@@ -158,12 +159,12 @@ cd cpersona
 docker build -t cpersona .
 
 docker volume create cpersona-data
-docker run -d --name cpersona -p 8402:8402 \
+docker run -d --name cpersona -p 127.0.0.1:8402:8402 \
   -e CPERSONA_AUTH_TOKEN="$(openssl rand -hex 32)" \
   -v cpersona-data:/data cpersona
 ```
 
-No image is published, so you build it yourself. Three things to know before
+No image is published, so you build it yourself. Four things to know before
 you run it:
 
 - **It serves the Streamable HTTP transport**, on 8402. To run the stdio
@@ -173,6 +174,11 @@ you run it:
 - **It will not start without `CPERSONA_AUTH_TOKEN`.** A published container
   port forwards to whatever the process bound inside it, so binding inside the
   container does not keep the outside out.
+- **The port is published on 127.0.0.1 only, and it is plain HTTP.** The
+  bearer token on every request, and every memory in the requests and answers,
+  would cross the network as they are. To reach the server from another
+  machine, put a TLS-terminating reverse proxy in front of the port and point
+  clients at the proxy's `https://` address.
 - **Your memory lives on the volume, not in the container.** The database goes
   in `/data`. Mount nothing there and every memory is lost when the container
   is replaced. A named volume (above) works as shown. A bind-mounted host
@@ -201,10 +207,13 @@ weights — around 550 MB — on the first request, while the port is already
 accepting connections it cannot answer. Fetching them once into the volume
 turns a timeout you would have to diagnose into a step you can watch.
 
-The embedding port is not published. CPersona reaches it over the network
-compose creates, and nothing else needs to. Both images are built locally, and
-the embedding server is pinned to a revision, so a later build gives you the
-same pair.
+CPersona's port is published on 127.0.0.1 only, because the server speaks
+plain HTTP: to reach it from another machine, put a TLS-terminating reverse
+proxy in front of it rather than publishing the port wider. The embedding
+port is not published at all. CPersona reaches it over the network compose
+creates, and nothing else needs to. Both images are built locally, and the
+embedding server is pinned to a revision, so a later build gives you the same
+pair.
 
 Your memories are on the `cpersona-data` volume and the model on
 `embedding-model`; `docker compose down` leaves both, `down -v` deletes them.

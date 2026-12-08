@@ -202,7 +202,7 @@ async def get_span(
     window = (
         "SELECT timestamp FROM memories "
         f"WHERE timestamp != '' AND datetime(timestamp) IS NOT NULL{iso.and_clause} AND {{edge}} "
-        "ORDER BY julianday(timestamp) {order}, timestamp {order} LIMIT 1"
+        "ORDER BY julianday(timestamp) {order}, timestamp {order}"
     )
     # A row the parser cannot read can sit inside the window and, by julianday(),
     # past the true end, so the row the window answers is not taken on trust (see
@@ -251,20 +251,30 @@ async def _readable_end(db, sql: str, params, step: str) -> str | None:
     return text
 
 
-async def _settle(db, window: str, *, order: str, edge: str, params) -> list:
-    """The window's one row, passing over values the caller cannot parse: ``[]`` if none.
+#: Rows read per round trip while the window is walked past unreadable values.
+_SETTLE_PAGE = 256
 
-    A value the parser declines is excluded and the window asked again, so the cost
-    is one more statement per distinct unreadable value that would have won: none,
-    normally.
+
+async def _settle(db, window: str, *, order: str, edge: str, params) -> list:
+    """The window's first row the caller can parse, in the window's order: ``[]`` if none.
+
+    The first row is asked for alone, which is the whole cost normally. Only when the
+    parser declines it is the same window read on, in order, until a row it can read.
+
+    bug-976: a declined value was excluded and the window asked again, so N such
+    values cost N statements of about N rows each, and the exclusion list grew one
+    bound parameter per value until SQLite refused the statement.
     """
-    declined: list[str] = []
-    while True:
-        excluded = f" AND timestamp NOT IN ({', '.join('?' * len(declined))})" if declined else ""
-        rows = await db.execute_fetchall(window.format(order=order, edge=edge + excluded), (*params, *declined))
-        if not rows or _readable(rows[0][0]):
-            return rows
-        declined.append(rows[0][0])
+    sql = window.format(order=order, edge=edge)
+    rows = await db.execute_fetchall(f"{sql} LIMIT 1", params)
+    if not rows or _readable(rows[0][0]):
+        return rows
+    async with db.execute(sql, params) as cursor:  # bug-976: one statement, read on in order
+        while page := await cursor.fetchmany(_SETTLE_PAGE):
+            for row in page:
+                if _readable(row[0]):
+                    return [row]
+    return []
 
 
 async def get_pool_counts(

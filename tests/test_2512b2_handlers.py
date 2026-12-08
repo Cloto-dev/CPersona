@@ -750,6 +750,11 @@ DST_345 = "regress.b345.dst"
 ROWS_345 = 1200
 EMB_FLOATS_345 = 1024
 PAGE_345 = 500  # the bound the export path in the same file uses
+# bug-982: the copy lists the source's ids once, through an agent index, and fetches each
+# page by id, because paging from the last id read walked every agent's rows. That one
+# statement returns an id per source row and nothing of the corpus; the merge's row bound
+# caps it. It is pinned below and is the only read the page bound leaves out.
+ID_LIST_345 = "SELECT id FROM memories WHERE agent_id = ?"
 
 
 @pytest_asyncio.fixture
@@ -832,7 +837,11 @@ async def test_merge_reads_the_source_corpus_in_bounded_chunks_345(corpus_345, r
 
     reads = [r for r in record_fetchall_345 if "FROM memories" in r["sql"]]
     assert reads, f"no memories read recorded: {[r['sql'][:60] for r in record_fetchall_345]}"
-    unbounded = [{k: v for k, v in r.items() if k != "sql"} for r in reads if r["rows"] > PAGE_345]
+    id_lists = [(r["rows"], r["bytes"]) for r in reads if r["sql"] == ID_LIST_345]
+    assert id_lists == [(ROWS_345, 0)], f"the source's id list is not one corpus-free read: {id_lists}"
+    unbounded = [
+        {k: v for k, v in r.items() if k != "sql"} for r in reads if r["rows"] > PAGE_345 and r["sql"] != ID_LIST_345
+    ]
     assert not unbounded, (
         "one statement returned more of the source table than the bound the export path "
         f"in the same file uses ({PAGE_345}): {unbounded}"
@@ -849,7 +858,7 @@ async def test_the_materialisation_does_not_happen_under_the_write_lock_345(
     big_under_lock = [
         {k: v for k, v in r.items() if k != "sql"}
         for r in record_fetchall_345
-        if r["write_lock_held"] and r["rows"] >= ROWS_345 and "FROM memories" in r["sql"]
+        if r["write_lock_held"] and r["rows"] >= ROWS_345 and "FROM memories" in r["sql"] and r["sql"] != ID_LIST_345
     ]
     assert not big_under_lock, (
         "the whole source table was materialised while the process-wide write lock was "
@@ -867,8 +876,8 @@ async def test_one_merge_read_does_not_hold_the_whole_corpus_resident_345(
     copy_reads = [
         r
         for r in record_fetchall_345
-        # The copy pass spells its agent term `+agent_id` so the page walks the
-        # primary key; either spelling is a read of the source agent.
+        # The copy pass spells its page's agent term `+agent_id` so the page is
+        # fetched by id; either spelling is a read of the source agent.
         if ("FROM memories WHERE agent_id" in r["sql"] or "FROM memories WHERE +agent_id" in r["sql"])
         and r["rows"] > 1
     ]

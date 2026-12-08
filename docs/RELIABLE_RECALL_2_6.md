@@ -522,6 +522,10 @@ effective_budget = min(budget_base, max_budget)
     floor of every item spent the cap on the short records of the last items.
     Whether `pro` ships in a release is decided by a test registered before it
     was built.
+  - Under either mode a prefix of the sequence longer than 16 characters for
+    each token of the cap (80,000 for `pro`) is taken to be over the cap
+    without being counted (2.7.0a2), so a response of text that averages more
+    characters a token, such as long runs of spaces, is cut shorter than its cap.
   - Under a mode a held item is not always cut first. The floor of records
     shown whole takes held items as it takes the window's: a held item whose
     record is short is quoted whole after the window's short records and ahead

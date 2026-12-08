@@ -136,7 +136,9 @@ async def test_import_of_another_agents_export_needs_read_on_that_agent(tenants)
             {"input_path": beta_file, "target_agent_id": ALPHA, "dry_run": dry_run},
         )
         assert result.get("error") == "permission_denied", (dry_run, result)
-        assert result.get("agent_id") == BETA and result.get("required") == "read", result
+        assert result.get("required") == "read", result
+        # bug-997: the denial does not name beta, which ca may not read.
+        assert "agent_id" not in result and BETA not in json.dumps(result), result
 
     assert not any(SECRET in c for c in await _contents(ALPHA)), (
         "beta's export was imported under alpha by a client that may not read beta"
@@ -172,7 +174,9 @@ async def test_export_does_not_replace_a_file_another_agent_wrote(tenants):
 
     result = await _call("ca", "export_memories", {"agent_id": ALPHA, "output_path": beta_file})
     assert result.get("error") == "permission_denied", result
-    assert result.get("agent_id") == BETA and result.get("required") == "read-write", result
+    assert result.get("required") == "read-write", result
+    # bug-997: the denial does not name beta, which ca may not read.
+    assert "agent_id" not in result and BETA not in json.dumps(result), result
 
     after = _read_jsonl(beta_file)
     assert after[0].get("agent_id") == BETA, f"beta's backup now carries {after[0]!r}"

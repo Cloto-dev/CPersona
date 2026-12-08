@@ -642,6 +642,13 @@ _KEYS_ADDED_SINCE_GOLDEN = {
 # the one the -index- sibling recorded, and tests/test_2618a2_u05.py compares it
 # with that recorded answer exactly. Every other part of the scenario is still
 # compared here.
+#
+# ("health-clean", ("result", "stats", "db_size_bytes")) and the same key in the
+# other check_health scenarios below, all scoped to one agent -- bug-992: the
+# database file holds every agent's records, so its size is now given to the
+# whole-store call only. The golden recorded the masked sentinel there; every
+# other stats field is still compared, and the absence is pinned in
+# tests/test_270a2_disclosure.py.
 _VALUES_CHANGED_SINCE_GOLDEN = {
     ("health-fix-repairs-warn", ("result", "issues")),
     ("corpus-nonfinite-recall-index", ("result", "built", "bytes")),
@@ -649,6 +656,16 @@ _VALUES_CHANGED_SINCE_GOLDEN = {
     ("merge-copy-skip", ("db", "profiles", 0, "updated_at")),
     ("merge-move", ("db", "profiles", 0, "updated_at")),
     ("corpus-nonfinite-recall-scan-shipping-default", ("result", "messages")),
+    ("corpus-future-timestamp-health", ("result", "stats", "db_size_bytes")),
+    ("corpus-mixed-spellings-health", ("result", "stats", "db_size_bytes")),
+    ("corpus-nonfinite-health", ("result", "stats", "db_size_bytes")),
+    ("corpus-unnormalized-health", ("result", "stats", "db_size_bytes")),
+    ("health-clean", ("result", "stats", "db_size_bytes")),
+    ("health-fix-repairs-warn", ("result", "stats", "db_size_bytes")),
+    ("health-info-only-asymmetry", ("result", "stats", "db_size_bytes")),
+    ("health-warn-degraded", ("result", "stats", "db_size_bytes")),
+    ("perms-corpus-group-world-readable", ("result", "health", "stats", "db_size_bytes")),
+    ("perms-corpus-private", ("result", "health", "stats", "db_size_bytes")),
 }
 
 
@@ -2470,7 +2487,8 @@ def _mask_health_stats(result: dict) -> dict:
     Every OTHER stats field is agent-scoped (bug-058/bug-062) and therefore
     reproducible: `memories`, `episodes`, `profiles`, `pending_tasks`,
     `axes`, and (for a specific agent_id) `agent_memories` /
-    `agent_episodes`. Only db_size_bytes needs masking. Setting it to a
+    `agent_episodes`. Only db_size_bytes needs masking, and since bug-992 only
+    a whole-store call carries it. Setting it to a
     literal sentinel (rather than marking the whole `stats` key volatile
     through Scenario.volatile) keeps the surrounding stats fields pinned:
     the equivalence test compares against the literal, so an unrelated

@@ -140,7 +140,7 @@ cosine floor of the vector arm, and the post-fusion quality gate
 | `CPERSONA_CALIBRATE_Z_FACTOR` | `1.0` | The `z` that `zscore` uses when the call gives none, clamped to ±10 |
 | `CPERSONA_CALIBRATE_FLOOR` | `0.05` | The lowest value a calibration may set, for the vector floor and the gate alike |
 | `CPERSONA_CALIBRATE_TEMPORAL_WINDOW_MIN` | `30` | Minutes within which two memories count as related, for `separation` and for the gate. With fewer than 10 such pairs, the vector calibration uses each sampled memory's nearest neighbour instead |
-| `CPERSONA_CALIBRATE_ON_MODEL_CHANGE` | `true` | Recalibrate at startup when the stored calibration cannot be used: there is none, the corpus's embedding dimension changed, or the scoring version did. With this and `CPERSONA_AUTO_CALIBRATE` both off, a stale calibration is not applied and `deep_check` reports it until `calibrate_threshold` runs |
+| `CPERSONA_CALIBRATE_ON_MODEL_CHANGE` | `true` | Recalibrate at startup when the stored calibration cannot be used: there is none, the corpus's embedding dimension changed, or the scoring version did. A change of `CPERSONA_RECALL_MODE`, or of whether confidence orders recall (`CPERSONA_CONFIDENCE_ORDERING=legacy` with confidence on), counts as a scoring change, because it changes the score the recall gate compares. With this and `CPERSONA_AUTO_CALIBRATE` both off, a stale calibration is not applied and `deep_check` reports it until `calibrate_threshold` runs |
 | `CPERSONA_RECALL_PRECISION` | `balanced` | Where the gate sits on its calibrated curve: `strict` (fewer unrelated rows, more misses), `balanced` or `lenient` (fewer misses, more unrelated rows), weighting specificity 2.0, 1.0 and 0.5. `set_recall_precision` overrides it per agent |
 | `CPERSONA_FUSED_GATE_BETA` | follows `CPERSONA_RECALL_PRECISION` | A raw specificity weight that replaces the named level |
 | `CPERSONA_FUSED_GATE_SAMPLE_QUERIES` | `40` | Stored memories used as pseudo-queries in one gate calibration draw; each runs one recall |
@@ -234,6 +234,13 @@ The default transport is stdio, where the MCP client owns the process and no
 network is involved. Set `CPERSONA_TRANSPORT=streamable-http` to serve over
 HTTP instead: one server, several clients, reachable over a network.
 
+**The server speaks plain HTTP.** It has no TLS of its own, so the bearer
+token on every request, and every memory in the requests and answers, cross
+the network as they are. Before a client on another machine connects, put a
+TLS-terminating reverse proxy in front of the port and point clients at the
+proxy's `https://` address. The shipped `compose.yaml` publishes the port on
+127.0.0.1 only for this reason.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CPERSONA_TRANSPORT` | `stdio` | `stdio`, or `streamable-http` to serve over HTTP. An empty value is refused at startup rather than read as unset: stdio with no client attached exits at once without an error, and the container image defaults to `streamable-http`, so an empty override there would stop the server quietly |
@@ -248,12 +255,12 @@ HTTP instead: one server, several clients, reachable over a network.
 | `CPERSONA_OAUTH_JWKS_URI` | *(unset)* | Where the issuer's signing keys are, for a provider whose metadata this server cannot read. Normally discovered from the issuer's own metadata; ignored unless exactly one authorization server is configured |
 | `CPERSONA_ALIAS_LEDGER_FILE` | `alias_ledger.json` beside the DB | Where the per-subject alias ledger lives — the server-written `(issuer, subject) → alias` map behind `"per_subject": true` rows (see [OAuth design §12](OAUTH_DESIGN.md)). Defaults beside the database because the server writes it, unlike the operator-owned ACL file |
 | `CPERSONA_HTTP_MAX_BODY_BYTES` | `4194304` | Budget for one request body, in bytes, counted as it arrives rather than read from `Content-Length` |
-| `CPERSONA_HTTP_BODY_LIMIT_MODE` | `warn` | What crossing that budget costs: `warn` reports it and serves the request anyway, `reject` answers 413 and stops reading, `off` disables the accounting |
+| `CPERSONA_HTTP_BODY_LIMIT_MODE` | `reject` | What crossing that budget costs: `reject` answers 413 and stops reading, `warn` reports it and leaves the refusal to the MCP transport, which is held to the same budget, `off` disables the accounting and the transport's limit |
 | `CPERSONA_EXTERNAL_CONTEXT_MODE` | `warn` | What a `recall_with_context` entry whose declared field is not a string costs: `warn` reads that field as absent and names the entry in `context_field_issues`, `reject` refuses the call, `off` keeps the safe read and drops the report |
 | `CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` | `300` | How far ahead of this server's clock a caller-supplied `timestamp` may be before the write seam calls it wrong |
 | `CPERSONA_FUTURE_TIMESTAMP_MODE` | `warn` | What a stamp past that allowance costs: `warn` stores the row and reports it in the log and in the write's own answer, `reject` refuses the write, `off` stores it silently |
 
-**The body budget measures, it does not yet refuse.** Every other cap in this
+**The body budget refuses a body past it.** Every other cap in this
 server — `CPERSONA_MAX_CONTENT_LENGTH` and the rest — is applied by a tool
 handler, which runs after the whole body has been received and parsed. Those
 caps bound what is stored, and say nothing about what it costs to arrive.
@@ -265,15 +272,25 @@ measured by what arrived. The default of 4 MiB is roughly 29x the largest
 single `store` this server can accept, and 10x a `recall_with_context` carrying
 200 conversation turns, so ordinary traffic is nowhere near it.
 
-The default mode is `warn` on purpose. The request is served in full and the
-crossing is logged at the 1st, 10th, 100th, 1,000th occurrence and on at each
-power of ten, so the line neither floods nor disappears.
+The default mode is `reject`. A body past the budget is answered 413 and the
+rest of it is not read. Until 2.7 the default was `warn`, which delivered the
+body whole, and under it nothing bounded how much of one request body the
+server held, whatever the caller's grants.
 
-Nothing in this project knows what your payloads look like, and a limit that
-refuses before anyone has measured is a limit set by guessing. Run with the
-default, read the log, and set `CPERSONA_HTTP_BODY_LIMIT_MODE=reject` once you
-know the number fits your traffic. Both paths are tested: enabling enforcement
-changes a setting, not a code path.
+The MCP transport buffers a request body before it parses it, and it is held
+to the same budget in every mode but `off`. A body whose `Content-Length`
+declares it past the budget is refused there before any of it is read. Under
+`warn`, a body that arrives past the budget without declaring it is logged and
+then refused by the transport. A crossing found while a body is read is logged
+at the 1st, 10th, 100th, 1,000th occurrence and on at each power of ten, so the
+line neither floods nor disappears.
+
+`off` disables the accounting and the transport's limit together, so nothing
+bounds a request body. If your traffic needs more than 4 MiB, raise
+`CPERSONA_HTTP_MAX_BODY_BYTES` instead.
+
+The local service that a stdio launch relays to holds each message to the same
+budget, so a message past it is answered with an error instead of being served.
 
 **A context entry states its shape now.** Each entry in
 `recall_with_context`'s `external_context` declares five string fields —
@@ -311,9 +328,10 @@ it. `CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` is what separates that from a
 stamp that is simply wrong. Exactly `now + allowance` is accepted; only what is
 past it is reported.
 
-The default mode is `warn`, for the same reason the body budget's is. The row
-is stored as it always has been, the write's answer carries
-`timestamp_ahead_of_clock`, and the log names the setting to change. Set
+The default mode is `warn`, so that the allowance can be checked against real
+traffic before anything is refused. The row is stored as it always has been,
+the write's answer carries `timestamp_ahead_of_clock`, and the log names the
+setting to change. Set
 `CPERSONA_FUTURE_TIMESTAMP_MODE=reject` to refuse such a write instead. Both
 paths are tested: enabling enforcement changes a setting, not a code path.
 

@@ -80,6 +80,27 @@ def caller_viewer() -> tuple[Scope | None, str]:
     return Scope(grants), ""
 
 
+class OneCheck:
+    """One store health check at a time, for one app.
+
+    Each check runs the whole of check_health and holds a worker thread while it
+    waits, so callers sending many at once would take the threads every other read
+    needs. The check is held here rather than by the request, so one whose caller
+    went away still counts until it has finished.
+    """
+
+    def __init__(self):
+        self.now = None  # the running check's future, once one has run
+
+    def busy(self) -> bool:
+        return self.now is not None and not self.now.done()
+
+    async def run(self, health: Callable[[asyncio.AbstractEventLoop], Callable[[], dict]]) -> dict:
+        self.now = asyncio.ensure_future(asyncio.to_thread(health(asyncio.get_running_loop())))
+        # Shielded: a caller that goes away cancels its wait, not the check.
+        return await asyncio.shield(self.now)
+
+
 def store_name(db_path: str) -> str:
     """The file name of the store, whichever separator its path uses: the rest of
     the path is not a remote caller's to see."""
@@ -116,14 +137,13 @@ def make_app(
     (a trailing slash), which names no route here: 404.
     """
     name = store_name(db_path)
-    # One health check at a time: each runs the whole of check_health and holds a
-    # worker thread while it waits, so callers sending many at once would take the
-    # threads every other read needs. The check is held here rather than by the
-    # request, so one whose caller went away still counts until it has finished.
-    checking = {"now": None}  # the running check's future, once one has run
+    checking = OneCheck()
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
+            # bug-1034: a websocket is refused, not left without an answer.
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
             return
         head = scope.get("method") == "HEAD"
 
@@ -159,12 +179,10 @@ def make_app(
             # reads every agent sees it.
             if health is None or not reach.everything:
                 return await as_json(404, {"ok": False, "error": "Store health is not shown here."})
-            if checking["now"] is not None and not checking["now"].done():
+            if checking.busy():
                 return await as_json(429, {"ok": False, "error": "A health check is running; ask again when it has finished."})
-            checking["now"] = asyncio.ensure_future(asyncio.to_thread(health(asyncio.get_running_loop())))
             try:
-                # Shielded: a caller that goes away cancels its wait, not the check.
-                out = await asyncio.shield(checking["now"])
+                out = await checking.run(health)
             except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
                 # The exception's text may name the store's path; only the owner's is told it.
                 said = f": {e}" if local and reach.grants is None else "."

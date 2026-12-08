@@ -204,9 +204,11 @@ async def test_a_foreign_agent_the_file_names_is_not_advised_at_me(tmp_path, mon
 
     denied = await _call_as_subject(tool, arguments)
 
-    assert denied["ok"] is False and denied["agent_id"] == "alpha", denied
+    assert denied["ok"] is False and denied["error"] == "permission_denied", denied
     assert "@me" not in denied["detail"], denied["detail"]
-    assert "'alpha'" in denied["detail"] and "file at the path" in denied["detail"], denied["detail"]
+    assert "file at the path" in denied["detail"], denied["detail"]
+    # bug-997: the file's agent is outside the subject's space, so it is not named.
+    assert "agent_id" not in denied and "alpha" not in json.dumps(denied), denied
 
     control = await _call_as_subject("store", {"agent_id": "someone", "content": "x"})
     assert control["ok"] is False

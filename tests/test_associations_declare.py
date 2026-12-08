@@ -386,11 +386,10 @@ async def test_a_call_is_bounded_and_says_where_it_cut(clean_db):
     many = [{"name": f"E{i}"} for i in range(associations.MAX_ITEMS + 2)]
     res = await server.do_declare_associations_boundary(AGENT, {"entities": many})
     assert len(res["entities"]) == associations.MAX_ITEMS
-    assert [d["item"] for d in res["dropped"]] == [
-        f"entities[{associations.MAX_ITEMS}]",
-        f"entities[{associations.MAX_ITEMS + 1}]",
-    ]
-    assert "bound" in res["dropped"][0]["reason"]
+    # bug-973: the excess of a list is counted in one entry that names the list.
+    assert res["dropped"] == [
+        {"item": "entities", "reason": f"2 beyond the {associations.MAX_ITEMS}-item bound"}
+    ], res["dropped"]
 
 
 @pytest.mark.asyncio

@@ -50,6 +50,17 @@
       "description": "Each retrieval arm's ranked list as the fusion received it, by arm name (for example vector_near, vector_far, episode_fts, memory_keyword, block, cue). An arm that found nothing is an empty list.",
       "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/armRow"}}
     },
+    "block_source": {
+      "type": "object",
+      "description": "Present when the block arm ran: where its examined rows came from, `file` (with `changed_records` and `live_rows`) or `sqlite` (with the `reason` the file was not read). The answer is the same either way. Absent for a caller that does not read every agent, because the block change log and the block index file that decide it move with every agent's writes.",
+      "required": ["source"],
+      "properties": {
+        "source": {"enum": ["file", "sqlite"]},
+        "reason": {"type": "string"},
+        "changed_records": {"type": "integer", "minimum": 0},
+        "live_rows": {"type": "integer", "minimum": 0}
+      }
+    },
     "fusion": {
       "type": "array",
       "description": "The fused list in fused order, with each arm's contribution where the fusion computed one.",
@@ -168,7 +179,7 @@
       "properties": {
         "ref": {"$ref": "#/$defs/ref"},
         "rank": {"type": "integer", "minimum": 0},
-        "raw": {"type": ["number", "null"], "description": "The arm's own score for the row, where it has one."}
+        "raw": {"type": ["number", "null"], "description": "The arm's own score for the row, where it has one. Absent from the full-text arms' rows for a caller that does not read every agent."}
       }
     }
   }

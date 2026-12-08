@@ -68,8 +68,8 @@ async def test_retract_relations_past_the_bound_are_reported_and_not_deleted(db)
     out = await server.do_declare_associations_boundary(AGENT, retract={"relations": ids})
     assert out["retracted"]["relations"] == BOUND, out["retracted"]
     excess = [d for d in out["dropped"] if d["item"].startswith("retract.relations")]
-    assert [d["item"] for d in excess] == [f"retract.relations[{i}]" for i in (BOUND, BOUND + 1)], excess
-    assert all(f"{BOUND}-item bound" in d["reason"] for d in excess), excess
+    # bug-974: the excess is counted in one entry, not listed id by id.
+    assert excess == [{"item": "retract.relations", "reason": f"2 beyond the {BOUND}-item bound"}], excess
     left = [r[0] for r in await db.execute_fetchall(
         "SELECT id FROM relations WHERE agent_id = ? ORDER BY id", (AGENT,))]
     assert left == sorted(ids[BOUND:]), left
@@ -87,8 +87,9 @@ async def test_retract_mentions_past_the_bound_are_reported_and_not_deleted(db):
     pairs = [{"entity": e, "ref": anchor} for e in entity_ids]
     out = await server.do_declare_associations_boundary(AGENT, retract={"mentions": pairs})
     assert out["retracted"]["mentions"] == BOUND, out["retracted"]
-    excess = [d["item"] for d in out["dropped"] if d["item"].startswith("retract.mentions")]
-    assert excess == [f"retract.mentions[{i}]" for i in (BOUND, BOUND + 1)], out["dropped"]
+    excess = [d for d in out["dropped"] if d["item"].startswith("retract.mentions")]
+    # bug-974: the excess is counted in one entry, not listed pair by pair.
+    assert excess == [{"item": "retract.mentions", "reason": f"2 beyond the {BOUND}-item bound"}], out["dropped"]
     left = sorted(r[0] for r in await db.execute_fetchall(
         "SELECT entity_id FROM entity_mentions WHERE ref = ?", (anchor,)))
     assert left == sorted(entity_ids[BOUND:]), left
@@ -127,7 +128,11 @@ async def test_a_long_retract_list_issues_no_delete_past_the_bound(db, monkeypat
         AGENT, relations=list(range(1, n + 1)), mentions=[{"entity": i, "ref": "mem:1"} for i in range(1, n + 1)]
     )
     assert deletes == 2 * BOUND, deletes
-    assert len(report["dropped"]) == 2 * (n - BOUND), len(report["dropped"])
+    # bug-974: and so is its report -- one entry per list, counting the excess.
+    assert report["dropped"] == [
+        {"item": "retract.relations", "reason": f"{n - BOUND} beyond the {BOUND}-item bound"},
+        {"item": "retract.mentions", "reason": f"{n - BOUND} beyond the {BOUND}-item bound"},
+    ], len(report["dropped"])
 
 
 @pytest.mark.asyncio

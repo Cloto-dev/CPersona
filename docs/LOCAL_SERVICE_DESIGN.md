@@ -38,8 +38,9 @@ before launches the relay now.
 3. If none runs, start one, detached from the client
    ([how](#starting-a-service-that-outlives-its-client)), wait until it answers
    as the service it started (with its settings digested under the salt it was
-   given, which nothing else on the machine knows), and record it. A service that runs but cannot be used (its record is missing or
-   is not the owner's own file, or it does not answer as this store's service) is
+   given, which nothing else on the machine knows), and record it. A service that runs but cannot be used (its record is missing,
+   is not the owner's own file or lacks a usable key, port, process id or token, or it
+   does not answer as this store's service) is
    reported, and no second one is started: two services would both write the store.
 4. Forward the client's messages to it over loopback HTTP, with the existing stdio
    proxy (`cpersona/proxy_stdio.py`), adding the service's token and a name for
@@ -240,6 +241,16 @@ the design was fixed.
   server is slower on Windows (the import), and later connections are not.
 - **Sandboxed clients**: a client that runs its tools in a read-only sandbox still
   reached a service on loopback, and the service outlived the client.
+- **Every platform**: the service runs in the service directory, not in the
+  client's working directory, and its Python is started with `-P` and
+  `PYTHONSAFEPATH=1`. A client's working directory is often a project the person
+  has just opened, and `python -m` looks there first for the module it runs and
+  for every module that module imports. A path setting given relative to the
+  client's working directory reaches the service as the absolute path it names
+  there: a store setting is compared as that path, and `CPERSONA_SERVICE_DIR`
+  is where the service holds its liveness lock. A relative `output_path` or
+  `input_path` given to `export_memories` or `import_memories` is resolved in
+  the service directory, so give those tools an absolute path.
 
 ## Files
 

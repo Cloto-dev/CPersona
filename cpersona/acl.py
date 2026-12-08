@@ -420,30 +420,53 @@ def _file_io_demands(key: str, file_demands: Demands) -> Demands:
     names, and export replaces the file at its destination, which takes write
     on the agent that file belongs to. A call already demanding write on
     ``"*"`` covers both, and the file is not read for it.
+
+    bug-984: the guard does not read the file before it has authorized the
+    agent scope. ``_scope_only`` is the same demand without the file, checked
+    first; ``_reading_once`` gives the guard a demand that reads the file at
+    most once for the call, since the denial details ask the demand again.
     """
 
-    def demands(args: dict) -> list[tuple[str, int]]:
-        if not config.EXPORT_DIR:
-            return [(WILDCARD, PERM_WRITE)]
-        own = _agent_arg(args, key)
-        if own == WILDCARD:
-            return [(WILDCARD, PERM_WRITE)]
-        return [(own, PERM_WRITE)] + [d for d in file_demands(args) if d[0] != own]
+    def build(file_demands: Demands) -> Demands:
+        def demands(args: dict) -> list[tuple[str, int]]:
+            if not config.EXPORT_DIR:
+                return [(WILDCARD, PERM_WRITE)]
+            own = _agent_arg(args, key)
+            if own == WILDCARD:
+                return [(WILDCARD, PERM_WRITE)]
+            return [(own, PERM_WRITE)] + [d for d in file_demands(args) if d[0] != own]
 
-    def sweep_cause(args: dict) -> str:
-        if not config.EXPORT_DIR:
-            return (
-                "CPERSONA_EXPORT_DIR is unset, so the path argument is caller-chosen "
-                "anywhere on the filesystem and the call is not confined to one agent"
-            )
-        if any(pattern == WILDCARD for pattern, _ in file_demands(args)):
-            return (
-                "the file at the path belongs to every agent: it is an export of "
-                "every agent, or it is not an export that names its agent"
-            )
-        return ""
+        def sweep_cause(args: dict) -> str:
+            if not config.EXPORT_DIR:
+                return (
+                    "CPERSONA_EXPORT_DIR is unset, so the path argument is caller-chosen "
+                    "anywhere on the filesystem and the call is not confined to one agent"
+                )
+            if any(pattern == WILDCARD for pattern, _ in file_demands(args)):
+                return (
+                    "the file at the path belongs to every agent: it is an export of "
+                    "every agent, or it is not an export that names its agent"
+                )
+            return ""
 
-    demands._sweep_cause = sweep_cause  # type: ignore[attr-defined]
+        demands._sweep_cause = sweep_cause  # type: ignore[attr-defined]
+        return demands
+
+    def reading_once() -> Demands:
+        # One guard call asks with the same path every time (its probes replace
+        # only the scope keys), so the first answer is the answer for the call.
+        read: list[list[tuple[str, int]]] = []
+
+        def read_file(args: dict) -> list[tuple[str, int]]:
+            if not read:
+                read.append(file_demands(args))
+            return read[0]
+
+        return build(read_file)
+
+    demands = build(file_demands)
+    demands._scope_only = build(lambda args: [])  # type: ignore[attr-defined]
+    demands._reading_once = reading_once  # type: ignore[attr-defined]
     return demands
 
 
@@ -858,12 +881,13 @@ def _per_subject_detail(demands: Demands, arguments: dict, agent_pattern: str) -
             '— address your own space as "@me"; the alias it '
             "resolves to is echoed back as resolved_agent_id"
         )
+    # bug-997: the agent is not named; it is outside this subject's space.
     return (
         "this client partitions by signed-in subject (per_subject), which confines each "
-        f"subject to its own alias, and this call reaches agent {agent_pattern!r} through "
+        "subject to its own alias, and this call reaches another agent through "
         "its other arguments rather than its agent scope (for export_memories and "
-        "import_memories, the file at the path belongs to that agent), so it is refused "
-        "whatever agent_id names"
+        "import_memories, the file at the path belongs to an agent outside your space), "
+        "so it is refused whatever agent_id names"
     )
 
 
@@ -1032,111 +1056,127 @@ def _wrap(name: str, handler):
                 },
             }
 
-        demand_list = demands(arguments)
+        # bug-984: a tool that reads a file the caller names has its agent scope
+        # authorized first, so a caller that may not write the target is refused
+        # before the file is opened; the second stage reads the file once.
+        stages = [(demands, False)]
+        scope_only = getattr(demands, "_scope_only", None)
+        if scope_only is not None:
+            stages = [(scope_only, False), (demands._reading_once(), True)]
+        for demands, from_file in stages:
+            demand_list = demands(arguments)
 
-        if boundary:
-            # The restrictive half: a per-subject principal reaches its own
-            # alias and nothing else, whatever the grant table would allow —
-            # explicit-deny beats every allow, the wildcard included, so a
-            # "*: read-write" row stays a convenience for the client without
-            # becoming cross-subject reach. Evaluated BEFORE the grant loop on
-            # purpose; moving it after (or deleting it) turns the
-            # deny-overrides tests in tests/test_per_subject.py red.
-            own = resolved_alias
-            if not own and _active_ledger is not None:
-                own = _active_ledger.peek(principal.issuer, principal.subject) or ""
+            if boundary:
+                # The restrictive half: a per-subject principal reaches its own
+                # alias and nothing else, whatever the grant table would allow —
+                # explicit-deny beats every allow, the wildcard included, so a
+                # "*: read-write" row stays a convenience for the client without
+                # becoming cross-subject reach. Evaluated BEFORE the grant loop on
+                # purpose; moving it after (or deleting it) turns the
+                # deny-overrides tests in tests/test_per_subject.py red.
+                own = resolved_alias
+                if not own and _active_ledger is not None:
+                    own = _active_ledger.peek(principal.issuer, principal.subject) or ""
+                for agent_pattern, required in demand_list:
+                    if agent_pattern == "":
+                        continue  # no per-agent data touched; the boundary has no say
+                    if own and agent_pattern == own:
+                        continue
+                    logger.warning(
+                        "ACL denial (per-subject boundary): client=%s tool=%s agent=%s",
+                        principal.client_id,
+                        name,
+                        agent_pattern,
+                    )
+                    detail = _per_subject_detail(demands, arguments, agent_pattern)
+                    return _refusal(arguments,
+                        name,
+                        principal.client_id,
+                        # bug-997: an agent the file names is outside this subject's space
+                        agent_id="" if from_file and agent_pattern != WILDCARD else agent_pattern,
+                        required=required,
+                        detail=detail,
+                    )
+
             for agent_pattern, required in demand_list:
                 if agent_pattern == "":
-                    continue  # no per-agent data touched; the boundary has no say
-                if own and agent_pattern == own:
-                    continue
-                logger.warning(
-                    "ACL denial (per-subject boundary): client=%s tool=%s agent=%s",
-                    principal.client_id,
-                    name,
-                    agent_pattern,
-                )
-                detail = _per_subject_detail(demands, arguments, agent_pattern)
-                return _refusal(arguments, 
-                    name,
-                    principal.client_id,
-                    agent_id=agent_pattern,
-                    required=required,
-                    detail=detail,
-                )
-
-        for agent_pattern, required in demand_list:
-            if agent_pattern == "":
-                continue  # authenticated-only demand: the principal suffices
-            if effective_permission(grants, agent_pattern) < required:
-                logger.warning(
-                    "ACL denial: client=%s tool=%s agent=%s required=%s%s",
-                    principal.client_id,
-                    name,
-                    agent_pattern,
-                    _PERMISSION_NAMES[required],
-                    "" if known_client else " (no entry in the grant table)",
-                )
-                detail = ""
-                if not known_client:
-                    # Authenticated and granted nothing at all. The unscoped
-                    # tools answer while every scoped one refuses, so the
-                    # connection looks healthy and remembers nothing — the
-                    # shape hardest to read as a configuration gap. The scope
-                    # advice below cannot apply here: no agent is reachable at
-                    # any level, so "pass agent_id" is advice a caller can
-                    # follow exactly and be denied again. Name the cause.
-                    detail = (
-                        "this client has no entry in the ACL grant table, so no "
-                        "agent is reachable at any level — an operator running "
-                        "ACL mode states every principal explicitly, this one "
-                        "included"
+                    continue  # authenticated-only demand: the principal suffices
+                if effective_permission(grants, agent_pattern) < required:
+                    logger.warning(
+                        "ACL denial: client=%s tool=%s agent=%s required=%s%s",
+                        principal.client_id,
+                        name,
+                        agent_pattern,
+                        _PERMISSION_NAMES[required],
+                        "" if known_client else " (no entry in the grant table)",
                     )
-                elif agent_pattern == WILDCARD:
-                    malformed = [
-                        k
-                        for k in _SCOPE_KEYS
-                        if k in arguments and not isinstance(arguments[k], str)
-                    ]
-                    if malformed:
-                        # §5.3: a mis-wired client diagnoses itself from its
-                        # side of the wire — say why the scope widened.
+                    # bug-997: an agent the file names is not echoed to a caller that cannot read it.
+                    unseen = from_file and agent_pattern != WILDCARD and effective_permission(grants, agent_pattern) < PERM_READ
+                    detail = ""
+                    if not known_client:
+                        # Authenticated and granted nothing at all. The unscoped
+                        # tools answer while every scoped one refuses, so the
+                        # connection looks healthy and remembers nothing — the
+                        # shape hardest to read as a configuration gap. The scope
+                        # advice below cannot apply here: no agent is reachable at
+                        # any level, so "pass agent_id" is advice a caller can
+                        # follow exactly and be denied again. Name the cause.
                         detail = (
-                            f"non-string {malformed[0]} argument resolved to "
-                            "the all-agents demand"
+                            "this client has no entry in the ACL grant table, so no "
+                            "agent is reachable at any level — an operator running "
+                            "ACL mode states every principal explicitly, this one "
+                            "included"
                         )
-                    elif _widened_by_omission(demands, arguments):
-                        # The common case, and the one a caller can fix itself:
-                        # it sent no scope, so every agent was demanded. Said
-                        # explicitly because "agent_id": "*" in the response
-                        # only shows the consequence, not the cause — a caller
-                        # would have to already know that "*" means "you did
-                        # not scope this". The argument is named from the
-                        # counterfactual rather than assumed to be agent_id,
-                        # which merge_memories does not even accept.
-                        #
-                        # A key the caller sent as "*" itself lands in the same
-                        # list — the probe cannot tell an omitted key from a
-                        # deliberately widened one — so the two are separated
-                        # here before either is named (bug-263).
-                        needed = _omitted_scope_keys(demands, arguments)
-                        wildcarded = [k for k in needed if arguments.get(k) == WILDCARD]
-                        detail = _scope_advice(
-                            [k for k in needed if k not in wildcarded], wildcarded, grants
+                    elif agent_pattern == WILDCARD:
+                        malformed = [
+                            k
+                            for k in _SCOPE_KEYS
+                            if k in arguments and not isinstance(arguments[k], str)
+                        ]
+                        if malformed:
+                            # §5.3: a mis-wired client diagnoses itself from its
+                            # side of the wire — say why the scope widened.
+                            detail = (
+                                f"non-string {malformed[0]} argument resolved to "
+                                "the all-agents demand"
+                            )
+                        elif _widened_by_omission(demands, arguments):
+                            # The common case, and the one a caller can fix itself:
+                            # it sent no scope, so every agent was demanded. Said
+                            # explicitly because "agent_id": "*" in the response
+                            # only shows the consequence, not the cause — a caller
+                            # would have to already know that "*" means "you did
+                            # not scope this". The argument is named from the
+                            # counterfactual rather than assumed to be agent_id,
+                            # which merge_memories does not even accept.
+                            #
+                            # A key the caller sent as "*" itself lands in the same
+                            # list — the probe cannot tell an omitted key from a
+                            # deliberately widened one — so the two are separated
+                            # here before either is named (bug-263).
+                            needed = _omitted_scope_keys(demands, arguments)
+                            wildcarded = [k for k in needed if arguments.get(k) == WILDCARD]
+                            detail = _scope_advice(
+                                [k for k in needed if k not in wildcarded], wildcarded, grants
+                            )
+                        else:
+                            # Neither malformed nor widened by omission: the demand
+                            # is intrinsic to the tool. Silence here is what left a
+                            # correctly-scoped caller reading "agent_id": "*" with
+                            # nothing naming the real cause.
+                            detail = _intrinsic_sweep_detail(demands, arguments, grants)
+                    elif unseen:
+                        detail = (
+                            "the file at the path belongs to an agent this client cannot "
+                            "read, so that agent is not named here; the server log records it"
                         )
-                    else:
-                        # Neither malformed nor widened by omission: the demand
-                        # is intrinsic to the tool. Silence here is what left a
-                        # correctly-scoped caller reading "agent_id": "*" with
-                        # nothing naming the real cause.
-                        detail = _intrinsic_sweep_detail(demands, arguments, grants)
-                return _refusal(arguments, 
-                    name,
-                    principal.client_id,
-                    agent_id=agent_pattern,
-                    required=required,
-                    detail=detail,
-                )
+                    return _refusal(arguments,
+                        name,
+                        principal.client_id,
+                        agent_id="" if unseen else agent_pattern,
+                        required=required,
+                        detail=detail,
+                    )
         creates_under = _ROW_CREATING_SCOPE.get(name)
         target = arguments.get(creates_under) if creates_under else None
         if isinstance(target, str) and target and reserved_for_new_rows(target):
