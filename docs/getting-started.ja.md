@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:ac08f03c34bf20d6415141f30a6fe62a06f461da -->
+<!-- i18n-source: docs/getting-started.md@blob:5e5d8e22d59147b1c04e8ac604d5a7a98b50b4e3 -->
 
 # はじめに
 
@@ -531,7 +531,7 @@ Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wa
 your list does not show is an operation of `read_ops`, `write_ops` or `destructive_ops`, same name.
 
 **Session start** → `reconstruct(agent_id, query="<opening-topic keywords>")` before the first
-substantive action; with no topic yet, `recall(agent_id, query="", limit=10)` for the latest.
+substantive action; with no topic yet, `query=""` returns the latest memories, newest first.
 `deep=true` when the first pass comes back thin. Skip only for trivial one-shot questions.
 
 **Answering from memory** → `reconstruct(agent_id, query)`, not `recall`: 10 items by default, each

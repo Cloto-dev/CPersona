@@ -215,7 +215,7 @@ Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wa
 your list does not show is an operation of `read_ops`, `write_ops` or `destructive_ops`, same name.
 
 **Session start** → `reconstruct(agent_id, query="<opening-topic keywords>")` before the first
-substantive action; with no topic yet, `recall(agent_id, query="", limit=10)` for the latest.
+substantive action; with no topic yet, `query=""` returns the latest memories, newest first.
 `deep=true` when the first pass comes back thin. Skip only for trivial one-shot questions.
 
 **Answering from memory** → `reconstruct(agent_id, query)`, not `recall`: 10 items by default, each
@@ -289,10 +289,11 @@ client's MCP entry chooses; do not change it unless the user asks.
 
 ### Mandatory triggers
 
-1. **Session start** → `recall(agent_id, query="<keywords from the user's
-   opening topic, or ''>", limit=10)` before the first substantive action, so
-   you start with relevant past context. Use `recall_with_context` instead when
-   you already hold conversation history (it de-dupes and merges automatically).
+1. **Session start** → `reconstruct(agent_id, query="<keywords from the user's
+   opening topic, or ''>")` before the first substantive action, so you start
+   with relevant past context; an empty query returns the latest memories,
+   newest first. Use `recall_with_context` instead when you already hold
+   conversation history (it de-dupes and merges automatically).
    Use `deep=true` when the first pass comes back thin: it halves the
    quality gate, so weaker matches are admitted. It does not widen the
    scan window (`CPERSONA_MAX_MEMORIES`).
@@ -361,11 +362,11 @@ client's MCP entry chooses; do not change it unless the user asks.
 together (versions of one record, one conversational burst, an episode and what
 it covers) bundled, each quoted verbatim with the rows behind it in `claims`.
 
-- **Use it mid-session**, when you go back for context. `count` caps the items
-  returned and nothing else: the search depth (`top_k`, 20 by default) does not
-  shrink with it, whereas `recall`'s `limit` is also each retriever's depth.
-  Session start stays `recall`, as does any call that needs `exclude_contents`
-  or the raw rows.
+- **Use it at session start and whenever you go back for context.** `count`
+  caps the items returned and nothing else: the search depth (`top_k`, 20 by
+  default) does not shrink with it, whereas `recall`'s `limit` is also each
+  retriever's depth. `recall` is for a call that needs `exclude_contents` or
+  the raw rows.
 - **No score comes back.** An item being returned is not evidence that it is
   relevant: with `count=3`, two unrelated items is a normal answer. Read them.
 - **Read further smallest first.** A cut quote from a long record carries
