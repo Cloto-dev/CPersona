@@ -197,12 +197,16 @@ async def test_the_local_services_own_routes_still_answer_ahead_of_the_api(db):
     assert response.status_code == 200 and response.json()["service"] == "cpersona"
     # The API's mount is handed every path below the prefix that no route matched
     # in full, these routes with another method among them: refused as they would be.
+    refusal = {"ok": False, "error": "Method not allowed."}
     refused = await _get(apps["local"], "/api/v1/stop")
     assert refused.status_code == 405 and refused.headers["allow"] == "POST"
-    assert (await _get(apps["local"], "/api/v1/instance", method="POST")).status_code == 405
+    assert refused.json() == refusal
+    refused = await _get(apps["local"], "/api/v1/instance", method="POST")
+    assert refused.status_code == 405 and refused.json() == refusal
     # Another spelling of their paths names nothing here, and stops nothing.
-    assert (await _get(apps["local"], "/api/v1/instance/")).status_code == 404
-    assert (await _get(apps["local"], "/api/v1/stop/", method="POST")).status_code == 404
+    for path, method in (("/api/v1/instance/", "GET"), ("/api/v1/stop/", "POST")):
+        missing = await _get(apps["local"], path, method=method)
+        assert missing.status_code == 404 and missing.json() == {"ok": False, "error": "not found"}, path
 
 
 @pytest.mark.asyncio

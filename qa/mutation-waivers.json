@@ -56,6 +56,24 @@
       "reverify_by": "2027-03-07",
       "tool_version": "cosmic-ray==8.4.6",
       "approved_by": "human"
+    },
+    {
+      "id": "waiver-004",
+      "fingerprint": "13f323f2d30f6bd8",
+      "code_context_hash": "e92233c8f35abf9e",
+      "operator": "core/ReplaceBinaryOperator_BitOr_Mul",
+      "location": {
+        "file": "cpersona/service.py",
+        "definition": "ensure",
+        "line_hint": 564
+      },
+      "classification": "operator_noise",
+      "reason": "The '|' being mutated is inside the parameter annotation `environ: dict[str, str] | None` of `ensure`. cpersona/service.py opens with `from __future__ import annotations`, so the annotation is stored as a string and never evaluated. The BitOr->Mul mutant (`dict[str, str] * None`) has no runtime effect and no test can observe it: the same annotation-`|` noise waiver-001 and waiver-003 describe. The line counts as changed only because the signature was split over several lines to add `any_settings`.",
+      "evidence": "structural: `from __future__ import annotations` at line 43 of cpersona/service.py. Measured: with the annotation rewritten to `dict[str, str] * None` the module imports, `ensure.__annotations__['environ']` is the string 'dict[str, str] * None', and the 127 tests of tests/test_local_service.py and tests/test_dashboard_client.py pass.",
+      "created": "2026-12-09",
+      "reverify_by": "2027-03-09",
+      "tool_version": "cosmic-ray==8.4.6",
+      "approved_by": null
     }
   ]
 }
