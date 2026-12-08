@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:574ecdc7f653da8084d01385792e36504537842c -->
+<!-- i18n-source: docs/configuration.md@blob:1067213322fb3fad2436446e2cdf9c69ac4daff3 -->
 
 # 設定リファレンス
 
@@ -38,7 +38,7 @@
 | `CPERSONA_DASHBOARD_REMOTE` | `false` | `true` で、HTTP のトランスポートが `/dashboard/` の下で[ダッシュボード](operations.md#the-dashboard)を配る。ページは、`open_dashboard` が認証を通ったクライアントに返す 1 回限りのリンクで開き、そのクライアントが読めるエージェントの分だけを見せる。同じ設定で、Bearer トークンを持つ呼び出し側へ `/api/v1/` の下で[読み取り API](LOCAL_SERVICE_DESIGN.md#the-read-api)も配る。読める範囲は同じになる。ダッシュボードには `CPERSONA_DASHBOARD_PUBLIC_URL` が要るが、読み取り API には要らない。stdio では効かない |
 | `CPERSONA_DASHBOARD_SESSION_KEY` | *(未設定)* | リモートのダッシュボードのセッションの Cookie に署名する秘密の値。未設定なら、初めて使う時に、サーバーがデータベースの横のファイル (`<名前>-dashboard.key`、所有者だけが読める) に作る。この値を変えるか、そのファイルを消すと、すべてのセッションが終わる |
 | `CPERSONA_DASHBOARD_PUBLIC_URL` | *(未設定)* | 人がこのサーバーに届くアドレス。リモートのダッシュボードのリンクはこのアドレスで始まる (例: `https://memory.example.com`)。ダッシュボードのセッションの Cookie は Secure なので、https か、localhost の http でなければならない |
-| `CPERSONA_DASHBOARD_STORES_PATH` | `~/.cpersona/` の `stores.json` | サーバーが起動した時に、開いたデータベースの場所を書き足す一覧。端末やショートカットから実行した `cpersona dashboard` は、ここから最後に使われたデータベースを開く。[手元のサービス](LOCAL_SERVICE_DESIGN.md)は実行に使っているストアの設定も書き足すので、動いているサービスが見つからない時、ダッシュボードはその設定でサービスを起動する。書くのはパス・時刻・その設定で、本人だけが読める。設定はこのユーザーの非公開ファイルからだけ読み戻す。`~` は展開されます |
+| `CPERSONA_DASHBOARD_STORES_PATH` | `~/.cpersona/` の `stores.json` | サーバーが起動した時に、開いたデータベースの場所を書き足す一覧。端末やショートカットから実行した `cpersona dashboard` は、ここから最後に使われたデータベースを開く。[手元のサービス](LOCAL_SERVICE_DESIGN.md)は実行に使っているストアの設定 (API キーを含む) も書き足すので、動いているサービスが見つからない時、ダッシュボードはその設定でサービスを起動する。書くのはパス・時刻・その設定で、本人だけが読める。設定はこのユーザーの非公開ファイルからだけ、ストアの設定名に限って読み戻す。一覧がそのファイルでない時、ダッシュボードは理由を示して止まる。`~` は展開されます |
 | `CPERSONA_DASHBOARD_STORES` | `true` | `false` にすると、サーバーは開いたデータベースの場所を、手元のサービスは自身の設定を、その一覧に書き足さなくなる。すでにある一覧は読むので、`--db` を付けない `cpersona dashboard` はそこにあるデータベースを開き、一覧が空なら `--db` を求める。設定が書かれていなければ、動いているサービスが見つからない時、ダッシュボードは端末自身の設定でサービスを起動する。 |
 | `CPERSONA_RECALL_LOG` | `false` | `true` にすると、`recall` と `reconstruct` の呼び出しごとに、そのトレース (参照・順位・スコア・理由。保存した本文は含まない) を、時刻・範囲・質問の文・返した参照と一緒に、ストアの横のファイル (`<db>.recall-log.db`、本人だけが読める) に圧縮して残す。ほかでは保存しない質問の文が残る。永続化を止めたセッションは何も書かない。呼び出し側が受け取る応答は変わらない。12,000 行のストアで測ると、有効にした想起は 2 割ほど長くかかった |
 | `CPERSONA_RECALL_LOG_SIZE` | `200` | 想起の記録に残す、新しい順の呼び出しの数 (1 以上)。新しい行を書くたびに、古い行を消す |
