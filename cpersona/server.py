@@ -48,6 +48,7 @@ from cpersona import block_index
 from cpersona import blocks
 from cpersona import excerpts
 from cpersona import folders as folders_module
+from cpersona.dashboard import api as dashboard_api
 from cpersona.dashboard import embedded as dashboard_embedded
 from cpersona.dashboard import remote as dashboard_remote
 from cpersona.dashboard import scope as dashboard_scope
@@ -4487,8 +4488,11 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
     if remote_dashboard:
         # Ahead of Mount("/"), which matches every path. The dashboard checks its
         # own session cookie; the bearer check lets only this prefix through.
+        # The read API goes with it (the same switch, the same reach rules), behind
+        # the bearer check: a caller reads what the dashboard would show them.
         routes = [
-            Mount(dashboard_remote.PREFIX, app=dashboard_remote.make_app(config.DB_PATH, _dashboard_health, bearer=auth_token))
+            Mount(dashboard_remote.PREFIX, app=dashboard_remote.make_app(config.DB_PATH, _dashboard_health, bearer=auth_token)),
+            Mount(dashboard_api.PREFIX, app=dashboard_api.make_app(config.DB_PATH, dashboard_api.caller_viewer, _dashboard_health)),
         ] + routes
     if oauth is not None:
         # RFC 9728 (docs/OAUTH_DESIGN.md §7). The SDK builds the route and the
@@ -4718,7 +4722,8 @@ def _local_service_settings() -> dict:
 
 
 def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, activity: _Activity, stop, stopping):
-    """The local service's app: the MCP endpoint and two small routes, behind one door.
+    """The local service's app: the MCP endpoint, two small routes and the read
+    API (``/api/v1``, cpersona/dashboard/api.py), behind one door.
 
     No CORS (no browser page talks to it), no OAuth and no catch-all mount: a path
     that is not listed answers 404 rather than reaching the MCP endpoint.
@@ -4761,6 +4766,17 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
         routes=[
             Route("/api/v1/instance", instance, methods=["GET"]),
             Route("/api/v1/stop", stop_service, methods=["POST"]),
+            # After the two routes above, which it would otherwise answer 404 for.
+            Mount(
+                dashboard_api.PREFIX,
+                app=dashboard_api.make_app(
+                    config.DB_PATH,
+                    dashboard_api.owner_viewer,
+                    _dashboard_health,
+                    local=True,
+                    beside={"instance": ("GET", "HEAD"), "stop": ("POST",)},
+                ),
+            ),
             Mount("/mcp", app=mcp),
         ],
         middleware=[
