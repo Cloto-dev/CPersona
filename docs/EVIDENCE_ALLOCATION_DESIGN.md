@@ -140,6 +140,38 @@ floor includes records between one and two quotes long that today's sequence
 quotes at the top ranks. `evidence` keeps its meaning; `whole` is a separate
 value, and the default does not change.
 
+### The first record only (2.7, opt-in) { #the-first-record-only }
+
+The floor is drawn by length, not by rank, and it does not cost the same in the
+two modes. Under `lite` the short records of the last items are quoted whole
+ahead of every passage of the first ones, and they take the budget. Under `pro`
+the floor reaches the first 10 items only, and a short record past them has no
+score to compete with, so it ranks after every passage that has one: on the
+development questions of the private real-use pack, no record of 800 characters
+or fewer appeared past the tenth item of a `pro` response.
+
+`CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first` quotes only the first item's record
+whole. A later record that divides into two or more blocks is quoted by its
+passages, which compete in the order of section 3 like those of a longer
+record, and none of them is cut, since the record fits one quote. A later record
+of one block stays one passage, scored by that block's cosine, and competes the
+same way. A record with no current block set has no score to compete with, so
+it keeps its place in the floor, and a store with no block index answers as it
+does under the default, `short`.
+
+On the development questions of the private real-use pack, quoting no record
+whole showed every evidence record on 7.66 points more `lite` questions and
+2.43 more `pro` questions than today's floor. On the development questions of
+LongMemEval-S it cut most of the answer out of one short record ranked first,
+which the floor had quoted whole. Quoting the first item's record whole, as
+`first` does, showed every evidence record on as many questions as quoting none
+whole, showed the whole evidence text on slightly more of them (0.79 points
+under `lite`, 0.75 under `pro`), and quoted that answer whole again. Keeping the
+first two items' records whole was no better on either measure. A `first`
+response holds more items and more tokens: under `lite` 11.6 items against 8.7,
+and 2,227 tokens against 2,091. These are development measurements; the setting
+stays off until it is measured against a registered rule on unused questions.
+
 ## 5. Coverage (judged, set aside) { #5-coverage-265a2 }
 
 The coverage step was built, judged against `whole` and not shipped. It rebuilt

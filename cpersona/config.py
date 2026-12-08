@@ -377,6 +377,23 @@ RECONSTRUCT_TAIL_QUOTE_CHARS = max(
 # head quotes are filled (CPERSONA_RECONSTRUCT_QUOTE_CHARS above 0).
 RECONSTRUCT_SEQUENCES = ("items", "evidence", "whole")
 RECONSTRUCT_SEQUENCE = _parse_choice("CPERSONA_RECONSTRUCT_SEQUENCE", "items", RECONSTRUCT_SEQUENCES)
+# 2.7: which head records the "whole" sequence (and so every mode) quotes whole.
+# "short" is the floor as it stands: every record no longer than a quote, within each
+# mode's reach (lite: every item; pro: the first PRO_WHOLE_FLOOR_ITEMS). "first" quotes
+# only the first item's record whole. A later record that divides into two or more
+# blocks is quoted by its passages, which compete across records in the evidence order
+# like those of a longer record; a later record of one block keeps one passage, scored
+# by that block's cosine, and competes the same way. A record with no current block set
+# has no score to compete with, so it keeps today's place in the floor, and a store
+# with no block index answers as it does under "short". On the development questions
+# of a private pack of real agent memories, "first" showed every evidence record on as
+# many questions as quoting no record whole, which beat "short", and kept the answer
+# of a top-ranked short record whole on LongMemEval-S, which quoting no record whole
+# had lost. Experimental: off until measured against its registered rule.
+RECONSTRUCT_WHOLE_RECORDS_CHOICES = ("short", "first")
+RECONSTRUCT_WHOLE_RECORDS = _parse_choice(
+    "CPERSONA_RECONSTRUCT_WHOLE_RECORDS", "short", RECONSTRUCT_WHOLE_RECORDS_CHOICES
+)
 # RECONSTRUCT_DEFAULT_BUDGET and RECONSTRUCT_MAX_BUDGET are read below
 # RECALL_PREVIEW_CHARS, whose excerpt their unset defaults must hold.
 RECONSTRUCT_FORCED_BUDGET = _parse_optional_int("CPERSONA_RECONSTRUCT_FORCED_BUDGET")
