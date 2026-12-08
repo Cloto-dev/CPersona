@@ -2720,7 +2720,7 @@
       "discovered": "2026-07-29T00:00:00Z",
       "version": "2.5.2b1",
       "file": "cpersona/server.py",
-      "pattern": "bug-186: resolution requires a configured operating context",
+      "pattern": "With no operating context configured it is NOT resolved: it is stored and filtered as the literal",
       "expected": "present",
       "status": "fixed",
       "category": "doc-drift",

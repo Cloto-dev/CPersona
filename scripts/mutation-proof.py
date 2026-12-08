@@ -9742,6 +9742,26 @@ MUTATIONS += [
         breaks='a client that defers definitions shows an agent the gateways by name only, and the operations behind them go unseen',
         expect='test_tool_surface.py::test_the_gateways_are_loaded_with_the_session_where_a_client_defers_definitions',
     ),
+    Mutation(
+        id='M961',
+        tests=('tests/test_tool_surface.py',),
+        target='shown tools — an argument is described where it is shown',
+        file='cpersona/server.py',
+        find='                "description": "Admit weaker matches to the candidates. It does not reach further back in time.",\n',
+        replace='                "description": "Deep recall for the candidate stage -- same semantics as in `recall`.",\n',
+        breaks='the default list sends its reader to the definition of a tool it does not show',
+        expect='test_tool_surface.py::test_nothing_a_shown_tool_says_is_left_to_a_tool_the_list_does_not_show',
+    ),
+    Mutation(
+        id='M962',
+        tests=('tests/test_tool_surface.py',),
+        target="reconstruct — the time cue's rule against a made-up date",
+        file='cpersona/server.py',
+        find='                    "period move up; none is removed. Never fill it with today\'s date or a "\n',
+        replace='                    "period move up; none is removed. Do not fill it with a "\n',
+        breaks='on the default list nothing tells an agent to leave the cue out when the request names no time',
+        expect='test_tool_surface.py::test_reconstruct_says_what_a_time_cue_is_made_of_and_when_to_leave_it_out',
+    ),
 ]
 
 
