@@ -92,8 +92,8 @@ relay sets. It differs from a deployment of the HTTP transport in what it lets i
   web page that points a name of its own at `127.0.0.1` sends that name, and is
   refused.
 - No CORS, no OAuth discovery, and no catch-all route: `/mcp/`,
-  `/api/v1/instance` and `/api/v1/stop` are all there is, and any other path is
-  404.
+  `/api/v1/instance`, `/api/v1/stop` and the [read API](#the-read-api) are all
+  there is, and any other path is 404.
 - With an ACL file, every request is the reserved `local` principal, as the
   stdio process was ([ACL design §5.4](ACL_DESIGN.md)).
 - It serves the person on its own machine, so it behaves as the stdio server did
@@ -102,7 +102,45 @@ relay sets. It differs from a deployment of the HTTP transport in what it lets i
 `/api/v1/instance` answers what the service is (the package version, its key,
 store, process id, the settings hashes and the idle period), and `503` once it is
 stopping, so a relay does not hand a client to a service that is about to close.
-`/api/v1/stop` asks it to stop. The versioned API grows from these two in 2.7.0a2.
+`/api/v1/stop` asks it to stop. A request to either with another method is
+answered 405.
+
+## The read API
+
+From 2.7.0a2 the service also answers the dashboard's reads under `/api/v1/`, and
+an HTTP server answers the same routes, so a client reads a store on this machine
+and one on a server in the same way. The answers are the dashboard's own: the
+route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
+(`cpersona/dashboard/api.py`).
+
+| Route | Answers |
+|---|---|
+| `overview` | what the store holds and when it was written, with the latest memories and the ones recalled most |
+| `state` | what the store says about itself: the records a vector search cannot reach, the files beside it, the calibration it keeps |
+| `tree`, `memories`, `memory` | one folder's children (`path`, a JSON list of folder names), the memories of a folder or a search (`q`, `path`, `month`, `limit`, `offset`), one memory (`id`) |
+| `search` | the full-text search (`q`, `case`, `sort`, `limit`, `offset`) |
+| `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) |
+| `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) |
+| `profiles` | the profiles (`agent`) |
+| `recalls`, `recall` | the recall log (`q`, `limit`, `offset`), one logged recall (`id`) |
+| `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`) |
+| `map` | the whole store by `lens`: `tree`, `entities` or `clusters` |
+| `health` | the server's check, the same as `check_health` without repairs |
+
+- **Who may ask**: on the local service, the holder of the service's token, as
+  for every other path. On an HTTP server, a caller with the bearer token, and
+  only with `CPERSONA_DASHBOARD_REMOTE` on: the read API goes with the remote
+  dashboard and has no switch of its own.
+- **What a caller sees**: on an HTTP server with an ACL, only the agents the
+  client's grants let it read, narrowed as the remote dashboard narrows them (no
+  id of a hidden record in a mention, relation or neighbour). `health` answers
+  only a caller who reads every agent. A per-subject connection reads nothing yet
+  (`403`). An error never names where the store is on the server's disk.
+- **What it answers**: GET and HEAD. Any other method is `405`, and a path below
+  `/api/v1/` that names no route is `404` and never reaches the MCP endpoint.
+- **One contract**: `tests/test_api_v1.py` sends every route to the local service
+  and to an HTTP server as the server builds each, and compares each answer with
+  the dashboard's.
 
 ## Callers that declare no session key
 
@@ -176,8 +214,8 @@ The key is a hash of the store path and the version.
 
 ## What is not here yet
 
-- **2.7.0a2**: the versioned `/api/v1` contract, and the dashboard as a client of it
-  instead of reading the database file.
+- **2.7.0a2**: the dashboard as a client of the [read API](#the-read-api) instead
+  of reading the database file.
 - **2.7.0a3**: one browser sign-in for the local service and remote servers.
 - **2.7.0b1**: the in-process stdio server and `CPERSONA_LOCAL_SERVICE` are removed,
   with `open_dashboard` and the dashboard's own server and sign-in.
