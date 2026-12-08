@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:8cf78243ec22e95a2e61ad75ff8b5e2561954e1a -->
+<!-- i18n-source: docs/getting-started.md@blob:5e5d8e22d59147b1c04e8ac604d5a7a98b50b4e3 -->
 
 # はじめに
 
@@ -10,7 +10,7 @@
 
 CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。インストールして
 MCP クライアントの接続先にすれば、クライアントのエージェントは、セッションをまたいで
-残る記憶を扱う `store` / `recall` ツールを使えるようになります。それ以外の構成は何も変わりません。
+残る記憶を扱う `store` / `reconstruct` ツールを使えるようになります。それ以外の構成は何も変わりません。
 
 ## エージェントに任せる { #let-your-agent-set-it-up }
 
@@ -476,15 +476,22 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 >
 > …そして新しいセッションで: 「デプロイ手順について何か言っていたよね?」
 
+新規インストールでは、エージェントに 6 つのツールと 3 つのゲートウェイが表示されます。
+このページにあるそれ以外のツールは、すべて同じ名前でゲートウェイの操作になります。
+`check_health` は `read_ops(op="check_health", args={...})` で、修復は
+`destructive_ops` の `repair_health` です。既に使っていたストアは、ツールの
+一覧をすべてそのまま保ちます。どちらにするかは
+[`CPERSONA_TOOL_SURFACE`](configuration.md#core-settings) で選びます。
+
 コーパスが実運用に入ったら、一度は走らせておきたい確認が 2 つあります。
 
 - `check_health`: 登録された検査の一覧 (レジストリ) に沿ったヘルスチェック。判定は `status`、検出項目は
   重大度つき (`critical` / `warn` / `info`) で、`check_health(fix=true)` が機械的な
   ものを修復します。
-- recall 応答に `advisory` フィールドが出ていないか。これはベクトル検索が寄与
-  していないという報告です。理由は重大度で区別します。`hint` は埋め込みが未設定
-  (`mode=none`) であること、fault は設定済みのエンドポイントが応答しなくなった
-  ことを意味します。
+- `reconstruct` と `recall` の応答に `advisory` フィールドが出ていないか。これは
+  ベクトル検索が寄与していないという報告です。理由は重大度で区別します。`hint` は
+  埋め込みが未設定 (`mode=none`) であること、fault は設定済みのエンドポイントが
+  応答しなくなったことを意味します。
   [埋め込みサーバーの死活検知](operations.md#detecting-a-dead-embedding-server)
   を参照してください。
 
@@ -517,13 +524,14 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 skill 側にあり、このコピーは CI でそれと照合されます。
 
 ```markdown
-<!-- BEGIN cpersona-policy v5 (managed by the cpersona-memory skill; re-run the skill to update) -->
+<!-- BEGIN cpersona-policy v6 (managed by the cpersona-memory skill; re-run the skill to update) -->
 ## CPersona memory policy
 
-Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wait to be asked.
+Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wait to be asked. A tool
+your list does not show is an operation of `read_ops`, `write_ops` or `destructive_ops`, same name.
 
 **Session start** → `reconstruct(agent_id, query="<opening-topic keywords>")` before the first
-substantive action; with no topic yet, `recall(agent_id, query="", limit=10)` for the latest.
+substantive action; with no topic yet, `query=""` returns the latest memories, newest first.
 `deep=true` when the first pass comes back thin. Skip only for trivial one-shot questions.
 
 **Answering from memory** → `reconstruct(agent_id, query)`, not `recall`: 10 items by default, each
@@ -544,8 +552,8 @@ turns>, summary=…, keywords=…, resolved=…)`, computing `summary` and `keyw
 **"Don't save this" / benchmark sessions** → `pause_persistence(ttl_seconds=1800)`;
 `resume_persistence()` (or TTL expiry) restores. Reads still answer, minus the writes inside them.
 
-**Degraded mode** — if a `recall` response carries an `advisory` field, surface it to the user
-and follow its runbook. Never quietly serve keyword-only recall.
+**Degraded mode** — if a `reconstruct` or `recall` response carries an `advisory` field, surface it
+to the user and follow its runbook. Never quietly serve keyword-only recall.
 
 **Quality** — recall feels off → `set_recall_precision` (strict/balanced/lenient), the one policy
 knob; after large corpus changes `calibrate_threshold(agent_id)`; monthly `check_health(agent_id, fix=true)`.
@@ -553,9 +561,8 @@ knob; after large corpus changes `calibrate_threshold(agent_id)`; monthly `check
 **If this client keeps a memory file that loads every session** (Claude Code's `MEMORY.md`), use it
 as the deterministic index over this store: one line per memory — `- <slug> — <the sentence that
 changes behaviour>` — with the body stored here under the id `memory-index:<slug>` and content
-starting `[<slug>]`, so a line tells you what to `recall`. Recall is ranked and may not surface a
-memory; the index always arrives. Its size cap fails **silently** when exceeded, so consolidate at
-80%, not at the limit. Never migrate existing memories into this store without asking first.
+starting `[<slug>]`, so a line tells you what to `recall`. Its size cap fails **silently** when
+exceeded, so consolidate at 80%. Never migrate existing memories into this store without asking.
 
 Details, setup, and troubleshooting: the `cpersona-memory` skill.
 <!-- END cpersona-policy -->

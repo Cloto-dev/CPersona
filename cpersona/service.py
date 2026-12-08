@@ -81,6 +81,9 @@ CONNECTION_SETTINGS = frozenset(
         "CPERSONA_SERVICE_TOKEN",
         "CPERSONA_SERVICE_KEY",
         "CPERSONA_SERVICE_SETTINGS",
+        # Which tools the client is shown (cpersona/tool_surface.py): a view of
+        # the store, so clients of one service may differ in it.
+        "CPERSONA_TOOL_SURFACE",
     }
 )
 SETTING_PREFIXES = ("CPERSONA_", "EMBEDDING_")
@@ -88,6 +91,20 @@ SETTING_PREFIXES = ("CPERSONA_", "EMBEDDING_")
 #: The header a relay names its connection with. The service uses it as the bucket
 #: of a caller that declares no session key, which is what the stdio process was.
 CONNECTION_HEADER = "X-CPersona-Connection"
+
+#: The client's choice of tool list (cpersona/tool_surface.py), which a relay
+#: sends with each request under this header. Named here, with the relay, so that
+#: starting one does not load the server's configuration.
+TOOL_SURFACE_SETTING = "CPERSONA_TOOL_SURFACE"
+TOOL_SURFACE_HEADER = "X-CPersona-Tool-Surface"
+TOOL_SURFACES = ("default", "full")
+
+
+def tool_surface_headers(environ=None) -> dict[str, str]:
+    """The header for the choice in this process's environment, if it made one."""
+    value = (os.environ if environ is None else environ).get(TOOL_SURFACE_SETTING, "").strip().lower()
+    return {TOOL_SURFACE_HEADER: value} if value in TOOL_SURFACES else {}
+
 
 #: How long a relay waits for a service it started to answer.
 START_TIMEOUT_SECS = 60.0
@@ -657,6 +674,9 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
         }
     )
     child.pop("CPERSONA_AUTH_TOKEN", None)
+    # The client's choice of tool list goes with its requests; left in the
+    # service's environment it would be the answer for every other client.
+    child.pop(TOOL_SURFACE_SETTING, None)
     try:
         started = _spawn(child, log_path(key))
     except OSError as e:
@@ -759,7 +779,7 @@ def run_relay() -> None:
     target = proxy_stdio.Target(
         url="",
         token="",
-        headers={CONNECTION_HEADER: connection},
+        headers={CONNECTION_HEADER: connection, **tool_surface_headers()},
         recover=_recoverer(connection),
         trust_env=False,
     )

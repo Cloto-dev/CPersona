@@ -208,13 +208,14 @@ The block (keep it verbatim apart from the substitution — it is budgeted at
 is chosen to change behavior the agent would *not* show by default):
 
 ```markdown
-<!-- BEGIN cpersona-policy v5 (managed by the cpersona-memory skill; re-run the skill to update) -->
+<!-- BEGIN cpersona-policy v6 (managed by the cpersona-memory skill; re-run the skill to update) -->
 ## CPersona memory policy
 
-Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wait to be asked.
+Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wait to be asked. A tool
+your list does not show is an operation of `read_ops`, `write_ops` or `destructive_ops`, same name.
 
 **Session start** → `reconstruct(agent_id, query="<opening-topic keywords>")` before the first
-substantive action; with no topic yet, `recall(agent_id, query="", limit=10)` for the latest.
+substantive action; with no topic yet, `query=""` returns the latest memories, newest first.
 `deep=true` when the first pass comes back thin. Skip only for trivial one-shot questions.
 
 **Answering from memory** → `reconstruct(agent_id, query)`, not `recall`: 10 items by default, each
@@ -235,8 +236,8 @@ turns>, summary=…, keywords=…, resolved=…)`, computing `summary` and `keyw
 **"Don't save this" / benchmark sessions** → `pause_persistence(ttl_seconds=1800)`;
 `resume_persistence()` (or TTL expiry) restores. Reads still answer, minus the writes inside them.
 
-**Degraded mode** — if a `recall` response carries an `advisory` field, surface it to the user
-and follow its runbook. Never quietly serve keyword-only recall.
+**Degraded mode** — if a `reconstruct` or `recall` response carries an `advisory` field, surface it
+to the user and follow its runbook. Never quietly serve keyword-only recall.
 
 **Quality** — recall feels off → `set_recall_precision` (strict/balanced/lenient), the one policy
 knob; after large corpus changes `calibrate_threshold(agent_id)`; monthly `check_health(agent_id, fix=true)`.
@@ -244,9 +245,8 @@ knob; after large corpus changes `calibrate_threshold(agent_id)`; monthly `check
 **If this client keeps a memory file that loads every session** (Claude Code's `MEMORY.md`), use it
 as the deterministic index over this store: one line per memory — `- <slug> — <the sentence that
 changes behaviour>` — with the body stored here under the id `memory-index:<slug>` and content
-starting `[<slug>]`, so a line tells you what to `recall`. Recall is ranked and may not surface a
-memory; the index always arrives. Its size cap fails **silently** when exceeded, so consolidate at
-80%, not at the limit. Never migrate existing memories into this store without asking first.
+starting `[<slug>]`, so a line tells you what to `recall`. Its size cap fails **silently** when
+exceeded, so consolidate at 80%. Never migrate existing memories into this store without asking.
 
 Details, setup, and troubleshooting: the `cpersona-memory` skill.
 <!-- END cpersona-policy -->
@@ -278,12 +278,22 @@ If they do, the `cpersona-onboarding` skill brings them over.
 Once connected, follow these triggers **proactively** — do not wait to be asked.
 Use the `agent_id` chosen at setup (step 3) on every call.
 
+Your tool list is one of two. A store created by a recent server shows six tools
+(`store`, `reconstruct`, `get_contents`, `archive_episode`, `update_memory`,
+`delete_memory`) and three gateways; every other tool this skill names is then an
+operation of a gateway under the same name — `read_ops(op="list_memories",
+args={...})`, `write_ops(op="lock_memory", args={...})` — and `read_ops(op="describe",
+args={"op": "<name>"})` returns its full description. A store that was already in
+use shows every tool directly. `CPERSONA_TOOL_SURFACE` (`default` / `full`) in the
+client's MCP entry chooses; do not change it unless the user asks.
+
 ### Mandatory triggers
 
-1. **Session start** → `recall(agent_id, query="<keywords from the user's
-   opening topic, or ''>", limit=10)` before the first substantive action, so
-   you start with relevant past context. Use `recall_with_context` instead when
-   you already hold conversation history (it de-dupes and merges automatically).
+1. **Session start** → `reconstruct(agent_id, query="<keywords from the user's
+   opening topic, or ''>")` before the first substantive action, so you start
+   with relevant past context; an empty query returns the latest memories,
+   newest first. Use `recall_with_context` instead when you already hold
+   conversation history (it de-dupes and merges automatically).
    Use `deep=true` when the first pass comes back thin: it halves the
    quality gate, so weaker matches are admitted. It does not widen the
    scan window (`CPERSONA_MAX_MEMORIES`).
@@ -352,11 +362,11 @@ Use the `agent_id` chosen at setup (step 3) on every call.
 together (versions of one record, one conversational burst, an episode and what
 it covers) bundled, each quoted verbatim with the rows behind it in `claims`.
 
-- **Use it mid-session**, when you go back for context. `count` caps the items
-  returned and nothing else: the search depth (`top_k`, 20 by default) does not
-  shrink with it, whereas `recall`'s `limit` is also each retriever's depth.
-  Session start stays `recall`, as does any call that needs `exclude_contents`
-  or the raw rows.
+- **Use it at session start and whenever you go back for context.** `count`
+  caps the items returned and nothing else: the search depth (`top_k`, 20 by
+  default) does not shrink with it, whereas `recall`'s `limit` is also each
+  retriever's depth. `recall` is for a call that needs `exclude_contents` or
+  the raw rows.
 - **No score comes back.** An item being returned is not evidence that it is
   relevant: with `count=3`, two unrelated items is a normal answer. Read them.
 - **Read further smallest first.** A cut quote from a long record carries
@@ -423,7 +433,8 @@ afterwards.
 ### Maintenance (low frequency)
 
 - `check_health(agent_id, fix=true)` — deterministic integrity-check registry
-  + auto-repair. The tool description states the current check count and which
+  + auto-repair (through the gateways the repairing form is
+  `destructive_ops(op="repair_health")`, and `read_ops`'s `check_health` only reads). The tool description states the current check count and which
   findings gate; the verdict is `status` (healthy / degraded / unhealthy).
 - `deep_check(agent_id, fix=true)` — semantic quality pass.
 - `get_session_findings()` — pull the findings `check_health` computes, whole-database
@@ -510,6 +521,7 @@ of the whole site is at <https://cloto-dev.github.io/CPersona/llms.txt>.
 | Dashboard | `open_dashboard` (deprecated, removed in 2.7) — when the person wants to see their memories, open the read-only dashboard and give them the `url` it returns; also tell them `cpersona dashboard` opens it without an agent |
 | Server version | `check_update` — is a newer (or a withdrawn) release of the server itself in play; installing one is opt-in and needs a restart |
 | Operator context | `get_operating_context` |
+| Gateways | `read_ops`, `write_ops`, `destructive_ops` — when the tool list shows only `store`, `reconstruct`, `get_contents`, `archive_episode`, `update_memory`, `delete_memory` and these three, every other tool above is an operation of one of them under the same name: `read_ops(op="list_memories", args={...})`. `read_ops(op="describe", args={"op": "<name>"})` returns an operation's full description and arguments |
 
 Argument details live in each tool's MCP description; the grouped reference
 with the contract each tool can surprise you with is
@@ -580,7 +592,7 @@ and the backfill for rows written while the backend was down.
 
 ## Key facts
 
-- Schema v21 (auto-migrating) · ~46,904 LOC Python across focused modules · MIT.
+- Schema v21 (auto-migrating) · ~48,744 LOC Python across focused modules · MIT.
 - Zero LLM dependency at the storage layer → deterministic, no API cost.
 - Single SQLite file → the user owns their memory; back it up with
   `sqlite3 /absolute/path/cpersona.db ".backup 'backup.db'"`, substituting the

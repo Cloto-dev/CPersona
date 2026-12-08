@@ -1411,6 +1411,9 @@ async def get_db() -> aiosqlite.Connection:
         # database keeps the mode its operator gave it.
         if DB_PATH != ":memory:":
             fileperms.create_private(DB_PATH)
+        # A zero-length file is a database nothing has initialised: the one
+        # created just above, or one some other code touched into place.
+        created = DB_PATH != ":memory:" and os.path.getsize(DB_PATH) == 0
         db = await aiosqlite.connect(DB_PATH)
         try:
             await _init_schema(db)
@@ -1419,6 +1422,10 @@ async def get_db() -> aiosqlite.Connection:
                 await db.close()
             raise
         _db = db
+        if created:
+            from cpersona import tool_surface
+
+            tool_surface.store_was_created()
         _warn_if_corpus_is_readable(DB_PATH)
         # A newly opened connection may be a DIFFERENT database (the test
         # harnesses re-point DB_PATH, and a bare `database._db = None` re-point

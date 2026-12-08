@@ -41,6 +41,7 @@ from cpersona import providers
 from cpersona import scope_stats
 from cpersona import recall_trace
 from cpersona import session
+from cpersona import tool_surface
 from cpersona import update_check
 from cpersona import vector
 from cpersona.session import resolve_session_key
@@ -3745,6 +3746,11 @@ async def _do_recall(
         pool_records=pool_memories, window=MAX_MEMORIES,
         session_key=session_key_resolved, declared=session_key_declared,
     )
+    if suggestion is None:
+        # One field, so one thing to relay at a time: a store shown the full tool
+        # list because nobody chose says so on a recall that has nothing else to
+        # suggest, and keeps its turn for the next one otherwise.
+        suggestion = tool_surface.notice()
     if suggestion is not None:
         result["suggestion"] = suggestion
     return result

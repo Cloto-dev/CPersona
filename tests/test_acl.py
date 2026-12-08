@@ -339,6 +339,13 @@ async def test_unclassified_tool_is_denied_at_runtime(tmp_path):
 # classification because an argument escalates them (fix=true, apply=true).
 _ESCALATING_READ_TOOLS = {"check_health", "deep_check", "check_update"}
 
+# The gateways that write. Each runs the operation named in `op` through that
+# operation's own guarded handler, so the demand that decides a call is the
+# operation's and the gateway's own classification asks only for a principal,
+# whatever its annotation says. What the gateways reach is cross-checked in
+# tests/test_tool_surface.py.
+_WRITING_GATEWAYS = {"write_ops", "destructive_ops"}
+
 
 def _baseline_required(tool: str) -> int:
     args = {
@@ -360,7 +367,7 @@ def test_annotations_agree_with_classification():
                 f"{tool.name}: annotated read-only but classified read-write"
             )
         elif baseline == acl.PERM_READ:
-            assert tool.name in _ESCALATING_READ_TOOLS, (
+            assert tool.name in _ESCALATING_READ_TOOLS | _WRITING_GATEWAYS, (
                 f"{tool.name}: classified read at baseline but not annotated "
                 "read-only and not a known escalating tool"
             )

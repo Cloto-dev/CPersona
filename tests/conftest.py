@@ -78,6 +78,11 @@ if os.environ.get(_PINNED_IN) != str(os.getpid()):
     # ended decided whether the test left a verdict behind. The update check's own
     # tests turn it on per test and answer from a stub transport.
     os.environ["CPERSONA_UPDATE_CHECK"] = "false"
+    # The database these tests share holds records and has no note beside it saying
+    # it is new, so unset it is a store from before the default tool list: the first
+    # recall of every test would carry the notice such a store is given. The tests
+    # of the tool list set it per test.
+    os.environ["CPERSONA_TOOL_SURFACE"] = "full"
     # git and httpx read the developer's shell too. An inherited GIT_DIR (set
     # inside a git hook, for one) overrides `git -C <dir>`, so the temporary
     # repositories tests build committed into the repository it named while the
@@ -762,12 +767,13 @@ def _write_connection_is_dead() -> bool:
 
 def _reset_server_caches() -> None:
     """Put the caches the server changes as it works back to a fresh process's."""
-    from cpersona import health, session, update_check, vector
+    from cpersona import health, session, tool_surface, update_check, vector
 
     health._reset()
     session.reset_pauses_for_tests()
     vector.reset_calibration_for_tests()
     update_check._reset()
+    tool_surface._reset()
 
 
 @pytest.fixture(autouse=True)

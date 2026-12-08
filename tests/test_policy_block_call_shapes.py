@@ -1,7 +1,7 @@
 """The calls the policy block writes out match the tools the server declares.
 
-The block writes some calls with their arguments -- the session-start reconstruct and
-recall, archive_episode at session end, the no-persist pause, the quality tools --
+The block writes some calls with their arguments -- the session-start reconstruct,
+archive_episode at session end, the no-persist pause, the quality tools --
 and an agent reading it copies them. A shape naming an argument the tool does not
 take, or leaving out one it requires, sends the agent to a failed call. So every
 `tool(...)` the block writes for a CPersona tool must name only arguments that tool
@@ -43,7 +43,7 @@ def _shapes():
 def test_the_block_writes_call_shapes():
     # Guards the parametrised tests below against passing vacuously on a block
     # whose shapes the pattern no longer finds.
-    assert {name for name, _ in _shapes()} >= {"reconstruct", "recall", "archive_episode", "pause_persistence"}
+    assert {name for name, _ in _shapes()} >= {"reconstruct", "archive_episode", "pause_persistence", "check_health"}
 
 
 @pytest.mark.parametrize("name,args", _shapes())

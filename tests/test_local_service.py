@@ -1651,6 +1651,8 @@ def test_a_remote_server_is_still_reached_through_the_configured_proxy(proxied):
 
 
 def test_the_relay_names_its_connection_and_skips_the_proxy(monkeypatch):
+    # The suite runs with a tool list chosen (conftest); this relay's client chose none.
+    monkeypatch.delenv("CPERSONA_TOOL_SURFACE", raising=False)
     asked, relayed = {}, {}
 
     def ensure(**kwargs):
@@ -1673,6 +1675,7 @@ def test_the_relay_names_its_connection_and_skips_the_proxy(monkeypatch):
 
 
 def test_a_relay_whose_first_attempt_failed_still_relays(monkeypatch):
+    monkeypatch.delenv("CPERSONA_TOOL_SURFACE", raising=False)
     relayed = {}
 
     def ensure(**kwargs):

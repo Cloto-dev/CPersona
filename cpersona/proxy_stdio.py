@@ -68,7 +68,9 @@ class Target:
 
 
 def _default_target() -> Target:
-    return Target(url=REMOTE_URL, token=AUTH_TOKEN)
+    from cpersona import service
+
+    return Target(url=REMOTE_URL, token=AUTH_TOKEN, headers=service.tool_surface_headers())
 
 
 #: What the local service answers a message it did not read with: 401, a token

@@ -23,7 +23,7 @@ index, an Obsidian vault, or another memory server. It moves those memories
 into the user's CPersona store, or indexes them there, so the first `recall`
 already knows what the old system knew.
 
-**Prerequisite:** the CPersona MCP tools (`store`, `recall`, …) are connected.
+**Prerequisite:** the CPersona MCP tools (`store`, `reconstruct`, …) are connected.
 If they are not, set CPersona up first with the `cpersona-memory` skill, then
 come back here.
 

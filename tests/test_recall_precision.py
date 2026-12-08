@@ -361,10 +361,13 @@ async def test_deep_relaxes_the_per_agent_gate_the_way_it_relaxes_the_global_one
 
 
 @pytest.mark.asyncio
-async def test_setting_the_same_precision_twice_recalibrates_twice_so_it_is_not_idempotent(_stub_calibrate):
+async def test_setting_the_same_precision_twice_recalibrates_twice_so_it_is_not_idempotent(_stub_calibrate, monkeypatch):
     import mcp.types as types
 
     from cpersona import server
+
+    # The default list leaves this tool out; the full one is where a host reads its definition.
+    monkeypatch.setattr(config, "TOOL_SURFACE", "full")
 
     await admin_handlers.do_set_recall_precision("alice", "strict")
     await admin_handlers.do_set_recall_precision("alice", "strict")
