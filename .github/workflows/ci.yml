@@ -260,6 +260,8 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          # Temporary: a new key forces a cache miss so this run exercises the prune.
+          cache-suffix: a11y-prune-probe
       - name: Sync dependencies
         run: uv sync --locked --python 3.13
       - uses: actions/setup-node@v4
