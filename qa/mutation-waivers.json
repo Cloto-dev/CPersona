@@ -74,6 +74,24 @@
       "reverify_by": "2027-03-09",
       "tool_version": "cosmic-ray==8.4.6",
       "approved_by": null
+    },
+    {
+      "id": "waiver-005",
+      "fingerprint": "3d611e591fb2ca0a",
+      "code_context_hash": "e92233c8f35abf9e",
+      "operator": "core/ReplaceBinaryOperator_BitOr_Sub",
+      "location": {
+        "file": "cpersona/service.py",
+        "definition": "ensure",
+        "line_hint": 564
+      },
+      "classification": "operator_noise",
+      "reason": "The same '|' as waiver-004, inside the parameter annotation `environ: dict[str, str] | None` of `ensure`, replaced by '-' instead of '*'. cpersona/service.py opens with `from __future__ import annotations`, so the annotation is stored as a string and never evaluated, whichever operator replaces the '|'.",
+      "evidence": "structural: `from __future__ import annotations` at line 43 of cpersona/service.py. Measured: with the annotation rewritten to `dict[str, str] - None` the module imports, `ensure.__annotations__['environ']` is the string 'dict[str, str] - None', and the 127 tests of tests/test_local_service.py and tests/test_dashboard_client.py pass.",
+      "created": "2026-12-09",
+      "reverify_by": "2027-03-09",
+      "tool_version": "cosmic-ray==8.4.6",
+      "approved_by": null
     }
   ]
 }
