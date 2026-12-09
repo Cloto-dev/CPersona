@@ -84,6 +84,8 @@ class WriteError(RuntimeError):
 #: What ends a run before its end: the store, or the person at the keyboard. A
 #: run that is interrupted notes what it did like one the store stopped.
 STOPS = (WriteError, KeyboardInterrupt)
+#: What an interrupted run says stopped it.
+INTERRUPTED = "interrupted"
 
 
 class NotRun(WriteError):
@@ -118,6 +120,9 @@ class Outcome:
     refused: list[dict] = field(default_factory=list)
     #: Why the run stopped before it had sent everything, when it did.
     stopped: str = ""
+    #: The person at the keyboard stopped it. The command then ends as an
+    #: interrupted one does, once it has kept what the run did.
+    interrupted: bool = False
 
     def to_json(self) -> dict:
         return {
@@ -268,6 +273,8 @@ def _sent(store: Store, batch: list[tuple], dry_run: bool, lost: Callable[[objec
     """The answers to a batch, as one list for each request the store answered."""
     try:
         answers = store.send([op for _item, op in batch], dry_run)
+        pairs = [(item, answer) for (item, _op), answer in zip(batch, answers)]
+        paused = next((at for at, (_item, answer) in enumerate(pairs) if answer.get("persisted") is False), None)
     except NotRun as refusal:
         # Nothing of it was run, and one operation can be the whole reason: a
         # record longer than the service takes (its limit is its own setting), or
@@ -282,12 +289,11 @@ def _sent(store: Store, batch: list[tuple], dry_run: bool, lost: Callable[[objec
         yield from _sent(store, batch[half:], dry_run, lost)
         return
     except STOPS:
-        # No answer is not a refusal: the service may have run the request.
+        # No answer, or an answer that was not read, is not a refusal: the
+        # service may have run the request.
         for item, _op in batch:
             lost(item)
         raise
-    pairs = [(item, answer) for (item, _op), answer in zip(batch, answers)]
-    paused = next((at for at, (_item, answer) in enumerate(pairs) if answer.get("persisted") is False), None)
     if paused is None:
         yield pairs
         return
@@ -518,15 +524,20 @@ def write(
                     outcome.refused.append({"ref": record.ref, "op": "add", "why": _why(answer)})
                     unwritten[record.content_hash] = record.ref
 
-            for pairs in _answered(store, batch, lambda record: _add(run, record), dry_run, book.unanswered):
-                for at, (record, answer) in enumerate(pairs):
-                    try:
+            settled: set[str] = set()
+            pairs: list[tuple] = []
+            try:
+                for pairs in _answered(store, batch, lambda record: _add(run, record), dry_run, book.unanswered):
+                    for record, answer in pairs:
                         take(record, answer)
-                    except STOPS:
-                        # This answer could not be settled, and the ones after it were not read.
-                        for later, _answer in pairs[at:]:
-                            book.unanswered(later)
-                        raise
+                        settled.add(record.id)
+            except STOPS:
+                # Of the request whose answers were being taken: the one that
+                # could not be settled, and the ones after it, which were not read.
+                for record, _answer in pairs:
+                    if record.id not in settled:
+                        book.unanswered(record)
+                raise
             return held_now
 
         while to_add:
@@ -596,7 +607,8 @@ def write(
             going = [line for line in book.gone if line["content_hash"] not in unwritten]
             _delete(store, origin, going + book.unsure, dry_run, outcome, book.forget, twin_of)
     except STOPS as error:
-        outcome.stopped = str(error) or "interrupted"
+        outcome.interrupted = isinstance(error, KeyboardInterrupt)
+        outcome.stopped = str(error) or INTERRUPTED
     return outcome, book.lines()
 
 
@@ -677,7 +689,8 @@ def remove(header: dict, lines: list[dict], store: Store, *, dry_run: bool = Fal
     try:
         _delete(store, Origin.of(header), asked, dry_run, outcome, lambda line: gone.add(line["id"]))
     except STOPS as error:
-        outcome.stopped = str(error) or "interrupted"
+        outcome.interrupted = isinstance(error, KeyboardInterrupt)
+        outcome.stopped = str(error) or INTERRUPTED
     return outcome, [line for line in asked if line["id"] not in gone]
 
 

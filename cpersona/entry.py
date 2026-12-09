@@ -46,7 +46,14 @@ def run() -> None:
     if sys.argv[1:2] == ["import"]:
         from cpersona.importer.cli import main as import_main
 
-        sys.exit(import_main(sys.argv[2:]))
+        try:
+            sys.exit(import_main(sys.argv[2:]))
+        except KeyboardInterrupt:
+            # Python ends an interrupted program the way the terminal expects,
+            # which is what stops a shell loop around it. The command has said
+            # what it did, and a traceback would bury that.
+            sys.tracebacklimit = 0
+            raise
     from cpersona import service
 
     if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio" and service.enabled():

@@ -130,7 +130,11 @@ class Stage:
 
         def go():
             with redirect_stdout(said), redirect_stderr(complained):
-                return cli.main([str(arg) for arg in args])
+                try:
+                    return cli.main([str(arg) for arg in args])
+                except KeyboardInterrupt:
+                    # How the command ends when the person at the keyboard stops it.
+                    return write.INTERRUPTED
 
         code = await asyncio.to_thread(go)
         printed = said.getvalue()
@@ -2429,15 +2433,58 @@ async def test_the_command_keeps_the_records_file_of_a_run_that_was_interrupted(
         return answer
 
     monkeypatch.setattr(stage.store, "_ask", ask)
-    try:
-        code, report = await stage.run()
-    except KeyboardInterrupt:
-        pytest.fail("the interrupt left the command, which then kept no records file")
+    code, report = await stage.run()
     monkeypatch.setattr(stage.store, "_ask", real)
-    assert code == 1 and report["write"]["stopped"] == "interrupted"
+    # It says what it did, keeps the file, and then ends as an interrupted command does:
+    # a script that runs it for one folder after another stops there too.
+    assert code == write.INTERRUPTED and report["write"]["stopped"] == "interrupted"
     assert all(line["unanswered"] is True for line in stage.lines().values()) and len(await stage.rows()) == 2
     # The next run finishes from that file, and the undo finds the rows.
     code, report = await stage.run(previous=True)
     assert (code, report["write"]["already_there"]) == (0, 2)
     code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
     assert (code, said["deleted"]) == (0, 2) and await stage.rows() == {}
+
+
+@pytest.mark.asyncio
+async def test_the_command_ends_as_interrupted_when_a_removal_is_stopped(stage, monkeypatch):
+    stage.files(a=_note("A."), b=_note("B."))
+    await stage.run()
+    noted = stage.noted()
+    real = stage.store._ask
+
+    def ask(method, route, **request):
+        if route == "batch" and not request["json"]["dry_run"]:
+            raise KeyboardInterrupt
+        return real(method, route, **request)
+
+    monkeypatch.setattr(stage.store, "_ask", ask)
+    code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
+    monkeypatch.setattr(stage.store, "_ask", real)
+    assert code == write.INTERRUPTED and said["stopped"] == "interrupted" and said["deleted"] == 0
+    # Nothing was deleted, and the file still names both rows.
+    assert stage.noted() == noted and len(await stage.rows()) == 2
+
+
+def test_answers_that_arrived_and_could_not_be_read_are_noted_as_missing(monkeypatch):
+    monkeypatch.setattr(write, "BATCH_SIZE", 2)
+    run = Run("Notes", "notes", 1, MODE_INDEX, "2026-12-07", root="sha256:folder")
+    records = [Record(id=f"r{n}", ref=f"r{n}.md", text=f"t{n}", content_hash=content_hash(f"t{n}")) for n in range(3)]
+
+    class Unreadable(list):
+        def __iter__(self):
+            raise KeyboardInterrupt  # stopped between the service's answer and the reading of it
+
+    class Store:
+        def send(self, ops, dry_run):
+            return Unreadable({"ok": True, "result": "stored", "id": 7} for _op in ops)
+
+        def row(self, row_id):
+            return None
+
+    outcome, lines = _stopped(lambda: write.write(run, records, Store()))
+    assert outcome.stopped == "interrupted" and outcome.interrupted and outcome.added == 0
+    # The first request was run. The second was never sent.
+    assert [(line["row_id"], line.get("unanswered", False)) for line in lines] == [
+        (None, True), (None, True), (None, False),
+    ]

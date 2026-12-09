@@ -225,6 +225,8 @@ def _remove(args) -> int:
         lines = [f"{args.remove}: {named} rows named", f"  {would}deleted from {store.db_path}: {outcome.deleted}"]
         lines += plan.render_write({**said, "added": 0, "rewritten": 0, "already_there": 0})[1:]
         print("\n".join(lines))
+    if outcome.interrupted:
+        raise KeyboardInterrupt
     return 0 if outcome.complete else 1
 
 
@@ -308,10 +310,12 @@ def main(argv: list[str]) -> int:
 
     header = run.header()
     written = None
+    interrupted = False
     if store is not None:
         outcome, lines = write.write(
             run, tree.records, store, previous=previous, unread=unread, contested=tree.contested, dry_run=args.dry_run
         )
+        interrupted = outcome.interrupted
         written = {
             **outcome.to_json(),
             "store": store.db_path,
@@ -334,4 +338,9 @@ def main(argv: list[str]) -> int:
         # A dry run changes nothing, and the records file is what later runs act on.
         _keep(args.out, header, lines)
     print(json.dumps(report, ensure_ascii=False, indent=1) if args.json else plan.render(report))
+    if interrupted:
+        # The run has said what it did and its file is kept. The command now
+        # ends as an interrupted one does, so that a script running it for one
+        # folder after another stops too, and does not go on to the next.
+        raise KeyboardInterrupt
     return 1 if written is not None and (written["stopped"] or written["refused"]) else 0
