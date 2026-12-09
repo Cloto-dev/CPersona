@@ -19,6 +19,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import threading
 import time
 import webbrowser
@@ -247,6 +248,8 @@ def test_bug_918_the_command_line_keeps_the_sign_in_code_off_the_command_line(tm
     real = _serve(db)
     port = real.server_address[1]
     spawned = _linux_browser(monkeypatch)
+    # Run from a terminal: without one the code is not printed (bug-1016).
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     try:
         assert dashboard_main(["--db", db, "--port", str(port)]) == 0
         address = capsys.readouterr().out.split("(read-only): ", 1)[1].split()[0]

@@ -655,7 +655,7 @@ def test_a_venv_without_pip_installs_through_uv(monkeypatch):
         update_check, "__file__", "/venv/lib/python3.11/site-packages/cpersona/update_check.py"
     )
     monkeypatch.setattr(update_check.importlib.util, "find_spec", lambda name: None)
-    monkeypatch.setattr(update_check.shutil, "which", lambda name: "/usr/local/bin/uv")
+    monkeypatch.setattr(update_check, "_find_executable", lambda name: "/usr/local/bin/uv")
     install = update_check.detect_install("2.5.11")
     assert install["method"] == "pip"
     assert install["argv_steps"] == [
@@ -672,9 +672,10 @@ def test_pip_is_preferred_when_it_is_importable(monkeypatch):
         update_check, "__file__", "/venv/lib/python3.11/site-packages/cpersona/update_check.py"
     )
     monkeypatch.setattr(update_check.importlib.util, "find_spec", lambda name: object())
-    monkeypatch.setattr(update_check.shutil, "which", lambda name: "/usr/local/bin/uv")
+    monkeypatch.setattr(update_check, "_find_executable", lambda name: "/usr/local/bin/uv")
     install = update_check.detect_install("2.5.11")
-    assert install["argv_steps"][0][:4] == [sys.executable, "-m", "pip", "install"]
+    # -P: bug-970.
+    assert install["argv_steps"][0][:5] == [sys.executable, "-P", "-m", "pip", "install"]
 
 
 def test_an_unlocatable_install_is_unknown(monkeypatch):
@@ -717,6 +718,9 @@ class _FakeProcess:
         return self.returncode
 
 
+_GIT = "/usr/bin/git"
+
+
 def _spy_exec(
     monkeypatch,
     code=0,
@@ -730,8 +734,12 @@ def _spy_exec(
     make "the pull failed" and "the tree is detached" the same fixture, and no
     test could tell the two refusals apart. ``branch_code`` defaults to 0 (on a
     branch), which is the state every pre-existing test was written in.
+
+    git is found as :data:`_GIT` (bug-1028: a step runs the path PATH gives a
+    bare name), so the argv recorded is the one the OS is handed.
     """
     seen: list[tuple[tuple, dict]] = []
+    monkeypatch.setattr(update_check, "_find_executable", {"git": _GIT}.get)
 
     async def fake_exec(*argv, **kwargs):
         seen.append((argv, kwargs))
@@ -743,7 +751,7 @@ def _spy_exec(
     return seen
 
 
-_PROBE = ("git", "-C", "/srv/cpersona", "symbolic-ref", "-q", "HEAD")
+_PROBE = (_GIT, "-C", "/srv/cpersona", "symbolic-ref", "-q", "HEAD")
 
 
 @pytest.mark.asyncio
@@ -763,7 +771,10 @@ async def test_apply_runs_an_argv_list_never_a_shell(monkeypatch):
     for _, kwargs in seen:
         # stdin is closed off on purpose: under stdio it is the client's stream.
         # The environment and the session keep a step from prompting (bug-792).
-        assert set(kwargs) == {"stdin", "stdout", "stderr", "env", "start_new_session"}, kwargs
+        # The directory is a fixed one, never the server's own (bug-970).
+        assert set(kwargs) == {"stdin", "stdout", "stderr", "env", "cwd", "start_new_session"}, kwargs
+        assert kwargs["cwd"] == update_check._step_dir()
+        assert kwargs["env"]["PYTHONSAFEPATH"] == "1"
         assert kwargs["stdin"] == asyncio.subprocess.DEVNULL
         assert kwargs["start_new_session"] is True
         assert (kwargs["env"]["GIT_TERMINAL_PROMPT"], kwargs["env"]["PIP_NO_INPUT"]) == ("0", "1")
@@ -779,7 +790,7 @@ async def test_apply_on_a_checkout_pulls_then_installs(monkeypatch):
     assert result["applied"] is True
     assert [argv for argv, _ in seen] == [
         _PROBE,
-        ("git", "-C", "/srv/cpersona", "pull"),
+        (_GIT, "-C", "/srv/cpersona", "pull"),
         (sys.executable, "-m", "pip", "install", "/srv/cpersona"),
     ]
 
@@ -795,7 +806,7 @@ async def test_apply_stops_at_the_first_failing_step(monkeypatch):
     assert result["applied"] is False and result["exit_code"] == 1
     assert [argv for argv, _ in seen] == [
         _PROBE,
-        ("git", "-C", "/srv/cpersona", "pull"),
+        (_GIT, "-C", "/srv/cpersona", "pull"),
     ], "the install ran after the pull failed"
 
 
@@ -831,7 +842,7 @@ async def test_a_branch_probe_that_cannot_answer_does_not_refuse(monkeypatch):
     result = await update_check.apply()
     assert result["applied"] is True
     assert [argv for argv, _ in seen][1:] == [
-        ("git", "-C", "/srv/cpersona", "pull"),
+        (_GIT, "-C", "/srv/cpersona", "pull"),
         (sys.executable, "-m", "pip", "install", "/srv/cpersona"),
     ]
 

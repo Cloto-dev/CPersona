@@ -36,6 +36,10 @@ LENSES = ("tree", "entities", "clusters")
 TREE_MAX_NODES = 1_500
 #: Entities the entities lens draws, the most mentioned first.
 ENTITY_MAX_NODES = 800
+#: Co-mentions (two drawn entities named by one memory) the lens counts at most. A
+#: memory naming many entities makes a pair of every two, so the pairs are bounded,
+#: not only the entities; past it, the lines show the co-mentions counted until then.
+ENTITY_MAX_CO_MENTIONS = 500_000
 #: Vectors the clusters lens groups. Above it the lens says so instead.
 CLUSTER_MAX_ROWS = 20_000
 #: Groups at most, whatever the store's size.
@@ -136,15 +140,26 @@ def entities(conn) -> dict:
         )
         if r[0] in shown and r[1] in shown
     ]
+    # bug-980: paired from the mentions of the drawn entities only, and at most
+    # ENTITY_MAX_CO_MENTIONS times, so names stacked on one memory cost no square.
+    pairs: dict[tuple[int, int], int] = {}
+    room, ref, named = ENTITY_MAX_CO_MENTIONS, None, []
+    for e, r in conn.execute(
+        "SELECT entity_id, ref FROM entity_mentions WHERE entity_id IN (SELECT value FROM json_each(?)) "
+        "AND ref LIKE 'mem:%' ORDER BY ref, entity_id",
+        (json.dumps(sorted(shown)),),
+    ):
+        if r != ref:
+            ref, named = r, []
+        for other in named[:room]:
+            pairs[(other, e)] = pairs.get((other, e), 0) + 1
+        room -= min(room, len(named))
+        if not room:
+            break
+        named.append(e)
     links += [
-        {"s": f"e:{r[0]}", "t": f"e:{r[1]}", "kind": "co", "w": r[2]}
-        for r in conn.execute(
-            "SELECT a.entity_id, b.entity_id, count(*) FROM entity_mentions a "
-            "JOIN entity_mentions b ON a.ref = b.ref AND a.entity_id < b.entity_id "
-            "WHERE a.ref LIKE 'mem:%' GROUP BY a.entity_id, b.entity_id "
-            "ORDER BY a.entity_id, b.entity_id"
-        )
-        if r[0] in shown and r[1] in shown
+        {"s": f"e:{a}", "t": f"e:{b}", "kind": "co", "w": w}
+        for (a, b), w in sorted(pairs.items())
     ]
     total = conn.execute("SELECT count(*) FROM entities").fetchone()[0]
     return {"lens": "entities", "total": total, "nodes": nodes, "links": links}

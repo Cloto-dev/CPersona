@@ -53,6 +53,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -267,7 +268,17 @@ def _load_info(key: str) -> dict | None:
         return None
     except (OSError, ValueError) as e:
         raise _UnusableRecord(str(e)) from None
-    if not (isinstance(info, dict) and isinstance(info.get("port"), int)):
+    # bug-1033: the key, port, process id and token, checked as their readers use
+    # them. A bool passes isinstance(_, int): a port of True made the relay and
+    # `cpersona service list` and `stop` fail with an invalid URL.
+    if not (
+        isinstance(info, dict)
+        and info.get("key") == key
+        and type(info.get("port")) is int
+        and 1 <= info["port"] <= 65535
+        and type(info.get("pid")) is int
+        and isinstance(info.get("token"), str)
+    ):
         raise _UnusableRecord(f"{path} does not hold a service record")
     return info
 
@@ -283,10 +294,18 @@ def _read_info(key: str) -> dict | None:
 
 def _write_info(key: str, info: dict) -> None:
     path = _info_path(key)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with fileperms.open_private(tmp, "w", encoding="utf-8") as fh:
-        json.dump(info, fh)
-    os.replace(tmp, path)
+    # bug-1004: written through a file this call creates (mkstemp: O_EXCL, owner-only,
+    # a name no one can know in advance), never one that already exists, so a file
+    # placed in the directory beforehand cannot receive the token.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".tmp.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(info, fh)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 #: What :func:`_probe` found on a port.
@@ -430,7 +449,9 @@ def _held_but_unreachable(key: str, store: str, why: str) -> ServiceError:
 
 def _service_argv() -> list[str]:
     """The command a service runs. Tests replace it with a stand-in."""
-    return [sys.executable, "-m", "cpersona"]
+    # bug-951: -P keeps the working directory off the import path, which -m would
+    # otherwise search first for cpersona and every module it imports.
+    return [sys.executable, "-P", "-m", "cpersona"]
 
 
 @dataclass(frozen=True)
@@ -470,6 +491,17 @@ class _Child:
 
 def _spawn(env: dict[str, str], log: str) -> _Child:
     """Start the service (``python -m cpersona``) detached from the client."""
+    # bug-951: absolute, as the Windows launcher opens it from the directory below.
+    log = os.path.abspath(log)
+    # bug-951: not in the client's working directory, which may be a project nobody
+    # vetted: the service runs in its own directory (that of its log), with
+    # PYTHONSAFEPATH as a second guard beside -P. Every relative path setting is
+    # passed as the absolute path it names here, connection settings included: a
+    # store setting is compared as that path, and CPERSONA_SERVICE_DIR is where the
+    # service holds the liveness lock and reads the record its relays use.
+    cwd = os.path.dirname(log)
+    env = {name: _absolute(name, value) if name.startswith(SETTING_PREFIXES) else value for name, value in env.items()}
+    env["PYTHONSAFEPATH"] = "1"
     with contextlib.suppress(OSError):
         if os.path.getsize(log) > LOG_MAX_BYTES:
             os.remove(log)
@@ -478,6 +510,7 @@ def _spawn(env: dict[str, str], log: str) -> _Child:
         if os.name != "nt":
             proc = subprocess.Popen(
                 _service_argv(),
+                cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=out,
@@ -496,7 +529,9 @@ def _spawn(env: dict[str, str], log: str) -> _Child:
         )
         try:
             done = subprocess.run(
-                [sys.executable, "-c", launcher],
+                # bug-951: -c, like -m, puts the working directory first on the path.
+                [sys.executable, "-P", "-c", launcher],
+                cwd=cwd,
                 env=env,
                 # Not the relay's stdin: when a relay starts a service again, its
                 # reader thread is blocked reading that pipe, and on Windows a new

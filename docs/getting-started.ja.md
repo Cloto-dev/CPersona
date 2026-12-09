@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:5e5d8e22d59147b1c04e8ac604d5a7a98b50b4e3 -->
+<!-- i18n-source: docs/getting-started.md@blob:ecf24ec04a382ea80e66788a037845c9d230b68f -->
 
 # はじめに
 
@@ -93,8 +93,9 @@ agent_id を名指します。使われるのはプラグインの `agent_id` �
 python -c "import cpersona,pathlib,shutil; d=pathlib.Path(cpersona.__file__).parent/'skills'; [shutil.copytree(d/n, pathlib.Path.home()/'.claude/skills'/n, dirs_exist_ok=True) for n in ('cpersona-memory','cpersona-onboarding')]"
 
 # uvx (隔離環境) で動かしている、またはまだ入れていない場合:
-git clone --depth 1 https://github.com/Cloto-dev/cpersona.git /tmp/cpersona
-mkdir -p ~/.claude/skills && cp -r /tmp/cpersona/plugin/skills/cpersona-memory /tmp/cpersona/plugin/skills/cpersona-onboarding ~/.claude/skills/
+d=$(mktemp -d)  # /tmp の決まった名前ではなく、自分だけが使える新しいフォルダー
+git clone --depth 1 https://github.com/Cloto-dev/cpersona.git "$d/cpersona" &&
+  mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-onboarding" ~/.claude/skills/
 ```
 
 以下の手動手順は、それ以外のクライアント向け、および手で設定したい人向けです。
@@ -132,13 +133,13 @@ cd cpersona
 docker build -t cpersona .
 
 docker volume create cpersona-data
-docker run -d --name cpersona -p 8402:8402 \
+docker run -d --name cpersona -p 127.0.0.1:8402:8402 \
   -e CPERSONA_AUTH_TOKEN="$(openssl rand -hex 32)" \
   -v cpersona-data:/data cpersona
 ```
 
 イメージは公開していないので、ビルドは手元で行ってください。動かす前に知っておく
-ことが 3 点あります。
+ことが 4 点あります。
 
 - **このイメージが提供するのは Streamable HTTP トランスポート** (8402) です。
   MCP クライアントがサブプロセスとして起動する stdio の形にするには、`-i` を付けて
@@ -147,6 +148,10 @@ docker run -d --name cpersona -p 8402:8402 \
 - **`CPERSONA_AUTH_TOKEN` が無いと起動しません**。公開したコンテナポートは、
   プロセスがバインドした先へそのまま転送します。コンテナ内でバインドしていても、
   コンテナ外から届かないことにはなりません。
+- **ポートは 127.0.0.1 にだけ公開します。通信は暗号化されない HTTP です**。
+  リクエストごとの bearer トークンも、リクエストと応答に含まれる記憶も、そのまま
+  ネットワークを流れます。ほかの機械からつなぐ時は、TLS を終端するリバースプロキシを
+  ポートの前に置き、クライアントにはプロキシの `https://` のアドレスを指定してください。
 - **記憶はコンテナではなくボリュームに保存されます**。データベースの置き場所は `/data` です。
   ここに何もマウントしないと、コンテナを置き換えた時点で記憶はすべて失われます。
   名前付きボリューム (上記) はそのまま動きます。ホストのディレクトリを bind mount
@@ -175,6 +180,9 @@ docker compose up -d
 受け付けますが、応答はできません。先にボリュームへダウンロードしておけば、原因の分からない
 タイムアウトではなく、待っていればよい 1 つの手順になります。
 
+CPersona のポートは 127.0.0.1 にだけ公開します。サーバーが暗号化されない HTTP で
+通信するためです。ほかの機械からつなぐ時は、ポートを広く公開するのではなく、TLS を
+終端するリバースプロキシを前に置いてください。
 embedding のポートは公開しません。CPersona は compose が作るネットワーク越しに
 接続し、それ以外からつなぐ必要はありません。イメージはどちらも手元でビルドし、
 embedding サーバーはリビジョンで固定してあるので、後日ビルドしても同じ組み合わせになります。

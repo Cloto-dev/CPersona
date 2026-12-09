@@ -165,7 +165,9 @@ async def test_restore_boot_produces_no_backup():
     """A current sidecar restores as before — no backup, no replacement report."""
     db = await get_db()
     await _seed_embeddings(db, AGENT, 15, dim=8)
-    sidecar = _stale_sidecar() | {"scoring_version": SCORING_VERSION}
+    # bug-1015: current means the live gate signal too; a gate stored under another
+    # one is not restored, and the boot measures a new one.
+    sidecar = _stale_sidecar() | {"scoring_version": SCORING_VERSION, "fused_gate_signal": "rrf"}
     _write_sidecar(sidecar)
 
     status = await admin_handlers.ensure_calibrated_on_startup(

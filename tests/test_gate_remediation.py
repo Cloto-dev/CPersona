@@ -166,7 +166,7 @@ async def test_calibration_stamps_the_scoring_version_and_still_restores():
         global_threshold=0.61,
         agent_thresholds={"agent-stamp": 0.58},
         global_fused_gate=0.45,
-        fused_gate_signal="confidence",
+        fused_gate_signal="rrf",  # bug-1015: the live signal
     )
     status = await admin_handlers.ensure_calibrated_on_startup(
         auto_calibrate=False, on_model_change=True

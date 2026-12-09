@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/RECALL_PROCESS_DESIGN.md@blob:175f0bd38be9a238aab262ccd8d184391101b39d -->
+<!-- i18n-source: docs/RECALL_PROCESS_DESIGN.md@blob:8be352a8074e22ba5cbca3f63af62ced70f54587 -->
 
 # 想起のプロセス v0 — 設計 { #the-recall-process-v0-design }
 
@@ -34,6 +34,11 @@ v0 はサーバーに保存しません。保存したい呼び出し側 (ベン
 記録には保存された本文は入りません。参照・順位・スコア・理由だけです。記録が手元の外へ出る時に何を含めてよいかは、
 別に決めます。
 
+すべてのエージェントへの権限を持たない呼び出し側 (`*` を持たない ACL のクライアントと、per-subject のすべてのクライアント) には、
+ストア全体で数えた値を返しません。全文索引、Block の変更記録、Block の索引ファイルはすべてのエージェントで共有しているので、
+そこから出る値は別のエージェントが書くと動くからです。何を省くかは下の `arms`・`keyword_ranking`・`block_source` の行に書きます。
+すべてのエージェントを読める呼び出し側は記録をすべて受け取ります。ACL の無いサーバーでは、どの呼び出し側も記録をすべて受け取ります。
+
 ### 1.2 形式 (`trace_version` 2) { #12-shape-trace_version-2 }
 
 | 欄 | 中身 |
@@ -45,9 +50,9 @@ v0 はサーバーに保存しません。保存したい呼び出し側 (ベン
 | `scope` | 解決後の `agent_id`・`project_id`・`channel`・`source_id` |
 | `request` | `limit`、想起の深さ、`deep`、融合方式、confidence の並べ方、事前分布の設定、エピソードペナルティが有効か、渡された `time_cue` |
 | `config` | 埋め込みの方式とモデル、走査窓・reach・far リストの上限、融合ゲートと autocut が有効か |
-| `arms` | 検索器ごと (近いベクトル・遠いベクトル・エピソードの全文検索・記憶のキーワード・ブロック・手がかりの検索器) の `{ref, rank, raw}`、深さまで |
-| `keyword_ranking` | 記憶のキーワード検索器が順位だけを求められた時 (rrf と cascade の融合) にある。呼び出しごとに、問いの語のうち bm25 の idf が下限に張り付いて順位付けから外した数 (`phrases` 中の `left_out`)、外しても点数が動きうる幅の上限 `bound`、残りの語で並べたか (`rare`) 全体の式で並べたか (`whole`)。`rare` の時も記録と順序は全体の式と同じで、検索器の `raw` は残りの語の点数 (全体の式より上限未満だけ低い) |
-| `block_source` | Block のアームが走った時にある。調べた行をどこから読んだか。`file` (Block の索引ファイル、[約束 §3.4](BLOCK_CANDIDATES_CONTRACT.md#34-how-the-file-stays-exact)) なら `changed_records` と `live_rows` (作った後に変わった記録と、その横で SQLite から読んだ行の数)。`sqlite` なら、ファイルを読まなかった理由 `reason`: `off`、`no_file`、`unusable`、`width`、`no_log`、`logging_off`、`generation`、`newer_than_snapshot`、`pruned`、`schema_changed`、`live_bound`、`unholdable_value`、`error`。答えはどちらでも同じ |
+| `arms` | 検索器ごと (近いベクトル・遠いベクトル・エピソードの全文検索・記憶のキーワード・ブロック・手がかりの検索器) の `{ref, rank, raw}`、深さまで。全文検索の検索器 (エピソードの全文検索と記憶のキーワード) は、すべてのエージェントを読めない呼び出し側には `raw` を省く。その bm25 は、各語を持つ行がストア全体に何行あるかで重みが決まるため |
+| `keyword_ranking` | 記憶のキーワード検索器が順位だけを求められた時 (rrf と cascade の融合) にある。呼び出しごとに、問いの語のうち bm25 の idf が下限に張り付いて順位付けから外した数 (`phrases` 中の `left_out`)、外しても点数が動きうる幅の上限 `bound`、残りの語で並べたか (`rare`) 全体の式で並べたか (`whole`)。`rare` の時も記録と順序は全体の式と同じで、検索器の `raw` は残りの語の点数 (全体の式より上限未満だけ低い)。語をストア全体で数えるので、すべてのエージェントを読めない呼び出し側には省く |
+| `block_source` | Block のアームが走った時にある。調べた行をどこから読んだか。`file` (Block の索引ファイル、[約束 §3.4](BLOCK_CANDIDATES_CONTRACT.md#34-how-the-file-stays-exact)) なら `changed_records` と `live_rows` (作った後に変わった記録と、その横で SQLite から読んだ行の数)。`sqlite` なら、ファイルを読まなかった理由 `reason`: `off`、`no_file`、`unusable`、`width`、`no_log`、`logging_off`、`generation`、`newer_than_snapshot`、`pruned`、`schema_changed`、`live_bound`、`unholdable_value`、`error`。答えはどちらでも同じ。すべてのエージェントを読めない呼び出し側には `block_source` ごと省く。どちらから読んだかと横の数は Block の変更記録と索引ファイルで決まり、どちらもすべてのエージェントの書き込みで動くため (作った後に変わった記録の、横で読む行が上限を超えると `live_bound` で SQLite から読み、ファイルを作り直すと数え直しになる) |
 | `fusion` | 候補ごとの融合スコアと、各検索器の寄与 |
 | `scoring` | 効いた場合の、行ごとのエピソードペナルティの係数と事前分布の重み |
 | `gate` | 信号、較正済みの閾値か heuristic の下限とどちらが効いたか (`origin`)、プールの大きさ、候補ごとの判定 (通ったか、理由付きで落ちたか: `below_gate`・`profile_small_pool`・`unscored_volume`)、`gate_fallback` が起きたか。`thresholds` に信号ごとの閾値を 1 回だけ持つ。判定が自分の `threshold` を持つのは、それと違う時だけ (検索器 1 つだけが順位を付けた行では rrf の閾値に上限がかかる)。判定の閾値は `decision.threshold`、無ければ `thresholds[decision.signal]` |

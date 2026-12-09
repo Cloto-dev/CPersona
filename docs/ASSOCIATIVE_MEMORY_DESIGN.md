@@ -347,7 +347,13 @@ has a test and a mutation that turns it red.
   binds, expansion stops at that hop and keeps the entities the most recently
   declared relations reached, the order the cut already uses; the relations
   past it are left unfollowed and reported as `max_hops` is in
-  `bounds.omitted`. Below it nothing changes.
+  `bounds.omitted`. Below it nothing changes. The relations read are bounded
+  too, because one pair of entities can carry any number of them: one walk or
+  traverse keeps at most 1,024 relation rows, the most recently declared first
+  and closer hops before farther ones. Its query reads at most one row more,
+  which tells a cut from a read that fits exactly. Where that binds, the
+  relations left unread are reported the same way, and traverse lists only the
+  relations it kept.
 - **`why` and independence.** A row a declared relation bundled carries
   `why: "relation:<predicate>"` and no `hops`; a row the walk reached carries
   the same with `hops`. A cluster a relation formed has

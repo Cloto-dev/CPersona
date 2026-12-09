@@ -3195,11 +3195,47 @@ def _without_server_path(text: str, path: str, agent_id: str) -> str:
     """``text`` with ``path`` cut down to its file name for an agent-scoped report.
 
     An OS error carries the path it failed on, so the finding's own message would
-    otherwise put back the path ``_server_path`` left out.
+    otherwise put back the path ``_server_path`` left out. It prints that path
+    through ``repr``, which doubles every backslash (each separator on Windows),
+    so the path is cut in that spelling too (bug-1001).
     """
-    if not agent_id or not path:
+    if not agent_id:
         return text
-    return text.replace(path, os.path.basename(path))
+    return without_host_path(text, path)
+
+
+def without_host_path(text: str, path: str | None) -> str:
+    """``text`` with ``path`` cut down to its file name.
+
+    bug-1001, bug-1011: an OS error quotes the file name with repr(), which doubles
+    every backslash (every Windows path), so that spelling is cut as well as the
+    plain one, each to the name as it spells it.
+    """
+    if not path:
+        return text
+    name = os.path.basename(path)
+    text = text.replace(repr(path)[1:-1], repr(name)[1:-1])  # bug-1001: as an OS error spells it
+    return text.replace(path, name)
+
+
+def _without_server_folder(text: str, agent_id: str) -> str:
+    """``text`` with the database's folder cut away for an agent-scoped report.
+
+    For text no check chose, such as a crashed check's exception (bug-1001): an
+    OS error names the file it failed on, and the files this package places
+    (the database, its sidecars, the index files) sit in the database's folder.
+    A file there is cut to its own name, without the folder's, which is the
+    account's name where the database sits in a home directory; the folder
+    named alone is cut to its name. The full path goes first, so a relative one
+    cannot leave its parents behind.
+    """
+    db = os.path.abspath(config.DB_PATH)
+    folder = os.path.dirname(db)
+    # The folder ending in a separator has an empty name, so a file of it keeps only its own.
+    for path in (db, config.DB_PATH, os.path.join(folder, ""), folder):
+        if path != os.path.dirname(path):  # never the root, whose name is empty
+            text = _without_server_path(text, path, agent_id)
+    return text
 
 
 async def check_operating_context_parse(db, agent_id: str = "", fix: bool = False) -> list[dict]:
@@ -4495,7 +4531,9 @@ async def run_health_checks(
                 if effects is not None:
                     del effects[effects_mark:]
             logger.warning("health check %s crashed: %s", check.name, e)
-            found = [{"type": "check_crashed", "check_name": check.name, "detail": str(e), "severity": "warn"}]
+            # bug-1001: the exception's text can name a server path.
+            detail = _without_server_folder(str(e), agent_id)
+            found = [{"type": "check_crashed", "check_name": check.name, "detail": detail, "severity": "warn"}]
         finally:
             if savepoint:
                 # ROLLBACK TO does not pop the savepoint; RELEASE does, on both

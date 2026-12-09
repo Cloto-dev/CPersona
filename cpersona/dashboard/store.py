@@ -431,13 +431,20 @@ SEARCH_SORTS = ("new", "old", "recalled")
 #: Lines quoted for each result, and the characters kept of each.
 SEARCH_LINES = 3
 SEARCH_LINE_CHARS = 160
+#: Words, phrases, operator values and properties a search holds at most, and its
+#: length. Each word is looked for in the text of every visible memory, twice a request.
+SEARCH_MAX_TERMS = 16
+SEARCH_MAX_CHARS = 500
 _SEARCH_TOKEN = re.compile(r'(-)?(?:(\w+):)?(?:"([^"]*)"|\(([^)]*)\)|\[([^\]]*)\]|(\S+))')
 
 
 def parse_search(text: str) -> dict:
     """The words, phrases, exclusions, operators and properties of a search."""
+    text = text or ""
+    if len(text) > SEARCH_MAX_CHARS:  # bug-965: refused before a row is read
+        raise ValueError(f"a search is up to {SEARCH_MAX_CHARS} characters")
     out: dict = {"terms": [], "exclude": [], "ops": [], "props": []}
-    for m in _SEARCH_TOKEN.finditer(text or ""):
+    for m in _SEARCH_TOKEN.finditer(text):
         neg, op, quoted, group, prop, word = m.groups()
         if prop is not None:
             name, _, value = prop.partition(":")
@@ -454,6 +461,9 @@ def parse_search(text: str) -> dict:
         if not value:
             continue
         (out["exclude"] if neg else out["terms"]).append(value)
+    held = len(out["terms"]) + len(out["exclude"]) + sum(len(v) for _, v in out["ops"]) + len(out["props"])
+    if held > SEARCH_MAX_TERMS:  # bug-965: each adds a pass over every visible memory
+        raise ValueError(f"a search is up to {SEARCH_MAX_TERMS} words, operators and properties")
     return out
 
 

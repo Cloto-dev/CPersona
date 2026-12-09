@@ -283,7 +283,9 @@ def _seed_payload(**overrides) -> dict:
         "agent_thresholds": {"alice": 0.61, "bob": 0.58},
         "global_fused_gate": None,
         "agent_fused_gates": {"alice": 0.40, "bob": 0.33},
-        "fused_gate_signal": "confidence",
+        # bug-1015: the signal the live configuration measures; a gate stored under
+        # another one is neither restored nor carried.
+        "fused_gate_signal": "rrf",
         "agent_betas": {"alice": 1.5},
         "calibrated_at": "2026-07-01T00:00:00+00:00",
     }
@@ -364,7 +366,7 @@ def test_stored_globals_are_carried_forward(sidecar):
     carried = admin_handlers._stored_calibration_to_carry(1024)
 
     assert carried["global_threshold"] == 0.55
-    assert carried["fused_gate_signal"] == "confidence"
+    assert carried["fused_gate_signal"] == "rrf"
     assert carried["global_fused_gate"] is None
     assert "global_fused_gate" in carried, "a stored None is a value, not an absent key"
 
@@ -375,7 +377,7 @@ def test_a_global_axis_this_process_owns_is_not_carried(sidecar):
     carried = admin_handlers._stored_calibration_to_carry(1024)
 
     assert "global_threshold" not in carried, "measured here; the caller's live value wins"
-    assert carried["fused_gate_signal"] == "confidence"
+    assert carried["fused_gate_signal"] == "rrf"
 
 
 @pytest.mark.parametrize(
@@ -611,7 +613,7 @@ async def test_a_per_agent_calibration_keeps_the_stored_global_values(db, live):
         "so this one reset the recall floor of the whole deployment"
     )
     assert state["global_fused_gate"] == 0.31
-    assert state["fused_gate_signal"] == "confidence"
+    assert state["fused_gate_signal"] == "rrf"
 
 
 @pytest.mark.asyncio
@@ -723,10 +725,16 @@ async def test_a_measured_gate_owns_the_signal_it_was_measured_for(
     )
     assert state["fused_gate_signal"] != "rrf", "fixture drift: the stored signal must differ"
     assert state["agent_fused_gates"]["gated"] == result["fused_gate"]["threshold"]
-    assert state["agent_fused_gates"]["untouched"] == 0.33, "the carry still protects the rest"
+    # bug-1015: "untouched" was measured on the rrf signal. Carried into a file whose
+    # signal is now confidence, the next boot would apply it to a score it was not
+    # measured on, so it is not carried (and the configuration change alone makes the
+    # stored payload stale).
+    assert "untouched" not in state["agent_fused_gates"], (
+        "a gate measured on another signal was filed under the measured one"
+    )
 
     carried = admin_handlers._stored_agent_maps_to_carry(64)
-    assert carried["agent_fused_gates"] == {"untouched": 0.33}, (
+    assert carried["agent_fused_gates"] == {}, (
         "the measured gate is this process's to delete; it must not be carried back"
     )
 

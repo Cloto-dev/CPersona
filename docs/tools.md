@@ -66,7 +66,7 @@ matters when you tighten `limit`.
 |---|---|
 | `export_memories` | Write memories, episodes, profiles and the declared associations (entities, aliases, mentions, relations) to JSONL. It is schema-version independent, so it doubles as a logical backup ([backup runbook](operations.md#backup-and-restore)). A `source` or `metadata` value that is not JSON is carried as its own text and restored as it was |
 | `import_memories` | Read that JSONL back, with the declared associations pointed at the restored records. Idempotent, though not by one key: memories dedup on `msg_id` **and** on identical content within the project/channel scope, while episodes dedup on an identical summary (they carry no `msg_id`). A line with a value it cannot store is refused and reported in `errors`; the rest of the file is restored. An export written by 2.4.37 or earlier carries no project or channel axis, so its rows are restored into the global pool, and `errors` says how many |
-| `merge_memories` | Move or copy one agent's data into another, declared associations included, atomically and with deduplication |
+| `merge_memories` | Move or copy one agent's data into another, declared associations included, atomically and with deduplication. The merge is one transaction that every other write waits behind, so a source of more than 50,000 rows is refused; `export_memories` and `import_memories` move a larger agent |
 | `migrate_channel_axis` | Re-channel bridge-type memories onto their concrete channel, together with the associations declared about them. A one-time repair, not a routine operation |
 
 ## Health and maintenance
@@ -89,7 +89,11 @@ is in the [operations runbook](operations.md#maintenance-cadence).
 
 The same verdict rides on `recall` as an `update` key, once per session and
 absent when there is nothing to say. It also appears in `check_health` as an
-`update_available` (info) or `version_yanked` (warn) issue.
+`update_available` (info) or `version_yanked` (warn) issue. Under an ACL, the
+command of a pip or source-checkout install names paths on the server's host,
+so these two show it only to a caller with read access to every agent, the
+access `check_update` takes; any other caller is told the install method, with
+an empty `command`.
 
 Wherever a newer release is offered, the answer carries `release_notes`, the
 link to that release's notes, and its `message` asks the agent to read them
@@ -109,6 +113,13 @@ needs write access to every agent, so it is the user's decision.
 Nothing is ever installed as a side effect. `apply=true` is the only thing
 that installs anything, and a **restart is always required** afterwards,
 because the process that ran the install is still running the old code.
+Each step runs in your home directory (the root of the filesystem when there
+is none), not in the server's working directory, with `PYTHONSAFEPATH=1`.
+When pip is the installer, it is started as `python -P -m pip`: a `pip` in the
+folder the server was launched from is never the one that runs.
+git and uv are looked up only in the absolute entries of `PATH` and run by the
+full path found there: unlike the usual lookup on Windows, the folder the server
+was launched from is not searched first.
 
 Two setups are declined, each with a reason. Under `uvx`, the environment is a
 cache entry keyed by the launch arguments, so the change belongs in your MCP

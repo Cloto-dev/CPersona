@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.6.md@blob:6b55f1be28c1c25281ef000bb9005707353439e9 -->
+<!-- i18n-source: docs/upgrading-to-2.6.md@blob:0b171a8762f5c65c788bd03b47902d5380e85676 -->
 
 # 2.5 から 2.6 への移行 { #upgrading-from-25-to-26 }
 
@@ -14,7 +14,7 @@
 
 1. **データベースと較正ファイルをバックアップする**。
    [バックアップと復元](operations.md#backup-and-restore)に従ってください。稼働中のまま取れる
-   `sqlite3 "$CPERSONA_DB_PATH" ".backup 'cpersona-backup.db'"` に加えて、データベースの外にある
+   `(umask 077; rm -f "$HOME/cpersona-backup.db" && sqlite3 "$CPERSONA_DB_PATH" ".backup '$HOME/cpersona-backup.db'")` に加えて、データベースの外にある
    `<CPERSONA_DB_PATH>.calibration.json` もコピーします。2.5 に戻す手段はこのバックアップだけです
    ([2.5 に戻す](#going-back-to-25)を参照)。
 2. **埋め込みサーバーを確かめる**。すでに保存されている記録の溢れ分のノードを作るには、トークン数を

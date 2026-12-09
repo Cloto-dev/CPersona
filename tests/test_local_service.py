@@ -789,7 +789,7 @@ async def test_a_service_that_was_never_recorded_stops(monkeypatch, tmp_path, re
     # unrecorded; it must not stay on as a second writer nobody can find.
     monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
     if record is not None:
-        service._write_info("k", {"port": 1, "pid": 1, **record})
+        service._write_info("k", {"key": "k", "port": 1, "pid": 1, **record})
     stopped = []
     await asyncio.wait_for(server._record_watch("k", "mine", lambda: stopped.append(1), grace=0.01), 2)
     assert stopped == ([1] if stops else [])

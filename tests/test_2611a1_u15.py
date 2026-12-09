@@ -19,7 +19,7 @@ import time
 import pytest
 import pytest_asyncio
 
-from cpersona import associations, config, excerpts, server, session
+from cpersona import associations, blocks, config, excerpts, server, session
 from cpersona import memory_handlers as M
 from cpersona import reconstruct as R
 from cpersona.database import get_db
@@ -214,9 +214,13 @@ def _passages(n: int):
     return passages
 
 
-def test_record_passages_grows_near_linearly_with_the_blocks():
+def test_record_passages_grows_near_linearly_with_the_blocks(monkeypatch):
     """Four times the blocks costs about four times the work, not sixteen: a range is
     checked against the better ones already taken by a search, not by a scan of all."""
+    # The divider now joins a record past its block cap (bug-971), but a block set
+    # stored before the cap can still hold one block per character, so the cap is
+    # lifted here to give record_passages that many blocks.
+    monkeypatch.setattr(blocks, "MAX_BLOCKS_PER_RECORD", 10**9)
     assert len(_passages(4000)) > 3000, "the record did not divide per character"
     small = _best_of(lambda: _passages(3000))
     large = _best_of(lambda: _passages(12000))

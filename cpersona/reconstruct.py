@@ -199,6 +199,14 @@ _LITE_ENVELOPE = ("bounds", "effective_budget", "used_budget", "reserved_omitted
 MODE_LITE = "lite"
 MODE_PRO = "pro"
 MODE_CAPS = {MODE_LITE: 3000, MODE_PRO: 5000}
+#: bug-988: the characters of quoted text one token of a mode's cap is taken to hold at
+#: most. A prefix of the payload sequence longer than the cap times this is over the cap
+#: and is neither assembled nor tokenized to learn so: under Pro the sequence is every
+#: passage of every head, and the whole of it was tokenized before the cap's search
+#: began. Generated prose, code, lists and Japanese measured 0.9 to 4.5 characters a
+#: token as the response serializes them; text of long runs of spaces or rule lines can
+#: hold more, and a response of such text is cut shorter than its cap.
+MODE_CHARS_PER_TOKEN = 16
 # Every call asks its candidate recall for one keyword seat (memory_handlers._do_recall):
 # the row only the keyword arms found that holds the most of the question's parts. A mode
 # has asked since 2.6.9; a call that names no mode asks since 2.6.12 (bug-808): on a small
@@ -676,7 +684,8 @@ def walk(
     cluster, `(ref, why, hops)` in the written order -- fewer hops first, then the
     more recently declared relation, then the lower record id -- and, per cluster,
     the bounds that cut it: `max_hops` when a relation was left unfollowed at the
-    hop bound or at the loader's entity bound (`associations.NEIGHBOURHOOD_MAX_ENTITIES`),
+    hop bound or at one of the loader's bounds (`associations.NEIGHBOURHOOD_MAX_ENTITIES`,
+    `associations.NEIGHBOURHOOD_MAX_RELATIONS`),
     `max_evidence` when a reached entity had more records than the
     graph read held (see `associations.walk_graph`).
 
@@ -709,8 +718,8 @@ def walk(
             frontier = sorted(step)
         if any(other not in distance for entity in frontier for _, _, other, _ in graph.adjacency.get(entity, ())):
             cuts[position].add(BOUND_HOPS)
-        # An entity the loader did not expand, stepped onto within the hop bound: the
-        # loader's entity bound cut the walk here, and a relation went unfollowed.
+        # An entity the loader did not expand, stepped onto within the hop bound: one
+        # of the loader's bounds cut the walk here, and a relation went unfollowed.
         if any(entity in graph.unexpanded for entity in distance):
             cuts[position].add(BOUND_HOPS)
         best: dict[str, tuple] = {}
@@ -1381,6 +1390,17 @@ def returned_walk_cuts(walk_cuts: list[set], positions: list[int], returned: int
     return set().union(*(walk_cuts[p] for p in positions[:returned]))
 
 
+#: bug-972: the blocks the context walks of one record may span, per block of the record,
+#: before they stop; the walk that reaches that total still runs. A walk spans at most the
+#: blocks within the context limit, and those of a record of short lines that ended no
+#: sentence each spanned hundreds. On generated records of prose, code, lists, short lines
+#: and notes mixing them, the walks the loop still runs spanned about one block per block,
+#: and at most about 11 where qualifiers led the sentences; past the bound the blocks
+#: ranked after give no passage. excerpts.fill_ranges bounds its walks by the same factor
+#: (bug-1031).
+PASSAGE_WALK_FACTOR = 16
+
+
 def record_passages(
     claim: _Candidate, block_entry: tuple | None, query_bits, query_grams: set[str], query_vec, cap: int,
     divide_short: bool = False,
@@ -1394,7 +1414,9 @@ def record_passages(
     int8 cosine of the block that produced it, or None. A range longer than ``cap`` is
     cut to its first ``cap`` characters and ``cut_from`` names the end it was cut from.
     A record no longer than ``cap`` is one passage, whole; one that divides into a single
-    block is its start, as a head quote is.
+    block is its start, as a head quote is. The walks of one record stop once they have
+    spanned PASSAGE_WALK_FACTOR blocks per block (bug-972): the walk that reaches that
+    total still runs, and the blocks ranked after it are not walked and give no passage.
 
     ``divide_short`` (CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first, for every item but the
     first) divides a record no longer than ``cap`` too, when its current block set has
@@ -1432,11 +1454,41 @@ def record_passages(
     # taken range is skipped before its range is computed: that range would overlap and
     # be thrown away, and a record of short lines spent a context walk on every block.
     governed: list[tuple[int, int]] = []
+    # bug-972: a walk that is sure to reach a taken range is skipped too, since a walk's
+    # range only grows. A walk extends backwards through every block that ends no
+    # sentence, so it reaches the taken range before its block when no block from that
+    # range's last block on ends a sentence and the context limit allows. A walk that
+    # reaches the start of its sentence stops there unless the sentence starts with a
+    # qualifier, then extends forwards through every block that ends no sentence, so it
+    # reaches the taken range after its block when no block from its sentence's start up
+    # to that range ends a sentence either. Every other walk runs, and a record's walks
+    # stop once they have spanned PASSAGE_WALK_FACTOR blocks per block.
+    starts = [start for start, _ in spans]
+    stops = [i for i, (start, end) in enumerate(spans) if blocks._ends_a_sentence(text[start:end])]
+    limit, walked = blocks.BLOCK_CONTEXT_CHARS, 0
     for n, row in enumerate(ranked):
         before = bisect.bisect_left(governed, (row[2],))
         if before and governed[before - 1][1] > row[1]:
             continue
+        # The first sentence end at or after this block; the one before it is stops[stop - 1].
+        stop = bisect.bisect_left(stops, row[0])
+        if before:
+            last = bisect.bisect_left(starts, governed[before - 1][1]) - 1
+            if (not stop or stops[stop - 1] < last) and row[2] - starts[last] <= limit:
+                continue
+        if before < len(governed):
+            first = bisect.bisect_left(starts, governed[before][0])
+            begin = stops[stop - 1] + 1 if stop else 0
+            if (
+                (stop == len(stops) or stops[stop] >= first)
+                and spans[first][1] - starts[begin] <= limit
+                and not (begin and blocks._starts_with_qualifier(text[starts[begin] : starts[first]]))
+            ):
+                continue
+        if walked >= PASSAGE_WALK_FACTOR * len(spans):
+            break
         start, end, _ = blocks.context_range(text, spans, row[0])
+        walked += bisect.bisect_left(starts, end) - bisect.bisect_left(starts, start)
         before = bisect.bisect_left(governed, (end,))
         if before and governed[before - 1][1] > start:
             continue
@@ -2199,13 +2251,19 @@ async def do_reconstruct(
         # step, which is always taken.
         limit = MODE_CAPS[mode]
         ends = [b for b in breakpoints if b <= effective_budget] or breakpoints[:1] or [effective_budget]
-        shaped = _shaped(final)
-        if shaped["used_tokens"] > limit:
+        # bug-988: a prefix longer than the cap can hold is over it untokenized. The search
+        # tries the same budgets in the same order; the first step is always tried.
+        ceiling = limit * MODE_CHARS_PER_TOKEN
+        shaped = _shaped(final) if len(ends) == 1 or ends[-1] <= ceiling else None
+        if shaped is None or shaped["used_tokens"] > limit:
             # `final` is the prefix of the last end: a budget past it adds no step.
             fits: tuple[dict, list[int], dict] | None = None
             low, high = 0, len(ends) - 2
             while low <= high:
                 middle = (low + high) // 2
+                if middle and ends[middle] > ceiling:
+                    high = middle - 1
+                    continue
                 attempt, attempt_quoted = assemble(ends[middle])
                 attempt_shaped = _shaped(attempt)
                 if attempt_shaped["used_tokens"] <= limit:

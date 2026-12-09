@@ -49,18 +49,20 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import errno
 import importlib.util
 import json
 import logging
 import os
+import posixpath
 import re
-import shutil
 import sys
 from datetime import datetime, timezone
 
 import httpx
 
 from cpersona import __version__
+from cpersona import acl
 from cpersona import config
 from cpersona import fileperms
 
@@ -658,7 +660,7 @@ def notice(session_key: str = "", declared: bool = False) -> dict | None:
         if _notice_emitted:
             return None
         _notice_emitted = True
-    install = detect_install(verdict.get("available"))
+    install = _for_caller(detect_install(verdict.get("available")))
     payload = {
         "kind": verdict["kind"],
         "running": verdict["running"],
@@ -684,7 +686,7 @@ def _remember_told(session_key: str) -> None:
         _told_sessions.pop(next(iter(_told_sessions)))
 
 
-def health_issues() -> list[dict]:
+def health_issues(whole_store: bool = False) -> list[dict]:
     """``check_health`` issues for the verdict, in that surface's issue shape.
 
     Read-only and fetch-free by construction: it reads the same module state
@@ -696,13 +698,15 @@ def health_issues() -> list[dict]:
     Neither carries ``repairable``: that key belongs to the fix contract of a
     registry check, and no ``check_health(fix=true)`` run can install software.
     The repair is named in the hint instead.
+
+    ``whole_store`` is check_health's own call with no agent_id (bug-1002).
     """
     if not config.UPDATE_CHECK_ENABLED:
         return []
     verdict = _verdict
     if not verdict or not verdict.get("kind"):
         return []
-    install = detect_install(verdict.get("available"))
+    install = _for_caller(detect_install(verdict.get("available")), whole_store)
     common = {
         # NOT a registry check name, and the only issue on this surface that no
         # probe in cpersona.checks produced: it describes the process, not the
@@ -737,6 +741,31 @@ def health_issues() -> list[dict]:
             "detail": describe(verdict, install),
         }
     ]
+
+
+_HOST_PATHS_NOTE = (
+    "the command names paths on the server's host, so check_update shows it to a "
+    "caller with read access to every agent"
+)
+
+
+def _for_caller(install: dict, whole_store: bool = False) -> dict:
+    """``install`` as the caller of this recall or check_health may see it (bug-1002).
+
+    A pip or checkout command spells out this interpreter's and this checkout's
+    paths, and where the server's files are is the operator's view: check_update,
+    which shows it, takes read on every agent, while recall and an agent-scoped
+    check_health take read on one. Such a caller is told the method, and where the
+    command is, instead. With no ACL the process serves one operator, who keeps it.
+    A whole-store check_health is the operator's view already: under an ACL the
+    guard admits it only on read on every agent, and the dashboard runs it, with
+    no principal, only for a viewer who reads every agent.
+    """
+    if install["method"] not in (METHOD_PIP, METHOD_CHECKOUT):
+        return install
+    if whole_store or acl.caller_holds_every_agent(acl.PERM_READ):
+        return install
+    return {**install, "command": "", "note": _HOST_PATHS_NOTE}
 
 
 def describe(verdict: dict, install: dict) -> str:
@@ -823,6 +852,46 @@ _UVX_NOTE = (
 )
 
 
+# bug-1028: the PATHEXT extensions tried on Windows when PATHEXT is unset.
+_DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD"
+
+
+def _is_full_path(entry: str, path=os.path) -> bool:
+    """bug-1028: does this PATH entry name a folder without a working directory's help?
+
+    An empty or relative entry is resolved against the working directory. On
+    Windows so is a root-relative entry such as ``\\tools``, against the drive of
+    the working directory, and ``isabs`` accepts that form before Python 3.13:
+    under Windows rules the entry must also start with a drive or a UNC share.
+    ``path`` is the path module whose rules apply.
+    """
+    return path.isabs(entry) and (path is posixpath or bool(path.splitdrive(entry)[0]))
+
+
+def _find_executable(name: str, pathext: str | None = None) -> str | None:
+    """bug-1028: the absolute path of ``name`` in the PATH entries, or None.
+
+    Not ``shutil.which``: on Windows it searches the working directory before
+    PATH, and so does the OS for a bare name it is asked to run, so a program in
+    the directory the server was started from would run in place of the one on
+    PATH. Only the entries :func:`_is_full_path` accepts are searched.
+    ``pathext`` is the PATHEXT list on Windows (read from the environment when
+    not given), whose extensions are tried in turn, and empty elsewhere, where
+    the name is taken as it is.
+    """
+    if pathext is None:
+        pathext = (os.environ.get("PATHEXT") or _DEFAULT_PATHEXT) if os.name == "nt" else ""
+    names = [name + ext for ext in pathext.split(";") if ext] or [name]
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        if not _is_full_path(entry):
+            continue
+        for candidate in names:
+            path = os.path.join(entry, candidate)
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+    return None
+
+
 def _installer_prefix() -> list[str]:
     """The argv that installs into THIS interpreter's environment.
 
@@ -833,13 +902,16 @@ def _installer_prefix() -> list[str]:
     which targets the same environment. If neither is available the pip form is
     returned anyway: it fails with a message naming the missing tool, which is
     the honest answer, rather than a silent no-op.
+
+    bug-970: ``-P`` keeps the working directory off pip's import path, which
+    ``-m`` would otherwise search first for ``pip`` itself.
     """
     if importlib.util.find_spec("pip") is not None:
-        return [sys.executable, "-m", "pip", "install"]
-    uv = shutil.which("uv")
+        return [sys.executable, "-P", "-m", "pip", "install"]
+    uv = _find_executable("uv")
     if uv:
         return [uv, "pip", "install", "--python", sys.executable]
-    return [sys.executable, "-m", "pip", "install"]
+    return [sys.executable, "-P", "-m", "pip", "install"]
 
 
 def _package_dir() -> str | None:
@@ -1132,6 +1204,14 @@ async def _on_branch(repo_dir: str) -> bool | None:
     return None
 
 
+def _step_dir() -> str:
+    """bug-970: where a step runs: the user's home directory, or the root of the
+    filesystem when there is none. Never the server's own working directory, which
+    may be a project nobody vetted."""
+    home = os.path.expanduser("~")
+    return home if os.path.isdir(home) else os.path.abspath(os.sep)
+
+
 async def _run_step(argv: list[str]) -> tuple[int, str]:
     """One argv step; returns (exit code, merged output).
 
@@ -1141,8 +1221,15 @@ async def _run_step(argv: list[str]) -> tuple[int, str]:
     that promises a command's output.
     """
     try:
+        # bug-1028: a bare name runs by the path found in PATH alone, never by
+        # the OS lookup, which on Windows searches the server's own working
+        # directory before PATH.
+        program = argv[0] if os.path.dirname(argv[0]) else _find_executable(argv[0])
+        if program is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), argv[0])
         process = await asyncio.create_subprocess_exec(
-            *argv,
+            program,
+            *argv[1:],
             # Never the server's own stdin: under the stdio transport fd 0 is
             # the client's JSON-RPC stream, and a step that prompts (pip asking
             # for index credentials) would consume requests meant for the
@@ -1157,7 +1244,10 @@ async def _run_step(argv: list[str]) -> tuple[int, str]:
             # told not to prompt, so a step that needs credentials fails at once
             # with its own message, and the step runs in a session of its own,
             # which has no controlling terminal for anything else to open.
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "PIP_NO_INPUT": "1"},
+            # bug-970: PYTHONSAFEPATH (beside -P) and a fixed directory keep a
+            # `python -m` step from importing what the server's directory holds.
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "PIP_NO_INPUT": "1", "PYTHONSAFEPATH": "1"},
+            cwd=_step_dir(),
             start_new_session=True,
         )
     except Exception as exc:  # noqa: BLE001

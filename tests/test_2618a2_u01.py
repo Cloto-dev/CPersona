@@ -129,7 +129,8 @@ async def corpus_811(clean_store, monkeypatch):
 
     async def measure(db, agent_id, sample_queries, window_min, beta, floor, draws=None):
         # The gate depends on the beta it is measured at, as the separation curve does.
-        return {"threshold": round(0.1 * beta, 4), "signal": "rsf", "beta": beta}
+        # bug-1015: the signal the live configuration measures, as a real measurement has.
+        return {"threshold": round(0.1 * beta, 4), "signal": "rrf", "beta": beta}
 
     monkeypatch.setattr(admin_handlers, "_calibrate_fused_gate_median", measure)
     rng = np.random.default_rng(7)

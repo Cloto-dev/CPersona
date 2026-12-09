@@ -125,9 +125,17 @@ def order_digest(rows: list[dict]) -> str:
 
 
 class TraceRecorder:
-    """Collects one recall's trace. Every method is safe to call in any order."""
+    """Collects one recall's trace. Every method is safe to call in any order.
 
-    def __init__(self) -> None:
+    ``corpus_wide`` says whether the caller may read figures counted over every
+    agent's rows. The full-text index, its phrase counts, the block change log and
+    the block index file are shared by every agent, so for a caller that cannot
+    read every agent the values they produce are left out: bm25's ``raw``,
+    ``keyword_ranking`` and ``block_source``.
+    """
+
+    def __init__(self, corpus_wide: bool = True) -> None:
+        self.corpus_wide = corpus_wide
         self._t0 = time.perf_counter()
         self._last = self._t0
         self.data: dict = {
@@ -183,8 +191,10 @@ class TraceRecorder:
 
     def arm(self, name: str, rows: list[dict], raw_key: str | None) -> None:
         """One retrieval arm's ranked list, as the fusion received it."""
+        # bug-958: bm25 takes its idf from the index every agent shares.
+        withheld = raw_key == "_bm25" and not self.corpus_wide
         self.data["arms"][name] = [
-            {"ref": ref_of(r), "rank": i, "raw": _num(r.get(raw_key)) if raw_key else None}
+            {"ref": ref_of(r), "rank": i, **({} if withheld else {"raw": _num(r.get(raw_key)) if raw_key else None})}
             for i, r in enumerate(rows)
         ]
 
@@ -193,6 +203,11 @@ class TraceRecorder:
         file, with how many changed records and rows were read live beside it) or
         ``sqlite`` (with the ``reason`` the file was not read). The answer is the same
         either way; this says which read produced it."""
+        # The change log and the file move with every agent's writes (the log
+        # passing its bound, a rebuild), so the source, its reason and its counts
+        # are all left out, whichever read served the arm.
+        if not self.corpus_wide:
+            return  # bug-993, bug-1029
         self.data["block_source"] = {"source": source, **fields}
 
     def fusion(self, rows: list[dict], score_key: str, votes: dict | None = None) -> None:
@@ -206,6 +221,11 @@ class TraceRecorder:
             for r in rows
             if r.get("id") != -1
         ]
+
+    def keyword_ranking(self, report: dict) -> None:
+        """The rare-phrase ranking's report for one keyword search (``_rank_on_rare_phrases``)."""
+        if self.corpus_wide:  # bug-1007: its phrases are counted over every agent's rows
+            self.data.setdefault("keyword_ranking", []).append(report)
 
     def penalty(self, row: dict, factor: float) -> None:
         self.data["scoring"].setdefault("episode_penalty", {})[ref_of(row)] = round(factor, 6)

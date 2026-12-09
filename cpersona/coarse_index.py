@@ -386,8 +386,19 @@ def discard_if_holding(ids, table: str = "memories") -> bool:
     remainder skipped, and check_coarse_index reports it absent while a setting
     reads it. Rows the file does not hold (written since the build, or named
     rather than held) are read live already and cost no rebuild.
+
+    Only for a caller whose grant covers every agent, as a purge drops the same
+    file (bug-954, bug-955, bug-1006). The repairs that call this are authorised
+    on the agent they name, and the file holds every agent's records: under a
+    narrower grant the removal would be a change to shared state that grant does
+    not cover, and one it could repeat at will. The file stays then, and the
+    change log keeps its answers correct.
     """
+    from cpersona import acl
+
     if not ids:
+        return False
+    if not acl.caller_holds_every_agent():  # bug-954: the file holds every agent's records
         return False
     src = index_path(table)
     try:

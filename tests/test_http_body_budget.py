@@ -209,9 +209,9 @@ def test_the_mounted_budget_takes_its_settings_from_config():
     assert budget.mode == config.HTTP_BODY_LIMIT_MODE
 
 
-def test_the_shipped_default_is_measure_only():
-    """2.5.x reports; it does not refuse. The default is the whole claim."""
-    assert config.HTTP_BODY_LIMIT_MODE == "warn"
+def test_the_shipped_default_refuses_past_the_budget():
+    """2.7 refuses past the budget (bug-959); 2.5.x and 2.6 only reported."""
+    assert config.HTTP_BODY_LIMIT_MODE == "reject"
     assert config.HTTP_MAX_BODY_BYTES == 4194304
 
 
@@ -281,11 +281,11 @@ async def test_the_chunk_that_crossed_the_budget_is_not_handed_on():
 
 @pytest.mark.asyncio
 async def test_warn_mode_delivers_the_whole_body_and_still_counts_it():
-    """The shipped default changes nothing a caller can observe.
+    """Warn mode changes nothing this layer delivers.
 
-    That is the point of it: the acceptance axis for this line is that no
-    payload that worked yesterday fails today. What warn mode buys is the
-    number, not the refusal.
+    What warn mode buys is the number, not the refusal. The MCP transport
+    behind it still refuses a body past the budget (bug-959); the stand-in
+    endpoint here is not behind it.
     """
     app, seen, budget = _make_app(mode="warn")
     size = BUDGET * 4
@@ -522,7 +522,8 @@ async def test_the_warning_names_the_setting_and_says_what_it_did(caplog):
     message = caplog.records[-1].getMessage()
     assert "CPERSONA_HTTP_MAX_BODY_BYTES" in message
     assert "CPERSONA_HTTP_BODY_LIMIT_MODE=reject" in message
-    assert "The body was served in full" in message
+    # bug-959: not "served in full" -- the MCP transport refuses it at the same budget.
+    assert "The body was passed on" in message
 
     caplog.clear()
     app, _, _ = _make_app(mode="reject")
@@ -535,7 +536,7 @@ async def test_the_warning_names_the_setting_and_says_what_it_did(caplog):
 def test_an_unknown_mode_falls_back_to_the_documented_default(caplog):
     with caplog.at_level(logging.WARNING, logger="cpersona.server"):
         budget = server.RequestBodyBudgetMiddleware(lambda *a: None, mode="strict")
-    assert budget.mode == "warn"
+    assert budget.mode == "reject"
     assert any("not one of warn/reject/off" in r.getMessage() for r in caplog.records)
 
 
@@ -565,15 +566,13 @@ def _rpc_answer(raw: bytes) -> dict:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("declare_length", [True, False], ids=["content-length", "no-length"])
 async def test_warn_mode_serves_a_body_past_the_transport_default(monkeypatch, caplog, declare_length):
-    """The default mode's promise holds where the request is actually parsed.
+    """A budget raised past the transport's 4 MiB default is the one warn mode serves under.
 
-    Warn mode says the body is served in full. With the transport's own 4 MiB
-    limit in force, a body past it was answered 413: with a Content-Length the
-    refusal came before a byte was read, so the budget saw nothing; without
-    one the budget counted the body, logged that it had been served, and the
-    transport then refused it.
+    With the transport's own 4 MiB limit in force, a body past it was answered
+    413 although the budget allowed it. A body past the budget itself is refused
+    by the transport in warn mode too (bug-959, tests/test_270a2_http_body.py).
     """
-    monkeypatch.setattr(config, "HTTP_MAX_BODY_BYTES", SDK_DEFAULT_LIMIT)
+    monkeypatch.setattr(config, "HTTP_MAX_BODY_BYTES", SDK_DEFAULT_LIMIT + 2 * MIB)
     monkeypatch.setattr(config, "HTTP_BODY_LIMIT_MODE", "warn")
     pad = "x" * (SDK_DEFAULT_LIMIT + MIB)
 
@@ -591,17 +590,18 @@ async def test_warn_mode_serves_a_body_past_the_transport_default(monkeypatch, c
         for r in caplog.records
         if "exceeded CPERSONA_HTTP_MAX_BODY_BYTES" in r.getMessage()
     ]
-    assert len(crossings) == 1
-    assert "The body was served in full" in crossings[0]
+    assert crossings == [], "a body inside the budget was reported as crossing it"
 
 
 @pytest.mark.asyncio
 async def test_a_budget_raised_past_the_transport_default_is_the_one_that_decides(monkeypatch):
-    """Raising the budget above 4 MiB takes effect, and the refusal past it is ours.
+    """Raising the budget above 4 MiB takes effect, and the refusal past it is at the budget.
 
-    Under the transport's limit the first request was refused although it was
-    inside the configured budget, and the second got the transport's plain-text
-    413 instead of this server's answer naming the budget.
+    Under the transport's fixed limit the first request was refused although it
+    was inside the configured budget. The transport is now handed the budget
+    (bug-959), so a body that declares a length past it is refused there before
+    a byte is read; one that does not declare it is counted here and answered
+    with this server's JSON naming the budget.
     """
     budget = SDK_DEFAULT_LIMIT + 2 * MIB
     monkeypatch.setattr(config, "HTTP_MAX_BODY_BYTES", budget)
@@ -613,11 +613,15 @@ async def test_a_budget_raised_past_the_transport_default_is_the_one_that_decide
         return (
             await post_tool_call(app, "", "no_such_tool", {"pad": inside}, declare_length=True),
             await post_tool_call(app, "", "no_such_tool", {"pad": past}, declare_length=True),
+            await post_tool_call(app, "", "no_such_tool", {"pad": past}, declare_length=False),
         )
 
-    (status_inside, raw_inside), (status_past, raw_past) = await run_with_real_transport(None, drive)
+    (status_inside, raw_inside), (status_declared, _), (status_past, raw_past) = (
+        await run_with_real_transport(None, drive)
+    )
     assert status_inside == 200, raw_inside[:200]
     assert _rpc_answer(raw_inside)["id"] == 1
+    assert status_declared == 413
     assert status_past == 413
     assert json.loads(raw_past) == {"error": "payload_too_large", "max_bytes": budget}
 

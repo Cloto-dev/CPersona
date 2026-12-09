@@ -121,8 +121,23 @@ async def test_scoped_nonfinite_scan_still_sees_only_its_agent(db):
 
 
 @pytest.mark.asyncio
-async def test_merge_pages_walk_the_primary_key(db, monkeypatch):
+async def test_merge_pages_seek_by_id_without_sorting_or_walking_the_table(db, monkeypatch):
     await _seed_embedded_rows(db)
+    # bug-982: a page of fewer than about ten ids plans as rowid seeks whatever the
+    # agent term says, so only a page this long shows a read that serves the agent
+    # term from its index and sorts the whole source agent each time.
+    vec = _blob(np.ones(8))
+    for i in range(1, 12):
+        await db.execute(
+            "INSERT INTO memories (agent_id, project_id, channel, content, source, timestamp, embedding)"
+            " VALUES (?, '', '', ?, '{}', ?, ?)",
+            (AGENT, f"row {i} of {AGENT}", UTC_TS, vec),
+        )
+        await db.execute(
+            "INSERT INTO episodes (agent_id, summary, embedding) VALUES (?, ?, ?)",
+            (AGENT, f"episode {i} of {AGENT}", vec),
+        )
+    await db.commit()
 
     async def _skip_page(*_args, **_kwargs):
         return None
@@ -132,16 +147,21 @@ async def test_merge_pages_walk_the_primary_key(db, monkeypatch):
     rec = _Recording(db)
     await admin_handlers._merge_memory_rows(rec, AGENT, "w05.target", None)
     await admin_handlers._merge_episode_rows(rec, AGENT, "w05.target", None)
-    assert len(rec.statements) >= 2
+    pages = [(sql, params) for sql, params in rec.statements if " IN (" in sql]
+    assert [("episodes" in sql) for sql, _ in pages] == [False, True], rec.statements
     for sql, params in rec.statements:
         plan = await _plan(db, sql, params)
         assert not any("TEMP B-TREE" in step for step in plan), (
             f"a merge page sorts the whole source agent each time it is read: {plan} for {sql}"
         )
-        assert any("INTEGER PRIMARY KEY" in step for step in plan), plan
+        # bug-982: walking the primary key from the last id read every agent's rows.
+        assert not any("rowid>" in step for step in plan), f"a merge read walks the whole table: {plan} for {sql}"
+        assert any("INTEGER PRIMARY KEY (rowid=?)" in step or "(agent_id=?)" in step for step in plan), plan
+    for sql, params in pages:
+        assert any("INTEGER PRIMARY KEY (rowid=?)" in step for step in await _plan(db, sql, params))
     # The pages still read the source agent only.
-    rows = await db.execute_fetchall(rec.statements[0][0], rec.statements[0][1])
-    assert [r[3] for r in rows] == [f"row of {AGENT}"]
+    rows = await db.execute_fetchall(pages[0][0], pages[0][1])
+    assert [r[3] for r in rows] == [f"row of {AGENT}"] + [f"row {i} of {AGENT}" for i in range(1, 12)]
 
 
 # ---------------------------------------------------------------------------

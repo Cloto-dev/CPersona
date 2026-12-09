@@ -491,10 +491,15 @@ of the whole site is at <https://cloto-dev.github.io/CPersona/llms.txt>.
   `CPERSONA_VECTOR_REACH` above it or set `CPERSONA_FAR_SEATS_ENABLED=true`;
   widening the window costs recall on recent memories.
 - **Backup is not `cp`**: the DB runs WAL — use
-  `sqlite3 /absolute/path/cpersona.db ".backup 'b.db'"` (or `VACUUM INTO`) —
-  substitute the path you set as `CPERSONA_DB_PATH` in the client config, which
-  is not exported into your shell — and keep the live DB
-  out of cloud-sync folders.
+  `(umask 077; rm -f "$HOME/cpersona-backup.db" && sqlite3 /absolute/path/cpersona.db ".backup '$HOME/cpersona-backup.db'")`
+  (or `VACUUM INTO` in the same form) — substitute the path you set as
+  `CPERSONA_DB_PATH` in the client config, which is not exported into your
+  shell. The copy holds every agent's memories: keep it owner-only at an
+  absolute path, never inside the project you are in. Removing an earlier copy
+  first puts the snapshot in a new file, which `umask 077` makes owner-only;
+  `.backup` into a file already there keeps that file's mode, and anyone who
+  holds it open reads the new copy.
+  Keep the live DB out of cloud-sync folders.
 - **Indexing documents into CPersona?** Use a dedicated `agent_id` and the
   rebuild or content-hash patterns in the runbook — and recalibrate after
   `delete_agent_data` (it drops calibration state too).
@@ -594,9 +599,9 @@ and the backfill for rows written while the backend was down.
 
 - Schema v21 (auto-migrating) · ~48,744 LOC Python across focused modules · MIT.
 - Zero LLM dependency at the storage layer → deterministic, no API cost.
-- Single SQLite file → the user owns their memory; back it up with
-  `sqlite3 /absolute/path/cpersona.db ".backup 'backup.db'"`, substituting the
-  path from the client config (WAL-safe — a plain `cp` of a live DB is not).
+- Single SQLite file → the user owns their memory; back it up with the
+  owner-only `.backup` recipe under Operating knowledge (WAL-safe — a plain
+  `cp` of a live DB is not).
 - Benchmarked on LMEB (22 retrieval tasks, Mean NDCG@10). The measured figures
   and the regime behind them live in the
   [benchmarks](https://cloto-dev.github.io/CPersona/) — cite those rather than a

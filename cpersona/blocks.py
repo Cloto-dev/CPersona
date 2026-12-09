@@ -63,6 +63,23 @@ _EMBED_BATCH = 64
 #: derived from anything a caller asks for (§7).
 MAX_BLOCK_CHARS = 739
 
+#: The most blocks one record may divide into (bug-971).
+#:
+#: The policy cuts after every sentence mark and every line break, so without a
+#: bound the count followed the text alone: a record of one-character sentences
+#: divided into one block per character, each an embedding and two stored rows.
+#: A division past this many blocks is joined, neighbour into neighbour, only as
+#: far as the cap needs (see :func:`_join`), never past the length limit and never
+#: across a node end. Only a record so long, or holding so many nodes, that blocks
+#: of the length limit still outnumber the cap can stay past it, at most about one
+#: block per 370 characters plus one per node. The cap bounds
+#: blocks per record, not per character: a record under it divides as its
+#: structure draws, one block per one-character sentence. It sits well above what
+#: prose divides into: the corpus's blocks have a median of 45 characters, and a
+#: 16,000-character record reaches the cap only if its blocks average under about
+#: 31. Server policy, like the limit above.
+MAX_BLOCKS_PER_RECORD = 512
+
 # Structural boundaries, strongest first. The match END is the cut, so the
 # separator stays with the block before it and the spans still partition the
 # text.
@@ -291,7 +308,40 @@ def segment(
             spans.extend(_force_split(text, a, b, max_chars))
         else:
             spans.append(BlockSpan(a, b))
-    return _fold_blank(text, spans, node_cuts, max_chars)
+    spans = _fold_blank(text, spans, node_cuts, max_chars)
+    if len(spans) > MAX_BLOCKS_PER_RECORD:  # bug-971: the count is bounded, not the text's
+        spans = _join(spans, node_cuts, max_chars)
+    return spans
+
+
+def _join(spans: list[BlockSpan], node_cuts: set[int], max_chars: int) -> list[BlockSpan]:
+    """Join neighbouring blocks until the division fits :data:`MAX_BLOCKS_PER_RECORD`.
+
+    Only for a division past the cap. A block takes in the ones after it until it
+    holds ``least`` characters, starting from the length that spreads the text over
+    the cap and doubling while the count is still past it, so a record just past
+    the cap keeps blocks of a sentence or two rather than of the length limit. No
+    join exceeds ``max_chars`` or crosses a node end (a block may not span two
+    nodes, §2), and a joined block ends where its last piece did, so it is forced
+    exactly when that piece was.
+    """
+    least = -(-spans[-1].end // MAX_BLOCKS_PER_RECORD)
+    while True:
+        out: list[BlockSpan] = []
+        for s in spans:
+            last = out[-1] if out else None
+            if (
+                last is not None
+                and last.end - last.start < least
+                and s.start not in node_cuts
+                and s.end - last.start <= max_chars
+            ):
+                out[-1] = BlockSpan(last.start, s.end, s.forced)
+            else:
+                out.append(s)
+        if len(out) <= MAX_BLOCKS_PER_RECORD or least >= max_chars:
+            return out
+        least = min(2 * least, max_chars)
 
 
 def _fold_blank(

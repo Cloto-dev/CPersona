@@ -18,12 +18,23 @@ Recommended, in order:
 1. **Online physical backup** (first choice — safe while the server runs):
 
    ```bash
-   sqlite3 "$CPERSONA_DB_PATH" ".backup 'cpersona-backup.db'"
+   (umask 077; rm -f "$HOME/cpersona-backup.db" &&
+     sqlite3 "$CPERSONA_DB_PATH" ".backup '$HOME/cpersona-backup.db'")
    # or
-   sqlite3 "$CPERSONA_DB_PATH" "VACUUM INTO 'cpersona-backup.db'"
+   (umask 077; rm -f "$HOME/cpersona-backup.db" &&
+     sqlite3 "$CPERSONA_DB_PATH" "VACUUM INTO '$HOME/cpersona-backup.db'")
    ```
 
-   Both produce a consistent snapshot under concurrent writes.
+   Both produce a consistent snapshot under concurrent writes. The copy holds
+   every agent's memories, so it must be owner-only. `umask 077` makes a new
+   file owner-only (without it the sqlite3 shell creates a file every local
+   account can read), but it does not change a file already at the path.
+   `.backup` writes into such a file and keeps its mode, and an account that
+   has it open reads whatever goes into it, even after a `chmod`. So both
+   forms first remove an earlier copy with `rm -f`, and the snapshot always
+   goes into a new owner-only file. Anyone who still holds the earlier file
+   sees only what it held before. The absolute path keeps the copy out of
+   whatever directory the shell is in, such as a project checkout.
 
 2. **Offline copy**: stop the server, then copy the `.db` **together with its
    `-wal` and `-shm` siblings**.
@@ -478,9 +489,9 @@ python -m cpersona.block_index --db /path/to/cpersona.db status
 `status` says whether a recall can read the file now (`current`) and how far the
 log has moved since the build (`changes_since_build`). It exits 1 when there is
 no file, and 2 when the file exists but cannot be used. To see which read served
-a particular recall, ask for its trace (`trace=true`): `block_source` says `file`,
-or `sqlite` with the reason the file was not read
-([recall trace](RECALL_PROCESS_DESIGN.md#12-shape-trace_version-2)).
+a particular recall, ask for its trace (`trace=true`) as a caller that reads
+every agent: `block_source` says `file`, or `sqlite` with the reason the file
+was not read ([recall trace](RECALL_PROCESS_DESIGN.md#12-shape-trace_version-2)).
 
 `check_health` reports `block_index_absent`, `block_index_unusable` and
 `block_index_behind` as observations while the setting is on: every recall
@@ -556,15 +567,17 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   `CPERSONA_DASHBOARD=false` removes the tool. Over HTTP it is registered only with
   the remote dashboard on (next item). With the agent plugin, `/cpersona:dashboard`
   asks the agent to open it in your browser: on this machine through the tool's
-  `open_browser`, and from a remote server by opening the link it returns at once,
-  so nobody copies a link by hand.
+  `open_browser`, and from a remote server at once, through a file only you can
+  read that forwards to the link it returns, so nobody copies a link by hand. The
+  link is never passed to a command, whose arguments other accounts can read.
 - **On a server people reach remotely** (off by default): with
   `CPERSONA_DASHBOARD_REMOTE=true` and `CPERSONA_DASHBOARD_PUBLIC_URL` set to the
   address people reach the server at, the HTTP transport serves the page under
   `/dashboard/` and registers `open_dashboard` too. Asked by an authenticated
   client, the tool returns a new link each time, which opens once within ten
-  minutes; the tool tells the agent to open it in the person's browser itself when
-  it can. The link's code is after `#`, so no request line, access log or Referer
+  minutes; the tool tells the agent to give it to the person, or to open it in
+  their browser through a file only they can read, and never to pass it to a
+  command. The link's code is after `#`, so no request line, access log or Referer
   carries it: the page sends it once in a header and gets a session cookie for it
   (HttpOnly, Secure, SameSite=Strict, sent only to `/dashboard/`). The session lasts
   30 days and is renewed once half of it has passed, so a bookmark of the page
@@ -581,7 +594,9 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     every agent; an agent's own calibration values to a client that reads it. Without an ACL the holder of the one token sees everything. A
     per-subject connection cannot open it yet.
   - **What it answers**: GET and HEAD only. Everything outside `/dashboard/`,
-    the bare `/dashboard` included, still needs the bearer token.
+    the bare `/dashboard` included, still needs the bearer token. The server's
+    check runs one at a time: one asked meanwhile is answered `429`, and one that
+    fails is reported without its reason, which goes to the server's log.
   - **The read API**: the same switch serves the dashboard's reads under
     `/api/v1/` to a caller with the bearer token, for a program rather than a
     browser, with the same reach as the page
@@ -617,7 +632,11 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   header naming the loopback address, and only to GET. Asking a running dashboard
   for a code, or to stop, takes a proof made with the store's key file, which only
   its owner can read. Another user of the same machine can reach the port but not
-  the data. `--no-browser` prints the address without opening it. The browser is
+  the data. `--no-browser` prints the address without opening it. From the
+  command line, the address with the token and the one with the sign-in code are
+  printed only to a terminal, or with `--no-browser`: a shortcut starts the
+  dashboard without a terminal, and its output may go to a system log other
+  accounts can read, so there the address is printed without them. The browser is
   not started with that address on its command line, which other accounts can
   read: it is given a page only its owner can read, which sends it on. A browser
   installed as a snap or flatpak on Linux keeps its own temporary folder and may
@@ -648,11 +667,14 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   time in UTC (`month:2026-10`). `[locked]`, `[recalled]` and `[vector]` keep memories that
   are locked, have been recalled, or hold a vector; `[project:x]` and
   `[channel:x]` keep that exact project or channel. Aa matches case, and the
-  panel's own settings sort the results by newest, oldest or most recalled.
-- **The network is of memories**: every memory, each a point, as a notes app's
-  graph view draws every note (the next item but one), or the memories of a
-  folder, a month, an entity or a group of similar memories when a link narrows
-  it.
+  panel's own settings sort the results by newest, oldest or most recalled. A
+  search holds up to 16 words, operator values and properties together, in up to
+  500 characters, since each word is looked for in every memory; a longer one is
+  not run, and the panel says so.
+- **The network is of memories**: the newest 5,000 memories, each a point, as a
+  notes app's graph view draws its notes (the next item but one), or the memories
+  of a folder, a month, an entity or a group of similar memories when a link
+  narrows it. Where there are more, it says how many of how many it draws.
 - **How it looks**: on a ground that follows the theme (graphite marks on light
   grey, or light marks on a night ground), memories are small plain dots and each
   agent is a flat dot carrying a figure (stripes, a crescent, a ring, dots or
@@ -668,8 +690,9 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   mentions, and relations between entities and memories); similar content, each
   memory to its 3 nearest memories by stored embedding at cosine 0.55 or more,
   which the server computes and no agent declared; and each agent to its
-  memories. A folder's view draws every memory in the folder, as a notes app
-  draws every note; the nearest neighbours are found 1,024 rows at a time, so the
+  memories. A folder's view draws the folder's memories up to the newest 5,000,
+  since each one drawn is compared with every other; the nearest neighbours are
+  found 1,024 rows at a time, so the
   similarities held at once grow with the folder rather than with its square, and
   the page carries no memory text (a selected point fetches its own). Past 1,000
   points the page sums the push between points by Barnes–Hut and starts with the

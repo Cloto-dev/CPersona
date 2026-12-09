@@ -13,7 +13,7 @@ reachable by exact version.
 
 1. **Back up the database and its calibration file.** Follow
    [Backup and restore](operations.md#backup-and-restore): an online
-   `sqlite3 "$CPERSONA_DB_PATH" ".backup 'cpersona-backup.db'"`, plus a copy of
+   `(umask 077; rm -f "$HOME/cpersona-backup.db" && sqlite3 "$CPERSONA_DB_PATH" ".backup '$HOME/cpersona-backup.db'")`, plus a copy of
    `<CPERSONA_DB_PATH>.calibration.json`, which lives outside the database.
    This backup is the only way back to 2.5 (see
    [Going back to 2.5](#going-back-to-25)).

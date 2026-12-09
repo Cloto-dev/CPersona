@@ -28,6 +28,8 @@ from cpersona.database import connection, transaction
 
 MAX_NAME = 64
 MAX_OPERATIONS = 64
+# bug-1009: the names a refused operation lists before it counts the rest.
+MAX_EXISTING = 64
 OPERATIONS = ("create", "rename", "move", "file", "unfile", "delete")
 DECLARED_BY = ("agent", "operator")
 _TABLE = {"mem": "memories", "ep": "episodes"}
@@ -65,12 +67,17 @@ async def _child(
     return rows[0][0] if rows else None
 
 
-async def children(db, agent_id: str, project_id: str, parent_id: int) -> list[str]:
-    """The names directly below a folder (0 = the project), sorted by normalized name."""
+async def children(
+    db, agent_id: str, project_id: str, parent_id: int, limit: int = -1
+) -> list[str]:
+    """The names directly below a folder (0 = the project), sorted by normalized name.
+
+    At most `limit` of them; SQLite reads a negative LIMIT as no bound.
+    """
     rows = await db.execute_fetchall(
         "SELECT name FROM folders WHERE agent_id = ? AND project_id = ? AND parent_id = ? "
-        "ORDER BY normalized, id",
-        (agent_id, project_id, parent_id),
+        "ORDER BY normalized, id LIMIT ?",
+        (agent_id, project_id, parent_id, limit),
     )
     return [r[0] for r in rows]
 
@@ -135,12 +142,25 @@ async def _record_scope(db, ref: str) -> tuple[str, str] | None:
     return (rows[0][0], rows[0][1]) if rows else None
 
 
-def _missing(path: list[str], depth: int, existing: list[str]) -> dict:
-    return {
+async def _missing(
+    db, agent_id: str, project_id: str, path: list[str], depth: int, parent: int
+) -> dict:
+    """Why `path` is refused, naming the folders that exist where the walk stopped."""
+    # bug-1009: the first MAX_EXISTING names and a count of the rest, so a call of
+    # many refused operations does not copy a whole level's listing into each one.
+    existing = await children(db, agent_id, project_id, parent, MAX_EXISTING + 1)
+    out = {
         "reason": f"no folder {path[: depth + 1]!r}",
         "missing": path[depth],
-        "existing": existing,
+        "existing": existing[:MAX_EXISTING],
     }
+    if len(existing) > MAX_EXISTING:
+        total = await db.execute_fetchall(
+            "SELECT COUNT(*) FROM folders WHERE agent_id = ? AND project_id = ? AND parent_id = ?",
+            (agent_id, project_id, parent),
+        )
+        out["existing_omitted"] = total[0][0] - MAX_EXISTING
+    return out
 
 
 async def _file(
@@ -173,7 +193,7 @@ async def _file(
     if folder_id is None:
         return {
             "ok": False,
-            **_missing(path, depth, await children(db, agent_id, project_id, parent)),
+            **await _missing(db, agent_id, project_id, path, depth, parent),
         }
     if len(path) > config.FOLDER_MAX_DEPTH:
         return {
@@ -232,9 +252,7 @@ async def _apply(
         if parent_id is None:
             return {
                 "ok": False,
-                **_missing(
-                    path, depth, await children(db, agent_id, project_id, parent)
-                ),
+                **await _missing(db, agent_id, project_id, path, depth, parent),
             }
         if await _child(db, agent_id, project_id, parent_id, path[-1]) is not None:
             return {
@@ -263,7 +281,7 @@ async def _apply(
     if folder_id is None:
         return {
             "ok": False,
-            **_missing(path, depth, await children(db, agent_id, project_id, parent)),
+            **await _missing(db, agent_id, project_id, path, depth, parent),
         }
     row = await db.execute_fetchall(
         "SELECT parent_id FROM folders WHERE id = ?", (folder_id,)
@@ -291,9 +309,7 @@ async def _apply(
         if target_id is None:
             return {
                 "ok": False,
-                **_missing(
-                    target, t_depth, await children(db, agent_id, project_id, t_parent)
-                ),
+                **await _missing(db, agent_id, project_id, target, t_depth, t_parent),
             }
         ancestor = target_id
         for _ in range(config.FOLDER_MAX_DEPTH_CEILING + 1):
@@ -328,7 +344,8 @@ async def _apply(
         return {"ok": True, "folder": await path_of(db, folder_id)}
 
     if op == "delete":
-        if await children(db, agent_id, project_id, folder_id):
+        # bug-1009: one name is enough to know the folder is not empty.
+        if await children(db, agent_id, project_id, folder_id, 1):
             return {"ok": False, "reason": "the folder has folders below it"}
         members = await db.execute_fetchall(
             "SELECT COUNT(*) FROM folder_members WHERE folder_id = ?", (folder_id,)

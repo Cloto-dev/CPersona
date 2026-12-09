@@ -206,7 +206,7 @@ async def test_startup_guard_restores_when_dim_unchanged():
         global_threshold=0.61,
         agent_thresholds={"agent-keep": 0.58},
         global_fused_gate=0.45,
-        fused_gate_signal="confidence",
+        fused_gate_signal="rrf",  # bug-1015: the live signal
     )
 
     status = await admin_handlers.ensure_calibrated_on_startup(

@@ -93,7 +93,8 @@ def clear() -> None:
 def key_path(db_path: str) -> str:
     """The file beside the store that holds the session and proof key."""
     stem = os.path.splitext(os.path.basename(db_path))[0] or "cpersona"
-    return os.path.join(os.path.dirname(os.path.abspath(db_path)), f"{stem}-dashboard.key")
+    # bug-981: "~" expanded, as the dashboard expands it to open the store.
+    return os.path.join(os.path.dirname(os.path.abspath(os.path.expanduser(db_path))), f"{stem}-dashboard.key")
 
 
 def _file_state(path: str) -> tuple | None:
@@ -262,9 +263,13 @@ def make_app(
     report waits on that loop, so it is called from a worker thread.
     """
     name = api.store_name(db_path)  # bug-861: cut at either separator
+    checking = api.OneCheck()  # bug-1032: one health check at a time
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
+            # bug-1034: a websocket is refused, not left without an answer.
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
             return
         head = scope.get("method") == "HEAD"
 
@@ -312,11 +317,15 @@ def make_app(
             # reads every agent sees it.
             if health is None or not viewer.everything:
                 return await as_json(send, 404, {"error": "Store health is not shown here."}, renew)
+            if checking.busy():
+                return await as_json(send, 429, {"error": "A health check is running; ask again when it has finished."}, renew)
             try:
-                report = health(asyncio.get_running_loop())
-                return await as_json(send, 200, await asyncio.to_thread(report), renew)
+                out = await checking.run(health)
             except Exception as e:  # noqa: BLE001 - reported to the page, not raised
-                return await as_json(send, 502, {"error": f"The health check did not finish: {e}"}, renew)
+                # bug-1032: the text may name the store's path; it goes to the server's log.
+                logger.warning("the dashboard's health check did not finish: %s", e)
+                return await as_json(send, 502, {"error": "The health check did not finish."}, renew)
+            return await as_json(send, 200, out, renew)
         q = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
         code, out = await asyncio.to_thread(web.answer, db_path, path, q, name, viewer)
         return await as_json(send, code, out, renew)

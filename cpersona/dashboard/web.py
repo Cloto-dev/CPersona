@@ -39,7 +39,6 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from cpersona import __version__
 from cpersona.dashboard import graph, overall, store
 
 HOST = "127.0.0.1"
@@ -248,7 +247,8 @@ def make_handler(
             if path == "/api/instance":
                 # What a second command line needs to tell this dashboard from
                 # another program, and which store it shows: a digest, not the path.
-                self._json(200, {"app": local.app, "store": local.store, "version": __version__})
+                # bug-1022: nothing more, since any local process can ask before sign-in.
+                self._json(200, {"app": local.app, "store": local.store})
                 return True
             if path in ("/api/code", "/api/stop"):
                 action = path.rsplit("/", 1)[1]

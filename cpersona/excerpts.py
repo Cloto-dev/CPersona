@@ -14,7 +14,10 @@ are taken in ranking order while they fit the cap without overlapping, and are
 shown in text order, so the excerpt reads forwards. Ranges that touch are shown
 as one passage; only ranges with text between them are joined by a separator
 (2.6.4: the separator used to fall between two neighbouring blocks too, cutting a
-sentence that ran across them).
+sentence that ran across them). The context walks of one record stop once they have
+spanned `reconstruct.PASSAGE_WALK_FACTOR` blocks per block of the record (2.7.0a2):
+the walk that reaches that total still runs, and the blocks ranked after it are not
+walked and give no range.
 
 Which blocks, and how they were ranked, is stated in `basis`:
 
@@ -57,7 +60,14 @@ def fill(text: str, spans: list[tuple[int, int]], ranked: list[tuple], cap: int)
 def fill_ranges(
     text: str, spans: list[tuple[int, int]], ranked: list[tuple], cap: int
 ) -> tuple[list[tuple[int, int]], bool]:
-    """The ranges `fill` shows, in text order, and whether the best one was cut to the cap."""
+    """The ranges `fill` shows, in text order, and whether the best one was cut to the cap.
+
+    The walks of one record stop once they have spanned reconstruct.PASSAGE_WALK_FACTOR
+    blocks per block (bug-1031): the walk that reaches that total still runs, and the
+    blocks ranked after it are not walked and give no range.
+    """
+    from cpersona import reconstruct
+
     # The ranges taken so far, kept sorted, as reconstruct.record_passages keeps them
     # (bug-705). They do not overlap, so a range overlaps one of them exactly when the
     # last taken range that starts before its end reaches past its start: one search
@@ -67,12 +77,37 @@ def fill_ranges(
     # many short lines paid a context walk for every block (bug-790).
     chosen: list[tuple[int, int]] = []
     used = 0
+    # bug-1031: a walk that is sure to reach a taken range is skipped too, by the rule
+    # record_passages follows (bug-972), and a record's walks stop once they have
+    # spanned PASSAGE_WALK_FACTOR blocks per block. With the cap raised, a record of
+    # short lines threw away a walk of hundreds of blocks for nearly every block.
+    starts = [start for start, _ in spans]
+    stops = [i for i, (start, end) in enumerate(spans) if blocks._ends_a_sentence(text[start:end])]
+    limit, walked = blocks.BLOCK_CONTEXT_CHARS, 0
     for row in ranked:
         block_start, block_end = spans[row[0]]
         before = bisect.bisect_left(chosen, (block_end,))
         if before and chosen[before - 1][1] > block_start:
             continue
+        # The first sentence end at or after this block; the one before it is stops[stop - 1].
+        stop = bisect.bisect_left(stops, row[0])
+        if before:
+            last = bisect.bisect_left(starts, chosen[before - 1][1]) - 1
+            if (not stop or stops[stop - 1] < last) and block_end - starts[last] <= limit:
+                continue
+        if before < len(chosen):
+            first = bisect.bisect_left(starts, chosen[before][0])
+            begin = stops[stop - 1] + 1 if stop else 0
+            if (
+                (stop == len(stops) or stops[stop] >= first)
+                and spans[first][1] - starts[begin] <= limit
+                and not (begin and blocks._starts_with_qualifier(text[starts[begin] : starts[first]]))
+            ):
+                continue
+        if walked >= reconstruct.PASSAGE_WALK_FACTOR * len(spans):
+            break
         start, end, _ = blocks.context_range(text, spans, row[0])
+        walked += bisect.bisect_left(starts, end) - bisect.bisect_left(starts, start)
         before = bisect.bisect_left(chosen, (end,))
         if before and chosen[before - 1][1] > start:
             continue

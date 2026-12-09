@@ -125,7 +125,9 @@ def _distinct_cjk(n: int) -> str:
 async def test_a_long_query_issues_a_bounded_number_of_phrase_counts():
     counts = []
     for length in (2_000, 8_000):
-        phrases = mh._fts_recall_phrases(_distinct_cjk(length))
+        # The tokeniser itself: recall's builder now holds at most FTS_MAX_PHRASES
+        # (bug-969), and this bound must hold for any list it is handed.
+        phrases = mh._fts_phrases(_distinct_cjk(length))
         assert len(phrases) == length - 2
         index = _Index(100, {})
         await mh._common_phrases(index, phrases)

@@ -149,7 +149,8 @@ async def test_a_folder_draws_every_memory_by_default(db):
     conn = _open()
     out = graph.folder(conn)
     conn.close()
-    assert out["total"] == 5 and out["shown"] == 5 and out["max_nodes"] is None
+    # bug-968: the default bounds the view (to thousands); a folder under it is whole.
+    assert out["total"] == 5 and out["shown"] == 5 and out["max_nodes"] == graph.MAX_NODES >= 1_000
     assert {n["mem"] for n in out["nodes"] if n["kind"] == "memory"} == set(ids)
 
 

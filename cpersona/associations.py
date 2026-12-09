@@ -51,7 +51,7 @@ from cpersona.utils import episode_timestamp, fits_sqlite_integer
 logger = logging.getLogger(__name__)
 
 # Bounds on one call. A declaration that names more is cut at the bound and
-# says so, item by item, in `dropped`.
+# says so in `dropped`: one entry per list it cut, counting what was left out.
 MAX_ITEMS = 64
 MAX_ALIASES = 32
 MAX_TEXT = 256
@@ -114,6 +114,16 @@ def _text(value) -> str | None:
     if not value or len(value) > MAX_TEXT:
         return None
     return value
+
+
+def _excess(name: str, items: list, bound: int, unit: str) -> list[dict]:
+    """The report of the items of `name` past `bound`: one entry that counts them, or none.
+
+    bug-973, bug-974: an entry per excess item made the response grow with the
+    request, past anything the call read or wrote.
+    """
+    extra = len(items) - bound
+    return [{"item": name, "reason": f"{extra} beyond the {bound}-{unit} bound"}] if extra > 0 else []
 
 
 class _Scope:
@@ -288,10 +298,7 @@ async def declare(
             else:
                 anchor = canonical_ref(anchor)
 
-        for index, item in enumerate(entities):
-            if index >= MAX_ITEMS:
-                dropped.append({"item": f"entities[{index}]", "reason": f"beyond the {MAX_ITEMS}-item bound"})
-                continue
+        for index, item in enumerate(entities[:MAX_ITEMS]):
             name = _text(item.get("name")) if isinstance(item, dict) else None
             if name is None:
                 dropped.append({"item": f"entities[{index}]", "reason": "name must be a nonempty string"})
@@ -305,25 +312,20 @@ async def declare(
                 db, scope, name, declared_by, now, exact=carries_aliases
             )
             entry = {"id": entity_id, "name": name, "created": created}
-            for a_index, alias in enumerate(aliases):
-                label = f"entities[{index}].aliases[{a_index}]"
-                if a_index >= MAX_ALIASES:
-                    dropped.append({"item": label, "reason": f"beyond the {MAX_ALIASES}-alias bound"})
-                    continue
+            for a_index, alias in enumerate(aliases[:MAX_ALIASES]):
                 text = _text(alias)
                 reason = "must be a nonempty string" if text is None else await _add_alias(db, scope, entity_id, text)
                 if reason:
-                    dropped.append({"item": label, "reason": reason})
+                    dropped.append({"item": f"entities[{index}].aliases[{a_index}]", "reason": reason})
+            dropped.extend(_excess(f"entities[{index}].aliases", aliases, MAX_ALIASES, "alias"))
             if anchor:
                 await _add_mention(db, entity_id, anchor, declared_by, now)
                 report["mentions"] += 1
             report["entities"].append(entry)
+        dropped.extend(_excess("entities", entities, MAX_ITEMS, "item"))
 
-        for index, item in enumerate(relations):
+        for index, item in enumerate(relations[:MAX_ITEMS]):
             label = f"relations[{index}]"
-            if index >= MAX_ITEMS:
-                dropped.append({"item": label, "reason": f"beyond the {MAX_ITEMS}-item bound"})
-                continue
             if not isinstance(item, dict):
                 dropped.append({"item": label, "reason": "must be an object"})
                 continue
@@ -354,6 +356,7 @@ async def declare(
                 key,
             )
             report["relations"].append(rows[0][0])
+        dropped.extend(_excess("relations", relations, MAX_ITEMS, "item"))
     return report
 
 
@@ -364,11 +367,7 @@ def _retract_list(items, name: str, dropped: list) -> tuple[list, list[dict]]:
     if not isinstance(items, list):
         dropped.append({"item": f"retract.{name}", "reason": "must be a list"})
         return [], []
-    excess = [
-        {"item": f"retract.{name}[{index}]", "reason": f"beyond the {MAX_ITEMS}-item bound"}
-        for index in range(MAX_ITEMS, len(items))
-    ]
-    return items[:MAX_ITEMS], excess
+    return items[:MAX_ITEMS], _excess(f"retract.{name}", items, MAX_ITEMS, "item")
 
 
 async def retract(
@@ -988,8 +987,9 @@ class WalkGraph:
     # Entities whose `records` list was cut by the fetch bound.
     records_cut: set[int] = field(default_factory=set)
     # Entities a loaded relation leads to that the neighbourhood did not expand:
-    # past the hop bound, or past NEIGHBOURHOOD_MAX_ENTITIES. A walk that steps
-    # onto one within its hop bound was cut by the entity bound.
+    # past the hop bound, or past NEIGHBOURHOOD_MAX_ENTITIES -- and entities whose
+    # relations NEIGHBOURHOOD_MAX_RELATIONS left unread. A walk that steps onto one
+    # within its hop bound was cut by one of those bounds.
     unexpanded: set[int] = field(default_factory=set)
 
 
@@ -1004,18 +1004,32 @@ class WalkGraph:
 #: past the cut are left unfollowed and reported as the hop bound's are.
 NEIGHBOURHOOD_MAX_ENTITIES = 256
 
+#: How many relation rows one neighbourhood keeps (bug-975); its query reads at most
+#: one more, which tells a cut from a read that fits exactly. The entity bound caps
+#: how many entities get a distance, not how many relations are read: one pair of
+#: entities can carry any number of relations, and a hub any number of spokes, so
+#: the read, the walk's adjacency and traverse's response grew with them. Each read
+#: takes the most recently declared first, closer hops before farther ones; where
+#: the bound binds, the entities whose relations were not all read are reported as
+#: the entity bound's are, as a relation left unfollowed. Server policy, four times
+#: NEIGHBOURHOOD_MAX_ENTITIES, so a graph below it reads what it always read.
+NEIGHBOURHOOD_MAX_RELATIONS = 1024
+
 
 async def _neighbourhood(
-    db, agent_id: str, starts: list[int], max_hops: int, project_id: str | None, channel: str
+    db, agent_id: str, starts: list[int], max_hops: int, project_id: str | None, channel: str,
+    *, cut: set[int] | None = None,
 ) -> tuple[dict[int, tuple], dict[int, int], dict[int, int]]:
     """Breadth first from `starts` over entity → entity relations in scope, either direction.
 
     Returns `(edges, distance, recency)`:
 
     * `edges` — relation id → (subject, object, predicate, declared_at, anchor_ref,
-      declared_by), for every relation touching an expanded entity. The relations
+      declared_by), for every relation touching an expanded entity, at most
+      NEIGHBOURHOOD_MAX_RELATIONS of them in all. The relations
       of entities AT the bound are loaded too, so a caller can tell one was left
-      unfollowed; the entities they lead to get no distance.
+      unfollowed; the entities they lead to get no distance. `cut`, when given,
+      receives the entities whose relations that bound left partly or wholly unread.
     * `distance` — entity → hops, for every entity within `max_hops`, at most
       NEIGHBOURHOOD_MAX_ENTITIES of them. Where that bound binds, expansion stops at
       that hop, and the entities reached by the less recent relations get no
@@ -1031,6 +1045,7 @@ async def _neighbourhood(
     edges: dict[int, tuple] = {}
     distance = {e: 0 for e in starts}
     frontier = sorted(distance)
+    rows_left = NEIGHBOURHOOD_MAX_RELATIONS
     for hop in range(max_hops + 1):
         if not frontier:
             break
@@ -1038,15 +1053,28 @@ async def _neighbourhood(
         nxt: dict[int, tuple[str, int]] = {}
         for offset in range(0, len(frontier), 250):
             batch = frontier[offset:offset + 250]
+            if rows_left <= 0:
+                if cut is not None:
+                    cut.update(batch)
+                continue
             marks = ",".join("?" for _ in batch)
-            for rel_id, subject, obj, predicate, declared_at, anchor, declared_by in await db.execute_fetchall(
+            # bug-975: newest first and at most what the bound has left, plus one row
+            # that tells a cut from a read that exactly fits.
+            rows = await db.execute_fetchall(
                 "SELECT r.id, r.subject_id, r.object_id, r.predicate, r.declared_at, r.anchor_ref, r.declared_by "
                 "FROM relations r JOIN entities s ON s.id = r.subject_id JOIN entities o ON o.id = r.object_id "
                 f"WHERE {iso_r.clause} AND {iso_s.clause} AND {iso_o.clause} "
                 "AND r.subject_kind = 'entity' AND r.object_kind = 'entity' "
-                f"AND (r.subject_id IN ({marks}) OR r.object_id IN ({marks}))",
-                (*iso_r.params, *iso_s.params, *iso_o.params, *batch, *batch),
-            ):
+                f"AND (r.subject_id IN ({marks}) OR r.object_id IN ({marks})) "
+                "ORDER BY r.declared_at DESC, r.id LIMIT ?",
+                (*iso_r.params, *iso_s.params, *iso_o.params, *batch, *batch, rows_left + 1),
+            )
+            if len(rows) > rows_left:
+                rows = rows[:rows_left]
+                if cut is not None:
+                    cut.update(batch)
+            rows_left -= len(rows)
+            for rel_id, subject, obj, predicate, declared_at, anchor, declared_by in rows:
                 edges[rel_id] = (subject, obj, predicate, declared_at, anchor, declared_by)
                 for end in (subject, obj):
                     if end not in distance and (end not in nxt or (declared_at, -rel_id) > nxt[end]):
@@ -1223,7 +1251,10 @@ async def walk_graph(
             return graph
 
         mentioned = sorted({e for ids in graph.mentions.values() for e in ids})
-        edges, distance, recency = await _neighbourhood(db, agent_id, mentioned, max_hops, project_id, channel)
+        unread: set[int] = set()
+        edges, distance, recency = await _neighbourhood(
+            db, agent_id, mentioned, max_hops, project_id, channel, cut=unread
+        )
         for rel_id, (subject, obj, predicate, *_) in edges.items():
             if subject == obj:
                 continue
@@ -1232,6 +1263,7 @@ async def walk_graph(
         for entries in graph.adjacency.values():
             entries.sort()
         graph.unexpanded = {end for subject, obj, *_ in edges.values() for end in (subject, obj) if end not in distance}
+        graph.unexpanded |= unread  # bug-975: their relations were not all read
 
         # Records are read for every entity some start reaches through at least one
         # relation. Distance from the union of the starts is not that: an entity one
@@ -1318,7 +1350,10 @@ async def traverse(
         if not starts:
             response["reason"] = "no_such_entity"
             return response
-        edges, distance, recency = await _neighbourhood(db, agent_id, starts, max_hops, project_id, channel)
+        unread: set[int] = set()
+        edges, distance, recency = await _neighbourhood(
+            db, agent_id, starts, max_hops, project_id, channel, cut=unread
+        )
 
         # The relation that reached an entity: from one hop closer, most recent first.
         reached_by: dict[int, int] = {}
@@ -1371,7 +1406,8 @@ async def traverse(
             response["relations"].append(relation)
 
     omitted = []
-    if any(end not in distance for subject, obj, *_ in edges.values() for end in (subject, obj)):
+    # bug-975: relations the read bound left unread are unfollowed ones too.
+    if unread or any(end not in distance for subject, obj, *_ in edges.values() for end in (subject, obj)):
         omitted.append("max_hops")
     if len(order) > len(kept) or mentions_cut:
         omitted.append("limit")

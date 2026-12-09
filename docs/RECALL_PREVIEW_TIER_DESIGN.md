@@ -87,10 +87,14 @@ cut. So a row the preview cuts also carries the part that matched:
   ranges are taken in that order while they fit the cap without overlapping.
   They are shown in text order, so the excerpt reads forwards; ranges that
   touch are shown as one, and only ranges with text between them are joined by
-  ' … ' (2.6.4). On the same benchmark the excerpt at 800 characters
-  answered 341 of 500 — within the reader's run-to-run noise of the full
-  records at 56% of their length — and at 500 characters, 318, against the
-  prefix's 260 at the same size.
+  ' … ' (2.6.4). A range that is sure to overlap one already taken is not
+  computed, and the context walks of one record stop once they have spanned
+  16 blocks per block of the record (2.7.0a2): the walk that reaches that
+  total still runs, and the blocks ranked after it are not walked and give no
+  range. On the
+  same benchmark the excerpt at 800 characters answered 341 of 500 — within the
+  reader's run-to-run noise of the full records at 56% of their length — and at
+  500 characters, 318, against the prefix's 260 at the same size.
 - **`excerpt_basis` says how.** `blocks`: the record's current block set.
   `lexical`: no current block set, so the record is divided at read time and
   ranked by shared words only. `start`: the record is one block, so the excerpt

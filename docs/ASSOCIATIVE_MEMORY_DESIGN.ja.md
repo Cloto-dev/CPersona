@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/ASSOCIATIVE_MEMORY_DESIGN.md@blob:856ae43ad44a946ffa9f9e7b00e606d445c40239 -->
+<!-- i18n-source: docs/ASSOCIATIVE_MEMORY_DESIGN.md@blob:13f7161141add434e7835ec76b1056c7571b6607 -->
 # 連想記憶 — 設計 { #associative-memory-design }
 
 状態: 2.6 系。宣言 (§1–2)、§3 の再構成の段、`traverse` (§4) は実装済みです。
@@ -287,7 +287,11 @@ recall 側の拡張と reconstruct 側の拡張の間でホップ予算が複利
   1 回の walk や traverse が展開する entity は、ホップ上限が何を許しても、起点を含めて最大 256 です。
   この上限に掛かったホップで展開は止まり、最も新しく宣言された関係が到達した entity を、切り詰めが
   すでに使っている順序で残します。その先の関係は辿られず、`max_hops` と同じく `bounds.omitted`
-  で報告されます。上限より下では何も変わりません。
+  で報告されます。上限より下では何も変わりません。読む関係にも上限があります。1 組の entity の間に
+  関係はいくつでも宣言できるからです。1 回の walk や traverse が使う関係は最大 1,024 行で、最も新しく
+  宣言されたものから、近いホップのものを先に読みます。上限で切れたかどうかを見分けるため、問い合わせは
+  最大で 1 行だけ多く読みます。この上限に掛かった時、読まれなかった関係も同じように報告され、traverse
+  は使った関係だけを挙げます。
 - **`why` と独立性**。宣言関係が束ねた行は `why: "relation:<predicate>"` を持ち、`hops` を
   持ちません; walk が到達した行は同じものに `hops` を持ちます。関係が作ったクラスタの
   `independence_reason` は `"cluster:relation"` です。

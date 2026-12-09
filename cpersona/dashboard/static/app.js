@@ -1828,7 +1828,12 @@ function sqSettings() {
 async function sideSearch(q) {
   const out = $("sideResults");
   if (!q) { out.innerHTML = ""; return; }
-  const res = await api("/api/search", { q, case: sq.case ? "1" : "0", sort: sq.sort, limit: 100 });
+  let res;
+  try { res = await api("/api/search", { q, case: sq.case ? "1" : "0", sort: sq.sort, limit: 100 }); }
+  catch (e) { // a search past the server's bounds says so, rather than leave the last results
+    if ($("sideQ").value.trim() === q) out.innerHTML = `<div class="hint sq-note">${esc(e.message)}</div>`;
+    return;
+  }
   if ($("sideQ").value.trim() !== q) return; // a newer search is on its way
   // Only what is looked for in the text is marked: words, phrases and line: words, not
   // where a memory lives (path:, agent:, month:, tag:) or its [properties].

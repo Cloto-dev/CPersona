@@ -631,7 +631,11 @@ MAX_METADATA_LENGTH = _parse_int("CPERSONA_MAX_METADATA_LENGTH", 8000)
 # characters spelled out. Like the JSON sidecars, neither is cut to fit -- a
 # shortened key names a different bucket or row -- so a longer value is refused.
 # Fixed rather than configurable: both are published as the schema's maxLength,
-# the same 256 the session key carries.
+# the same 256 the session key carries. agent_id is a key of the same kind:
+# store, archive_episode, update_profile, organize_folders, a declaration through
+# declare_associations and the merge and import targets refuse a longer one
+# (bug-1017, bug-1018). The two history stamps archive_episode keeps take the
+# timestamp bound (bug-1000). These handler bounds are not published in the schemas.
 MAX_KEY_FIELD_LENGTH = 256
 MAX_TIMESTAMP_LENGTH = 64
 
@@ -657,19 +661,16 @@ MAX_TIMESTAMP_LENGTH = 64
 # must not silently enlarge a transport budget.
 HTTP_MAX_BODY_BYTES = _parse_int("CPERSONA_HTTP_MAX_BODY_BYTES", 4194304)
 
-# What happens at the budget, and the honest name for where this line stands.
+# What happens at the budget.
 #
-# `warn` (the default) accounts and reports; the body is still delivered whole.
-# That is the whole of it in 2.5.x, and it is not a half-measure: nobody — us
-# included — knows what an operator's real payload distribution looks like,
-# because until now nothing measured it. A cap that rejects before anyone has
-# seen the distribution is a cap set by guessing. Warning first means the number
-# above can be corrected from evidence while being wrong still costs a log line.
+# `reject` (the default) answers 413 and stops reading. bug-959: under the old
+# default `warn` nothing bounded how much of one request body the shared process
+# held, whatever the caller's grants.
 #
-# `reject` answers 413 and stops reading. It is written, mounted and tested here
-# rather than in the release that turns it on, so that release changes a default
-# instead of adding a code path. `off` disables the accounting entirely.
-HTTP_BODY_LIMIT_MODE = os.environ.get("CPERSONA_HTTP_BODY_LIMIT_MODE", "warn").strip().lower()
+# `warn` accounts and reports, and leaves the refusal to the MCP transport, which
+# is handed the same budget in every mode but `off`. `off` disables the
+# accounting and the transport's limit together.
+HTTP_BODY_LIMIT_MODE = os.environ.get("CPERSONA_HTTP_BODY_LIMIT_MODE", "reject").strip().lower()
 
 # What an `external_context` entry that does not match its declared shape costs.
 #

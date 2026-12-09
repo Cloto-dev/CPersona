@@ -227,7 +227,9 @@ def test_record_passages_skips_blocks_inside_a_taken_range(monkeypatch, text):
         assert not _overlaps(*spans[index], governed), f"block {index} lies inside a taken range"
         if not _overlaps(start, end, governed):
             governed.append((start, end))
-    assert len(calls) == needed < len(spans), f"{len(calls)} ranges computed for {len(spans)} blocks"
+    # bug-972: a block outside every taken range whose walk is sure to reach one is not
+    # computed either, so at most `needed` ranges are; the passages above are unchanged.
+    assert len(calls) <= needed < len(spans), f"{len(calls)} ranges computed for {len(spans)} blocks"
 
 
 # --- bug-706 / bug-709: what a lite call reports ---------------------------------------

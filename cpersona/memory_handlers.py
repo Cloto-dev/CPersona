@@ -164,8 +164,10 @@ def _store_rejected(reason: str) -> dict:
 def _key_field_too_long(**fields: object) -> str | None:
     """The refusal for the first key field longer than MAX_KEY_FIELD_LENGTH, else None.
 
-    Shared by store and archive_episode so both name the field and the bound the
-    same way. A value that is not a string is left to the caller's other checks.
+    Shared by store, archive_episode, update_profile, declare_associations,
+    organize_folders and the merge and import targets (bug-1017), so all of them
+    name the field and the bound the same way. A value that is not a string is left
+    to the caller's other checks.
     """
     for name, value in fields.items():
         if isinstance(value, str) and len(value) > MAX_KEY_FIELD_LENGTH:
@@ -370,6 +372,8 @@ async def do_store(
     # than cut: a shortened id, channel or project_id names a different row or
     # bucket. See MAX_KEY_FIELD_LENGTH for why they need a bound at all.
     too_long = _key_field_too_long(id=msg_id, channel=channel, project_id=project_id)
+    # bug-1017: agent_id is a key of the same kind, written into the row and its indexes.
+    too_long = too_long or _key_field_too_long(agent_id=agent_id)
     if too_long:
         return _store_rejected(too_long)
     # Only the length is refused here. A stamp nothing parses is still stored and
@@ -1487,12 +1491,21 @@ def calibration_fingerprint() -> str:
     measures a quantity another weight does not produce. The weight is appended only
     when it is not the default, so a sidecar written at the default stays valid
     across this change. Read from this module's copy, the one the fusion reads.
+
+    bug-1015: the recall mode and whether confidence orders recall decide which score
+    the gate compares, so a gate measured under one is on another scale under the
+    other. Each is appended only when it is not the default, as the weight is.
     """
     from cpersona.utils import SCORING_VERSION
 
-    if PRIOR_FAR_WEIGHT == 1.0:
-        return SCORING_VERSION
-    return f"{SCORING_VERSION}+far_weight={PRIOR_FAR_WEIGHT:g}"
+    parts = [SCORING_VERSION]
+    if PRIOR_FAR_WEIGHT != 1.0:
+        parts.append(f"far_weight={PRIOR_FAR_WEIGHT:g}")
+    if RECALL_MODE != "rrf":  # bug-1015: the default mode
+        parts.append(f"mode={RECALL_MODE}")
+    if _confidence_orders():  # bug-1015
+        parts.append("confidence_ordering=legacy")
+    return "+".join(parts)
 
 
 def _confidence_orders() -> bool:
@@ -2666,9 +2679,12 @@ async def do_recall(
     if not trace:
         return await _recall_reading_keywords_once(agent_id, query, limit, **kwargs)
     from cpersona import __version__
+    from cpersona import acl
     from cpersona import utils as _utils
 
-    rec = recall_trace.TraceRecorder()
+    # bug-958 / bug-1007 / bug-993: figures counted over every agent's rows only for
+    # a caller that may read every agent.
+    rec = recall_trace.TraceRecorder(corpus_wide=acl.caller_holds_every_agent(acl.PERM_READ))
     rec.set("policy", {
         "scoring": _utils.SCORING_VERSION,
         "process": cue.POLICY if parsed_cue is not None else recall_trace.PROCESS_SINGLE_PASS,
@@ -4454,15 +4470,21 @@ def _build_fts_recall_query(query: str, extra_terms: list[str] | None = None) ->
     must not match a row that merely contains ``Eye``. A phrase shorter than a
     trigram cannot match the index and is dropped here, as short query terms
     are. Without extra terms the expression is the query's phrases alone.
+
+    bug-969: the expression is built from the first ``FTS_QUERY_MAX_CHARS``
+    characters of the query and holds at most ``FTS_MAX_PHRASES`` of its
+    phrases, the first ones; the extra terms have their own bound.
     """
     return " OR ".join(_fts_recall_phrases(query, extra_terms))
 
 
 def _fts_recall_phrases(query: str, extra_terms: list[str] | None = None) -> list[str]:
     """The quoted phrases ``_build_fts_recall_query`` ORs together, in its order."""
+    # bug-969: the query's length is the caller's; the expression's is bounded.
+    query = query[:FTS_QUERY_MAX_CHARS]
     normalized = " ".join(token.strip("\"'`.,;:!?()[]{}") for token in query.split())
     phrases = ['"' + t.replace('"', '""') + '"' for t in dict.fromkeys(extra_terms or ()) if len(t) >= 3]
-    return _fts_phrases(normalized) + phrases
+    return _fts_phrases(normalized)[:FTS_MAX_PHRASES] + phrases
 
 
 # FTS5's bm25 (ext/fts5/fts5_aux.c, the same in SQLite 3.40 and 3.50) gives phrase i the
@@ -4489,6 +4511,18 @@ COMMON_PHRASE_MAX_COUNTS = 64
 # SQLITE_MAX_LIKE_PATTERN_LENGTH as SQLite ships it: the longest LIKE pattern, in
 # bytes, that the keyword arm's fallback hands to SQLite.
 _LIKE_PATTERN_MAX_BYTES = 50_000
+# bug-969: the full-text expression of a recall reads at most this many characters of
+# the query and ORs at most this many of its phrases. One phrase per distinct token or
+# trigram, each as long as the caller made it, ran over the index every agent shares
+# on the connection every recall's lexical arms share. 256 phrases hold a question of
+# 258 CJK characters, or 256 distinct words; later phrases are not matched.
+FTS_QUERY_MAX_CHARS = 1024
+FTS_MAX_PHRASES = 256
+# bug-987: the longest term the LIKE fallback matches, in characters. SQLite's LIKE
+# retries a pattern from each place in a row where it could start, so one statement
+# costs up to row length x pattern length per row in scope. 256 is the longest a
+# declared term can be (associations.MAX_TEXT), so every extra term still qualifies.
+LIKE_FALLBACK_MAX_CHARS = 256
 
 
 async def _common_phrases(db, phrases: list[str]) -> set[str]:
@@ -4731,7 +4765,7 @@ async def _search_memories_keyword(
                         rows, report = None, None
                     rec = recall_trace.current()
                     if rec is not None and report is not None:
-                        rec.data.setdefault("keyword_ranking", []).append(report)
+                        rec.keyword_ranking(report)
                 if rows is None:
                     rows = await db.execute_fetchall(keyword_sql, (fts_query, *iso_m.params, *src_params_m, limit))
             except sqlite3.OperationalError as e:
@@ -4751,7 +4785,9 @@ async def _search_memories_keyword(
     # so it caps how many *matching* rows are fetched (always >= limit; the
     # return slices to limit). Old rows stay reachable; no decoupling needed.
     scan_limit = min(MAX_MEMORIES, max(limit * 5, 50))
-    patterns = [_like_escape_contains(query)]
+    # bug-987: a longer query is not matched here; its cost would grow with the query.
+    # The extra terms are declared terms, no longer than the bound.
+    patterns = [_like_escape_contains(query)] if len(query) <= LIKE_FALLBACK_MAX_CHARS else []
     patterns += [_like_escape_contains(t) for t in dict.fromkeys(extra_terms or ()) if t.strip() and t != query]
     # SQLite refuses the whole statement when one LIKE pattern is longer than its
     # pattern limit ("LIKE or GLOB pattern too complex"), and the query's length is
@@ -4823,12 +4859,22 @@ async def do_archive_episode(
             "error": "summary is required to archive an episode",
         }
     # The same bound store applies to these keys, for the same reason.
-    too_long = _key_field_too_long(channel=channel, project_id=project_id)
+    # bug-1018: agent_id included; it leads the row and three episode indexes.
+    too_long = _key_field_too_long(agent_id=agent_id, channel=channel, project_id=project_id)
     if too_long:
         return {"ok": False, "episode_id": None, "error": too_long}
     # The two history stamps the row will hold, chosen as _prepare_episode_row
     # chooses them, so what is judged below is what would be written.
     start_time, end_time = _history_span(history)
+    # bug-1000: store's timestamp cap, applied to the two stamps the row keeps.
+    # Refused rather than cut, as store refuses: a shortened stamp names another instant.
+    for stamp in (start_time, end_time):
+        if stamp is not None and len(stamp) > MAX_TIMESTAMP_LENGTH:
+            return {
+                "ok": False,
+                "episode_id": None,
+                "error": f"history timestamp too long ({len(stamp)} chars, max {MAX_TIMESTAMP_LENGTH})",
+            }
     # Half of a surrogate pair cannot be bound as text, and the INSERT raised
     # after the embedding had been paid for, with no episode_id in the answer.
     surrogate = lone_surrogate_issue(
