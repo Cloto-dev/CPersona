@@ -302,6 +302,57 @@ first).**
 Prefer A until the corpus is large enough that rebuild time actually hurts. It
 has no ledger to corrupt and no drift mode.
 
+### Bringing in memories another tool keeps as files
+
+`cpersona import` reads a folder of memories another tool wrote and reports what
+bringing them into CPersona would carry: how many records, which fields came
+across, which lines are held back and why. A profile says how the tool lays the
+folder out; `claude-code-auto-memory` is shipped. Without `--write` the command
+reads and reports, and writes nothing.
+
+```bash
+cpersona import <folder> --profile claude-code-auto-memory
+cpersona import <folder> --profile <name> --write --agent <agent_id> --dry-run
+cpersona import <folder> --profile <name> --write --agent <agent_id> --out run.jsonl
+```
+
+`--write` sends the records to the store through its local service
+([the write route](LOCAL_SERVICE_DESIGN.md#the-write-route)), so they are
+embedded with the store's own settings. The store is the one `--db` names, else
+`CPERSONA_DB_PATH`, else the only store a server has opened; with several, the
+command asks which and does not guess. A client must have used the store through
+its service once, since that is how the settings a service needs are known.
+`--dry-run` asks the store what the write would do and changes nothing.
+
+A profile sets one of two modes, and `--mode` overrides it. They differ in what a
+later run may change:
+
+- **`index`**: the files stay the original. A later run that is given the earlier
+  run's file (`--previous run.jsonl`) rewrites the rows of records that changed,
+  keeps the row of a record that only moved, adds new records, and deletes the
+  rows of records that are gone. This is Pattern B with the command keeping the
+  ledger.
+- **`import`**: the store's copy becomes the original. A later run only adds.
+  What changed or went missing in the source is counted and left alone.
+
+The records file (`--out`) is what makes a rebuild exact: after a write, each
+record in it names its row. The command does not edit or delete a row on the
+file's word alone. It first asks the store whether the row is still that
+record's, and treats a row the store does not confirm as unknown. Without the
+file, a run finds its earlier rows by asking the store, and takes a row as its
+own only when the row's metadata says an import of the same folder, in the same
+mode, wrote it. A memory an agent stored by hand under the same id is left as it
+is and listed, and so is one that came from another folder with a file of the
+same name. A run that read no records deletes nothing, so pointing the command
+at the wrong folder cannot empty a store.
+
+`cpersona import --remove run.jsonl --agent <agent_id>` deletes the rows a run's
+file names, which is how a run is undone as a whole. It takes `--dry-run` too.
+
+A record with no time that a machine recorded is dated when it is written, and
+its metadata says so (`imported_from.time_source` is `none`). A date a person or
+an assistant only wrote into the text is never put in `timestamp`.
+
 ## Scale
 
 Growth needs no archival or thinning routine. The vector layer scans a recency

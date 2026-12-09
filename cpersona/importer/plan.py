@@ -94,7 +94,11 @@ def compare(previous: dict[str, dict], current: list[Record]) -> Changes:
     return changes
 
 
-def build_report(tree: Tree, run: Run, *, length_cap: int, changes: Changes | None = None) -> dict:
+def build_report(
+    tree: Tree, run: Run, *, length_cap: int, changes: Changes | None = None, write: dict | None = None
+) -> dict:
+    """``write`` is what a write did (``write.Outcome.to_json()`` with the store
+    and the agent it was for), or None when the run only read."""
     records = tree.records
     held = [record for record in records if record.held]
     carried = {
@@ -109,7 +113,7 @@ def build_report(tree: Tree, run: Run, *, length_cap: int, changes: Changes | No
         "files_read": tree.files_read,
         "records": len(records),
         "would_write": len(records) - len(held),
-        "written": 0,
+        "written": 0 if write is None or write["dry_run"] else write["added"] + write["rewritten"],
         "held_back": [
             {"id": record.id, "ref": record.ref, "lines": [finding.to_json() for finding in record.held]}
             for record in held
@@ -128,6 +132,7 @@ def build_report(tree: Tree, run: Run, *, length_cap: int, changes: Changes | No
         },
         "index": tree.index.to_json() if tree.index else None,
         "changes": changes.to_json() if changes else None,
+        "write": write,
     }
 
 
@@ -193,5 +198,36 @@ def render(report: dict) -> str:
             f"  against the earlier run: {len(changes['add'])} to add, {len(changes['update'])} to update, "
             f"{len(changes['moved'])} moved, {len(changes['delete'])} to delete, {changes['unchanged']} unchanged"
         )
-    out.append("Nothing was written to CPersona: this command reads the source and reports.")
+    out.extend(render_write(report["write"]))
     return "\n".join(out)
+
+
+def render_write(write: dict | None) -> list[str]:
+    """What a write did, as the last lines of a report."""
+    if write is None:
+        return ["Nothing was written to CPersona: this command reads the source and reports."]
+    would = "would be " if write["dry_run"] else ""
+    out = [
+        f"  {would}written to {_shown(write['store'])} for agent {_shown(write['agent'])}: "
+        f"{write['added']} added, {write['rewritten']} rewritten, {write['deleted']} deleted, "
+        f"{write['already_there']} already there"
+    ]
+    if write["left_changed"] or write["left_gone"]:
+        out.append(
+            f"  left as the store has them, which is the original after an import: {write['left_changed']} changed "
+            f"in the source since, {write['left_gone']} gone from it"
+        )
+    if write["refused"]:
+        out.append(f"  not done: {len(write['refused'])}")
+        for item in write["refused"]:
+            out.append(f"    {_shown(item['ref'])}  {item['op']}  {_shown(item['why'])}")
+    if write["stopped"]:
+        out.append(f"  stopped before the end: {_shown(write['stopped'])}")
+    if write.get("unkept"):
+        out.append(
+            "  no records file was kept (--out): a later run cannot tell what has left the source, "
+            "and finds these rows again only by asking the store"
+        )
+    if write["dry_run"]:
+        out.append("Nothing was written to CPersona: --dry-run asks the store what a write would do.")
+    return out

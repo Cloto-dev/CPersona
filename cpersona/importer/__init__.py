@@ -7,6 +7,7 @@ file per source. A reader produces records in one versioned interchange format
 reported on. Adding a source of a kind a reader already covers is adding a
 profile, not code.
 
-Nothing in this package writes to a CPersona store. It reads the source and
-says what a write would carry.
+Nothing in this package opens a CPersona store. It reads the source and says
+what a write would carry, and when asked to write (``write.py``) it sends the
+records to the store's local service, whose tools do the writing.
 """

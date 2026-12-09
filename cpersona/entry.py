@@ -8,7 +8,8 @@ arguments and the environment alone.
 - ``cpersona dashboard [...]`` opens the read-only dashboard.
 - ``cpersona service list|stop [KEY]`` lists or stops local services.
 - ``cpersona import ROOT --profile NAME`` reads another system's memories and
-  reports what bringing them in would carry.
+  reports what bringing them in would carry; with ``--write`` it sends them to
+  the store's local service.
 - ``cpersona`` under stdio (the default transport) relays to the local service,
   unless ``CPERSONA_LOCAL_SERVICE=off``.
 - Anything else starts the server in this process, as before.
