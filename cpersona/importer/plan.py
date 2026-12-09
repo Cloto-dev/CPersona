@@ -29,8 +29,9 @@ class Changes:
     update: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
     delete: list[str] = field(default_factory=list)
-    # (kept id, new ref): the text is the same and only the place changed, so
-    # the row is kept, with everything the store has attached to it since.
+    # (old id, new ref): the same text under a new name. A row belongs to a place,
+    # so this is a record that is gone and a record that is new; the pair is
+    # reported so that a person can see it is one memory that was renamed.
     moved: list[tuple[str, str]] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -223,6 +224,11 @@ def render(report: dict) -> str:
             f"  against the earlier run: {len(changes['add'])} to add, {len(changes['update'])} to update, "
             f"{len(changes['moved'])} moved, {len(changes['delete'])} to delete, {changes['unchanged']} unchanged"
         )
+        if changes["moved"]:
+            out.append(
+                "  a moved file is the same text under a new name. A row belongs to a name: where the files stay "
+                "the original, the old row is deleted and one is added; after an import nothing is written"
+            )
     out.extend(render_write(report["write"]))
     return "\n".join(out)
 

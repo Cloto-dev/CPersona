@@ -322,7 +322,8 @@ embedded with the store's own settings. The store is the one `--db` names, else
 `CPERSONA_DB_PATH`, else the only store a server has opened; with several, the
 command asks which and does not guess. A client must have used the store through
 its service once, since that is how the settings a service needs are known.
-`--dry-run` asks the store what the write would do and changes nothing.
+`--dry-run` asks the store what the write would do and changes nothing: not the
+store, and not the records file.
 
 A profile sets one of two modes, and `--mode` overrides it. They differ in what a
 later run may change:
@@ -330,24 +331,43 @@ later run may change:
 - **`index`**: the files stay the original. A later run that is given the earlier
   run's file (`--previous run.jsonl`) reads the row of every record and writes
   over the ones that do not hold what the file says now, adds new records, and
-  deletes the rows of records that are gone. A row belongs to a place: a file
-  that moves is a record that is gone and a record that is new, so it gets a new
-  row under its new id and the old row is deleted. A lock or an association on
-  the old row does not follow the file. This is Pattern B with the command
+  deletes the rows of records that are gone. This is Pattern B with the command
   keeping the ledger.
 - **`import`**: the store's copy becomes the original. A later run only adds.
-  What changed or went missing in the source is counted and left alone, and a
-  file that only moved is known as the memory it was and is not added again.
+  What changed or went missing in the source is counted and left alone.
+
+In both modes a row belongs to a name. A record's id is made from where the
+record is (the shipped profile makes it from the file's name), and nothing
+follows a file from one row to another, because a move can only be guessed from
+two texts being equal. So when a file is renamed:
+
+- In `index` mode it is a record that is gone and a record that is new: a row is
+  added under the new id and the old row is deleted. What was attached to the
+  old row (a lock, an association, a folder) does not come along, a record
+  without a recorded time is dated again, and whatever refers to the old row by
+  its number no longer finds it.
+- After an `import` nothing is written: the text is already in the store, under
+  the name it was imported under. If the file is edited under its new name
+  later, it is a file the store has not seen, and it is imported as a new
+  memory. Two files with the same text are one memory to an import.
+- A new file that takes a name which already has a row uses that row, with
+  whatever is attached to it.
+
+The report's comparison with the earlier run counts a file whose text is
+unchanged under another name as moved, so that a rename can be seen for what it
+is; what happens to its row is as above.
 
 The records file (`--out`) is what a later run works from. After a write it
 lists what the store holds for the folder: each record as its row was last
 written, with the row's number, and in its first line the folder, the store and
-the agent. Keep it and give it to the next run as `--previous`. A line changes
-only when its row was written or read, and a row that was not deleted keeps its
-line, so a run that stopped part way, a dry run, a locked row and a run that
-read no records all leave a file from which the next run finishes the work. The
-command does not write over a file that lists rows unless that file is the
-run's `--previous`.
+the agent. Keep one file for a folder and give each run the file the run before
+it wrote (`--previous`, and the same path as `--out`): an older file does not
+name the rows written since, and a run that is given it cannot delete them when
+their files go. A line changes only when the store has answered for its row, and
+a row that was not deleted keeps its line, so a run that stopped part way, a
+locked row and a run that read no records all leave a file from which the next
+run finishes the work. A dry run does not write the file. The command does not
+write over a file that lists rows unless that file is the run's `--previous`.
 
 The file says which row to look at, and the store says whose the row is. Before
 a row is written over or deleted, and before a row the store already held is
@@ -360,11 +380,26 @@ folder with a file of the same name. So:
 - A file is refused for another folder, another mode, another store or another
   agent than the one it was written for, and for a profile that gives the source
   another name. Without `--previous`, a run settles every record with the store
-  it is given, and finds the rows an earlier run wrote there.
+  it is given, and finds the rows an earlier run wrote there. It cannot tell
+  what has left the folder, so it deletes nothing: the row of a file that was
+  removed or renamed stays until a run is given the records file.
 - A run that read no records deletes nothing. Pointing the command at the wrong
   folder cannot empty a store.
 - A file that is in the folder and could not be read (saved in another encoding,
   emptied) keeps its row, and the report lists it.
+- While a file that has no row of its own cannot be read (another encoding, no
+  permission to read it), nothing is deleted: it may be a file that was renamed.
+  The report names it. An empty file and a link that leaves the folder hold no
+  record and hold nothing up.
+- A file renamed to a name the store does not take (an id under which an agent
+  stored a memory by hand, a name longer than the route allows) keeps its old
+  row, so that its text stays in the store. The report lists both.
+- A locked row is not deleted. After a rename the text is then in the store
+  under both names until the row is unlocked, and the report says so.
+- When a profile takes ids from the files and two files give the same id,
+  neither is written until one of them changes.
+- A record with a line that is held back is not written. If it has a row from
+  an earlier run, the row stays as it was.
 - In `index` mode a row that was deleted or edited in the store by other means
   is written again, since the files are the original. After an `import` it stays
   as the store has it.

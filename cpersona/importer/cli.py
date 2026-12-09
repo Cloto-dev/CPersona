@@ -10,7 +10,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from cpersona.importer import markdown_tree, plan, write
-from cpersona.importer.records import MODE_INDEX, MODES, Run, root_mark
+from cpersona.importer.records import MODES, Run, root_mark
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -163,6 +163,9 @@ def _keep(path: str, header: dict, lines: list[dict]) -> None:
     """
     from cpersona import fileperms
 
+    # Through a link, to the file it names: moving a file into the link's place
+    # would leave the named file as it was.
+    path = os.path.realpath(path)
     beside = f"{path}.{os.getpid()}.tmp"
     try:
         # The records are the user's memories in full, so the file starts owner-only.
@@ -286,22 +289,20 @@ def main(argv: list[str]) -> int:
     tree = markdown_tree.read_tree(root, profile)
     # A file that is there and was not read is not a record that is gone.
     unread = {item["ref"]: item["reason"] for item in tree.skipped}
-    changes = None
-    if previous is not None:
-        follows_moves = run.mode != MODE_INDEX
-        if follows_moves:
-            write.keep_ids(previous, tree.records)
-        changes = plan.compare(previous, tree.records)
-        if follows_moves:
-            write.keep_moved_ids(tree.records, changes)
+    changes = plan.compare(previous, tree.records) if previous is not None else None
 
     header = run.header()
     written = None
     if store is not None:
         outcome, lines = write.write(
-            run, tree.records, store, previous=previous, unread=unread, dry_run=args.dry_run
+            run, tree.records, store, previous=previous, unread=unread, contested=tree.contested, dry_run=args.dry_run
         )
-        written = {**outcome.to_json(), "store": store.db_path, "agent": args.agent, "unkept": not args.out}
+        written = {
+            **outcome.to_json(),
+            "store": store.db_path,
+            "agent": args.agent,
+            "unkept": not args.out and not args.dry_run,
+        }
         header = {**header, "store": store.db_path, "agent": args.agent}
     else:
         # What the store holds does not change in a run that only reads, so the
@@ -314,7 +315,8 @@ def main(argv: list[str]) -> int:
     from cpersona import config
 
     report = plan.build_report(tree, run, length_cap=config.MAX_CONTENT_LENGTH, changes=changes, write=written)
-    if args.out:
+    if args.out and not args.dry_run:
+        # A dry run changes nothing, and the records file is what later runs act on.
         _keep(args.out, header, lines)
     print(json.dumps(report, ensure_ascii=False, indent=1) if args.json else plan.render(report))
     return 1 if written is not None and (written["stopped"] or written["refused"]) else 0

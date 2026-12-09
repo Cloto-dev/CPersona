@@ -22,6 +22,12 @@ TIME_NONE = "none"
 
 MODE_INDEX = "index"  # the source stays the original; the record is a copy rebuilt from it
 MODE_IMPORT = "import"  # CPersona becomes the original
+#: Why a file was passed over, where the reason says it holds no record at all:
+#: nothing can have moved into such a file.
+EMPTY = "empty"
+OUTSIDE_LINK = "a link that leaves the folder"
+HOLDS_NO_RECORD = frozenset({EMPTY, OUTSIDE_LINK})
+
 MODES = (MODE_INDEX, MODE_IMPORT)
 
 
