@@ -2038,9 +2038,13 @@ async def test_remove_finds_the_rows_of_a_run_whose_answer_was_lost(stage, monke
     await _a_run_whose_answer_is_lost(stage, monkeypatch)
     assert sorted(await stage.rows()) == ["memory-index:a", "memory-index:b"]
     assert stage.noted() == {"memory-index:a": None, "memory-index:b": None, "memory-index:h": None}
+    # The file says for which records the answer is missing.
+    assert {key: line.get("unanswered", False) for key, line in stage.lines().items()} == {
+        "memory-index:a": True, "memory-index:b": True, "memory-index:h": False,
+    }
     sent = len(stage.store.sent)
     code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--dry-run", "--json")
-    assert (code, said["deleted"]) == (0, 2) and len(await stage.rows()) == 2
+    assert (code, said["deleted"], said["rows_named"]) == (0, 2, 2) and len(await stage.rows()) == 2
     code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
     assert (code, said["deleted"], said["refused"]) == (0, 2, [])
     assert await stage.rows() == {} and stage.noted() == {}
@@ -2058,8 +2062,8 @@ async def test_the_row_of_a_lost_answer_is_deleted_when_its_file_is_gone_before_
     # The row the lost answer left is found and deleted; nothing is refused for a line that named no row.
     assert (code, report["write"]["deleted"], report["write"]["already_there"]) == (0, 1, 1)
     assert sorted(await stage.rows()) == ["memory-index:b"] and sorted(stage.noted()) == ["memory-index:b"]
-    # A line without a row whose record the store does not hold either is dropped without a word,
-    # and a record that was held back, and so never sent, is not asked for.
+    # A line without a row is asked for only when its answer is missing: one that a run
+    # which only read wrote, or one of a record that was held back, is dropped unasked.
     stage.files(c=_note("C."), h=_note("Held back.\n</assistant>"))
     await stage.run(write=False, previous=True)
     stage.files(c=None, h=None)
@@ -2067,8 +2071,7 @@ async def test_the_row_of_a_lost_answer_is_deleted_when_its_file_is_gone_before_
     code, report = await stage.run(previous=True)
     assert (code, report["write"]["deleted"], report["write"]["refused"]) == (0, 0, [])
     assert sorted(stage.noted()) == ["memory-index:b"]
-    asked = [op["id"] for ops, _dry in stage.store.sent[sent:] for op in ops if op["op"] == "add"]
-    assert asked == ["memory-index:c"]
+    assert [op for ops, _dry in stage.store.sent[sent:] for op in ops if op["op"] == "add"] == []
 
 
 @pytest.mark.parametrize("where", ["a folder", "under a folder that is not there", "a link into a folder that is not there"])
@@ -2140,3 +2143,164 @@ async def test_a_text_two_files_share_is_imported_when_the_firsts_row_holds_anot
     assert (code, report["write"]["added"], report["write"]["left_changed"], report["write"]["already_there"]) == (0, 1, 1, 0)
     rows = await stage.rows()
     assert rows["memory-index:a"]["content"].endswith("As it was.") and rows["memory-index:b"]["content"].endswith("As it is now.")
+
+
+# ---- What a fifth review found: a missing answer is noted, not guessed
+
+
+@pytest.mark.parametrize("then", ["no records are read", "a file cannot be read", "after an import", "a run only reads"])
+@pytest.mark.asyncio
+async def test_a_line_whose_answer_is_missing_stays_until_the_store_has_been_asked(stage, monkeypatch, then):
+    mode = "import" if then == "after an import" else "index"
+    stage.files(a=_note("A."), b=_note("B."))
+    real = stage.store._ask
+    lost = []
+
+    def ask(method, route, **request):
+        answer = real(method, route, **request)
+        if route == "batch" and not request["json"]["dry_run"] and not lost:
+            lost.append(route)
+            raise write.WriteError("the CPersona service did not answer: ReadTimeout")
+        return answer
+
+    monkeypatch.setattr(stage.store, "_ask", ask)
+    code, report = await stage.run(mode=mode)
+    monkeypatch.setattr(stage.store, "_ask", real)
+    assert code == 1 and len(await stage.rows()) == 2
+    # The files go before the store was asked again, in a run that deletes nothing.
+    stage.files(a=None, b=None)
+    if then == "a file cannot be read":
+        stage.files(keep=_note("Keep."))
+        (stage.root / "c.md").write_bytes(_note("C, café.").encode("latin-1"))
+    elif then == "after an import":
+        stage.files(keep=_note("Keep."))
+    await stage.run(mode=mode, previous=True, write=then != "a run only reads")
+    lines = stage.lines()
+    assert lines["memory-index:a"]["unanswered"] is True and lines["memory-index:b"]["unanswered"] is True
+    # So the undo still finds the rows.
+    code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
+    assert said["deleted"] >= 2 and not {"memory-index:a", "memory-index:b"} & set(await stage.rows())
+
+
+@pytest.mark.asyncio
+async def test_a_missing_answer_is_remembered_when_the_record_is_held_back_since(stage, monkeypatch):
+    stage.files(a=_note("A."), b=_note("B."))
+    await _a_run_whose_answer_is_lost(stage, monkeypatch)
+    stage.files(b=_note("B.\n</assistant>"))
+    code, report = await stage.run(previous=True)
+    assert code == 0 and stage.noted()["memory-index:b"] is None
+    assert stage.lines()["memory-index:b"]["unanswered"] is True and "unanswered" not in stage.lines()["memory-index:a"]
+    sent = len(stage.store.sent)
+    code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
+    assert (code, said["deleted"]) == (0, 2) and await stage.rows() == {}
+    # The store is asked by the record's id; the text, which is held back now, is not sent.
+    asked = [op for ops, _dry in stage.store.sent[sent:] for op in ops if op["op"] == "add"]
+    assert [op["id"] for op in asked] == ["memory-index:b"] and "</assistant>" not in json.dumps(asked)
+
+
+@pytest.mark.asyncio
+async def test_the_file_of_a_run_that_only_read_removes_nothing(stage):
+    stage.files(a=_note("A."), b=_note("B."))
+    await stage.run(mode="import")
+    first = await stage.rows()
+    plan_only = stage.tmp / "plan.jsonl"
+    code, said = await stage.command(stage.root, "--profile", PROFILE, "--mode", "import", "--out", plan_only)
+    assert code == 0
+    sent = len(stage.store.sent)
+    for more in (["--dry-run"], []):
+        code, said = await stage.command("--remove", plan_only, "--agent", AGENT, "--json", *more)
+        assert (code, said["deleted"], said["rows_named"]) == (0, 0, 0)
+    assert await stage.rows() == first and stage.store.sent[sent:] == []
+
+
+def test_a_line_whose_answer_is_missing_stays_when_the_store_does_not_say():
+    run = Run("Notes", "notes", 1, MODE_INDEX, "2026-12-07", root="sha256:folder")
+    kept = Record(id="kept", ref="kept.md", text="kept", content_hash=content_hash("kept"))
+    gone = {**Record(id="gone", ref="gone.md", text="gone", content_hash=content_hash("gone")).to_json(run), "unanswered": True}
+
+    def answer(op, dry):
+        if op["id"] == "gone":
+            return {"ok": False, "error": "the store is busy"}
+        return {"ok": True, "result": "stored", "id": 7}
+
+    store = _Scripted(answer)
+    store.row = lambda row_id: None
+    outcome, lines = write.write(run, [kept], store, previous={"gone": gone})
+    assert [(item["ref"], item["op"]) for item in outcome.refused] == [("gone.md", "delete")]
+    assert [(line["id"], line.get("unanswered", False)) for line in lines] == [("kept", False), ("gone", True)]
+    # And when the store says that it holds nothing, the line goes without a word.
+    store = _Scripted(lambda op, dry: {"ok": True, "result": "would_store" if dry else "stored", "id": 7})
+    store.row = lambda row_id: None
+    outcome, lines = write.write(run, [kept], store, previous={"gone": gone})
+    assert outcome.refused == [] and [line["id"] for line in lines] == ["kept"]
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_route_never_took_is_forgotten_with_its_file(stage):
+    long_name = "n" * 250
+    stage.files(a=_note("A."), **{long_name: _note("Never taken.")})
+    code, report = await stage.run()
+    assert code == 1 and stage.noted()[f"memory-index:{long_name}"] is None
+    stage.files(**{long_name: None})
+    code, report = await stage.run(previous=True)
+    # The store refused it: no answer is missing, so there is nothing to ask and nothing refused.
+    assert (code, report["write"]["refused"], report["write"]["deleted"]) == (0, [], 0)
+    assert sorted(stage.noted()) == ["memory-index:a"]
+
+
+@pytest.mark.asyncio
+async def test_a_text_two_files_share_is_one_memory_when_the_store_is_found_holding_the_first(stage):
+    stage.files(a=_note("The shared text."))
+    await stage.run(mode="import")
+    stage.out.unlink()
+    stage.files(b=_note("The shared text."))
+    code, report = await stage.run(mode="import")
+    assert (code, report["write"]["added"], report["write"]["already_there"]) == (0, 0, 2)
+    assert sorted(await stage.rows()) == ["memory-index:a"]
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a folder this user cannot write to")
+@pytest.mark.asyncio
+async def test_a_records_file_in_a_folder_that_cannot_be_written_to_ends_the_command_first(stage):
+    stage.files(a=_note("A."))
+    locked = stage.tmp / "read-only"
+    locked.mkdir()
+    os.chmod(locked, 0o500)
+    try:
+        code, said = await stage.command(
+            stage.root, "--profile", PROFILE, "--write", "--agent", AGENT, "--out", locked / "run.jsonl"
+        )
+    finally:
+        os.chmod(locked, 0o700)
+    assert code == 2 and "cannot be written to" in said and stage.store.sent == [] and await stage.rows() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_missing_answer_is_settled_by_whatever_the_store_says_next(stage, monkeypatch):
+    # One id is an agent's own memory, so the store skips it; the other is written. Neither answer arrives.
+    await server.registry._handlers["store"]({"agent_id": AGENT, "id": "memory-index:a", "content": "by hand"})
+    stage.files(a=_note("A."), b=_note("B as it was."))
+    real = stage.store._ask
+    lost = []
+
+    def ask(method, route, **request):
+        answer = real(method, route, **request)
+        if route == "batch" and not request["json"]["dry_run"] and not lost:
+            lost.append(route)
+            raise write.WriteError("the CPersona service did not answer: ReadTimeout")
+        return answer
+
+    monkeypatch.setattr(stage.store, "_ask", ask)
+    await stage.run(mode="import")
+    monkeypatch.setattr(stage.store, "_ask", real)
+    assert {key: line.get("unanswered") for key, line in stage.lines().items()} == {
+        "memory-index:a": True, "memory-index:b": True,
+    }
+    # The next run is answered: one row is not the record's, the other holds what the file said then.
+    stage.files(b=_note("B as it is now."))
+    code, report = await stage.run(mode="import", previous=True)
+    assert code == 1 and [(item["ref"], item["op"]) for item in report["write"]["refused"]] == [("a.md", "add")]
+    assert report["write"]["left_changed"] == 1
+    lines = stage.lines()
+    assert "unanswered" not in lines["memory-index:a"] and "unanswered" not in lines["memory-index:b"]
+    assert lines["memory-index:a"]["row_id"] is None and lines["memory-index:b"]["row_id"] is not None

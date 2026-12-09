@@ -400,7 +400,9 @@ folder with a file of the same name. So:
   may be a file that was renamed. The report names it. An empty file and a link
   that leaves the folder hold no record, and do not hold the deletion of other
   rows up. Rows are still added and written over meanwhile, since that leaves
-  every row in place.
+  every row in place. If the unread file is a renamed one and its old name is in
+  use again, the old name's row then holds the new file's text, and the renamed
+  file's text is in the store again once the file can be read.
 - A file renamed, without a change, to a name the store does not take (an id
   under which an agent stored a memory by hand, a name longer than the route
   allows) keeps its old row, so that its text stays in the store. The report
@@ -423,9 +425,12 @@ folder with a file of the same name. So:
 `cpersona import --remove run.jsonl --agent <agent_id>` deletes the rows a run's
 file names, which is how a run is undone as a whole, and leaves in the file the
 rows it could not delete. It takes `--dry-run` too. It deletes a row the run
-wrote even if the memory was edited in the store since. A line that names no
-row is asked for as well, unless its record was held back: a run that stopped
-because the service did not answer may have written rows it could not note.
+wrote even if the memory was edited in the store since. When the service does
+not answer a request to add records, it may still have run it, so the file notes
+for those records that the answer is missing (`"unanswered": true`). The next
+run finds their rows; `--remove`, and a run that deletes, ask the store about
+such a line before dropping it. The file of a run that only read names no rows,
+and `--remove` deletes nothing for it.
 
 The command exits 0 when everything it set out to do was done, 1 when the store
 refused something, a file could not be brought in or the run stopped (the report

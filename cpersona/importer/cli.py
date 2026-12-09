@@ -204,7 +204,8 @@ def _remove(args) -> int:
     elsewhere = _written_elsewhere(args.remove, header, store)
     if elsewhere:
         return _fail(elsewhere)
-    named = sum(1 for row in rows.values() if row.get("row_id") is not None)
+    # The lines that name a row, and the ones whose answer is missing and so may have one.
+    named = sum(1 for row in rows.values() if row.get("row_id") is not None or row.get(write.UNANSWERED))
     if named and not all(header.get(name) for name in ("source", "mode", "root")):
         # Without them no row of the store can be shown to be the file's, and
         # every line would be dropped as naming nothing.

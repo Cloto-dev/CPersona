@@ -49,8 +49,9 @@ run finishes the work, and ``remove`` finds every row a run wrote.
 And a run does not delete on evidence it does not have: not when it read no
 records, not while a file whose text it does not know may be the record under a
 new name, and not the row whose text it failed to write under another name.
-Nor does it forget on such evidence: a line without a row may stand for a row
-whose answer was lost, so the store is asked before the line is dropped.
+Nor does it forget on such evidence. When the service does not answer a request
+to add records, it may have run it: the lines of those records say that their
+answer is missing, and such a line stays until the store has been asked.
 
 A record with a line that is held back is not written, and its row, if it has
 one, stays as it was.
@@ -139,6 +140,11 @@ def _row_of(line: dict | None) -> int | None:
     return row_id if isinstance(row_id, int) else None
 
 
+#: On a line of the records file: the store was asked to add the record and did
+#: not answer, so the record may have a row that the file has no number for.
+UNANSWERED = "unanswered"
+
+
 def _unread_file(ref: str, unread: dict[str, str]) -> str | None:
     """The file a record came from, when that file is there and was not read.
 
@@ -183,12 +189,11 @@ class Book:
         self.unread = [(line, unread[file_of[line["id"]]]) for line in rows if file_of[line["id"]]]
         #: Rows an earlier run wrote for records that are gone from the source.
         self.gone = [line for line in rows if not file_of[line["id"]]]
-        #: Lines without a row, for records that are gone and were not held back.
-        #: A request whose answer was lost may have written them, so the store is
-        #: asked before they are forgotten. They are asked for when rows are
-        #: deleted, and a run that deletes nothing drops them unasked.
+        #: The ids whose answer is missing: no row is noted, and there may be one.
+        self.unknown = {key for key, line in previous.items() if line.get(UNANSWERED)}
+        #: Their lines, for records that are gone: the store is asked before one is dropped.
         self.unsure = [
-            line for line in rest if _row_of(line) is None and not line.get("held") and not file_of[line["id"]]
+            line for line in rest if _row_of(line) is None and line.get(UNANSWERED) and not file_of[line["id"]]
         ]
         #: Files in the folder whose text is in no record of this run, with the
         #: reason: any of them may be a record that is gone, under a new name.
@@ -199,14 +204,20 @@ class Book:
         self._lines: dict[str, dict] = dict(self.before)
         self._dropped: set[str] = set()
 
+    def unanswered(self, record: Record) -> None:
+        """The store was asked to add the record, and no answer came."""
+        self.unknown.add(record.id)
+
     def wrote(self, record: Record, row_id: int) -> None:
         """The store holds the record as it reads now, in this row."""
+        self.unknown.discard(record.id)
         record.row_id = row_id
         self._lines[record.id] = record.to_json(self.run)
 
     def holds(self, record: Record, row_id: int, held: dict) -> None:
         """A row found in the store is the record's, and holds another text than the record's."""
         first, _, body = str(held.get("content", "")).partition("\n")
+        self.unknown.discard(record.id)
         self._lines[record.id] = {
             **record.to_json(self.run),
             "row_id": row_id,
@@ -221,11 +232,13 @@ class Book:
 
     def none(self, record: Record) -> None:
         """The store answered for this record, and holds no row that is the record's."""
+        self.unknown.discard(record.id)
         self._lines.pop(record.id, None)
 
     def lines(self) -> list[dict]:
         out = [self._lines.get(record.id) or record.to_json(self.run) for record in self.records]
-        kept = self.waiting + [line for line in self.gone if line["id"] not in self._dropped]
+        out = [{**line, UNANSWERED: True} if line["id"] in self.unknown else line for line in out]
+        kept = self.waiting + [line for line in self.gone + self.unsure if line["id"] not in self._dropped]
         return out + kept
 
 
@@ -244,7 +257,7 @@ def _batches(items: list, op_of: Callable[[object], dict]) -> Iterator[list[tupl
         yield batch
 
 
-def _sent(store: Store, batch: list[tuple], dry_run: bool) -> Iterator[tuple]:
+def _sent(store: Store, batch: list[tuple], dry_run: bool, lost: Callable[[object], None]) -> Iterator[tuple]:
     try:
         answers = store.send([op for _item, op in batch], dry_run)
     except NotRun as refusal:
@@ -257,9 +270,14 @@ def _sent(store: Store, batch: list[tuple], dry_run: bool) -> Iterator[tuple]:
             yield batch[0][0], {"ok": False, "error": str(refusal)}
             return
         half = len(batch) // 2
-        yield from _sent(store, batch[:half], dry_run)
-        yield from _sent(store, batch[half:], dry_run)
+        yield from _sent(store, batch[:half], dry_run, lost)
+        yield from _sent(store, batch[half:], dry_run, lost)
         return
+    except WriteError:
+        # No answer is not a refusal: the service may have run the request.
+        for item, _op in batch:
+            lost(item)
+        raise
     for (item, _op), answer in zip(batch, answers):
         if answer.get("persisted") is False:
             # A paused store answers a write as done and keeps none of it. The
@@ -270,14 +288,21 @@ def _sent(store: Store, batch: list[tuple], dry_run: bool) -> Iterator[tuple]:
         yield item, answer
 
 
-def _answers(store: Store, items: list, op_of: Callable[[object], dict], dry_run: bool) -> Iterator[tuple]:
+def _answers(
+    store: Store,
+    items: list,
+    op_of: Callable[[object], dict],
+    dry_run: bool,
+    lost: Callable[[object], None] = lambda item: None,
+) -> Iterator[tuple]:
     """Each item with the store's answer to its operation.
 
     A batch is sent when the answers of the one before have been taken, so a run
-    that stops at one batch has already noted what the earlier ones did.
+    that stops at one batch has already noted what the earlier ones did. ``lost``
+    is told each item of a request that got no answer.
     """
     for batch in _batches(items, op_of):
-        yield from _sent(store, batch, dry_run)
+        yield from _sent(store, batch, dry_run, lost)
 
 
 @dataclass(frozen=True)
@@ -332,8 +357,11 @@ def _holds_text(held: dict, run: Run, record: Record) -> bool:
 
 
 def _again(line: dict) -> dict:
-    """The add that asks the store for a line's row: under the record's id, as it was written."""
-    return {"op": "add", "id": line["id"], "content": line["provenance_line"] + "\n" + line["text"]}
+    """The add that asks the store for a line's row: the store finds it by the record's id.
+
+    The text is not sent: a line can be of a record that is held back now.
+    """
+    return {"op": "add", "id": line["id"], "content": line["provenance_line"]}
 
 
 def _add(run: Run, record: Record) -> dict:
@@ -432,7 +460,7 @@ def write(
         def settle(batch: list[Record]) -> set[str]:
             """Ask the store to hold each record. Returns the ids of those whose text a row now holds."""
             held_now: set[str] = set()
-            for record, answer in _answers(store, batch, lambda record: _add(run, record), dry_run):
+            for record, answer in _answers(store, batch, lambda record: _add(run, record), dry_run, book.unanswered):
                 result, row_id = answer.get("result"), answer.get("id")
                 if result == "stored" and isinstance(row_id, int):
                     outcome.added += 1
@@ -516,7 +544,7 @@ def write(
         elif not records:
             _kept(outcome, book.gone, lambda line: "this run read no records, and nothing is deleted on that evidence")
         elif book.strays:
-            stray = min(book.strays)
+            stray = next(iter(book.strays))
             _kept(
                 outcome,
                 book.gone,
@@ -612,9 +640,8 @@ def remove(header: dict, lines: list[dict], store: Store, *, dry_run: bool = Fal
     Returns what was done and the lines whose rows are still there.
     """
     outcome = Outcome(dry_run=dry_run)
-    # A line without a row is asked for too, unless its record was held back and
-    # so never sent: the run may have stopped before the store's answer came.
-    asked = [line for line in lines if _row_of(line) is not None or not line.get("held")]
+    # A line whose answer is missing is asked for too: it may have a row.
+    asked = [line for line in lines if _row_of(line) is not None or line.get(UNANSWERED)]
     gone: set[str] = set()
     try:
         _delete(store, Origin.of(header), asked, dry_run, outcome, lambda line: gone.add(line["id"]))
