@@ -1777,7 +1777,12 @@ def test_the_writes_before_a_pause_are_noted():
     }
     outcome, lines = write.write(run, records, _Scripted(lambda op, dry: answers[op["id"]]))
     assert "persistence is paused" in outcome.stopped and outcome.added == 1
+    # The paused operation is why the run stopped, not something the store refused.
+    assert outcome.refused == []
     assert [line["row_id"] for line in lines] == [11, None, None]
+    # The answer after the paused one was not read, and a pause can end between two operations:
+    # that record may have a row, and its line says so. The paused one has none.
+    assert [line.get("unanswered", False) for line in lines] == [False, False, True]
 
 
 @pytest.mark.asyncio
@@ -2304,3 +2309,44 @@ async def test_a_missing_answer_is_settled_by_whatever_the_store_says_next(stage
     lines = stage.lines()
     assert "unanswered" not in lines["memory-index:a"] and "unanswered" not in lines["memory-index:b"]
     assert lines["memory-index:a"]["row_id"] is None and lines["memory-index:b"]["row_id"] is not None
+
+
+# ---- What a sixth review found: answers that arrived and were not read
+
+
+@pytest.mark.asyncio
+async def test_the_answers_after_a_row_that_could_not_be_read_are_noted_as_missing(stage, monkeypatch):
+    stage.files(b=_note("B."))
+    await stage.run(out=False)  # b's row is there, and no file names it
+    stage.files(a=_note("A."), c=_note("C."))
+    real = stage.store.row
+    reads = []
+
+    def row(row_id):
+        reads.append(row_id)
+        if len(reads) == 1:
+            raise write.WriteError("the CPersona service did not answer: gone")
+        return real(row_id)
+
+    # One request adds a and c and finds b; the read of b's row fails, and the run stops there.
+    monkeypatch.setattr(stage.store, "row", row)
+    code, report = await stage.run()
+    monkeypatch.setattr(stage.store, "row", real)
+    assert code == 1 and report["write"]["stopped"] and sorted(await stage.rows()) == [
+        "memory-index:a", "memory-index:b", "memory-index:c",
+    ]
+    lines = stage.lines()
+    assert lines["memory-index:a"]["row_id"] is not None and "unanswered" not in lines["memory-index:a"]
+    # b was not settled and c's answer was not read: neither has a number, and both may have a row.
+    for key in ("memory-index:b", "memory-index:c"):
+        assert lines[key]["row_id"] is None and lines[key]["unanswered"] is True
+    # So the undo of the stopped run finds all three.
+    code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--dry-run", "--json")
+    assert (code, said["deleted"]) == (0, 3)
+    # And the next run settles them: the rows are found, and no answer is missing any more.
+    stage.files(c=None)
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["deleted"], report["write"]["already_there"]) == (0, 1, 2)
+    rows = await stage.rows()
+    assert stage.noted() == {key: row["id"] for key, row in rows.items()} and sorted(rows) == ["memory-index:a", "memory-index:b"]
+    assert all("unanswered" not in line for line in stage.lines().values())

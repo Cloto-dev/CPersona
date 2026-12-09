@@ -50,8 +50,10 @@ And a run does not delete on evidence it does not have: not when it read no
 records, not while a file whose text it does not know may be the record under a
 new name, and not the row whose text it failed to write under another name.
 Nor does it forget on such evidence. When the service does not answer a request
-to add records, it may have run it: the lines of those records say that their
-answer is missing, and such a line stays until the store has been asked.
+to add records, or the run stops before every answer was read and settled, a
+record may have a row the run knows nothing of: the lines of those records say
+that their answer is missing, and such a line stays until the store has been
+asked.
 
 A record with a line that is held back is not written, and its row, if it has
 one, stays as it was.
@@ -257,7 +259,8 @@ def _batches(items: list, op_of: Callable[[object], dict]) -> Iterator[list[tupl
         yield batch
 
 
-def _sent(store: Store, batch: list[tuple], dry_run: bool, lost: Callable[[object], None]) -> Iterator[tuple]:
+def _sent(store: Store, batch: list[tuple], dry_run: bool, lost: Callable[[object], None]) -> Iterator[list[tuple]]:
+    """The answers to a batch, as one list for each request the store answered."""
     try:
         answers = store.send([op for _item, op in batch], dry_run)
     except NotRun as refusal:
@@ -267,7 +270,7 @@ def _sent(store: Store, batch: list[tuple], dry_run: bool, lost: Callable[[objec
         # operation stands alone, and that one is answered here instead of
         # stopping every run at the same record.
         if len(batch) == 1:
-            yield batch[0][0], {"ok": False, "error": str(refusal)}
+            yield [(batch[0][0], {"ok": False, "error": str(refusal)})]
             return
         half = len(batch) // 2
         yield from _sent(store, batch[:half], dry_run, lost)
@@ -278,31 +281,43 @@ def _sent(store: Store, batch: list[tuple], dry_run: bool, lost: Callable[[objec
         for item, _op in batch:
             lost(item)
         raise
-    for (item, _op), answer in zip(batch, answers):
-        if answer.get("persisted") is False:
-            # A paused store answers a write as done and keeps none of it. The
-            # operations before this one were kept, and have been noted.
-            raise WriteError(
-                "the store is not keeping writes now (persistence is paused there); resume it and run this again"
-            )
-        yield item, answer
+    pairs = [(item, answer) for (item, _op), answer in zip(batch, answers)]
+    paused = next((at for at, (_item, answer) in enumerate(pairs) if answer.get("persisted") is False), None)
+    if paused is None:
+        yield pairs
+        return
+    # A paused store answers a write as done and keeps none of it. The answers
+    # after that one are not read, and a pause can end between two operations,
+    # so those records are not known to have no row. The operations before it
+    # were kept, and are handed on to be noted.
+    for item, _answer in pairs[paused + 1 :]:
+        lost(item)
+    yield pairs[:paused]
+    raise WriteError("the store is not keeping writes now (persistence is paused there); resume it and run this again")
 
 
-def _answers(
+def _answered(
     store: Store,
     items: list,
     op_of: Callable[[object], dict],
     dry_run: bool,
     lost: Callable[[object], None] = lambda item: None,
-) -> Iterator[tuple]:
-    """Each item with the store's answer to its operation.
+) -> Iterator[list[tuple]]:
+    """The store's answers, a request at a time: each item of a request with the answer to its operation.
 
-    A batch is sent when the answers of the one before have been taken, so a run
-    that stops at one batch has already noted what the earlier ones did. ``lost``
-    is told each item of a request that got no answer.
+    A request is sent when the answers of the one before have been taken, so a
+    run that stops at one request has already noted what the earlier ones did.
+    ``lost`` is told each item whose answer is missing: the service did not
+    answer the request, or the answer was not read.
     """
     for batch in _batches(items, op_of):
         yield from _sent(store, batch, dry_run, lost)
+
+
+def _answers(store: Store, items: list, op_of: Callable[[object], dict], dry_run: bool) -> Iterator[tuple]:
+    """Each item with the store's answer to its operation, for operations that write no new row."""
+    for pairs in _answered(store, items, op_of, dry_run):
+        yield from pairs
 
 
 @dataclass(frozen=True)
@@ -460,7 +475,8 @@ def write(
         def settle(batch: list[Record]) -> set[str]:
             """Ask the store to hold each record. Returns the ids of those whose text a row now holds."""
             held_now: set[str] = set()
-            for record, answer in _answers(store, batch, lambda record: _add(run, record), dry_run, book.unanswered):
+
+            def take(record: Record, answer: dict) -> None:
                 result, row_id = answer.get("result"), answer.get("id")
                 if result == "stored" and isinstance(row_id, int):
                     outcome.added += 1
@@ -496,6 +512,16 @@ def write(
                 else:
                     outcome.refused.append({"ref": record.ref, "op": "add", "why": _why(answer)})
                     unwritten[record.content_hash] = record.ref
+
+            for pairs in _answered(store, batch, lambda record: _add(run, record), dry_run, book.unanswered):
+                for at, (record, answer) in enumerate(pairs):
+                    try:
+                        take(record, answer)
+                    except WriteError:
+                        # This answer could not be settled, and the ones after it were not read.
+                        for later, _answer in pairs[at:]:
+                            book.unanswered(later)
+                        raise
             return held_now
 
         while to_add:

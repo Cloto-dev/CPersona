@@ -12995,8 +12995,8 @@ MUTATIONS += [
         tests=('tests/test_import_write.py',),
         target='import --write: the writes a store kept before it was paused are noted',
         file='cpersona/importer/write.py',
-        find='        if answer.get("persisted") is False:\n',
-        replace='        if False:\n',
+        find='    paused = next((at for at, (_item, answer) in enumerate(pairs) if answer.get("persisted") is False), None)\n',
+        replace='    paused = None\n',
         breaks='a paused store is taken to have kept every write, and the records file names rows that do not exist',
         expect='test_import_write.py::test_a_paused_store_stops_the_run, test_the_writes_before_a_pause_are_noted',
     ),
@@ -13109,6 +13109,16 @@ MUTATIONS += [
         replace='asked = list(lines)',
         breaks='the file of a run that only read deletes the rows another run wrote under the same ids',
         expect='test_import_write.py::test_the_file_of_a_run_that_only_read_removes_nothing',
+    ),
+    Mutation(
+        id='M1399',
+        tests=('tests/test_import_write.py',),
+        target='import --write: an answer that arrived and was not read is noted as missing',
+        file='cpersona/importer/write.py',
+        find='                        for later, _answer in pairs[at:]:\n                            book.unanswered(later)\n                        raise\n',
+        replace='                        raise\n',
+        breaks='when a run stops at a row it cannot read, the rows the same request added are named by nothing, and the undo leaves them',
+        expect='test_import_write.py::test_the_answers_after_a_row_that_could_not_be_read_are_noted_as_missing',
     ),
 ]
 

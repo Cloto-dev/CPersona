@@ -426,8 +426,9 @@ folder with a file of the same name. So:
 file names, which is how a run is undone as a whole, and leaves in the file the
 rows it could not delete. It takes `--dry-run` too. It deletes a row the run
 wrote even if the memory was edited in the store since. When the service does
-not answer a request to add records, it may still have run it, so the file notes
-for those records that the answer is missing (`"unanswered": true`). The next
+not answer a request to add records, or the run stops before it has read every
+answer, the service may still have added them, so the file notes for those
+records that the answer is missing (`"unanswered": true`). The next
 run finds their rows; `--remove`, and a run that deletes, ask the store about
 such a line before dropping it. The file of a run that only read names no rows,
 and `--remove` deletes nothing for it.
