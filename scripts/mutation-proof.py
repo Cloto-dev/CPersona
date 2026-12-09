@@ -6659,6 +6659,36 @@ MUTATIONS += [
         breaks="lite stops quoting a short held record ahead of the window's long ones, an order no registered test measured",
         expect='test_2618_held_short_record_floor.py::test_under_lite_a_short_held_record_is_quoted_whole_ahead_of_a_window_item',
     ),
+    Mutation(
+        id='M1348',
+        tests=('tests/test_rows_by_id_plan.py',),
+        target='bug-1035: _rows_by_id_statement - the agent term carries the unary plus',
+        file='cpersona/reconstruct.py',
+        find='    return f"SELECT {columns} FROM {table} WHERE +agent_id = ? AND id IN ({marks})"\n',
+        replace='    return f"SELECT {columns} FROM {table} WHERE agent_id = ? AND id IN ({marks})"\n',
+        breaks="the by-id reads walk every row of the agent through an index that leads with agent_id",
+        expect='test_rows_by_id_plan.py::test_the_rows_are_looked_up_by_key',
+    ),
+    Mutation(
+        id='M1349',
+        tests=('tests/test_rows_by_id_plan.py',),
+        target='bug-1035: _rows_by_id_statement - the plus leaves the agent term in the filter',
+        file='cpersona/reconstruct.py',
+        find='    return f"SELECT {columns} FROM {table} WHERE +agent_id = ? AND id IN ({marks})"\n',
+        replace='    return f"SELECT {columns} FROM {table} WHERE ? IS NOT NULL AND id IN ({marks})"\n',
+        breaks="a by-id read returns another agent's rows",
+        expect='test_rows_by_id_plan.py::test_another_agents_ids_return_nothing',
+    ),
+    Mutation(
+        id='M1350',
+        tests=('tests/test_rows_by_id_plan.py',),
+        target='bug-1035: _current_sets - the text read goes through the shared statement',
+        file='cpersona/reconstruct.py',
+        find='                        _rows_by_id_statement(table, f"id, {column}", marks), [agent_id, *batch]\n',
+        replace='                        f"SELECT id, {column} FROM {table} WHERE agent_id = ? AND id IN ({marks})", [agent_id, *batch]\n',
+        breaks="the text read is written out at the call site without the plus and walks the agent's rows again",
+        expect='test_rows_by_id_plan.py::test_no_select_spells_the_agent_term_without_the_plus',
+    ),
 ]
 
 

@@ -171,8 +171,7 @@ async def for_refs(
                     batch = ids[offset : offset + 500]
                     marks = ",".join("?" for _ in batch)
                     for row_id, text in await db.execute_fetchall(
-                        f"SELECT id, {column} FROM {table} WHERE agent_id = ? AND id IN ({marks})",
-                        [agent_id, *batch],
+                        reconstruct._rows_by_id_statement(table, f"id, {column}", marks), [agent_id, *batch]
                     ):
                         if text:
                             known[f"{kind}:{row_id}"] = text

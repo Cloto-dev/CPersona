@@ -14123,6 +14123,22 @@
       "fix_sketch": "Name the eight extra keyword places and the eight depth places in the held_places sentence, mirror it in the Japanese page, and say in the far seats' docstring and setting comment that the keyword seat, when asked for, comes before them.",
       "note": "Found by an inventory of the held places on 2026-11-29; confirmed by reading the code and the page.",
       "fix_note": "Documentation and comments only, after 2.6.18: the held_places sentence (English and Japanese) now names pro's eight extra keyword places and eight depth places, and the far seats' docstring and setting comment place them after the keyword seat when the call asks for one. No behaviour changes."
+    },
+    {
+      "id": "bug-1035",
+      "summary": "(MEDIUM) Every reconstruct, and every recall that reads an excerpt's text, walked all of the agent's stored rows to fetch the few it quotes. The reads that hydrate rows by id (`_current_sets` and the context read in cpersona/reconstruct.py, the text read in cpersona/excerpts.py) asked `WHERE agent_id = ? AND id IN (...)`. A planner with no statistics (nothing in this package runs ANALYZE) answers four or more ids of that shape through an index that leads with agent_id instead of the primary key, and for the stored text that index is idx_memories_dedup_content, which holds the text itself: each statement read every text the agent has stored. Measured for twenty ids of one agent: 8.65 ms at 10,000 memories and 43.24 ms at 50,000 under SQLite 3.53.1, and 91.92 ms at 9,923 memories under SQLite 3.40.1, against 0.02 to 0.08 ms by key. The cost grows with the number of memories the agent holds, on every call.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-09T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/reconstruct.py",
+      "pattern": "the ids stay the access path \\(bug-1035\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "performance",
+      "fix_sketch": "Write the agent term with a unary plus in the three by-id reads, as the lost-embedding probe (bug-417) and the merge's source reads already do, so the ids stay the access path.",
+      "note": "bug-949's note measured these by-id hydrates at 0.1 to 8.8 ms per statement on one store and left them as they were. Measured again where one agent holds most of the store, the walk is 8.65 ms at 10,000 memories and grows in step with the agent's rows, and under SQLite 3.40.1 it is 91.92 ms at 9,923, which is no longer small beside the rest of a call. Found while measuring what a cache of the block reads could save: nearly all of the time such a cache removed was this statement, and the block reads themselves were about 1 ms. The DELETE statements of delete_agent_data have the same shape and are not changed here.",
+      "fix_note": "The three reads share one statement, `_rows_by_id_statement` in cpersona/reconstruct.py, which spells the agent term `+agent_id = ?`. tests/test_rows_by_id_plan.py plans it over twenty ids for the four table and column shapes its callers use and requires the primary key with no agent_id term in the plan (red for all four with the plus removed), checks that another agent's ids still return nothing, and fails if any SELECT in the package spells the by-id filter without the plus. The rows returned are unchanged.",
+      "fixed_in": "2.6.19"
     }
   ]
 }

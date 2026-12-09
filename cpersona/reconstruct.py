@@ -573,10 +573,7 @@ async def _read_candidates(agent_id: str, candidates: list[_Candidate]) -> dict[
             for offset in range(0, len(ids), 500):
                 batch = ids[offset:offset + 500]
                 placeholders = ",".join("?" for _ in batch)
-                cursor = await db.execute(
-                    f"SELECT {columns} FROM {table} WHERE agent_id = ? AND id IN ({placeholders})",
-                    [agent_id, *batch],
-                )
+                cursor = await db.execute(_rows_by_id_statement(table, columns, placeholders), [agent_id, *batch])
                 for row_id, project, channel, *times in await cursor.fetchall():
                     by_id[row_id].context = (project or "", channel or "")
                     if times:
@@ -997,6 +994,23 @@ def _int8_cosines(block_rows: list[tuple], query_vec) -> list[float] | None:
     return [float(c) for c in cosines]
 
 
+def _rows_by_id_statement(table: str, columns: str, marks: str) -> str:
+    """One agent's rows of ``table`` among the ids ``marks`` binds, read by primary key.
+
+    `+agent_id`: the unary plus keeps the planner from constraining an index that
+    leads with agent_id by this term, so the ids stay the access path (bug-1035).
+    Without it, and with no table statistics (nothing in this package runs ANALYZE),
+    four or more ids are answered by walking every row of the agent through such an
+    index. For a read of the stored text that index is idx_memories_dedup_content,
+    which holds the text itself, so each statement read every text the agent has
+    stored to return a handful. Measured for twenty ids of one agent: 8.65 ms at
+    10,000 memories and 43.24 ms at 50,000 under SQLite 3.53.1, and 91.92 ms at
+    9,923 under SQLite 3.40.1, against 0.02 to 0.08 ms by key. The lost-embedding
+    probe in vector.py carries the same plus for the same reason (bug-417).
+    """
+    return f"SELECT {columns} FROM {table} WHERE +agent_id = ? AND id IN ({marks})"
+
+
 async def _current_sets(
     agent_id: str, node_claims: list[_Candidate], block_claims: list[_Candidate]
 ) -> tuple[dict[str, tuple[str, list[tuple]]], set[str], dict[str, tuple[str, list[tuple]]]]:
@@ -1037,8 +1051,7 @@ async def _current_sets(
                 marks = ",".join("?" for _ in batch)
                 texts = dict(
                     await db.execute_fetchall(
-                        f"SELECT id, {column} FROM {table} WHERE agent_id = ? AND id IN ({marks})",
-                        [agent_id, *batch],
+                        _rows_by_id_statement(table, f"id, {column}", marks), [agent_id, *batch]
                     )
                 )
                 ends: dict[int, list[int]] = {}
