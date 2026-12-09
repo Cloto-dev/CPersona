@@ -545,6 +545,8 @@ effective_budget = min(budget_base, max_budget)
     compete in the evidence order; a record with no current block set keeps its
     place in the floor
     ([evidence allocation](EVIDENCE_ALLOCATION_DESIGN.md#the-first-record-only)).
+    `CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first-lite` does this for `lite` only
+    and leaves `pro`, and a call that names no mode, on today's floor.
   - Both ask their candidate recall for one **keyword seat** (2.6.9), and so
     does a call that names no mode from 2.6.12: a place
     held, like the block arm's reservation, for a row only the keyword arms

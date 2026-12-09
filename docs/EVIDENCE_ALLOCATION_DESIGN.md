@@ -163,7 +163,8 @@ record, and none of them is cut, since the record fits one quote. A later record
 of one block stays one passage, scored by that block's cosine, and competes the
 same way. A record with no current block set has no score to compete with, so
 it keeps its place in the floor, and a store with no block index answers as it
-does under the default, `short`.
+does under the default, `short`. `first-lite` applies `first` to `mode: "lite"`
+only; `pro`, and a call that names no mode, answer as under `short`.
 
 On the development questions of the private real-use pack, quoting no record
 whole showed every evidence record on 7.66 points more `lite` questions and
