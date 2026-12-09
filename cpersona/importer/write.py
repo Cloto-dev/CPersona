@@ -81,6 +81,11 @@ class WriteError(RuntimeError):
     """The store's service could not be reached, or did not answer as the route does."""
 
 
+#: What ends a run before its end: the store, or the person at the keyboard. A
+#: run that is interrupted notes what it did like one the store stopped.
+STOPS = (WriteError, KeyboardInterrupt)
+
+
 class NotRun(WriteError):
     """The service refused the whole request before running any of it: too long, or not as the route takes it."""
 
@@ -276,7 +281,7 @@ def _sent(store: Store, batch: list[tuple], dry_run: bool, lost: Callable[[objec
         yield from _sent(store, batch[:half], dry_run, lost)
         yield from _sent(store, batch[half:], dry_run, lost)
         return
-    except WriteError:
+    except STOPS:
         # No answer is not a refusal: the service may have run the request.
         for item, _op in batch:
             lost(item)
@@ -517,7 +522,7 @@ def write(
                 for at, (record, answer) in enumerate(pairs):
                     try:
                         take(record, answer)
-                    except WriteError:
+                    except STOPS:
                         # This answer could not be settled, and the ones after it were not read.
                         for later, _answer in pairs[at:]:
                             book.unanswered(later)
@@ -590,8 +595,8 @@ def write(
             twin_of = {record.content_hash: record.ref for record in records}
             going = [line for line in book.gone if line["content_hash"] not in unwritten]
             _delete(store, origin, going + book.unsure, dry_run, outcome, book.forget, twin_of)
-    except WriteError as error:
-        outcome.stopped = str(error)
+    except STOPS as error:
+        outcome.stopped = str(error) or "interrupted"
     return outcome, book.lines()
 
 
@@ -671,8 +676,8 @@ def remove(header: dict, lines: list[dict], store: Store, *, dry_run: bool = Fal
     gone: set[str] = set()
     try:
         _delete(store, Origin.of(header), asked, dry_run, outcome, lambda line: gone.add(line["id"]))
-    except WriteError as error:
-        outcome.stopped = str(error)
+    except STOPS as error:
+        outcome.stopped = str(error) or "interrupted"
     return outcome, [line for line in asked if line["id"] not in gone]
 
 

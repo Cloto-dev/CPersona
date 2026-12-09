@@ -437,7 +437,8 @@ The command exits 0 when everything it set out to do was done, 1 when the store
 refused something, a file could not be brought in or the run stopped (the report
 lists what), and 2 when it was not given what it needs: that includes a records
 file (`--out`) that could not be written, which is found before anything is
-sent.
+sent. Interrupting the command from the keyboard stops the run like any other
+stop: it reports what it did, keeps the records file and exits 1.
 
 What a rewrite does not change: a row keeps the time and the metadata it was
 first written with (`update_memory` replaces the content only), so after an edit

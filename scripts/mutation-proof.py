@@ -13120,6 +13120,16 @@ MUTATIONS += [
         breaks='when a run stops at a row it cannot read, the rows the same request added are named by nothing, and the undo leaves them',
         expect='test_import_write.py::test_the_answers_after_a_row_that_could_not_be_read_are_noted_as_missing',
     ),
+    Mutation(
+        id='M1400',
+        tests=('tests/test_import_write.py',),
+        target='import --write: a run interrupted from the keyboard notes what it did and keeps its records file',
+        file='cpersona/importer/write.py',
+        find='    except STOPS as error:\n        outcome.stopped = str(error) or "interrupted"\n    return outcome, book.lines()\n',
+        replace='    except WriteError as error:\n        outcome.stopped = str(error) or "interrupted"\n    return outcome, book.lines()\n',
+        breaks='an interrupted run writes no records file, and the rows it stored are named by nothing',
+        expect='test_import_write.py::test_an_interrupted_run_notes_what_it_did_and_what_it_does_not_know',
+    ),
 ]
 
 

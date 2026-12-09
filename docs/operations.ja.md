@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/operations.md@blob:a2ef7d18e7dc88cdb342d187dafa9d5e78b39909 -->
+<!-- i18n-source: docs/operations.md@blob:0f7b8a16f37395e6c1b45ee009cce5b8c4ecc3ee -->
 
 # 運用 Runbook
 
@@ -435,6 +435,8 @@ cpersona import <folder> --profile <name> --write --agent <agent_id> --out run.j
 ファイルを取り込めなかったか、実行が止まった時は 1 (内容は報告に一覧が
 出ます)、必要なものが与えられなかった時は 2 で終了します。書き込めない
 レコードファイル (`--out`) もこれに含まれ、何も送る前に見つかります。
+キーボードからコマンドを中断すると、ほかの停止と同じように実行が止まり
+ます。行ったことを報告し、レコードファイルを残して 1 で終了します。
 
 書き換えで変わらない点もあります。行は最初に書き込まれた時の時刻とメタデータを
 保ちます (`update_memory` が置き換えるのは本文だけです)。そのため、編集の後も

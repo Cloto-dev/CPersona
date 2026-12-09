@@ -2350,3 +2350,94 @@ async def test_the_answers_after_a_row_that_could_not_be_read_are_noted_as_missi
     rows = await stage.rows()
     assert stage.noted() == {key: row["id"] for key, row in rows.items()} and sorted(rows) == ["memory-index:a", "memory-index:b"]
     assert all("unanswered" not in line for line in stage.lines().values())
+
+
+# ---- A run the person at the keyboard stops is a run that stopped
+
+
+def _stopped(call):
+    """What the call returns. An interrupt that leaves it fails the test, and does not end the test run."""
+    try:
+        return call()
+    except KeyboardInterrupt:
+        pytest.fail("the interrupt left the writer, which then noted nothing")
+
+
+def _interrupted_at(request: int, row_reads: int = 0):
+    """A store that takes requests of two until the one numbered ``request``, or until a row is read."""
+    taken: list[str] = []
+    seen = {"requests": 0}
+
+    class Store:
+        def send(self, ops, dry_run):
+            seen["requests"] += 1
+            if seen["requests"] == request:
+                raise KeyboardInterrupt
+            taken.extend(op.get("id", "") for op in ops)
+            return [
+                {"ok": True, "result": "skipped", "id": 7} if row_reads and op["id"] == "r1"
+                else {"ok": True, "result": "stored", "id": 100 + int(op["id"][1:])}
+                for op in ops
+            ]
+
+        def row(self, row_id):
+            raise KeyboardInterrupt
+
+    return Store(), taken
+
+
+def test_an_interrupted_run_notes_what_it_did_and_what_it_does_not_know(monkeypatch):
+    monkeypatch.setattr(write, "BATCH_SIZE", 2)
+    run = Run("Notes", "notes", 1, MODE_INDEX, "2026-12-07", root="sha256:folder")
+    records = [Record(id=f"r{n}", ref=f"r{n}.md", text=f"t{n}", content_hash=content_hash(f"t{n}")) for n in range(5)]
+    # Interrupted while the second request is with the service.
+    store, taken = _interrupted_at(2)
+    outcome, lines = _stopped(lambda: write.write(run, records, store))
+    assert outcome.stopped == "interrupted" and outcome.added == 2 and taken == ["r0", "r1"]
+    assert [(line["row_id"], line.get("unanswered", False)) for line in lines] == [
+        (100, False), (101, False), (None, True), (None, True), (None, False),
+    ]
+    # Interrupted while a row is read to settle the second answer of the first request.
+    records = [Record(id=f"r{n}", ref=f"r{n}.md", text=f"t{n}", content_hash=content_hash(f"t{n}")) for n in range(5)]
+    store, taken = _interrupted_at(0, row_reads=1)
+    outcome, lines = _stopped(lambda: write.write(run, records, store))
+    assert outcome.stopped == "interrupted" and outcome.added == 1
+    assert [(line["row_id"], line.get("unanswered", False)) for line in lines] == [
+        (100, False), (None, True), (None, False), (None, False), (None, False),
+    ]
+
+
+def test_an_interrupted_removal_leaves_the_lines_it_did_not_get_to():
+    header = {"source": "Notes", "mode": MODE_INDEX, "root": "sha256:folder"}
+    run = Run("Notes", "notes", 1, MODE_INDEX, "2026-12-07", root="sha256:folder")
+    record = Record(id="r0", ref="r0.md", text="t0", content_hash=content_hash("t0"))
+    line = {**record.to_json(run), "row_id": 5}
+    store, _taken = _interrupted_at(0)
+    outcome, left = _stopped(lambda: write.remove(header, [line], store))
+    assert outcome.stopped == "interrupted" and outcome.deleted == 0 and left == [line]
+
+
+@pytest.mark.asyncio
+async def test_the_command_keeps_the_records_file_of_a_run_that_was_interrupted(stage, monkeypatch):
+    stage.files(a=_note("A."), b=_note("B."))
+    real = stage.store._ask
+
+    def ask(method, route, **request):
+        answer = real(method, route, **request)
+        if route == "batch" and not request["json"]["dry_run"]:
+            raise KeyboardInterrupt  # the service ran the request, and the answer was never read
+        return answer
+
+    monkeypatch.setattr(stage.store, "_ask", ask)
+    try:
+        code, report = await stage.run()
+    except KeyboardInterrupt:
+        pytest.fail("the interrupt left the command, which then kept no records file")
+    monkeypatch.setattr(stage.store, "_ask", real)
+    assert code == 1 and report["write"]["stopped"] == "interrupted"
+    assert all(line["unanswered"] is True for line in stage.lines().values()) and len(await stage.rows()) == 2
+    # The next run finishes from that file, and the undo finds the rows.
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["already_there"]) == (0, 2)
+    code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
+    assert (code, said["deleted"]) == (0, 2) and await stage.rows() == {}
