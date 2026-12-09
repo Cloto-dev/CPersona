@@ -45,6 +45,11 @@ class Changes:
 
 def read_records(text: str) -> dict[str, dict]:
     """The records of an earlier run's file, by id."""
+    return read_file(text)[1]
+
+
+def read_file(text: str) -> tuple[dict, dict[str, dict]]:
+    """An earlier run's file: its first line, and its records by id."""
     lines = [line for line in text.split("\n") if line.strip()]
     try:
         header = json.loads(lines[0]) if lines else {}
@@ -57,7 +62,7 @@ def read_records(text: str) -> dict[str, dict]:
         raise FormatError(
             f"records format version {header.get('version')!r}; this version reads {FORMAT_VERSION}"
         )
-    return {row["id"]: row for row in rows}
+    return header, {row["id"]: row for row in rows}
 
 
 def compare(previous: dict[str, dict], current: list[Record]) -> Changes:

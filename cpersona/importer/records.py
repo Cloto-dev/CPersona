@@ -85,7 +85,7 @@ class Record:
     held: list[Finding] = field(default_factory=list)
     content_prefix: str = ""
     # The store's row that holds this record as it reads now, once a run has
-    # written it or found it there. A later run edits and deletes by it.
+    # written it or found it there. A later run looks at that row.
     row_id: int | None = None
 
     def to_json(self, run: "Run") -> dict:
@@ -129,7 +129,7 @@ class Run:
         return f"{self.profile}-{self.date}"
 
     def header(self) -> dict:
-        return {
+        out = {
             "format": FORMAT,
             "version": FORMAT_VERSION,
             "source": self.source,
@@ -139,6 +139,9 @@ class Run:
             "date": self.date,
             "batch": self.batch,
         }
+        if self.root:
+            out["root"] = self.root
+        return out
 
     def provenance_line(self, record: Record) -> str:
         """The first line of the stored content.

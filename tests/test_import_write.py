@@ -9,6 +9,7 @@ which it must leave, since the command edits and deletes by row.
 import asyncio
 import contextlib
 import json
+import os
 
 import httpx
 import pytest
@@ -41,6 +42,7 @@ class AppStore(write.ServiceStore):
         self.sent: list[tuple[list[dict], bool]] = []
         self.rows_read: list[int] = []
         self.fail_after: int | None = None
+        self.body_limit: int | None = None
 
     def _ask(self, method, route, **request):
         async def ask():
@@ -51,6 +53,8 @@ class AppStore(write.ServiceStore):
             return response.status_code, response.json()
 
         if route == "batch":
+            if self.body_limit is not None and len(json.dumps(request["json"])) > self.body_limit:
+                return 413, None
             if self.fail_after is not None and len(self.sent) >= self.fail_after:
                 raise write.WriteError("the CPersona service did not answer: gone")
             self.sent.append((request["json"]["ops"], request["json"]["dry_run"]))
@@ -142,8 +146,15 @@ class Stage:
 
     def noted(self):
         """The records file of the last run: record id -> row id."""
+        return {key: line["row_id"] for key, line in self.lines().items()}
+
+    def lines(self):
+        """The records file of the last run: record id -> its line."""
         lines = self.out.read_text(encoding="utf-8").splitlines()[1:]
-        return {json.loads(line)["id"]: json.loads(line)["row_id"] for line in lines}
+        return {json.loads(line)["id"]: json.loads(line) for line in lines}
+
+    def header(self):
+        return json.loads(self.out.read_text(encoding="utf-8").splitlines()[0])
 
     async def by_hand(self, msg_id, content, metadata=None):
         """A row an agent stored itself, under the id an import of the same memory uses."""
@@ -184,6 +195,11 @@ async def test_a_first_run_adds_each_record_and_notes_its_row(stage):
     assert stage.noted() == {
         "memory-index:dated": dated["id"], "memory-index:odd": None, "memory-index:undated": undated["id"],
     }
+    # The file says whose rows it lists: which folder's, in which store, for which agent.
+    header = stage.header()
+    assert (header["root"], header["store"], header["agent"], header["mode"]) == (
+        root_mark(str(stage.root.resolve())), database.DB_PATH, AGENT, "index",
+    )
 
 
 @pytest.mark.asyncio
@@ -215,6 +231,7 @@ async def test_a_rebuild_rewrites_moves_adds_and_deletes_by_the_rows_the_earlier
     await stage.run()
     first = await stage.rows()
     stage.store.sent.clear()
+    stage.store.rows_read.clear()
     stage.files(edited=_note("After."), renamed=None, dropped=None, fresh=_note("New."))
     stage.files(**{"renamed-to": _note("Moves.")})
     code, report = await stage.run(day="2026-12-08", previous=True)
@@ -235,23 +252,30 @@ async def test_a_rebuild_rewrites_moves_adds_and_deletes_by_the_rows_the_earlier
     assert moved["content"].startswith(f"[renamed-to] (indexed from {SOURCE}, renamed-to.md, 2026-12-08)")
     # Untouched: no operation named it, in the run or in the check before it.
     assert rows["memory-index:same"] == first["memory-index:same"]
-    named = [op.get("id", op.get("memory_id")) for ops, _dry in stage.store.sent for op in ops]
+    named = [op.get("id", op.get("memory_id")) for ops, dry in stage.store.sent if not dry for op in ops]
     assert "memory-index:same" not in named and first["memory-index:same"]["id"] not in named, named
+    # The moved record keeps the id its row carries, and its line says where it is now.
     assert stage.noted() == {
         "memory-index:edited": rows["memory-index:edited"]["id"],
         "memory-index:fresh": rows["memory-index:fresh"]["id"],
-        "memory-index:renamed-to": moved["id"],
+        "memory-index:renamed": moved["id"],
         "memory-index:same": first["memory-index:same"]["id"],
     }
+    assert stage.lines()["memory-index:renamed"]["ref"] == "renamed-to.md"
+    # Each row written over or deleted was read first.
+    assert sorted(stage.store.rows_read) == sorted(
+        first[key]["id"] for key in ("memory-index:edited", "memory-index:renamed", "memory-index:dropped")
+    )
 
 
 @pytest.mark.asyncio
-async def test_a_file_that_names_rows_of_another_store_edits_and_deletes_none_of_them(stage):
+async def test_a_file_that_names_other_rows_edits_and_deletes_none_of_them(stage):
     stage.files(edited=_note("Before."), dropped=_note("Goes."))
     await stage.run()
     ours = await stage.rows()
     # The earlier run's file, pointing at rows that are not those records': what a
-    # file kept from another store, or from before the rows were replaced, does.
+    # file does once the store was brought back from a backup and its rows
+    # numbered anew.
     theirs = [await stage.by_hand(f"hand:{n}", f"a memory kept by hand {n}") for n in range(2)]
     lines = stage.out.read_text(encoding="utf-8").splitlines()
     swapped = [lines[0]]
@@ -264,14 +288,14 @@ async def test_a_file_that_names_rows_of_another_store_edits_and_deletes_none_of
     rows = await stage.rows()
     assert rows["hand:0"]["content"] == "a memory kept by hand 0"
     assert rows["hand:1"]["content"] == "a memory kept by hand 1"
-    # The edited record found its own row again by asking the store; the dropped
-    # one's row could not be confirmed, so it is still there and listed.
+    # The rows the file named were read and found to be something else, so both
+    # records found their own rows again by asking the store: one was written
+    # over, the other deleted.
     assert rows["memory-index:edited"]["id"] == ours["memory-index:edited"]["id"]
     assert rows["memory-index:edited"]["content"].endswith("After.")
-    assert "memory-index:dropped" in rows
-    assert report["write"]["deleted"] == 0
-    (refused,) = report["write"]["refused"]
-    assert (refused["ref"], refused["op"]) == ("dropped.md", "delete") and "not this record's" in refused["why"]
+    assert sorted(rows) == ["hand:0", "hand:1", "memory-index:edited"]
+    assert (report["write"]["rewritten"], report["write"]["deleted"], report["write"]["refused"]) == (1, 1, [])
+    assert stage.noted() == {"memory-index:edited": ours["memory-index:edited"]["id"]}
 
 
 @pytest.mark.asyncio
@@ -279,15 +303,22 @@ async def test_a_run_that_read_no_records_deletes_nothing(stage):
     stage.files(a=_note("A."), b=_note("B."))
     await stage.run()
     before = await stage.rows()
+    noted = stage.noted()
     stage.files(a=None, b=None)
     stage.store.sent.clear()
-    code, report = await stage.run(previous=True, out=False)
-    assert code == 0
+    code, report = await stage.run(previous=True)
+    assert code == 1
     assert await stage.rows() == before
     assert stage.store.ops("delete") == []
     assert report["write"]["deleted"] == 0
     assert [item["op"] for item in report["write"]["refused"]] == ["delete", "delete"]
     assert all("read no records" in item["why"] for item in report["write"]["refused"])
+    # The file written over the earlier one still lists both rows, so the run
+    # can be removed, or finished once the folder is back.
+    assert stage.noted() == noted
+    code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
+    assert (code, said["deleted"]) == (0, 2)
+    assert await stage.rows() == {}
 
 
 @pytest.mark.asyncio
@@ -296,17 +327,20 @@ async def test_a_locked_row_is_left_and_listed_and_stays_to_be_written(stage):
     await stage.run()
     row = (await stage.rows())["memory-index:edited"]
     await server.registry._handlers["lock_memory"]({"agent_id": AGENT, "memory_id": row["id"]})
+    earlier = stage.lines()["memory-index:edited"]
     stage.files(edited=_note("After."))
     code, report = await stage.run(previous=True)
-    assert code == 0
+    # Something asked for was not done, and the command's exit says so.
+    assert code == 1
     assert (await stage.rows())["memory-index:edited"]["content"] == row["content"]
     (refused,) = report["write"]["refused"]
     assert (refused["ref"], refused["op"]) == ("edited.md", "update")
-    # Not noted as written, so the next run does not take the record for done.
-    assert stage.noted()["memory-index:edited"] is None
+    # The file keeps the line of what the row holds, so the next run sees the
+    # record as changed again.
+    assert stage.lines()["memory-index:edited"] == earlier
     await server.registry._handlers["unlock_memory"]({"agent_id": AGENT, "memory_id": row["id"]})
     code, report = await stage.run(previous=True)
-    assert report["write"]["rewritten"] == 1
+    assert (code, report["write"]["rewritten"]) == (0, 1)
     after = (await stage.rows())["memory-index:edited"]
     assert after["id"] == row["id"] and after["content"].endswith("After.")
     assert stage.noted()["memory-index:edited"] == row["id"]
@@ -319,19 +353,26 @@ async def test_a_locked_row_whose_record_is_gone_is_kept_and_listed(stage):
     row = (await stage.rows())["memory-index:dropped"]
     await server.registry._handlers["lock_memory"]({"agent_id": AGENT, "memory_id": row["id"]})
     stage.files(dropped=None)
-    first_file = stage.out.read_text(encoding="utf-8")
-    code, report = await stage.run(previous=True, out=False)
-    assert code == 0
-    # The store confirmed the row and then refused to delete it: not counted as deleted.
+    code, report = await stage.run(previous=True)
+    assert code == 1
+    # The row is this record's, and the store refused to delete it: not counted as deleted.
     assert report["write"]["deleted"] == 0
     (refused,) = report["write"]["refused"]
     assert (refused["ref"], refused["op"]) == ("dropped.md", "delete") and "locked" in refused["why"]
     assert (await stage.rows())["memory-index:dropped"] == row
-    stage.out.write_text(first_file, encoding="utf-8")
+    # The file goes on listing the row, so nothing forgets it.
+    assert stage.noted()["memory-index:dropped"] == row["id"]
     code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
-    assert (code, said["deleted"]) == (0, 1)
+    assert (code, said["deleted"]) == (1, 1)
     assert [(item["ref"], item["op"]) for item in said["refused"]] == [("dropped.md", "delete")]
     assert list(await stage.rows()) == ["memory-index:dropped"]
+    assert stage.noted() == {"memory-index:dropped": row["id"]}
+    # Once it is unlocked, the next run deletes it.
+    await server.registry._handlers["unlock_memory"]({"agent_id": AGENT, "memory_id": row["id"]})
+    stage.files(kept=_note("Stays."))
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["added"], report["write"]["deleted"]) == (0, 1, 1)
+    assert list(await stage.rows()) == ["memory-index:kept"]
 
 
 # ---- Rows the store held before the run
@@ -343,7 +384,7 @@ async def test_a_row_stored_by_hand_under_the_same_id_is_never_taken_over(stage)
     stage.files(kept=_note("A shorter note in the file."), new=_note("New."))
     for previous in (False, True):
         code, report = await stage.run(previous=previous)
-        assert code == 0
+        assert code == 1
         rows = await stage.rows()
         assert rows["memory-index:kept"] == {
             "id": by_hand, "content": "[kept] the full memory, as the agent wrote it",
@@ -399,7 +440,7 @@ async def test_a_row_is_taken_as_an_earlier_runs_only_for_the_same_folder_source
         ids[name] = await stage.by_hand(f"memory-index:{name}", f"what the store holds for {name}", metadata)
         stage.files(**{name: _note(f"What the file says for {name}.")})
     code, report = await stage.run()
-    assert code == 0
+    assert code == 1
     rows = await stage.rows()
     for name in ("other-source", "other-mode", "other-folder", "no-folder", "no-origin"):
         assert rows[f"memory-index:{name}"]["content"] == f"what the store holds for {name}", name
@@ -425,7 +466,7 @@ async def test_two_folders_with_a_file_of_the_same_name_do_not_write_over_each_o
     other.files(shared=_note("What the second folder says."), own=_note("Only in the second."))
     for previous in (False, True):
         code, report = await other.run(previous=previous)
-        assert code == 0
+        assert code == 1
         rows = await stage.rows()
         assert rows["memory-index:shared"] == first["memory-index:shared"]
         (refused,) = report["write"]["refused"]
@@ -468,12 +509,15 @@ async def test_after_an_import_a_later_run_only_adds(stage):
     rows = await stage.rows()
     assert {key: rows[key] for key in first} == first
     assert stage.store.ops("update") == [] and stage.store.ops("delete") == []
-    # The rows stay the records': the file goes on naming them.
+    # The rows stay, so the file goes on listing them: the one whose record
+    # changed as it was written, and the one whose record is gone.
     assert stage.noted() == {
         "memory-index:edited": first["memory-index:edited"]["id"],
         "memory-index:fresh": rows["memory-index:fresh"]["id"],
         "memory-index:same": first["memory-index:same"]["id"],
+        "memory-index:dropped": first["memory-index:dropped"]["id"],
     }
+    assert "Before." in stage.lines()["memory-index:edited"]["text"]
     # And without the file, a run finds the rows and leaves their text.
     stage.out.unlink()
     code, report = await stage.run(mode="import", day="2026-12-09")
@@ -492,6 +536,8 @@ async def test_a_dry_run_changes_nothing_and_says_what_a_write_would_do(stage):
     await stage.run()
     before = await stage.rows()
     noted = stage.noted()
+    earlier = stage.lines()
+    stage.store.sent.clear()
     stage.files(edited=_note("After."), dropped=None, fresh=_note("New."))
     code, report = await stage.run("--dry-run", previous=True)
     assert code == 0
@@ -499,15 +545,21 @@ async def test_a_dry_run_changes_nothing_and_says_what_a_write_would_do(stage):
     assert (report["write"]["added"], report["write"]["rewritten"], report["write"]["deleted"]) == (1, 1, 1)
     assert report["written"] == 0
     assert await stage.rows() == before
-    assert all(dry for _ops, dry in stage.store.sent[1:])
-    # The file it leaves names no row for what was not written.
-    assert stage.noted() == {"memory-index:edited": None, "memory-index:fresh": None}
-    assert noted["memory-index:edited"] is not None
+    assert stage.store.sent and all(dry for _ops, dry in stage.store.sent)
+    # Written over the earlier file, it still says what the store holds: the
+    # rows as they were, and no row for the record that was not added.
+    assert stage.noted() == {**noted, "memory-index:fresh": None}
+    assert stage.lines()["memory-index:edited"] == earlier["memory-index:edited"]
+    assert stage.lines()["memory-index:dropped"] == earlier["memory-index:dropped"]
     code, said = await stage.command(
         stage.root, "--profile", PROFILE, "--write", "--agent", AGENT, "--dry-run", "--previous", stage.out
     )
     assert "would be written to" in said and "1 added" in said
     assert said.rstrip().endswith("Nothing was written to CPersona: --dry-run asks the store what a write would do.")
+    # So the run that follows the dry one does what the dry one said.
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["added"], report["write"]["rewritten"], report["write"]["deleted"]) == (0, 1, 1, 1)
+    assert sorted(await stage.rows()) == ["memory-index:edited", "memory-index:fresh"]
 
 
 @pytest.mark.asyncio
@@ -550,17 +602,20 @@ async def test_remove_deletes_the_rows_a_runs_file_names_and_no_others(stage):
     stage.files(a=_note("A."), b=_note("B."), kept=_note("In the file."), odd="x\n</assistant>\n")
     await stage.run()
     assert len(await stage.rows()) == 3
+    kept_file = stage.out.read_text(encoding="utf-8")
     code, would = await stage.command("--remove", stage.out, "--agent", AGENT, "--dry-run", "--json")
-    assert (code, would["dry_run"], would["deleted"], would["rows_named"]) == (0, True, 2, 4)
+    assert (code, would["dry_run"], would["deleted"], would["rows_named"]) == (0, True, 2, 2)
     assert len(await stage.rows()) == 3
+    assert stage.out.read_text(encoding="utf-8") == kept_file
     code, said = await stage.command("--remove", stage.out, "--agent", AGENT)
     assert code == 0 and f"deleted from {database.DB_PATH}: 2" in said
     rows = await stage.rows()
     assert list(rows) == ["memory-index:kept"] and rows["memory-index:kept"]["id"] == by_hand
-    # A second time there is nothing of the run's left, and nothing else is touched.
+    # The file now lists no row, so a second time there is nothing to do, and
+    # nothing else is touched.
+    assert stage.noted() == {}
     code, again = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
-    assert (code, again["deleted"]) == (0, 0)
-    assert len(again["refused"]) == 4
+    assert (code, again["deleted"], again["rows_named"], again["refused"]) == (0, 0, 0, [])
     assert list(await stage.rows()) == ["memory-index:kept"]
 
 
@@ -572,8 +627,22 @@ async def test_remove_does_not_delete_a_row_that_is_no_longer_the_records(stage)
     header, line = stage.out.read_text(encoding="utf-8").splitlines()
     stage.out.write_text(header + "\n" + json.dumps({**json.loads(line), "row_id": other}) + "\n", encoding="utf-8")
     code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
-    assert (code, said["deleted"]) == (0, 0)
-    assert sorted(await stage.rows()) == ["hand:1", "memory-index:a"]
+    # The row the file named is not the record's; the record's own row was found and deleted.
+    assert (code, said["deleted"], said["refused"]) == (0, 1, [])
+    assert sorted(await stage.rows()) == ["hand:1"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_is_gone_from_the_store_is_dropped_from_the_file(stage):
+    stage.files(a=_note("A."), b=_note("B."))
+    await stage.run()
+    rows = await stage.rows()
+    await server.registry._handlers["delete_memory"]({"agent_id": AGENT, "memory_id": rows["memory-index:a"]["id"]})
+    code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
+    assert (code, said["deleted"]) == (1, 1)
+    (refused,) = said["refused"]
+    assert (refused["ref"], refused["op"]) == ("a.md", "delete") and "holds no row" in refused["why"]
+    assert await stage.rows() == {} and stage.noted() == {}
 
 
 # ---- Without --write
@@ -585,13 +654,19 @@ async def test_a_run_that_only_reads_keeps_the_rows_of_records_that_did_not_chan
     await stage.run()
     noted = stage.noted()
     stage.store.sent.clear()
+    stage.store.rows_read.clear()
     stage.files(edited=_note("After."))
     code, report = await stage.run(write=False, previous=True)
     assert code == 0 and report["write"] is None and report["written"] == 0
     assert stage.store.sent == [] and stage.store.rows_read == []
-    # Written over the earlier file: the unchanged record still names its row,
-    # and the changed one names none, since its row holds the old text.
-    assert stage.noted() == {"memory-index:edited": None, "memory-index:same": noted["memory-index:same"]}
+    # Written over the earlier file, it says what it said: the store did not
+    # change. The changed record keeps the line of what its row holds.
+    assert stage.noted() == noted
+    assert "Before." in stage.lines()["memory-index:edited"]["text"]
+    assert (stage.header()["store"], stage.header()["agent"]) == (database.DB_PATH, AGENT)
+    # And a write from that file rewrites the row.
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["rewritten"], report["write"]["added"]) == (0, 1, 0)
 
 
 # ---- What the command is given
@@ -624,9 +699,14 @@ async def test_arguments_that_do_not_go_together_end_the_command(stage, args, sa
 
 
 def test_the_store_is_the_one_named_and_never_a_guess_among_several(tmp_path, monkeypatch):
+    tmp_path = tmp_path.resolve()
     first, second = tmp_path / "first.db", tmp_path / "second.db"
     first.write_bytes(b"")
     second.write_bytes(b"")
+    link = tmp_path / "link.db"
+    os.symlink(second, link)
+    # One spelling of a store, however it is named: a records file names the store by it.
+    assert cli._database(str(link)) == (str(second), "")
     monkeypatch.delenv("CPERSONA_DB_PATH", raising=False)
     monkeypatch.setattr(known_stores, "known", lambda: [{"path": str(first)}, {"path": str(second)}])
     assert cli._database(str(second)) == (str(second), "")
@@ -795,8 +875,9 @@ def test_an_answer_without_a_row_is_not_noted_as_one():
         "b": {"ok": False, "result": "rejected", "reason": "empty after sanitization"},
         "c": {"ok": False, "error": "the handler broke"},
     }
-    outcome = write.write(run, records, _Scripted(lambda op, dry: answers[op["id"]]))
+    outcome, lines = write.write(run, records, _Scripted(lambda op, dry: answers[op["id"]]))
     assert outcome.added == 0 and outcome.already_there == 0
+    assert [line["row_id"] for line in lines] == [None, None, None]
     assert [(item["ref"], item["why"]) for item in outcome.refused] == [
         ("a.md", "duplicate (unique index)"), ("b.md", "empty after sanitization"), ("c.md", "the handler broke"),
     ]
@@ -807,26 +888,391 @@ def test_a_run_that_names_no_folder_takes_no_row_as_its_own():
     # As a caller of this module that builds a Run by hand may leave it.
     run = Run("Notes", "notes", 1, MODE_INDEX, "2026-12-07")
     record = Record(id="a", ref="a.md", text="new text", content_hash=content_hash("new text"))
-    held = {"content": "(indexed)\nold text", "metadata": json.dumps({"imported_from": {"source": "Notes", "mode": "index", "root": ""}})}
+    held = {
+        "msg_id": "a",
+        "content": "(indexed)\nold text",
+        "metadata": json.dumps({"imported_from": {"source": "Notes", "mode": "index", "root": ""}}),
+    }
 
     class Store(_Scripted):
         def row(self, row_id):
             return held
 
     store = Store(lambda op, dry: {"ok": True, "result": "skipped", "id": 5})
-    outcome = write.write(run, [record], store)
+    outcome, _lines = write.write(run, [record], store)
     assert [op["op"] for ops, _dry in store.sent for op in ops] == ["add"]
     assert outcome.rewritten == 0 and record.row_id is None
     assert [item["op"] for item in outcome.refused] == ["add"]
 
 
-def test_the_earlier_row_of_a_moved_record_is_the_one_it_moved_from():
-    run = Run("Notes", "notes", 1, MODE_INDEX, "2026-12-07")
+def test_a_record_that_moved_keeps_the_id_its_row_carries():
+    run = Run("Notes", "notes", 1, MODE_INDEX, "2026-12-07", root="sha256:folder")
     old = Record(id="old", ref="old.md", text="same text", content_hash=content_hash("same text"), row_id=41)
     previous = plan.read_records(json.dumps(run.header()) + "\n" + json.dumps(old.to_json(run)) + "\n")
+    # Found moved by this run: its text is that of the one record that is gone.
     now = [Record(id="new", ref="new.md", text="same text", content_hash=content_hash("same text"))]
+    write.keep_ids(previous, now)
+    assert now[0].id == "new"
     changes = plan.compare(previous, now)
-    assert write.earlier_rows(previous, changes, now) == {"new": previous["old"]}
-    # Moved is changed: the row holds the old place, so it is not carried as written.
-    write.carry_rows(now, write.earlier_rows(previous, changes, now))
-    assert now[0].row_id is None
+    write.keep_moved_ids(now, changes)
+    assert now[0].id == "old"
+    # Moved in an earlier run: the file last saw the record at this place, under the id it keeps.
+    moved_line = {**previous["old"], "ref": "new.md"}
+    later = [Record(id="new", ref="new.md", text="edited since", content_hash=content_hash("edited since"))]
+    write.keep_ids({"old": moved_line}, later)
+    assert later[0].id == "old"
+    assert plan.compare({"old": moved_line}, later).update == ["old"]
+    # A new file under the old name reads as that id, and no other record is given it.
+    both = [
+        Record(id="old", ref="old.md", text="another memory", content_hash=content_hash("another memory")),
+        Record(id="new", ref="new.md", text="same text", content_hash=content_hash("same text")),
+    ]
+    write.keep_ids({"old": moved_line}, both)
+    assert [record.id for record in both] == ["old", "new"]
+    # A record with a line of its own keeps its id, whatever other line names its place:
+    # two lines name one place when a rewrite was refused in the run that added the other.
+    own = [Record(id="new", ref="new.md", text="edited since", content_hash=content_hash("edited since"))]
+    write.keep_ids({"old": moved_line, "new": {**moved_line, "id": "new"}}, own)
+    write.keep_ids({"new": {**moved_line, "id": "new"}, "old": moved_line}, own)
+    assert own[0].id == "new"
+
+
+# ---- What an independent review found the first version of this doing
+
+
+def _swap_rows(stage, one, other):
+    """Make the records file name each of two records' rows for the other."""
+    head, *lines = stage.out.read_text(encoding="utf-8").splitlines()
+    lines = [json.loads(line) for line in lines]
+    by_id = {line["id"]: line for line in lines}
+    by_id[one]["row_id"], by_id[other]["row_id"] = by_id[other]["row_id"], by_id[one]["row_id"]
+    stage.out.write_text("\n".join([head, *(json.dumps(line) for line in lines)]) + "\n", encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_names_another_records_row_of_the_same_folder_is_put_right(stage):
+    stage.files(a=_note("A."), b=_note("B."))
+    await stage.run()
+    first = await stage.rows()
+    right = stage.noted()
+    _swap_rows(stage, "memory-index:a", "memory-index:b")
+    # Nothing changed in the folder: the store is asked, and the file names the right rows again.
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["added"], report["write"]["rewritten"], report["write"]["already_there"]) == (0, 0, 0, 2)
+    assert await stage.rows() == first and stage.noted() == right
+
+
+@pytest.mark.asyncio
+async def test_a_gone_record_is_deleted_by_its_own_row_not_by_the_row_the_file_names(stage):
+    stage.files(a=_note("A."), b=_note("B."))
+    await stage.run()
+    first = await stage.rows()
+    _swap_rows(stage, "memory-index:a", "memory-index:b")
+    stage.files(b=None)
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["deleted"]) == (0, 1)
+    # The file named a's row for b. The row deleted is the one that carries b's id.
+    assert await stage.rows() == {"memory-index:a": first["memory-index:a"]}
+
+
+@pytest.mark.asyncio
+async def test_a_memory_stored_by_hand_under_a_gone_records_id_is_not_deleted(stage):
+    stage.files(kept=_note("Stays."), dropped=_note("Goes."))
+    await stage.run()
+    rows = await stage.rows()
+    # The run's row is deleted, and an agent stores its own memory under that id with the same words.
+    await server.registry._handlers["delete_memory"]({"agent_id": AGENT, "memory_id": rows["memory-index:dropped"]["id"]})
+    line = stage.lines()["memory-index:dropped"]
+    stored = await server.registry._handlers["store"](
+        {"agent_id": AGENT, "id": "memory-index:dropped", "content": line["provenance_line"] + "\n" + line["text"]}
+    )
+    assert stored["result"] == "stored"
+    by_hand = (await stage.rows())["memory-index:dropped"]
+    stage.files(dropped=None)
+    code, report = await stage.run(previous=True)
+    assert code == 1 and report["write"]["deleted"] == 0
+    (refused,) = report["write"]["refused"]
+    assert (refused["ref"], refused["op"]) == ("dropped.md", "delete") and "holds no row" in refused["why"]
+    assert (await stage.rows())["memory-index:dropped"] == by_hand
+    # Nothing of this folder is there for the record, so the file stops listing it.
+    assert stage.noted() == {"memory-index:kept": rows["memory-index:kept"]["id"]}
+
+
+@pytest.mark.parametrize("mode", [MODE_INDEX, MODE_IMPORT])
+@pytest.mark.asyncio
+async def test_a_file_from_a_run_that_only_read_is_no_claim_that_the_store_holds_anything(stage, mode):
+    stage.files(a=_note("A."), b=_note("B."))
+    code, report = await stage.run(write=False, mode=mode)
+    assert stage.noted() == {"memory-index:a": None, "memory-index:b": None}
+    code, report = await stage.run(previous=True, mode=mode)
+    assert (code, report["write"]["added"]) == (0, 2)
+    assert sorted(await stage.rows()) == ["memory-index:a", "memory-index:b"]
+
+
+@pytest.mark.asyncio
+async def test_after_an_import_a_moved_record_is_still_known_when_it_is_edited_later(stage):
+    stage.files(a=_note("Text."))
+    await stage.run(mode="import")
+    first = await stage.rows()
+    stage.files(a=None, b=_note("Text."))
+    code, report = await stage.run(mode="import", previous=True)
+    assert (code, report["write"]["added"], report["write"]["left_changed"], report["write"]["left_gone"]) == (0, 0, 0, 0)
+    assert stage.lines()["memory-index:a"]["ref"] == "b.md"
+    stage.files(b=_note("Text, edited."))
+    code, report = await stage.run(mode="import", previous=True)
+    # The same record, changed in the source: counted, and not added as a second memory.
+    assert (code, report["write"]["added"], report["write"]["left_changed"]) == (0, 0, 1)
+    assert await stage.rows() == first
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_store_cut_short_is_not_rewritten_on_every_run(stage):
+    stage.files(long=_note("y" * (config.MAX_CONTENT_LENGTH + 100)), padded=_note("Ends in blank lines.\n\n\n"))
+    code, report = await stage.run(out=False)
+    assert (code, report["write"]["added"]) == (0, 2)
+    first = await stage.rows()
+    assert len(first["memory-index:long"]["content"]) == config.MAX_CONTENT_LENGTH
+    # Without the earlier file every record is settled with the store, on another day.
+    code, report = await stage.run(out=False, day="2026-12-08")
+    assert (code, report["write"]["rewritten"], report["write"]["already_there"]) == (0, 0, 2)
+    assert await stage.rows() == first
+    # A change past the cut changes nothing the store keeps; one before it does.
+    stage.files(long=_note("z" + "y" * (config.MAX_CONTENT_LENGTH + 99)))
+    code, report = await stage.run(out=False, day="2026-12-09")
+    assert (code, report["write"]["rewritten"], report["write"]["already_there"]) == (0, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_row_deleted_in_the_store_is_written_again_where_the_source_is_the_original(stage):
+    stage.files(a=_note("A."), b=_note("B."))
+    await stage.run()
+    first = await stage.rows()
+    await server.registry._handlers["delete_memory"]({"agent_id": AGENT, "memory_id": first["memory-index:a"]["id"]})
+    stage.store.sent.clear()
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["added"], report["write"]["rewritten"]) == (0, 1, 0)
+    rows = await stage.rows()
+    assert sorted(rows) == ["memory-index:a", "memory-index:b"]
+    assert rows["memory-index:b"] == first["memory-index:b"]
+    assert stage.noted() == {key: row["id"] for key, row in rows.items()}
+    # Asked a batch at a time, and only asked: nothing but the missing record was written.
+    assert [(len(ops), dry) for ops, dry in stage.store.sent] == [(2, True), (1, False)]
+
+
+@pytest.mark.asyncio
+async def test_a_row_deleted_in_the_store_stays_deleted_after_an_import(stage):
+    stage.files(a=_note("A."), b=_note("B."))
+    await stage.run(mode="import")
+    first = await stage.rows()
+    await server.registry._handlers["delete_memory"]({"agent_id": AGENT, "memory_id": first["memory-index:a"]["id"]})
+    stage.store.sent.clear()
+    code, report = await stage.run(mode="import", previous=True)
+    # The store's copy is the original, and its owner deleted it.
+    assert (code, report["write"]["added"]) == (0, 0)
+    assert sorted(await stage.rows()) == ["memory-index:b"]
+    assert stage.store.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_new_file_under_a_moved_files_old_name_does_not_cost_the_moved_memory(stage):
+    stage.files(a=_note("The first memory."))
+    await stage.run()
+    stage.files(a=None, b=_note("The first memory."))
+    await stage.run(previous=True)
+    moved = (await stage.rows())["memory-index:a"]
+    assert moved["content"].startswith(f"[b] (indexed from {SOURCE}, b.md")
+    # The row still carries the id "a". Now a file of that name appears again.
+    stage.files(a=_note("A second memory."))
+    code, report = await stage.run(previous=True)
+    assert code == 0, report["write"]
+    rows = await stage.rows()
+    texts = sorted(row["content"].rsplit("\n", 1)[1] for row in rows.values())
+    assert texts == ["A second memory.", "The first memory."]
+    noted = stage.noted()
+    assert len(set(noted.values())) == 2, noted
+    # Each record's line names a row that holds that record's text.
+    by_id = {row["id"]: row for row in rows.values()}
+    for key, line in stage.lines().items():
+        assert by_id[line["row_id"]]["content"].endswith(line["text"].rsplit("\n", 1)[1]), key
+    # And deleting one of the two files deletes that file's row only.
+    stage.files(b=None, a=_note("A second memory, edited."))
+    code, report = await stage.run(previous=True)
+    assert (code, report["write"]["rewritten"], report["write"]["deleted"]) == (0, 1, 1)
+    (left,) = (await stage.rows()).values()
+    assert left["content"].endswith("A second memory, edited.")
+
+
+@pytest.mark.asyncio
+async def test_a_moved_record_is_still_found_after_runs_that_changed_nothing(stage):
+    stage.files(a=_note("Text."), other=_note("Other."))
+    await stage.run(day="2026-12-01")
+    row = (await stage.rows())["memory-index:a"]
+    stage.files(a=None, b=_note("Text."))
+    await stage.run(previous=True, day="2026-12-02")
+    line = stage.lines()["memory-index:a"]
+    # A run in which nothing changed leaves the line as the row was written.
+    await stage.run(previous=True, day="2026-12-03")
+    assert stage.lines()["memory-index:a"] == line
+    stage.files(b=_note("Text, edited."))
+    code, report = await stage.run(previous=True, day="2026-12-04")
+    assert (code, report["write"]["rewritten"], report["write"]["added"]) == (0, 1, 0)
+    rows = await stage.rows()
+    assert sorted(rows) == ["memory-index:a", "memory-index:other"]
+    assert rows["memory-index:a"]["id"] == row["id"] and rows["memory-index:a"]["content"].endswith("Text, edited.")
+    stage.files(b=None)
+    code, report = await stage.run(previous=True, day="2026-12-05")
+    assert (code, report["write"]["deleted"]) == (0, 1)
+    assert sorted(await stage.rows()) == ["memory-index:other"]
+
+
+@pytest.mark.asyncio
+async def test_the_file_of_one_folder_is_refused_for_another(stage):
+    stage.files(a=_note("A."), b=_note("B."), c=_note("C."))
+    await stage.run()
+    before = await stage.rows()
+    kept = stage.out.read_text(encoding="utf-8")
+    elsewhere = stage.tmp / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "README.md").write_text("Not a memory folder.\n", encoding="utf-8")
+    stage.store.sent.clear()
+    for more in ([], ["--write", "--agent", AGENT], ["--write", "--agent", AGENT, "--dry-run"]):
+        code, said = await stage.command(
+            elsewhere, "--profile", PROFILE, "--previous", stage.out, "--out", stage.out, *more
+        )
+        assert code == 2 and "another folder" in said, more
+    assert await stage.rows() == before
+    assert stage.store.sent == [] and stage.out.read_text(encoding="utf-8") == kept
+    # Nor in the other mode, where its rows would be handled by the wrong rule.
+    code, said = await stage.command(
+        stage.root, "--profile", PROFILE, "--mode", "import", "--previous", stage.out, "--write", "--agent", AGENT
+    )
+    assert code == 2 and "index mode" in said
+    assert await stage.rows() == before and stage.store.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_file_is_refused_for_another_store_or_agent(stage):
+    stage.files(a=_note("A."))
+    await stage.run()
+    kept = stage.out.read_text(encoding="utf-8")
+    stage.store.sent.clear()
+    base = [stage.root, "--profile", PROFILE, "--previous", stage.out, "--out", stage.out, "--write"]
+    for name, value in (("agent_id", "another-agent"), ("db_path", "/stores/another.db")):
+        mine = getattr(stage.store, name)
+        setattr(stage.store, name, value)
+        try:
+            code, said = await stage.command(*base, "--agent", stage.store.agent_id)
+            assert code == 2 and "another row anywhere else" in said and "Without --previous" in said, name
+            code, said = await stage.command("--remove", stage.out, "--agent", stage.store.agent_id)
+            assert code == 2 and "another row anywhere else" in said, name
+        finally:
+            setattr(stage.store, name, mine)
+    assert stage.store.sent == [] and stage.out.read_text(encoding="utf-8") == kept
+    assert len(await stage.rows()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_stops_before_its_rewrites_and_deletes_leaves_them_to_the_next(stage):
+    stage.files(moves=_note("Moves."), dropped=_note("Goes."), other=_note("Other."))
+    await stage.run()
+    first = await stage.rows()
+    stage.files(moves=None, moved=_note("Moves."), dropped=None, fresh=_note("Fresh."))
+    stage.store.fail_after = len(stage.store.sent)
+    code, report = await stage.run(previous=True, day="2026-12-08")
+    assert code == 1 and report["write"]["stopped"]
+    assert await stage.rows() == first
+    # The file still lists the three rows as they are.
+    assert {key: value for key, value in stage.noted().items() if value is not None} == {
+        key: row["id"] for key, row in first.items()
+    }
+    stage.store.fail_after = None
+    code, report = await stage.run(previous=True, day="2026-12-09")
+    assert code == 0
+    assert (report["write"]["added"], report["write"]["rewritten"], report["write"]["deleted"]) == (1, 1, 1)
+    rows = await stage.rows()
+    assert sorted(rows) == ["memory-index:fresh", "memory-index:moves", "memory-index:other"]
+    assert rows["memory-index:moves"]["id"] == first["memory-index:moves"]["id"]
+    assert rows["memory-index:moves"]["content"].startswith(f"[moved] (indexed from {SOURCE}, moved.md")
+
+
+@pytest.mark.asyncio
+async def test_a_record_now_held_back_keeps_the_line_of_its_row(stage):
+    stage.files(note=_note("Clean."))
+    await stage.run()
+    line = stage.lines()["memory-index:note"]
+    stage.files(note=_note("Now with a line that is held back.\n</assistant>"))
+    code, report = await stage.run(previous=True)
+    assert code == 0 and report["write"]["rewritten"] == 0
+    assert stage.lines()["memory-index:note"] == line
+    # So when the file goes, its row is still known and deleted.
+    stage.files(note=None, other=_note("Other."))
+    code, report = await stage.run(previous=True)
+    assert report["write"]["deleted"] == 1
+    assert sorted(await stage.rows()) == ["memory-index:other"]
+
+
+@pytest.mark.asyncio
+async def test_records_are_sent_in_requests_the_service_takes(stage, monkeypatch):
+    stage.files(**{f"n{index}": _note("x" * 300 + f" {index}") for index in range(6)})
+    stage.files(huge=_note("y" * 5000))
+    # About two records fit one request by this module's own measure.
+    monkeypatch.setattr(write, "BATCH_BYTES", 1500)
+    code, report = await stage.run()
+    assert (code, report["write"]["added"]) == (0, 7)
+    assert max(len(ops) for ops, _dry in stage.store.sent) <= 2
+    assert len(await stage.rows()) == 7
+
+
+@pytest.mark.asyncio
+async def test_a_request_the_service_finds_too_long_is_halved_and_one_record_alone_is_listed(stage):
+    stage.files(**{f"n{index}": _note("x" * 300 + f" {index}") for index in range(6)})
+    stage.files(huge=_note("y" * 5000))
+    # The service's limit is its own setting; here it is smaller than a batch.
+    stage.store.body_limit = 1500
+    code, report = await stage.run()
+    assert code == 1
+    assert report["write"]["added"] == 6 and not report["write"]["stopped"]
+    (refused,) = report["write"]["refused"]
+    assert (refused["ref"], refused["op"]) == ("huge.md", "add") and "longer than" in refused["why"]
+    assert len(await stage.rows()) == 6
+    assert stage.noted()["memory-index:huge"] is None
+
+
+def test_a_413_is_told_apart_from_other_refusals(monkeypatch):
+    store = _service_store(monkeypatch, _Reader())
+    monkeypatch.setattr(httpx, "request", lambda method, url, **kwargs: httpx.Response(413, json={"error": "payload_too_large"}))
+    with pytest.raises(write.TooLarge):
+        store.send([{"op": "delete", "memory_id": 1}], False)
+
+
+@pytest.mark.asyncio
+async def test_what_the_access_table_refuses_is_not_a_run_that_went_well(stage):
+    acl.activate(acl.AclConfig(grants_by_client={"local": {AGENT: acl.PERM_READ}}, token_entries=()))
+    stage.files(a=_note("A."))
+    code, report = await stage.run()
+    assert code == 1 and report["write"]["added"] == 0
+    assert [item["op"] for item in report["write"]["refused"]] == ["add"]
+    assert await stage.rows() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_of_the_records_file_leaves_the_earlier_one(stage, monkeypatch):
+    stage.files(a=_note("A."))
+    await stage.run()
+    kept = stage.out.read_text(encoding="utf-8")
+    stage.files(b=_note("B."))
+    real = json.dumps
+    calls = {"n": 0}
+
+    def dumps(value, **kwargs):
+        if kwargs.get("ensure_ascii") is False and isinstance(value, dict) and value.get("id") == "memory-index:b":
+            calls["n"] += 1
+            raise OSError("disk full")
+        return real(value, **kwargs)
+
+    monkeypatch.setattr(cli.json, "dumps", dumps)
+    with pytest.raises(OSError, match="disk full"):
+        await stage.run(previous=True)
+    assert calls["n"] == 1
+    assert stage.out.read_text(encoding="utf-8") == kept
+    assert sorted(path.name for path in stage.tmp.iterdir() if path.name.startswith("run.jsonl")) == ["run.jsonl"]

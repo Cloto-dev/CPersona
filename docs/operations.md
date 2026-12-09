@@ -335,19 +335,44 @@ later run may change:
 - **`import`**: the store's copy becomes the original. A later run only adds.
   What changed or went missing in the source is counted and left alone.
 
-The records file (`--out`) is what makes a rebuild exact: after a write, each
-record in it names its row. The command does not edit or delete a row on the
-file's word alone. It first asks the store whether the row is still that
-record's, and treats a row the store does not confirm as unknown. Without the
-file, a run finds its earlier rows by asking the store, and takes a row as its
-own only when the row's metadata says an import of the same folder, in the same
-mode, wrote it. A memory an agent stored by hand under the same id is left as it
-is and listed, and so is one that came from another folder with a file of the
-same name. A run that read no records deletes nothing, so pointing the command
-at the wrong folder cannot empty a store.
+The records file (`--out`) is what a later run works from. After a write it
+lists what the store holds for the folder: each record as its row was last
+written, with the row's number, and in its first line the folder, the store and
+the agent. Keep it and give it to the next run as `--previous`. A line changes
+only when its row was written, so a run that stopped part way, a dry run, a
+locked row and a run that read no records all leave a file from which the next
+run finishes the work.
+
+The file says which row to look at, and the store says whose the row is. Before
+a row is written over or deleted, and before a row the store already held is
+taken as a record's, the command reads it: it must belong to the agent, carry
+the record's id, and say in its metadata that an import of the same folder, in
+the same mode, wrote it. A row that does not is left as it is and listed: a
+memory an agent stored by hand under the same id, or one that came from another
+folder with a file of the same name. So:
+
+- A file is refused for another folder, another mode, another store or another
+  agent than the one it was written for. Without `--previous`, a run settles
+  every record with the store it is given, and finds the rows an earlier run
+  wrote there.
+- A run that read no records deletes nothing. Pointing the command at the wrong
+  folder cannot empty a store.
+- In `index` mode a row that was deleted in the store by other means is written
+  again, since the files are the original. After an `import` it stays deleted.
+- A record whose file moved keeps the id its row was first written under.
 
 `cpersona import --remove run.jsonl --agent <agent_id>` deletes the rows a run's
-file names, which is how a run is undone as a whole. It takes `--dry-run` too.
+file names, which is how a run is undone as a whole, and leaves in the file the
+rows it could not delete. It takes `--dry-run` too. It deletes a row the run
+wrote even if the memory was edited in the store since.
+
+The command exits 0 when everything it set out to do was done, 1 when the store
+refused something or the run stopped (the report lists what), and 2 when it was
+not given what it needs.
+
+What a rewrite does not change: a row keeps the time and the metadata it was
+first written with (`update_memory` replaces the content only), so after an edit
+the row's `imported_from` still describes the record as it first came in.
 
 A record with no time that a machine recorded is dated when it is written, and
 its metadata says so (`imported_from.time_source` is `none`). A date a person or
