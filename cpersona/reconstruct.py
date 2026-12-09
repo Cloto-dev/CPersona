@@ -1431,12 +1431,12 @@ def record_passages(
     spanned PASSAGE_WALK_FACTOR blocks per block (bug-972): the walk that reaches that
     total still runs, and the blocks ranked after it are not walked and give no passage.
 
-    ``divide_short`` (CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first, or first-lite in mode
-    lite, for every item but the first) divides a record no longer than ``cap`` too, when its current block set has
-    two blocks or more: its passages are ranked as a longer record's are, and none is
-    cut, since the whole record fits one quote. A record of one block stays one passage,
-    whole, and carries that block's cosine, so that it competes in the evidence order. A
-    record with no current block set stays whole and unscored.
+    ``divide_short`` (mode lite, for every item but the first) divides a record no longer
+    than ``cap`` too, when its current block set has two blocks or more: its passages are
+    ranked as a longer record's are, and none is cut, since the whole record fits one
+    quote. A record of one block stays one passage, whole, and carries that block's
+    cosine, so that it competes in the evidence order. A record with no current block set
+    stays whole and unscored.
     """
     # The stored text, as a filled head quote measures it (bug-456): an episode is shown with a
     # label its stored summary does not hold, and the spans are offsets into the stored text.
@@ -1570,12 +1570,13 @@ def whole_floor(records: list[tuple], floor_items: int, first_only: bool) -> lis
     """Which of ``records`` (``record_passages`` results, in item order) join the floor of
     the "whole" sequence: a record quoted whole among the first ``floor_items`` items.
 
-    Under CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first (first-lite in mode lite) a record still whole after the first
-    item is one of two kinds. A record of one block carries that block's cosine and is
-    left to the evidence order, where it competes as a passage does. A record with no
-    block set has no score to compete with and keeps its place in the floor, so a store
-    with no block index answers as it does under "short". The first item's record is
-    never divided and carries no score, so it joins the floor as before.
+    Without ``first_only`` (every call but mode lite) the floor holds every record quoted
+    whole within the reach. With it (mode lite) a record still whole after the first item
+    is one of two kinds. A record of one block carries that block's cosine and is left to
+    the evidence order, where it competes as a passage does. A record with no block set
+    has no score to compete with and keeps its place in the floor, so a store with no
+    block index answers as the floor of every short record does. The first item's record
+    is never divided and carries no score, so it always joins the floor.
     """
     return [
         basis == "whole" and i < floor_items and (not first_only or passages[0][2] is None)
@@ -2102,13 +2103,13 @@ async def do_reconstruct(
             ]
         )
     if in_sequence:
-        # CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first (or first-lite in mode lite): only the
-        # first item's record is quoted whole; the records of later items are divided
-        # (record_passages, divide_short).
-        first_only = sequence == SEQUENCE_WHOLE and (
-            config.RECONSTRUCT_WHOLE_RECORDS == "first"
-            or (config.RECONSTRUCT_WHOLE_RECORDS == "first-lite" and mode == MODE_LITE)
-        )
+        # Mode lite quotes only the first item's record whole; the records of later items
+        # are divided (record_passages, divide_short) and their passages compete in the
+        # evidence order. Every other call keeps the floor of short records (pro: the first
+        # PRO_WHOLE_FLOOR_ITEMS items). Measured on unused questions of a private pack of real
+        # agent memories, lite answered more questions than with the floor of every short
+        # record, and on questions the memories cannot answer it did not fall below pro.
+        first_only = mode == MODE_LITE
         records = [
             record_passages(
                 head, block_sets.get(head.ref), query_bits, query_grams, query_vec, head_cap,

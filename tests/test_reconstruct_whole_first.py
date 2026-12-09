@@ -1,13 +1,11 @@
-"""CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first: only the first item's record is quoted whole.
+"""Mode lite quotes only the first item's record whole.
 
-"first-lite" is "first" for mode lite and "short" for every other call.
-
-Under the "whole" sequence (and so every mode) a record no longer than a quote is
-quoted whole and joins the floor. With "first", the records of later items are divided
-into passages when their block set has two blocks or more; a later record of one block
-stays whole but carries that block's cosine and is left to the evidence order; a later
-record with no block set has no score and keeps its place in the floor. The setting is
-read only under the "whole" sequence, and "short" (the default) changes nothing.
+Under the "whole" sequence (every mode) a record no longer than a quote is quoted whole
+and joins the floor. In mode lite, the records of later items are divided into passages
+when their block set has two blocks or more; a later record of one block stays whole but
+carries that block's cosine and is left to the evidence order; a later record with no
+block set has no score and keeps its place in the floor. Mode pro, and a call without a
+mode, keep the floor of every short record within their reach.
 """
 import numpy as np
 import pytest
@@ -105,41 +103,18 @@ def _spy(monkeypatch, fake_records=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value, divided_after_first", [("short", False), ("first", True)])
-async def test_only_the_records_after_the_first_item_are_divided(monkeypatch, value, divided_after_first):
+@pytest.mark.parametrize("mode, divided_after_first", [("lite", True), ("pro", False)])
+async def test_only_lite_divides_the_records_after_the_first_item(monkeypatch, mode, divided_after_first):
     await _store(monkeypatch)
-    monkeypatch.setattr(config, "RECONSTRUCT_WHOLE_RECORDS", value)
     seen = _spy(monkeypatch)
-    await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="lite")
+    await R.do_reconstruct(AGENT, "apples orchard", count=3, mode=mode)
     assert len(seen["divide"]) >= 3, seen
     assert seen["divide"] == [False] + [divided_after_first] * (len(seen["divide"]) - 1), seen
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["lite", "pro"])
-async def test_under_first_only_the_first_item_and_unscored_records_join_the_floor(monkeypatch, mode):
-    await _store(monkeypatch)
-    monkeypatch.setattr(config, "RECONSTRUCT_WHOLE_RECORDS", "first")
-    # The calls' own records are replaced, in item order, by: the first item's short
-    # record, a later record of one scored block, a later record with no block set,
-    # and a divided record. Only the first and the unscored one may join the floor.
-    fake = [
-        ("a" * 10, "whole", [(0, 10, None, None)]),
-        ("b" * 10, "whole", [(0, 10, 0.5, None)]),
-        ("c" * 10, "whole", [(0, 10, None, None)]),
-        ("d" * 20, "blocks", [(0, 10, 0.9, None), (10, 20, 0.1, None)]),
-    ]
-    fake += [("e" * 10, "whole", [(0, 10, None, None)])] * 30
-    seen = _spy(monkeypatch, fake)
-    await R.do_reconstruct(AGENT, "apples orchard", count=3, mode=mode)
-    n = len(seen["divide"])
-    assert n >= 4, seen
-    assert seen["whole"][:4] == [True, False, True, False], seen
-    reach = R.PRO_WHOLE_FLOOR_ITEMS if mode == "pro" else n
-    assert seen["whole"][4:] == [i < reach for i in range(4, n)], seen
-
-
 def _fake_records():
+    # In item order: the first item's short record, a later record of one scored block,
+    # a later record with no block set, a divided record, then short unscored records.
     return [
         ("a" * 10, "whole", [(0, 10, None, None)]),
         ("b" * 10, "whole", [(0, 10, 0.5, None)]),
@@ -149,39 +124,41 @@ def _fake_records():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode, same_as", [("lite", "first"), ("pro", "short")])
-async def test_first_lite_is_first_for_lite_and_short_for_pro(monkeypatch, mode, same_as):
+async def test_in_lite_only_the_first_item_and_unscored_records_join_the_floor(monkeypatch):
     await _store(monkeypatch)
-    got = {}
-    for value in ("first", "short", "first-lite"):
-        monkeypatch.setattr(config, "RECONSTRUCT_WHOLE_RECORDS", value)
-        seen = _spy(monkeypatch, _fake_records())
-        response = await R.do_reconstruct(AGENT, "apples orchard", count=3, mode=mode)
-        got[value] = (seen["divide"], seen["whole"], response)
-    # The two settings it chooses between answer this call differently, so the match is not empty.
-    assert got["first"][:2] != got["short"][:2]
-    assert got["first-lite"] == got[same_as]
+    seen = _spy(monkeypatch, _fake_records())
+    await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="lite")
+    n = len(seen["divide"])
+    assert n >= 4, seen
+    assert seen["whole"][:4] == [True, False, True, False], seen
+    # Lite's floor reaches every item.
+    assert seen["whole"][4:] == [True] * (n - 4), seen
 
 
 @pytest.mark.asyncio
-async def test_under_short_every_short_record_joins_the_floor_as_before(monkeypatch):
+async def test_pro_keeps_every_short_record_within_its_reach_in_the_floor(monkeypatch):
     await _store(monkeypatch)
-    monkeypatch.setattr(config, "RECONSTRUCT_WHOLE_RECORDS", "short")
-    fake = [
-        ("a" * 10, "whole", [(0, 10, None, None)]),
-        ("b" * 10, "whole", [(0, 10, 0.5, None)]),
-        ("c" * 10, "whole", [(0, 10, None, None)]),
-        ("d" * 20, "blocks", [(0, 10, 0.9, None), (10, 20, 0.1, None)]),
-    ] + [("e" * 10, "whole", [(0, 10, None, None)])] * 30
-    seen = _spy(monkeypatch, fake)
-    await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="lite")
+    seen = _spy(monkeypatch, _fake_records())
+    await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="pro")
+    n = len(seen["divide"])
+    assert n >= 4, seen
+    assert seen["whole"][:4] == [True, True, True, False], seen
+    assert seen["whole"][4:] == [i < R.PRO_WHOLE_FLOOR_ITEMS for i in range(4, n)], seen
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_a_mode_keeps_the_floor_of_short_records(monkeypatch):
+    await _store(monkeypatch)
+    monkeypatch.setattr(config, "RECONSTRUCT_SEQUENCE", "whole")
+    seen = _spy(monkeypatch, _fake_records())
+    await R.do_reconstruct(AGENT, "apples orchard", count=3)
+    assert seen["divide"] and not any(seen["divide"]), seen
     assert seen["whole"][:4] == [True, True, True, False], seen
 
 
 @pytest.mark.asyncio
-async def test_first_is_not_read_outside_the_whole_sequence(monkeypatch):
+async def test_the_evidence_sequence_divides_nothing_and_has_no_floor(monkeypatch):
     await _store(monkeypatch)
-    monkeypatch.setattr(config, "RECONSTRUCT_WHOLE_RECORDS", "first")
     monkeypatch.setattr(config, "RECONSTRUCT_SEQUENCE", "evidence")
     seen = _spy(monkeypatch)
     await R.do_reconstruct(AGENT, "apples orchard", count=3)
@@ -190,33 +167,15 @@ async def test_first_is_not_read_outside_the_whole_sequence(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_short_is_the_response_of_today(monkeypatch):
+async def test_without_a_block_index_lite_answers_as_the_floor_of_every_short_record(monkeypatch):
     await _store(monkeypatch)
-    monkeypatch.setattr(config, "RECONSTRUCT_WHOLE_RECORDS", "short")
-    short = await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="lite")
-    # The store's records have no block set, so "first" leaves every one of them whole
-    # and unscored in the floor: a store with no block index answers as before.
-    monkeypatch.setattr(config, "RECONSTRUCT_WHOLE_RECORDS", "first")
-    assert await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="lite") == short
-
-
-def test_the_setting_accepts_its_words_and_falls_back_on_anything_else(monkeypatch):
-    for raw, expected in [(None, "short"), ("", "short"), ("first", "first"), (" FIRST ", "first"), ("top", "short"),
-                          ("first-lite", "first-lite"), (" First-Lite ", "first-lite"), ("first_lite", "short")]:
-        if raw is None:
-            monkeypatch.delenv("CPERSONA_RECONSTRUCT_WHOLE_RECORDS", raising=False)
-        else:
-            monkeypatch.setenv("CPERSONA_RECONSTRUCT_WHOLE_RECORDS", raw)
-        assert config._parse_choice(
-            "CPERSONA_RECONSTRUCT_WHOLE_RECORDS", "short", config.RECONSTRUCT_WHOLE_RECORDS_CHOICES
-        ) == expected
-
-
-def test_the_default_is_short():
-    import os
-    # The value the module read at import, with nothing set: today's floor.
-    assert os.environ.get("CPERSONA_RECONSTRUCT_WHOLE_RECORDS", "") == ""
-    assert config.RECONSTRUCT_WHOLE_RECORDS == "short"
+    # The store's records have no block set, so lite leaves every one of them whole and
+    # unscored in the floor: a store with no block index answers as it did before.
+    lite = await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="lite")
+    real_passages, real_floor = R.record_passages, R.whole_floor
+    monkeypatch.setattr(R, "record_passages", lambda *a, divide_short=False, **k: real_passages(*a, **k))
+    monkeypatch.setattr(R, "whole_floor", lambda records, floor_items, first_only: real_floor(records, floor_items, False))
+    assert await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="lite") == lite
 
 
 # --- whole_floor: the floor's members, over more items than the floor reaches ---
@@ -228,13 +187,13 @@ def _records():
     return [unscored, scored, unscored, divided] + [unscored] * 11 + [scored]
 
 
-def test_whole_floor_under_short_takes_every_whole_record_within_the_reach():
+def test_whole_floor_without_first_only_takes_every_whole_record_within_the_reach():
     recs = _records()
     assert R.whole_floor(recs, 10, False) == [i < 10 and i != 3 for i in range(len(recs))]
     assert R.whole_floor(recs, len(recs), False) == [i != 3 for i in range(len(recs))]
 
 
-def test_whole_floor_under_first_leaves_scored_records_out_and_keeps_the_reach():
+def test_whole_floor_with_first_only_leaves_scored_records_out_and_keeps_the_reach():
     recs = _records()
     want = [i < 10 and recs[i][1] == "whole" and recs[i][2][0][2] is None for i in range(len(recs))]
     assert R.whole_floor(recs, 10, True) == want
