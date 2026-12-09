@@ -1431,8 +1431,8 @@ def record_passages(
     spanned PASSAGE_WALK_FACTOR blocks per block (bug-972): the walk that reaches that
     total still runs, and the blocks ranked after it are not walked and give no passage.
 
-    ``divide_short`` (CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first, for every item but the
-    first) divides a record no longer than ``cap`` too, when its current block set has
+    ``divide_short`` (CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first, or first-lite in mode
+    lite, for every item but the first) divides a record no longer than ``cap`` too, when its current block set has
     two blocks or more: its passages are ranked as a longer record's are, and none is
     cut, since the whole record fits one quote. A record of one block stays one passage,
     whole, and carries that block's cosine, so that it competes in the evidence order. A
@@ -1570,7 +1570,7 @@ def whole_floor(records: list[tuple], floor_items: int, first_only: bool) -> lis
     """Which of ``records`` (``record_passages`` results, in item order) join the floor of
     the "whole" sequence: a record quoted whole among the first ``floor_items`` items.
 
-    Under CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first a record still whole after the first
+    Under CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first (first-lite in mode lite) a record still whole after the first
     item is one of two kinds. A record of one block carries that block's cosine and is
     left to the evidence order, where it competes as a passage does. A record with no
     block set has no score to compete with and keeps its place in the floor, so a store
@@ -2102,9 +2102,13 @@ async def do_reconstruct(
             ]
         )
     if in_sequence:
-        # CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first: only the first item's record is quoted
-        # whole; the records of later items are divided (record_passages, divide_short).
-        first_only = sequence == SEQUENCE_WHOLE and config.RECONSTRUCT_WHOLE_RECORDS == "first"
+        # CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first (or first-lite in mode lite): only the
+        # first item's record is quoted whole; the records of later items are divided
+        # (record_passages, divide_short).
+        first_only = sequence == SEQUENCE_WHOLE and (
+            config.RECONSTRUCT_WHOLE_RECORDS == "first"
+            or (config.RECONSTRUCT_WHOLE_RECORDS == "first-lite" and mode == MODE_LITE)
+        )
         records = [
             record_passages(
                 head, block_sets.get(head.ref), query_bits, query_grams, query_vec, head_cap,

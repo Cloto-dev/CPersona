@@ -389,8 +389,10 @@ RECONSTRUCT_SEQUENCE = _parse_choice("CPERSONA_RECONSTRUCT_SEQUENCE", "items", R
 # of a private pack of real agent memories, "first" showed every evidence record on as
 # many questions as quoting no record whole, which beat "short", and kept the answer
 # of a top-ranked short record whole on LongMemEval-S, which quoting no record whole
-# had lost. Experimental: off until measured against its registered rule.
-RECONSTRUCT_WHOLE_RECORDS_CHOICES = ("short", "first")
+# had lost. "first-lite" is "first" for mode lite and "short" for every other call, so
+# the lite default can change without changing pro's. Experimental: off until measured
+# against its registered rule.
+RECONSTRUCT_WHOLE_RECORDS_CHOICES = ("short", "first", "first-lite")
 RECONSTRUCT_WHOLE_RECORDS = _parse_choice(
     "CPERSONA_RECONSTRUCT_WHOLE_RECORDS", "short", RECONSTRUCT_WHOLE_RECORDS_CHOICES
 )
