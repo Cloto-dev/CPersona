@@ -18,7 +18,9 @@ from pathlib import Path, PurePosixPath
 
 from cpersona.importer import frontmatter, screening
 from cpersona.importer.records import (
+    EMPTY,
     MODES,
+    OUTSIDE_LINK,
     TIME_RECORDED,
     Link,
     Record,
@@ -139,6 +141,9 @@ class Tree:
     records: list[Record] = field(default_factory=list)
     files_read: int = 0
     skipped: list[dict] = field(default_factory=list)  # {"ref", "reason"}
+    #: Ids more than one part of the folder gives. The first in path order is the
+    #: record; which file that is changes when a file is added or renamed.
+    contested: set[str] = field(default_factory=set)
     frontmatter_partial: list[str] = field(default_factory=list)
     in_source: dict = field(default_factory=dict)  # field name -> records whose source had it
     index: IndexCheck | None = None
@@ -224,7 +229,7 @@ def read_tree(root: Path, profile: Profile) -> Tree:
     for rel, path in _files(root, profile):
         # A link out of the tree would read a file the user did not point at.
         if not path.resolve().is_relative_to(root):
-            tree.skipped.append({"ref": rel, "reason": "a link that leaves the folder"})
+            tree.skipped.append({"ref": rel, "reason": OUTSIDE_LINK})
             continue
         try:
             raw = path.read_text(encoding="utf-8")
@@ -238,7 +243,7 @@ def read_tree(root: Path, profile: Profile) -> Tree:
         read_refs.add(rel)
         text = normalise(raw)
         if not text:
-            tree.skipped.append({"ref": rel, "reason": "empty"})
+            tree.skipped.append({"ref": rel, "reason": EMPTY})
             continue
         front, body = frontmatter.parse(text)
         if front.partial:
@@ -264,6 +269,7 @@ def read_tree(root: Path, profile: Profile) -> Tree:
             record_id = own_id or profile.id_template.format(**values).rstrip("#")
             if record_id in seen_ids:
                 tree.skipped.append({"ref": ref, "reason": f"same id as an earlier record ({record_id})"})
+                tree.contested.add(record_id)
                 continue
             seen_ids.add(record_id)
             record = Record(

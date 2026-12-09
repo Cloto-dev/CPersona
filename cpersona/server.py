@@ -44,6 +44,7 @@ from starlette.responses import JSONResponse
 from cpersona import __version__
 from cpersona import acl
 from cpersona import associations as associations_module
+from cpersona import batch
 from cpersona import block_index
 from cpersona import blocks
 from cpersona import excerpts
@@ -3589,6 +3590,29 @@ def _gateway_handler(gateway: str):
     return run
 
 
+def _tool_schema_refusal(name: str, arguments: dict) -> str | None:
+    """Why ``name``'s argument schema refuses ``arguments``, or None when it takes them.
+
+    The MCP layer makes this check before it dispatches a call; a caller that
+    reaches a handler another way makes it here.
+    """
+    try:
+        jsonschema.validate(instance=arguments, schema=_TOOLS_BY_NAME[name].inputSchema)
+    except jsonschema.ValidationError as invalid:
+        return invalid.message
+    return None
+
+
+async def _tool_call(name: str, arguments: dict) -> dict:
+    # Looked up at each call: the handler as the access guard left it.
+    return await registry._handlers[name](arguments)
+
+
+async def _batch_writes(payload) -> tuple[int, dict]:
+    """The versioned API's write route (cpersona/batch.py), run by this server's tools."""
+    return await batch.run(payload, refusal=_tool_schema_refusal, call=_tool_call)
+
+
 _OP_PROPERTY = {"type": "string", "description": "The operation to run, by name."}
 _ARGS_PROPERTY = {"type": "object", "description": "The operation's own arguments."}
 
@@ -4814,6 +4838,9 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
         _dashboard_health,
         local=True,
         beside={"instance": ("GET", "HEAD"), "stop": ("POST",)},
+        # Only here. An HTTP server mounts the same app without it, so a write
+        # route on a public address waits for the review of how callers sign in.
+        writes=_batch_writes,
     )
 
     async def api(scope, receive, send):

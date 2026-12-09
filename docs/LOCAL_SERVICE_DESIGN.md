@@ -94,8 +94,8 @@ relay sets. It differs from a deployment of the HTTP transport in what it lets i
   web page that points a name of its own at `127.0.0.1` sends that name, and is
   refused.
 - No CORS, no OAuth discovery, and no catch-all route: `/mcp/`,
-  `/api/v1/instance`, `/api/v1/stop` and the [read API](#the-read-api) are all
-  there is, and any other path is 404.
+  `/api/v1/instance`, `/api/v1/stop`, the [read API](#the-read-api) and the
+  [write route](#the-write-route) are all there is, and any other path is 404.
 - With an ACL file, every request is the reserved `local` principal, as the
   stdio process was ([ACL design §5.4](ACL_DESIGN.md)).
 - It serves the person on its own machine, so it behaves as the stdio server did
@@ -185,6 +185,57 @@ service stopped, and the service would have run its start-up work on settings no
 client chose. The first client to use the store notes its settings, and from then
 on the dashboard reads through the service.
 
+## The write route
+
+From 2.7.0a2 the local service also takes several writes in one request:
+`POST /api/v1/batch` (`cpersona/batch.py`). It is for a program that brings many
+records into a store, which would otherwise make one tool call for each. The
+first is `cpersona import --write`
+([operations](operations.md#bringing-in-memories-another-tool-keeps-as-files)).
+
+```json
+{"agent_id": "notes", "project_id": "", "channel": "", "dry_run": false,
+ "ops": [
+   {"op": "add", "id": "notes:a.md", "content": "...",
+    "timestamp": "2026-11-07T01:02:03+00:00", "metadata": {}},
+   {"op": "update", "memory_id": 12, "content": "..."},
+   {"op": "delete", "memory_id": 13}
+ ]}
+```
+
+- **Each operation is a tool call**: `add` runs `store`, `update` runs
+  `update_memory` and `delete` runs `delete_memory`, through the handler the
+  server holds for that tool. The access table, a paused session, the content
+  rules and the duplicate checks therefore apply as they do to the tools, and
+  each operation is answered with its tool's answer, in its place in `results`.
+  There is no second way to write. The agent is the request's, so one batch
+  writes one agent's records. `project_id` and `channel` say where an `add`
+  lands; an edit or a delete names its row by id.
+- **A request that is not well formed runs nothing** (`400`): every operation is
+  read and checked against its tool's argument schema before the first one runs.
+  A key the request or an operation does not take is refused, not ignored. One
+  request carries at most 100 operations, in a body no longer than the server's
+  budget for one (`CPERSONA_HTTP_MAX_BODY_BYTES`, `413`).
+- **Operations are committed one by one**, in order. One the store refuses (a
+  duplicate, a locked or missing row) is answered in its place and does not stop
+  the ones after it, as it would not have between tool calls. The request as a
+  whole is not a transaction.
+- **`dry_run` writes nothing.** Each operation runs its tool up to the point
+  where the write would start, so the answer comes from the write's own checks.
+  An `add` answers `would_store`, or the `skipped` or `rejected` a write would
+  get. An `update` or a `delete` answers `would_update_id` or `would_delete_id`,
+  or says why the row cannot be changed. No embedding is computed. No tool
+  argument reaches this: a tool called by its name always writes.
+- **Only the local service has it.** An HTTP server mounts the same API without
+  the route, so the path is `404` there: a write route on a public address waits
+  for the review of the sign-in in 2.7.0a3. Any other method on the route is
+  `405`.
+- **Embeddings are computed as each record is written**, as `store` computes
+  them. A record can be found when its request returns, and a sender paces
+  itself by the size of its batches.
+- **What holds it**: `tests/test_api_v1_batch.py` sends the route to both
+  servers as the server builds each.
+
 ## Callers that declare no session key
 
 A caller that sends no `session_key` used to land in the stdio process's one
@@ -267,7 +318,8 @@ The key is a hash of the store path and the version.
 
 ## What is not here yet
 
-- **2.7.0a3**: one browser sign-in for the local service and remote servers.
+- **2.7.0a3**: one browser sign-in for the local service and remote servers, and
+  with its review the [write route](#the-write-route) on an HTTP server.
 - **2.7.0b1**: the in-process stdio server and `CPERSONA_LOCAL_SERVICE` are removed,
   with `open_dashboard` and the dashboard's own server and sign-in.
 - Not planned for 2.7: registering the service with the operating system's service

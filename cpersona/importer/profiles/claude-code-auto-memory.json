@@ -5,7 +5,7 @@
   "reader": "markdown-tree",
   "mode": "index",
   "include": ["*.md"],
-  "exclude": ["MEMORY.md"],
+  "exclude": ["MEMORY.md", "._*"],
   "index": {
     "file": "MEMORY.md",
     "entry": "^- \\[[^\\]]*\\]\\((?P<path>[^)\\s]+)\\)"

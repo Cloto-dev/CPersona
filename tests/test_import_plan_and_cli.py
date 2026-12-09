@@ -196,3 +196,26 @@ def test_the_cpersona_command_reaches_it_without_loading_the_server(tmp_path, ca
     assert stopped.value.code == 0
     assert "records: 2" in capsys.readouterr().out
     assert ("cpersona.server" in sys.modules) == loaded_before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="how a process ends on an interrupt is checked on POSIX")
+def test_an_interrupted_import_ends_as_an_interrupted_program_and_shows_no_traceback():
+    """A shell loop goes on to the next folder unless the command ends by the interrupt itself."""
+    import signal
+    import subprocess
+
+    program = (
+        "import sys\n"
+        "import cpersona.importer.cli as cli\n"
+        "def stopped(argv):\n"
+        "    print('what the run did')\n"
+        "    raise KeyboardInterrupt\n"
+        "cli.main = stopped\n"
+        "sys.argv = ['cpersona', 'import', 'folder']\n"
+        "from cpersona import entry\n"
+        "entry.run()\n"
+    )
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60)
+    assert done.returncode == -signal.SIGINT
+    assert done.stdout == "what the run did\n"
+    assert done.stderr.strip() == "KeyboardInterrupt"

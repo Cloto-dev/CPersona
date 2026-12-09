@@ -1,4 +1,4 @@
-"""The read half of the versioned API: ``/api/v1/<route>``.
+"""The versioned API: ``/api/v1/<route>``. The reads, and where a server gives it one, a write route.
 
 The local service and an HTTP server both serve it, through the same app, so a
 client (the dashboard first, the command line and the desktop app later) reads a
@@ -14,21 +14,29 @@ and the store's health only to a caller who reads every agent. With an access
 table, the local service's caller is the reserved ``local`` principal, narrowed to
 its grants as its tools are.
 
-Only GET and HEAD are answered. A path that names no route answers 404 here and
-never falls through to the MCP endpoint mounted beside it.
+The read routes answer GET and HEAD only. A path that names no route answers 404
+here and never falls through to the MCP endpoint mounted beside it.
+
+``batch`` is the one route that writes, and only the local service has it: several
+adds, edits and deletes in one POST, each run by the tool a client would have
+called (``cpersona/batch.py``). An HTTP server mounts this app without it, so the
+path is 404 there, as any path that names no route is.
 """
 
 import asyncio
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qs
 
-from cpersona import acl
+from cpersona import acl, config
 from cpersona.dashboard import web
 from cpersona.dashboard.scope import Scope
 
 PREFIX = "/api/v1"
+
+#: The route that writes, where a server gives this app the means to.
+BATCH = "batch"
 
 #: The data routes, as ``web.answer`` names them without the ``/api/`` prefix.
 ROUTES = frozenset(
@@ -107,6 +115,23 @@ def store_name(db_path: str) -> str:
     return re.split(r"[\\/]", db_path)[-1]
 
 
+async def _body(receive, limit: int) -> bytes | None:
+    """The request's body, or None once it is longer than ``limit`` bytes (the rest
+    is then not read) or the caller has gone."""
+    chunks, size = [], 0
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            return None
+        chunk = message.get("body", b"")
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+        if not message.get("more_body"):
+            return b"".join(chunks)
+
+
 def make_app(
     db_path: str,
     viewer: Callable[[], tuple[Scope | None, str]],
@@ -114,6 +139,7 @@ def make_app(
     *,
     local: bool = False,
     beside: dict[str, tuple[str, ...]] | None = None,
+    writes: Callable[[object], Awaitable[tuple[int, dict]]] | None = None,
 ):
     """The ASGI app for ``PREFIX``.
 
@@ -135,6 +161,11 @@ def make_app(
     and is answered 405 as that route's own refusal would have been. A request
     with a method the route takes lands here only on another spelling of its path
     (a trailing slash), which names no route here: 404.
+
+    ``writes`` answers the ``batch`` route: it is given the request's JSON and
+    returns the status and the answer. Without it this app has no such route. What
+    a caller may write is decided by the tools ``writes`` runs, each under the
+    same access check as a call to that tool, so ``viewer`` is not asked.
     """
     name = store_name(db_path)
     checking = OneCheck()
@@ -167,6 +198,26 @@ def make_app(
             if scope.get("method") in beside[route]:
                 return await as_json(404, {"ok": False, "error": "not found"})
             return await as_json(405, {"ok": False, "error": "Method not allowed."}, beside[route])
+        if route == BATCH and writes is not None:
+            if scope.get("method") != "POST":
+                return await as_json(405, {"ok": False, "error": "Method not allowed."}, ("POST",))
+            # The server's own budget for a request body, whatever its mode: this
+            # route holds the whole body in memory before it reads it.
+            raw = await _body(receive, config.HTTP_MAX_BODY_BYTES)
+            if raw is None:
+                return await as_json(
+                    413,
+                    {
+                        "ok": False,
+                        "error": f"The request is longer than {config.HTTP_MAX_BODY_BYTES} bytes; "
+                        "send fewer operations at a time.",
+                    },
+                )
+            try:
+                payload = json.loads(raw)
+            except (ValueError, RecursionError):
+                return await as_json(400, {"ok": False, "error": "The request body is not JSON; nothing was run."})
+            return await as_json(*await writes(payload))
         if route != "health" and route not in ROUTES:
             return await as_json(404, {"ok": False, "error": "not found"})
         if scope.get("method") not in ("GET", "HEAD"):

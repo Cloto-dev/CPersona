@@ -29,8 +29,9 @@ class Changes:
     update: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
     delete: list[str] = field(default_factory=list)
-    # (kept id, new ref): the text is the same and only the place changed, so
-    # the row is kept, with everything the store has attached to it since.
+    # (old id, new ref): the same text under a new name. A row belongs to a place,
+    # so this is a record that is gone and a record that is new; the pair is
+    # reported so that a person can see it is one memory that was renamed.
     moved: list[tuple[str, str]] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -45,29 +46,54 @@ class Changes:
 
 def read_records(text: str) -> dict[str, dict]:
     """The records of an earlier run's file, by id."""
+    return read_file(text)[1]
+
+
+#: What every line of a records file says, as text.
+_LINE_TEXTS = ("id", "ref", "content_hash", "text", "provenance_line")
+
+
+def read_file(text: str) -> tuple[dict, dict[str, dict]]:
+    """An earlier run's file: its first line, and its records by id."""
     lines = [line for line in text.split("\n") if line.strip()]
     try:
         header = json.loads(lines[0]) if lines else {}
         rows = [json.loads(line) for line in lines[1:]]
     except ValueError as error:
         raise FormatError(f"not a records file: {error}") from None
+    if not isinstance(header, dict):
+        raise FormatError("not a records file: the first line is not an object")
     if header.get("format") != FORMAT:
         raise FormatError(f"not a records file: the first line does not say format {FORMAT!r}")
     if header.get("version") != FORMAT_VERSION:
         raise FormatError(
             f"records format version {header.get('version')!r}; this version reads {FORMAT_VERSION}"
         )
-    return {row["id"]: row for row in rows}
+    by_id: dict[str, dict] = {}
+    for at, row in enumerate(rows, start=2):
+        # A row is acted on (its row of the store is read, written over, deleted),
+        # so a line that was cut or edited by hand ends the run here.
+        if not isinstance(row, dict) or not all(isinstance(row.get(key), str) for key in _LINE_TEXTS):
+            raise FormatError(f"not a records file: line {at} is not a record ({', '.join(_LINE_TEXTS)})")
+        row_id = row.get("row_id")
+        if row_id is not None and (not isinstance(row_id, int) or isinstance(row_id, bool)):
+            raise FormatError(f"not a records file: line {at} names a row that is not a number")
+        if row["id"] in by_id:
+            raise FormatError(f"not a records file: line {at} repeats the id {row['id']}")
+        by_id[row["id"]] = row
+    return header, by_id
 
 
 def compare(previous: dict[str, dict], current: list[Record]) -> Changes:
     """What a rebuild does to the rows an earlier run wrote.
 
     A record that is gone and one that is new are the same memory moved when
-    their text is identical; then the row keeps its id and only its place is
-    corrected. That holds only while the text identifies one record on each
-    side: two gone records with the same text cannot be told apart, so they
-    are deleted and added as written.
+    their text is identical. That holds only while the text identifies one
+    record on each side: two gone records with the same text cannot be told
+    apart, so they are deleted and added as written. What a move does to the row
+    depends on the mode (``cpersona.importer.write``): where the source stays
+    the original, the row under the old id is deleted and one is added under the
+    new; after an import the row stays as it is.
     """
     changes = Changes()
     now = {record.id: record for record in current}
@@ -94,7 +120,11 @@ def compare(previous: dict[str, dict], current: list[Record]) -> Changes:
     return changes
 
 
-def build_report(tree: Tree, run: Run, *, length_cap: int, changes: Changes | None = None) -> dict:
+def build_report(
+    tree: Tree, run: Run, *, length_cap: int, changes: Changes | None = None, write: dict | None = None
+) -> dict:
+    """``write`` is what a write did (``write.Outcome.to_json()`` with the store
+    and the agent it was for), or None when the run only read."""
     records = tree.records
     held = [record for record in records if record.held]
     carried = {
@@ -109,7 +139,7 @@ def build_report(tree: Tree, run: Run, *, length_cap: int, changes: Changes | No
         "files_read": tree.files_read,
         "records": len(records),
         "would_write": len(records) - len(held),
-        "written": 0,
+        "written": 0 if write is None or write["dry_run"] else write["added"] + write["rewritten"],
         "held_back": [
             {"id": record.id, "ref": record.ref, "lines": [finding.to_json() for finding in record.held]}
             for record in held
@@ -128,6 +158,7 @@ def build_report(tree: Tree, run: Run, *, length_cap: int, changes: Changes | No
         },
         "index": tree.index.to_json() if tree.index else None,
         "changes": changes.to_json() if changes else None,
+        "write": write,
     }
 
 
@@ -193,5 +224,41 @@ def render(report: dict) -> str:
             f"  against the earlier run: {len(changes['add'])} to add, {len(changes['update'])} to update, "
             f"{len(changes['moved'])} moved, {len(changes['delete'])} to delete, {changes['unchanged']} unchanged"
         )
-    out.append("Nothing was written to CPersona: this command reads the source and reports.")
+        if changes["moved"]:
+            out.append(
+                "  a moved file is the same text under a new name. A row belongs to a name: where the files stay "
+                "the original, the old row is deleted and one is added; after an import nothing is written"
+            )
+    out.extend(render_write(report["write"]))
     return "\n".join(out)
+
+
+def render_write(write: dict | None) -> list[str]:
+    """What a write did, as the last lines of a report."""
+    if write is None:
+        return ["Nothing was written to CPersona: this command reads the source and reports."]
+    would = "would be " if write["dry_run"] else ""
+    out = [
+        f"  {would}written to {_shown(write['store'])} for agent {_shown(write['agent'])}: "
+        f"{write['added']} added, {write['rewritten']} rewritten, {write['deleted']} deleted, "
+        f"{write['already_there']} already there"
+    ]
+    if write["left_changed"] or write["left_gone"]:
+        out.append(
+            f"  left as the store has them, which is the original after an import: {write['left_changed']} changed "
+            f"in the source since, {write['left_gone']} gone from it"
+        )
+    if write["refused"]:
+        out.append(f"  not done: {len(write['refused'])}")
+        for item in write["refused"]:
+            out.append(f"    {_shown(item['ref'])}  {item['op']}  {_shown(item['why'])}")
+    if write["stopped"]:
+        out.append(f"  stopped before the end: {_shown(write['stopped'])}")
+    if write.get("unkept"):
+        out.append(
+            "  no records file was kept (--out): a later run cannot tell what has left the source, "
+            "and finds these rows again only by asking the store"
+        )
+    if write["dry_run"]:
+        out.append("Nothing was written to CPersona: --dry-run asks the store what a write would do.")
+    return out

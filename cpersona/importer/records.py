@@ -22,6 +22,12 @@ TIME_NONE = "none"
 
 MODE_INDEX = "index"  # the source stays the original; the record is a copy rebuilt from it
 MODE_IMPORT = "import"  # CPersona becomes the original
+#: Why a file was passed over, where the reason says it holds no record at all:
+#: nothing can have moved into such a file.
+EMPTY = "empty"
+OUTSIDE_LINK = "a link that leaves the folder"
+HOLDS_NO_RECORD = frozenset({EMPTY, OUTSIDE_LINK})
+
 MODES = (MODE_INDEX, MODE_IMPORT)
 
 
@@ -37,6 +43,15 @@ def normalise(text: str) -> str:
 
 def content_hash(text: str) -> str:
     return "sha256:" + hashlib.sha256(normalise(text).encode("utf-8")).hexdigest()
+
+
+def root_mark(path: str) -> str:
+    """A mark for the folder a run read, from its full path.
+
+    A digest, not the path: the mark is stored with every record, and only has
+    to be the same for the same folder and different for another one.
+    """
+    return "sha256:" + hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()[:24]
 
 
 @dataclass(frozen=True)
@@ -75,6 +90,9 @@ class Record:
     links: list[Link] = field(default_factory=list)
     held: list[Finding] = field(default_factory=list)
     content_prefix: str = ""
+    # The store's row that holds this record as it reads now, once a run has
+    # written it or found it there. A later run looks at that row.
+    row_id: int | None = None
 
     def to_json(self, run: "Run") -> dict:
         return {
@@ -92,6 +110,7 @@ class Record:
             "links": [link.to_json() for link in self.links],
             "metadata": run.metadata(self),
             "held": [finding.to_json() for finding in self.held],
+            "row_id": self.row_id,
         }
 
 
@@ -104,6 +123,10 @@ class Run:
     profile_version: int
     mode: str
     date: str  # YYYY-MM-DD
+    # Which folder was read, as an opaque mark (``root_mark``). Two folders one
+    # tool wrote hold files of the same names, so the records of both carry the
+    # same ids and the same source; this is what tells their rows apart.
+    root: str = ""
 
     @property
     def batch(self) -> str:
@@ -112,7 +135,7 @@ class Run:
         return f"{self.profile}-{self.date}"
 
     def header(self) -> dict:
-        return {
+        out = {
             "format": FORMAT,
             "version": FORMAT_VERSION,
             "source": self.source,
@@ -122,6 +145,9 @@ class Run:
             "date": self.date,
             "batch": self.batch,
         }
+        if self.root:
+            out["root"] = self.root
+        return out
 
     def provenance_line(self, record: Record) -> str:
         """The first line of the stored content.
@@ -147,7 +173,12 @@ class Run:
             "profile": self.profile,
             "profile_version": self.profile_version,
             "content_hash": record.content_hash,
+            # A record without a time of its own is dated when it was written to
+            # the store; this says that date is not the memory's.
+            "time_source": record.time_source,
         }
+        if self.root:
+            imported_from["root"] = self.root
         out: dict = {"imported_from": imported_from}
         if record.claimed_date:
             out["claimed_date"] = record.claimed_date

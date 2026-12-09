@@ -740,6 +740,8 @@ async def do_delete_memory(memory_id: int, agent_id: str = "", session_key: str 
         return _by_id_refusal(
             memory_id, agent_id, f"Memory {memory_id} is locked and cannot be deleted"
         )
+    if session.PREVIEW.get():
+        return {"ok": True, "dry_run": True, "would_delete_id": memory_id}
 
     # bug-024: fold `AND locked = 0` into the DML so a lock_memory that commits
     # locked=1 between the SELECT above and this DELETE (a concurrent call over the
@@ -851,6 +853,11 @@ async def do_update_memory(
         holder_id = await _same_bucket_holder(db, memory_id, content)
     if holder_id is not None:
         return _held_elsewhere_refusal(memory_id, holder_id)
+    if session.PREVIEW.get():
+        preview = {"ok": True, "dry_run": True, "would_update_id": memory_id}
+        if truncated:
+            preview["truncated"] = True
+        return preview
 
     # bug-011: recompute the embedding for the new text with the same policy as
     # do_store. On failure (or no client) the BLOB is NULLed rather than left

@@ -120,8 +120,13 @@ def test_the_stored_content_opens_with_where_the_record_came_from(tmp_path):
             "profile": "claude-code-auto-memory",
             "profile_version": 1,
             "content_hash": record.content_hash,
+            "time_source": "recorded",
         }
     }
+    # A record with no time of its own says so: the store dates its row when it
+    # writes it, and that date is not the memory's.
+    undated = _read(_auto_memory(tmp_path)).records[1]
+    assert undated.timestamp is None and indexed.metadata(undated)["imported_from"]["time_source"] == "none"
 
 
 def test_a_date_the_source_only_claimed_travels_as_metadata(tmp_path):
