@@ -154,6 +154,17 @@ def _lists_rows(path: str) -> bool:
     return any(row.get("row_id") is not None for row in rows.values())
 
 
+def _cannot_keep(path: str) -> str:
+    """Why a records file cannot be written at ``path``, or "" when it can."""
+    path = os.path.realpath(path)
+    folder = os.path.dirname(path)
+    if os.path.isdir(path):
+        return "it is a folder"
+    if not os.access(folder, os.W_OK):
+        return f"the folder {folder} is not there or cannot be written to"
+    return ""
+
+
 def _keep(path: str, header: dict, lines: list[dict]) -> None:
     """Write a records file, whole or not at all.
 
@@ -267,6 +278,9 @@ def main(argv: list[str]) -> int:
                 f"{args.previous} is of a run that read the folder as {earlier.get('source')!r}, and this profile "
                 f"reads it as {run.source!r}; the rows carry the first name"
             )
+    if args.out and (why := _cannot_keep(args.out)):
+        # Before anything is sent: rows written by a run that could not note them are known to nothing.
+        return _fail(f"--out {args.out}: {why}")
     if args.out and os.path.exists(args.out) and _lists_rows(args.out):
         if not (args.previous and os.path.exists(args.previous) and os.path.samefile(args.out, args.previous)):
             # Written over by a run that was not given it, the file would list
@@ -308,7 +322,7 @@ def main(argv: list[str]) -> int:
         # What the store holds does not change in a run that only reads, so the
         # file keeps saying it: the earlier line of each record that has a row.
         lines = write.Book(run, tree.records, previous, unread).lines()
-        header = {**header, **{name: earlier[name] for name in ("store", "agent") if tracked and name in earlier}}
+        header = {**header, **{name: earlier[name] for name in ("store", "agent") if name in earlier}}
 
     # The store cuts content at this length. Imported lazily: the cap is the
     # only thing this command needs from the server's configuration.

@@ -334,7 +334,9 @@ later run may change:
   deletes the rows of records that are gone. This is Pattern B with the command
   keeping the ledger.
 - **`import`**: the store's copy becomes the original. A later run only adds.
-  What changed or went missing in the source is counted and left alone.
+  What changed or went missing in the source is counted and left alone. A later
+  run knows what was imported from the earlier run's file: without it, a file
+  that was renamed or edited since is imported again.
 
 In both modes a row belongs to a name. A record's id is made from where the
 record is (the shipped profile makes it from the file's name), and nothing
@@ -349,7 +351,10 @@ two texts being equal. So when a file is renamed:
 - After an `import` nothing is written: the text is already in the store, under
   the name it was imported under. If the file is edited under its new name
   later, it is a file the store has not seen, and it is imported as a new
-  memory. Two files with the same text are one memory to an import.
+  memory. Two files with the same text are one memory to an import: the second
+  is imported only when the store did not take the first.
+- After an `import`, a new file under the name of one that was imported is taken
+  for that file with a change, and is not imported. Give it another name.
 - A new file that takes a name which already has a row uses that row, with
   whatever is attached to it.
 
@@ -386,14 +391,23 @@ folder with a file of the same name. So:
 - A run that read no records deletes nothing. Pointing the command at the wrong
   folder cannot empty a store.
 - A file that is in the folder and could not be read (saved in another encoding,
-  emptied) keeps its row, and the report lists it.
-- While a file that has no row of its own cannot be read (another encoding, no
-  permission to read it), nothing is deleted: it may be a file that was renamed.
-  The report names it. An empty file and a link that leaves the folder hold no
-  record and hold nothing up.
-- A file renamed to a name the store does not take (an id under which an agent
-  stored a memory by hand, a name longer than the route allows) keeps its old
-  row, so that its text stays in the store. The report lists both.
+  emptied) keeps its row. In `index` mode the report lists it and the command
+  exits 1; after an `import` it is counted with the files that changed.
+- A file that could not be read and has no row is listed, and the command exits
+  1: nothing in the store stands for it.
+- While any file whose text is not known is in the folder (another encoding, no
+  permission to read it, an id another file gives too), nothing is deleted: it
+  may be a file that was renamed. The report names it. An empty file and a link
+  that leaves the folder hold no record, and do not hold the deletion of other
+  rows up. Rows are still added and written over meanwhile, since that leaves
+  every row in place.
+- A file renamed, without a change, to a name the store does not take (an id
+  under which an agent stored a memory by hand, a name longer than the route
+  allows) keeps its old row, so that its text stays in the store. The report
+  lists both. The text is compared as a whole, so this does not cover a file
+  that was edited on the way.
+- The shipped profile passes over the `._name` companion files that macOS writes
+  on volumes of other file systems.
 - A locked row is not deleted. After a rename the text is then in the store
   under both names until the row is unlocked, and the report says so.
 - When a profile takes ids from the files and two files give the same id,
@@ -409,11 +423,15 @@ folder with a file of the same name. So:
 `cpersona import --remove run.jsonl --agent <agent_id>` deletes the rows a run's
 file names, which is how a run is undone as a whole, and leaves in the file the
 rows it could not delete. It takes `--dry-run` too. It deletes a row the run
-wrote even if the memory was edited in the store since.
+wrote even if the memory was edited in the store since. A line that names no
+row is asked for as well, unless its record was held back: a run that stopped
+because the service did not answer may have written rows it could not note.
 
 The command exits 0 when everything it set out to do was done, 1 when the store
-refused something or the run stopped (the report lists what), and 2 when it was
-not given what it needs.
+refused something, a file could not be brought in or the run stopped (the report
+lists what), and 2 when it was not given what it needs: that includes a records
+file (`--out`) that could not be written, which is found before anything is
+sent.
 
 What a rewrite does not change: a row keeps the time and the metadata it was
 first written with (`update_memory` replaces the content only), so after an edit

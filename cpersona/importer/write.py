@@ -12,7 +12,9 @@ needs:
 - in import mode, where the store's copy became the original when it was
   written, a later run only adds. What changed or went missing in the source
   is counted and left alone, on the word of the earlier run's file: no row is
-  read there, because nothing is done to one.
+  read there, because nothing is done to one. A text that two files of a run
+  share is one memory, and the second is asked for only when the store did not
+  take the first.
 
 Three things keep a run from touching a row that is not its own.
 
@@ -45,8 +47,10 @@ locked row and a run that read no records all leave a file from which the next
 run finishes the work, and ``remove`` finds every row a run wrote.
 
 And a run does not delete on evidence it does not have: not when it read no
-records, not while a file it could not read may be the record under a new name,
-and not the row whose text it failed to write under another name.
+records, not while a file whose text it does not know may be the record under a
+new name, and not the row whose text it failed to write under another name.
+Nor does it forget on such evidence: a line without a row may stand for a row
+whose answer was lost, so the store is asked before the line is dropped.
 
 A record with a line that is held back is not written, and its row, if it has
 one, stays as it was.
@@ -135,14 +139,17 @@ def _row_of(line: dict | None) -> int | None:
     return row_id if isinstance(row_id, int) else None
 
 
-def _unread_reason(ref: str, unread: dict[str, str]) -> str:
-    """Why the file a record came from was not read, or "" when it was read or is gone.
+def _unread_file(ref: str, unread: dict[str, str]) -> str | None:
+    """The file a record came from, when that file is there and was not read.
 
     A record cut from a file at a heading names its place as the file and the
     heading (``notes.md#one``), and the reader names a file it could not read by
     the file alone.
     """
-    return unread.get(ref) or unread.get(ref.rpartition("#")[0], "")
+    if ref in unread:
+        return ref
+    file = ref.rpartition("#")[0]
+    return file if file in unread else None
 
 
 class Book:
@@ -167,16 +174,28 @@ class Book:
             for record in records
             if record.id in previous and _row_of(previous[record.id]) is not None
         }
-        rest = [line for key, line in previous.items() if key not in here and _row_of(line) is not None]
-        why = {line["id"]: _unread_reason(line["ref"], unread) for line in rest}
-        #: Rows of files that are there and were not read, with the reason.
-        self.unread = [(line, why[line["id"]]) for line in rest if why[line["id"]]]
-        named = {line["ref"] for line in previous.values()} | {line["ref"].rpartition("#")[0] for line in previous.values()}
-        #: Files whose text is not known and that no line of the earlier run names:
-        #: any of them may be a record that is gone, under a new name.
-        self.strays = sorted(ref for ref, reason in unread.items() if ref not in named and reason not in HOLDS_NO_RECORD)
+        rest = [line for key, line in previous.items() if key not in here]
+        rows = [line for line in rest if _row_of(line) is not None]
+        file_of = {line["id"]: _unread_file(line["ref"], unread) for line in rest}
+        #: Lines of files that are there and were not read: they stay as they are.
+        self.waiting = [line for line in rest if file_of[line["id"]]]
+        #: The rows among them, with the reason the file was not read.
+        self.unread = [(line, unread[file_of[line["id"]]]) for line in rows if file_of[line["id"]]]
         #: Rows an earlier run wrote for records that are gone from the source.
-        self.gone = [line for line in rest if not why[line["id"]]]
+        self.gone = [line for line in rows if not file_of[line["id"]]]
+        #: Lines without a row, for records that are gone and were not held back.
+        #: A request whose answer was lost may have written them, so the store is
+        #: asked before they are forgotten. They are asked for when rows are
+        #: deleted, and a run that deletes nothing drops them unasked.
+        self.unsure = [
+            line for line in rest if _row_of(line) is None and not line.get("held") and not file_of[line["id"]]
+        ]
+        #: Files in the folder whose text is in no record of this run, with the
+        #: reason: any of them may be a record that is gone, under a new name.
+        self.strays = {ref: reason for ref, reason in sorted(unread.items()) if reason not in HOLDS_NO_RECORD}
+        with_rows = {file_of[line["id"]] for line, _why in self.unread}
+        #: The ones among them that no row stands for.
+        self.unbrought = [ref for ref in self.strays if ref not in with_rows]
         self._lines: dict[str, dict] = dict(self.before)
         self._dropped: set[str] = set()
 
@@ -206,7 +225,7 @@ class Book:
 
     def lines(self) -> list[dict]:
         out = [self._lines.get(record.id) or record.to_json(self.run) for record in self.records]
-        kept = [line for line, _why in self.unread] + [line for line in self.gone if line["id"] not in self._dropped]
+        kept = self.waiting + [line for line in self.gone if line["id"] not in self._dropped]
         return out + kept
 
 
@@ -349,6 +368,9 @@ def write(
     imported = {line["content_hash"] for line in (previous or {}).values() if _row_of(line) is not None}
     #: The texts of records this run asked the store to hold and that it did not take.
     unwritten: dict[str, str] = {}
+    #: Import mode: the first record of this run with each text, and the others with the same text.
+    first_with: dict[str, str] = {}
+    twins: dict[str, list[Record]] = {}
     try:
         to_add: list[Record] = []
         to_rewrite: list[tuple[Record, int]] = []
@@ -366,7 +388,6 @@ def write(
                         "why": f"more than one file gives the id {record.id}; none of them is written until one changes",
                     }
                 )
-                unwritten[record.content_hash] = record.ref
                 continue
             if not rebuilds:
                 # The store's copy is the original: a row stays as it is whatever
@@ -375,10 +396,16 @@ def write(
                 if before is not None:
                     if before["content_hash"] != record.content_hash:
                         outcome.left_changed += 1
+                    else:
+                        outcome.already_there += 1
                 elif record.content_hash in imported:
                     outcome.already_there += 1
+                elif record.content_hash in first_with:
+                    # The same text as a record this run is about to ask for: one
+                    # memory. It waits for what the store says about the first.
+                    twins.setdefault(first_with[record.content_hash], []).append(record)
                 else:
-                    imported.add(record.content_hash)
+                    first_with[record.content_hash] = record.id
                     to_add.append(record)
                 continue
             if before is None:
@@ -397,71 +424,104 @@ def write(
                 to_add.append(record)
             elif _holds_text(held, run, record):
                 outcome.already_there += 1
-                if before["content_hash"] != record.content_hash or before["ref"] != record.ref:
-                    # Written by a run whose file was not kept: the line catches up.
-                    book.wrote(record, row_id)
+                # The line catches up, if a run whose file was not kept wrote the row.
+                book.wrote(record, row_id)
             else:
                 to_rewrite.append((record, row_id))
 
-        for record, answer in _answers(store, to_add, lambda record: _add(run, record), dry_run):
-            result, row_id = answer.get("result"), answer.get("id")
-            if result == "stored" and isinstance(row_id, int):
-                outcome.added += 1
-                book.wrote(record, row_id)
-            elif result == "would_store":
-                outcome.added += 1
-            elif result == "skipped" and isinstance(row_id, int):
-                held = _held_as(store, origin, row_id, record.id)
-                if held is None:
-                    outcome.refused.append(
-                        {
-                            "ref": record.ref,
-                            "op": "add",
-                            "why": f"the store already holds it as row {row_id}, which no {run.mode} run of this "
-                            "folder wrote for this record; that row is left as it is",
-                        }
-                    )
-                    unwritten[record.content_hash] = record.ref
-                    book.none(record)
-                elif _holds_text(held, run, record):
-                    outcome.already_there += 1
+        def settle(batch: list[Record]) -> set[str]:
+            """Ask the store to hold each record. Returns the ids of those whose text a row now holds."""
+            held_now: set[str] = set()
+            for record, answer in _answers(store, batch, lambda record: _add(run, record), dry_run):
+                result, row_id = answer.get("result"), answer.get("id")
+                if result == "stored" and isinstance(row_id, int):
+                    outcome.added += 1
                     book.wrote(record, row_id)
-                else:
-                    # An earlier run's row, holding what the source said then.
-                    book.holds(record, row_id, held)
-                    if rebuilds:
-                        to_rewrite.append((record, row_id))
+                    held_now.add(record.id)
+                elif result == "would_store":
+                    outcome.added += 1
+                    held_now.add(record.id)
+                elif result == "skipped" and isinstance(row_id, int):
+                    held = _held_as(store, origin, row_id, record.id)
+                    if held is None:
+                        outcome.refused.append(
+                            {
+                                "ref": record.ref,
+                                "op": "add",
+                                "why": f"the store already holds it as row {row_id}, which no {run.mode} run of this "
+                                "folder wrote for this record; that row is left as it is",
+                            }
+                        )
+                        unwritten[record.content_hash] = record.ref
+                        book.none(record)
+                    elif _holds_text(held, run, record):
+                        outcome.already_there += 1
+                        book.wrote(record, row_id)
+                        held_now.add(record.id)
                     else:
-                        outcome.left_changed += 1
-            else:
-                outcome.refused.append({"ref": record.ref, "op": "add", "why": _why(answer)})
-                unwritten[record.content_hash] = record.ref
+                        # An earlier run's row, holding what the source said then.
+                        book.holds(record, row_id, held)
+                        if rebuilds:
+                            to_rewrite.append((record, row_id))
+                        else:
+                            outcome.left_changed += 1
+                else:
+                    outcome.refused.append({"ref": record.ref, "op": "add", "why": _why(answer)})
+                    unwritten[record.content_hash] = record.ref
+            return held_now
+
+        while to_add:
+            held_now = settle(to_add)
+            # A record with the same text as one the store now holds is already
+            # there. When the store did not take the first, the next is asked for.
+            after: list[Record] = []
+            for first in to_add:
+                same = twins.pop(first.id, [])
+                if first.id in held_now:
+                    outcome.already_there += len(same)
+                elif same:
+                    twins[same[0].id] = same[1:]
+                    after.append(same[0])
+            to_add = after
 
         def rewrite(item: tuple[Record, int]) -> dict:
             return {"op": "update", "memory_id": item[1], "content": run.content(item[0])}
 
         for (record, row_id), answer in _answers(store, to_rewrite, rewrite, dry_run):
-            if answer.get("ok") is True and row_id in (answer.get("updated_id"), answer.get("would_update_id")):
+            if row_id in (answer.get("updated_id"), answer.get("would_update_id")):
                 outcome.rewritten += 1
                 book.wrote(record, row_id)
             else:
                 outcome.refused.append({"ref": record.ref, "op": "update", "why": _why(answer)})
                 unwritten[record.content_hash] = record.ref
 
+        if rebuilds:
+            outcome.refused.extend(
+                {
+                    "ref": line["ref"],
+                    "op": "delete",
+                    "why": f"the file is there and was not read ({why}); its row is left as it is",
+                }
+                for line, why in book.unread
+            )
+        else:
+            # After an import the row is the original whatever became of the file.
+            outcome.left_changed += len(book.unread)
         outcome.refused.extend(
-            {"ref": line["ref"], "op": "delete", "why": f"the file is there and was not read ({why}); its row is left as it is"}
-            for line, why in book.unread
+            {"ref": ref, "op": "add", "why": f"the file was not read ({book.strays[ref]}); nothing is written for it"}
+            for ref in book.unbrought
         )
         if not rebuilds:
             outcome.left_gone = len(book.gone)
         elif not records:
             _kept(outcome, book.gone, lambda line: "this run read no records, and nothing is deleted on that evidence")
         elif book.strays:
+            stray = min(book.strays)
             _kept(
                 outcome,
                 book.gone,
-                lambda line: f"{book.strays[0]} is in the folder and could not be read, and may be this record under "
-                "a new name; nothing is deleted until every file can be read",
+                lambda line: f"{stray} is in the folder and was not read ({book.strays[stray]}), and may be this "
+                "record under a new name; nothing is deleted until it is read",
             )
         else:
             # A file that moved is deleted here and was written above. When that
@@ -473,9 +533,9 @@ def write(
                 lambda line: f"its text is also that of {unwritten[line['content_hash']]}, which could not be "
                 "written; the row is kept so that the text stays in the store",
             )
-            twins = {record.content_hash: record.ref for record in records}
+            twin_of = {record.content_hash: record.ref for record in records}
             going = [line for line in book.gone if line["content_hash"] not in unwritten]
-            _delete(store, origin, going, dry_run, outcome, book.forget, twins)
+            _delete(store, origin, going + book.unsure, dry_run, outcome, book.forget, twin_of)
     except WriteError as error:
         outcome.stopped = str(error)
     return outcome, book.lines()
@@ -504,13 +564,15 @@ def _delete(
     to_delete: list[tuple[dict, int]] = []
     astray = []
     for line in lines:
-        if _held_as(store, origin, _row_of(line), line["id"]) is not None:
-            to_delete.append((line, _row_of(line)))
+        row_id = _row_of(line)
+        if row_id is not None and _held_as(store, origin, row_id, line["id"]) is not None:
+            to_delete.append((line, row_id))
         else:
             astray.append(line)
 
     # The file's number is where to look first, not what the row is: a store
-    # brought back from a backup numbers its rows anew. The store is asked for
+    # brought back from a backup numbers its rows anew, and a request whose
+    # answer was lost left a row the file has no number for. The store is asked for
     # the record's row as a write of the record would find it (a dry run of
     # adding it again), and that row is read like any other.
     for line, answer in _answers(store, astray, _again, True):
@@ -520,6 +582,9 @@ def _delete(
         elif not isinstance(row_id, int) and answer.get("result") != "would_store":
             # The store did not say whether it holds the record, so the line stays.
             outcome.refused.append({"ref": line["ref"], "op": "delete", "why": _why(answer)})
+        elif _row_of(line) is None:
+            # The line named no row and the store holds none: nothing was written for it.
+            forget(line)
         else:
             outcome.refused.append(
                 {
@@ -532,7 +597,7 @@ def _delete(
             forget(line)
 
     for (line, row_id), answer in _answers(store, to_delete, lambda item: {"op": "delete", "memory_id": item[1]}, dry_run):
-        if answer.get("ok") is True and row_id in (answer.get("deleted_id"), answer.get("would_delete_id")):
+        if row_id in (answer.get("deleted_id"), answer.get("would_delete_id")):
             outcome.deleted += 1
             forget(line)
         else:
@@ -547,13 +612,15 @@ def remove(header: dict, lines: list[dict], store: Store, *, dry_run: bool = Fal
     Returns what was done and the lines whose rows are still there.
     """
     outcome = Outcome(dry_run=dry_run)
-    named = [line for line in lines if _row_of(line) is not None]
+    # A line without a row is asked for too, unless its record was held back and
+    # so never sent: the run may have stopped before the store's answer came.
+    asked = [line for line in lines if _row_of(line) is not None or not line.get("held")]
     gone: set[str] = set()
     try:
-        _delete(store, Origin.of(header), named, dry_run, outcome, lambda line: gone.add(line["id"]))
+        _delete(store, Origin.of(header), asked, dry_run, outcome, lambda line: gone.add(line["id"]))
     except WriteError as error:
         outcome.stopped = str(error)
-    return outcome, [line for line in named if line["id"] not in gone]
+    return outcome, [line for line in asked if line["id"] not in gone]
 
 
 #: How long one request may take: the store computes an embedding per record.
