@@ -70,6 +70,14 @@ SESSION_KEY_MAX_CHARS = 256
 # was. Unset everywhere else, where the transport bucket stays what it was.
 CONNECTION: ContextVar[str | None] = ContextVar("cpersona_connection", default=None)
 
+# The write route of the versioned API (cpersona/batch.py) can be asked what its
+# writes would do. It sets this for the calls it makes, and store, update_memory
+# and delete_memory then run every check they make before writing and stop where
+# the write would start. A check made by a second code path would drift from the
+# one the write makes; this way the answer comes from the write's own. No tool
+# argument sets it, so a call that reaches a tool any other way always writes.
+PREVIEW: ContextVar[bool] = ContextVar("cpersona_preview", default=False)
+
 
 def resolve_session_key(declared: str | None) -> tuple[str, bool]:
     """Return ``(effective_key, declared)`` for one call's ``session_key``.

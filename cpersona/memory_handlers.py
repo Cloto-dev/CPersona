@@ -450,6 +450,14 @@ async def do_store(
         answer = await _store_dedup_answer(db, agent_id, project_id, channel, msg_id, content, own_source_id)
     if answer is not None:
         return answer
+    if session.PREVIEW.get():
+        # Everything above has passed, and nothing below reads the store before
+        # it writes (the second probe runs under the write lock, for a writer
+        # that is racing this one).
+        preview = {"ok": True, "result": "would_store", "dry_run": True}
+        if truncated:
+            preview["truncated"] = True
+        return preview
 
     # Overflow tree (docs/OVERFLOW_TREE_DESIGN.md §3): whether this text runs past
     # the embedding window decides whether its nodes are queued. Asked alongside the
