@@ -328,20 +328,26 @@ A profile sets one of two modes, and `--mode` overrides it. They differ in what 
 later run may change:
 
 - **`index`**: the files stay the original. A later run that is given the earlier
-  run's file (`--previous run.jsonl`) rewrites the rows of records that changed,
-  keeps the row of a record that only moved, adds new records, and deletes the
-  rows of records that are gone. This is Pattern B with the command keeping the
-  ledger.
+  run's file (`--previous run.jsonl`) reads the row of every record and writes
+  over the ones that do not hold what the file says now, adds new records, and
+  deletes the rows of records that are gone. A row belongs to a place: a file
+  that moves is a record that is gone and a record that is new, so it gets a new
+  row under its new id and the old row is deleted. A lock or an association on
+  the old row does not follow the file. This is Pattern B with the command
+  keeping the ledger.
 - **`import`**: the store's copy becomes the original. A later run only adds.
-  What changed or went missing in the source is counted and left alone.
+  What changed or went missing in the source is counted and left alone, and a
+  file that only moved is known as the memory it was and is not added again.
 
 The records file (`--out`) is what a later run works from. After a write it
 lists what the store holds for the folder: each record as its row was last
 written, with the row's number, and in its first line the folder, the store and
 the agent. Keep it and give it to the next run as `--previous`. A line changes
-only when its row was written, so a run that stopped part way, a dry run, a
-locked row and a run that read no records all leave a file from which the next
-run finishes the work.
+only when its row was written or read, and a row that was not deleted keeps its
+line, so a run that stopped part way, a dry run, a locked row and a run that
+read no records all leave a file from which the next run finishes the work. The
+command does not write over a file that lists rows unless that file is the
+run's `--previous`.
 
 The file says which row to look at, and the store says whose the row is. Before
 a row is written over or deleted, and before a row the store already held is
@@ -352,14 +358,18 @@ memory an agent stored by hand under the same id, or one that came from another
 folder with a file of the same name. So:
 
 - A file is refused for another folder, another mode, another store or another
-  agent than the one it was written for. Without `--previous`, a run settles
-  every record with the store it is given, and finds the rows an earlier run
-  wrote there.
+  agent than the one it was written for, and for a profile that gives the source
+  another name. Without `--previous`, a run settles every record with the store
+  it is given, and finds the rows an earlier run wrote there.
 - A run that read no records deletes nothing. Pointing the command at the wrong
   folder cannot empty a store.
-- In `index` mode a row that was deleted in the store by other means is written
-  again, since the files are the original. After an `import` it stays deleted.
-- A record whose file moved keeps the id its row was first written under.
+- A file that is in the folder and could not be read (saved in another encoding,
+  emptied) keeps its row, and the report lists it.
+- In `index` mode a row that was deleted or edited in the store by other means
+  is written again, since the files are the original. After an `import` it stays
+  as the store has it.
+- A record the service does not take (longer than its request budget, or with an
+  id longer than the route allows) is listed, and the rest of the run goes on.
 
 `cpersona import --remove run.jsonl --agent <agent_id>` deletes the rows a run's
 file names, which is how a run is undone as a whole, and leaves in the file the
@@ -373,6 +383,12 @@ not given what it needs.
 What a rewrite does not change: a row keeps the time and the metadata it was
 first written with (`update_memory` replaces the content only), so after an edit
 the row's `imported_from` still describes the record as it first came in.
+
+In `index` mode a run with `--previous` reads each row once, so it makes about
+one request for each record and a few for what it writes. The command compares a
+row with the record as the store would keep it, using this machine's
+`CPERSONA_MAX_CONTENT_LENGTH`; if the service runs with another value, a record
+longer than the smaller of the two is written again on every run.
 
 A record with no time that a machine recorded is dated when it is written, and
 its metadata says so (`imported_from.time_source` is `none`). A date a person or

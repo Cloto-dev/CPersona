@@ -10,7 +10,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from cpersona.importer import markdown_tree, plan, write
-from cpersona.importer.records import MODES, Run, root_mark
+from cpersona.importer.records import MODE_INDEX, MODES, Run, root_mark
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -118,6 +118,42 @@ def _written_elsewhere(file: str, header: dict, store: write.ServiceStore) -> st
     return ""
 
 
+def _as_its_parents_spell_it(path: Path) -> str:
+    """A folder's path, each part spelled as the folder above lists it.
+
+    A file system that ignores the case of a letter, or the form of an accented
+    one, opens one folder under several spellings. The mark of a folder is made
+    from the one its parents hold, so the same folder gets the same mark however
+    it was typed.
+    """
+    spelled = Path(path.anchor)
+    for part in path.parts[1:]:
+        try:
+            names = os.listdir(spelled)
+        except OSError:
+            names = [part]
+        if part not in names:
+            part = next((name for name in names if _same_file(spelled / name, spelled / part)), part)
+        spelled = spelled / part
+    return str(spelled)
+
+
+def _same_file(one: Path, other: Path) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def _lists_rows(path: str) -> bool:
+    """Whether ``path`` is a records file that names rows of a store."""
+    try:
+        _header, rows = plan.read_file(Path(path).read_text(encoding="utf-8"))
+    except (plan.FormatError, OSError, UnicodeDecodeError):
+        return False
+    return any(row.get("row_id") is not None for row in rows.values())
+
+
 def _keep(path: str, header: dict, lines: list[dict]) -> None:
     """Write a records file, whole or not at all.
 
@@ -154,8 +190,15 @@ def _remove(args) -> int:
     elsewhere = _written_elsewhere(args.remove, header, store)
     if elsewhere:
         return _fail(elsewhere)
+    named = sum(1 for row in rows.values() if row.get("row_id") is not None)
+    if named and not all(header.get(name) for name in ("source", "mode", "root")):
+        # Without them no row of the store can be shown to be the file's, and
+        # every line would be dropped as naming nothing.
+        return _fail(
+            f"{args.remove} names rows and does not say which source, mode and folder they were written from, "
+            "so none of them can be told from another memory under the same id. Nothing was deleted."
+        )
     outcome, left = write.remove(header, list(rows.values()), store, dry_run=args.dry_run)
-    named = sum(1 for row in rows.values() if isinstance(row.get("row_id"), int))
     if not args.dry_run:
         # The file goes on saying what the store holds: the rows that are still there.
         _keep(args.remove, header, left)
@@ -201,20 +244,35 @@ def main(argv: list[str]) -> int:
         return _fail(str(error))
     run = Run(
         profile.source, profile.name, profile.version, args.mode or profile.mode, day.isoformat(),
-        root=root_mark(str(root.resolve())),
+        root=root_mark(_as_its_parents_spell_it(root.resolve())),
     )
-    tracked = previous is not None and any(isinstance(row.get("row_id"), int) for row in previous.values())
-    if tracked:
-        # The file lists rows of a store. Used for another folder, every row in it
-        # would read as a record that is gone, and in another mode its rows would
-        # be rewritten or left by the wrong rule.
+    tracked = previous is not None and any(row.get("row_id") is not None for row in previous.values())
+    if tracked or "root" in earlier:
+        # The file is of one folder, read one way. Used for another folder, every
+        # row in it would read as a record that is gone; in another mode its rows
+        # would be rewritten or left by the wrong rule; and under another source
+        # name none of its rows would be found to be the run's.
         if earlier.get("root") != run.root:
             return _fail(
-                f"{args.previous} lists the rows of another folder than {args.root}, or of this one before it was "
-                "moved. To bring a moved folder in again, remove what that run wrote (--remove) and write it anew."
+                f"{args.previous} is of another folder than {args.root}, or of this one before it was moved. "
+                "To bring a moved folder in again, remove what that run wrote (--remove) and write it anew."
             )
         if earlier.get("mode") != run.mode:
             return _fail(f"{args.previous} is of a run in {earlier.get('mode')} mode, and this run is in {run.mode} mode")
+        if earlier.get("source") != run.source:
+            return _fail(
+                f"{args.previous} is of a run that read the folder as {earlier.get('source')!r}, and this profile "
+                f"reads it as {run.source!r}; the rows carry the first name"
+            )
+    if args.out and os.path.exists(args.out) and _lists_rows(args.out):
+        if not (args.previous and os.path.exists(args.previous) and os.path.samefile(args.out, args.previous)):
+            # Written over by a run that was not given it, the file would list
+            # only what this run read, and the rows of files that are gone since
+            # would be known to nothing.
+            return _fail(
+                f"{args.out} lists rows an earlier run wrote. Give it to this run as --previous, or name another "
+                "file for --out."
+            )
     store = None
     if args.write:
         # Before the source is read: a run that cannot write says so at once.
@@ -226,22 +284,29 @@ def main(argv: list[str]) -> int:
             return _fail(elsewhere + " Without --previous, a run settles every record with the store it is given.")
 
     tree = markdown_tree.read_tree(root, profile)
+    # A file that is there and was not read is not a record that is gone.
+    unread = {item["ref"]: item["reason"] for item in tree.skipped}
     changes = None
     if previous is not None:
-        write.keep_ids(previous, tree.records)
+        follows_moves = run.mode != MODE_INDEX
+        if follows_moves:
+            write.keep_ids(previous, tree.records)
         changes = plan.compare(previous, tree.records)
-        write.keep_moved_ids(tree.records, changes)
+        if follows_moves:
+            write.keep_moved_ids(tree.records, changes)
 
     header = run.header()
     written = None
     if store is not None:
-        outcome, lines = write.write(run, tree.records, store, previous=previous, dry_run=args.dry_run)
+        outcome, lines = write.write(
+            run, tree.records, store, previous=previous, unread=unread, dry_run=args.dry_run
+        )
         written = {**outcome.to_json(), "store": store.db_path, "agent": args.agent, "unkept": not args.out}
         header = {**header, "store": store.db_path, "agent": args.agent}
     else:
         # What the store holds does not change in a run that only reads, so the
         # file keeps saying it: the earlier line of each record that has a row.
-        lines = write.Book(run, tree.records, previous).lines()
+        lines = write.Book(run, tree.records, previous, unread).lines()
         header = {**header, **{name: earlier[name] for name in ("store", "agent") if tracked and name in earlier}}
 
     # The store cuts content at this length. Imported lazily: the cap is the

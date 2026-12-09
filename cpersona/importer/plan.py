@@ -48,6 +48,10 @@ def read_records(text: str) -> dict[str, dict]:
     return read_file(text)[1]
 
 
+#: What every line of a records file says, as text.
+_LINE_TEXTS = ("id", "ref", "content_hash", "text", "provenance_line")
+
+
 def read_file(text: str) -> tuple[dict, dict[str, dict]]:
     """An earlier run's file: its first line, and its records by id."""
     lines = [line for line in text.split("\n") if line.strip()]
@@ -56,23 +60,39 @@ def read_file(text: str) -> tuple[dict, dict[str, dict]]:
         rows = [json.loads(line) for line in lines[1:]]
     except ValueError as error:
         raise FormatError(f"not a records file: {error}") from None
+    if not isinstance(header, dict):
+        raise FormatError("not a records file: the first line is not an object")
     if header.get("format") != FORMAT:
         raise FormatError(f"not a records file: the first line does not say format {FORMAT!r}")
     if header.get("version") != FORMAT_VERSION:
         raise FormatError(
             f"records format version {header.get('version')!r}; this version reads {FORMAT_VERSION}"
         )
-    return header, {row["id"]: row for row in rows}
+    by_id: dict[str, dict] = {}
+    for at, row in enumerate(rows, start=2):
+        # A row is acted on (its row of the store is read, written over, deleted),
+        # so a line that was cut or edited by hand ends the run here.
+        if not isinstance(row, dict) or not all(isinstance(row.get(key), str) for key in _LINE_TEXTS):
+            raise FormatError(f"not a records file: line {at} is not a record ({', '.join(_LINE_TEXTS)})")
+        row_id = row.get("row_id")
+        if row_id is not None and (not isinstance(row_id, int) or isinstance(row_id, bool)):
+            raise FormatError(f"not a records file: line {at} names a row that is not a number")
+        if row["id"] in by_id:
+            raise FormatError(f"not a records file: line {at} repeats the id {row['id']}")
+        by_id[row["id"]] = row
+    return header, by_id
 
 
 def compare(previous: dict[str, dict], current: list[Record]) -> Changes:
     """What a rebuild does to the rows an earlier run wrote.
 
     A record that is gone and one that is new are the same memory moved when
-    their text is identical; then the row keeps its id and only its place is
-    corrected. That holds only while the text identifies one record on each
-    side: two gone records with the same text cannot be told apart, so they
-    are deleted and added as written.
+    their text is identical. That holds only while the text identifies one
+    record on each side: two gone records with the same text cannot be told
+    apart, so they are deleted and added as written. What a move does to the row
+    depends on the mode (``cpersona.importer.write``): where the source stays
+    the original, the row under the old id is deleted and one is added under the
+    new; after an import the row stays as it is.
     """
     changes = Changes()
     now = {record.id: record for record in current}

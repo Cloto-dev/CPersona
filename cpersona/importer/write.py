@@ -6,14 +6,21 @@ client would have called, so this module decides only which operations a run
 needs:
 
 - a record the store has no row for is added, under the record's id;
-- in index mode, where the source stays the original, a record whose text or
-  place changed since the earlier run is written over its row, and a record
-  that is gone from the source has its row deleted;
+- in index mode, where the source stays the original, the row of each record is
+  read and written over when it does not hold what the record says now, and a
+  record that is gone from the source has its row deleted;
 - in import mode, where the store's copy became the original when it was
   written, a later run only adds. What changed or went missing in the source
   is counted and left alone.
 
-Two things keep a run from touching a row that is not its own.
+Three things keep a run from touching a row that is not its own.
+
+**A row belongs to a place.** A record's id is made from where its file is, and
+a row carries the id it was written under for good. In index mode a file that
+moves is therefore a record that is gone and a record that is new: its row is
+deleted and another is added under the new id. Nothing follows a file from one
+row to another, so a new file under an old name gets that name's row and no
+other record's.
 
 **The store says whose a row is.** Before a row is written over or deleted, and
 before a row the store already held is taken as a record's, the row is read:
@@ -25,16 +32,15 @@ agent stored by hand under the id an import uses, a row of another folder that
 holds a file of the same name, a row of another store whose numbers match.
 
 **The records file says what the store holds** (``Book``). A record's line is
-replaced when its row was written, and not before. A record whose row still
-holds the earlier text keeps the earlier line, and a row the run did not delete
-keeps its line although the record is gone. So a run that stopped part way, a
-dry run, a locked row and a run that read no records all leave a file from
-which the next run finishes the work, and ``remove`` finds every row a run
-wrote.
+replaced when its row was written or read, and not before. A row the run did
+not delete keeps its line although the record is gone, and so does the row of a
+file that is there and could not be read. So a run that stopped part way, a dry
+run, a locked row and a run that read no records all leave a file from which
+the next run finishes the work, and ``remove`` finds every row a run wrote.
 
-A record keeps the id it was first written under when its file moves: the row
-carries that id and nothing can change it, and the file follows the row
-(``keep_ids``).
+After an import the rows are the originals and nothing rewrites them, so there
+a record that only moved is kept track of (``keep_ids``): it is neither added a
+second time nor, when it is edited later, taken for a new memory.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from cpersona.importer.plan import Changes
-from cpersona.importer.records import MODE_INDEX, Record, Run
+from cpersona.importer.records import MODE_INDEX, Record, Run, content_hash
 
 #: Operations per request: half of what the route takes, so one request stays
 #: short while the store computes an embedding for each record it writes.
@@ -60,8 +66,8 @@ class WriteError(RuntimeError):
     """The store's service could not be reached, or did not answer as the route does."""
 
 
-class TooLarge(WriteError):
-    """The service refused the request for its length, before running any of it."""
+class NotRun(WriteError):
+    """The service refused the whole request before running any of it: too long, or not as the route takes it."""
 
 
 class Store(Protocol):
@@ -118,20 +124,18 @@ def _why(answer: dict) -> str:
 
 def _row_of(line: dict | None) -> int | None:
     row_id = line.get("row_id") if line else None
-    # bool is an int to Python and never a row.
-    return row_id if isinstance(row_id, int) and not isinstance(row_id, bool) else None
+    return row_id if isinstance(row_id, int) else None
 
 
 def keep_ids(previous: dict[str, dict], records: list[Record]) -> None:
-    """Give each record that moved in an earlier run the id the file knows it by.
+    """Import mode: give each record that moved in an earlier run the id the file knows it by.
 
     A reader names a record after its place, so a file that moved reads as a new
-    id. Its row carries the id it was first written under, for good, and the
-    earlier file follows the row: a record found where the file last saw one
-    under another id is that record.
+    id. Its row carries the id it was imported under, for good, and the earlier
+    file follows the row: a record found where the file last saw one under
+    another id is that record.
 
-    An id a record of this run already reads as is never given to another: a new
-    file under a moved file's old name takes that id, and its row.
+    An id a record of this run already reads as is never given to another.
     """
     taken = {record.id for record in records}
     last_seen = {line["ref"]: line["id"] for line in previous.values()}
@@ -143,7 +147,7 @@ def keep_ids(previous: dict[str, dict], records: list[Record]) -> None:
 
 
 def keep_moved_ids(records: list[Record], changes: Changes) -> None:
-    """Give each record that this run found moved (``changes.moved``) the id it had.
+    """Import mode: give each record that this run found moved (``changes.moved``) the id it had.
 
     A move pairs one record that is gone with one that is new, so the id is free.
     """
@@ -152,21 +156,21 @@ def keep_moved_ids(records: list[Record], changes: Changes) -> None:
         record.id = moved.get(record.ref, record.id)
 
 
-def _unchanged(record: Record, before: dict) -> bool:
-    return before["content_hash"] == record.content_hash and before["ref"] == record.ref
-
-
 class Book:
     """What the run's records file will say, kept as the run goes.
 
-    A line stands for a row: it is the record as it was last written there.
-    ``previous`` is the earlier run's file, after ``keep_ids``.
+    A line stands for a row: it is the record as the row holds it. ``previous``
+    is the earlier run's file. ``unread`` names the files that are in the folder
+    and could not be read: their rows are neither changed nor forgotten.
     """
 
-    def __init__(self, run: Run, records: list[Record], previous: dict[str, dict] | None):
+    def __init__(
+        self, run: Run, records: list[Record], previous: dict[str, dict] | None, unread: dict[str, str] | None = None
+    ):
         self.run = run
         self.records = records
         previous = previous or {}
+        unread = unread or {}
         here = {record.id for record in records}
         #: The earlier line of each record that had one with a row.
         self.before = {
@@ -174,15 +178,29 @@ class Book:
             for record in records
             if record.id in previous and _row_of(previous[record.id]) is not None
         }
-        #: Rows an earlier run wrote for records this run did not read.
-        self.gone = [line for key, line in previous.items() if key not in here and _row_of(line) is not None]
+        rest = [line for key, line in previous.items() if key not in here and _row_of(line) is not None]
+        #: Rows of files that are there and were not read, with the reason.
+        self.unread = [(line, unread[line["ref"]]) for line in rest if line["ref"] in unread]
+        #: Rows an earlier run wrote for records that are gone from the source.
+        self.gone = [line for line in rest if line["ref"] not in unread]
         self._lines: dict[str, dict] = dict(self.before)
         self._dropped: set[str] = set()
 
     def wrote(self, record: Record, row_id: int) -> None:
-        """The store now holds the record as it reads, in this row."""
+        """The store holds the record as it reads now, in this row."""
         record.row_id = row_id
         self._lines[record.id] = record.to_json(self.run)
+
+    def holds(self, record: Record, row_id: int, held: dict) -> None:
+        """A row found in the store is the record's, and holds another text than the record's."""
+        first, _, body = str(held.get("content", "")).partition("\n")
+        self._lines[record.id] = {
+            **record.to_json(self.run),
+            "row_id": row_id,
+            "provenance_line": first,
+            "text": body,
+            "content_hash": content_hash(body),
+        }
 
     def moved_only(self, record: Record) -> None:
         """Import mode: the record's place changed and its row, which names no place, did not."""
@@ -193,13 +211,14 @@ class Book:
         self._dropped.add(line["id"])
 
     def lost(self, record: Record) -> None:
-        """The store no longer holds the row the file named for this record."""
+        """The row the file named for this record is not there, or is not the record's."""
         del self.before[record.id]
         del self._lines[record.id]
 
     def lines(self) -> list[dict]:
         out = [self._lines.get(record.id) or record.to_json(self.run) for record in self.records]
-        return out + [line for line in self.gone if line["id"] not in self._dropped]
+        kept = [line for line, _why in self.unread] + [line for line in self.gone if line["id"] not in self._dropped]
+        return out + kept
 
 
 def _batches(items: list, op_of: Callable[[object], dict]) -> Iterator[list[tuple]]:
@@ -220,13 +239,14 @@ def _batches(items: list, op_of: Callable[[object], dict]) -> Iterator[list[tupl
 def _sent(store: Store, batch: list[tuple], dry_run: bool) -> Iterator[tuple]:
     try:
         answers = store.send([op for _item, op in batch], dry_run)
-    except TooLarge:
-        # Nothing of it was run. The service's limit is its own setting, so the
-        # request is halved until it fits, and an operation that does not fit
-        # alone is answered here instead of stopping the run at the same record
-        # every time.
+    except NotRun as refusal:
+        # Nothing of it was run, and one operation can be the whole reason: a
+        # record longer than the service takes (its limit is its own setting), or
+        # an id longer than the route does. The request is halved until the
+        # operation stands alone, and that one is answered here instead of
+        # stopping every run at the same record.
         if len(batch) == 1:
-            yield batch[0][0], {"ok": False, "error": "longer than the store's service takes in one request"}
+            yield batch[0][0], {"ok": False, "error": str(refusal)}
             return
         half = len(batch) // 2
         yield from _sent(store, batch[:half], dry_run)
@@ -284,17 +304,19 @@ def _held_as(store: Store, origin: Origin, row_id: int, record_id: str) -> dict 
 
 
 def _holds_text(held: dict, run: Run, record: Record) -> bool:
-    """Whether the row holds the record as the store would keep it now, below the first line.
+    """Whether the row holds the record as the store would keep it now.
 
-    The first line says when the row was written, so it differs from one run to
-    the next while the memory under it is the same. The store trims what it is
-    given and cuts it at its length cap, so the comparison is with the record
-    as the store would keep it, not as it was sent.
+    The first line ends with the day the row was written, so that part differs
+    from one run to the next while the memory is the same; what comes before it
+    (the record's name, the source, the place) is compared. The store trims what
+    it is given and cuts it at its length cap, so the comparison is with the
+    record as the store would keep it, not as it was sent.
     """
     from cpersona.utils import sanitize_content_with_flag
 
-    kept = sanitize_content_with_flag(run.content(record))[0]
-    return str(held.get("content", "")).partition("\n")[2] == kept.partition("\n")[2]
+    first, _, body = str(held.get("content", "")).partition("\n")
+    now_first, _, now_body = sanitize_content_with_flag(run.content(record))[0].partition("\n")
+    return body == now_body and first.rpartition(", ")[0] == now_first.rpartition(", ")[0]
 
 
 def _again(line: dict) -> dict:
@@ -317,68 +339,61 @@ def write(
     store: Store,
     *,
     previous: dict[str, dict] | None = None,
+    unread: dict[str, str] | None = None,
     dry_run: bool = False,
 ) -> tuple[Outcome, list[dict]]:
     """Send what the run needs. Returns what was done and the lines of the run's records file.
 
-    ``previous`` is the earlier run's file with ``keep_ids`` applied to ``records``.
+    ``previous`` is the earlier run's file (in import mode, with ``keep_ids`` applied
+    to ``records``). ``unread`` maps the files that could not be read to the reason.
     """
     outcome = Outcome(dry_run=dry_run)
-    book = Book(run, records, previous)
+    book = Book(run, records, previous, unread)
     origin = Origin(run.source, run.mode, run.root)
     rebuilds = run.mode == MODE_INDEX
+    #: Import mode: the texts the store already holds for this folder, wherever their files are now.
+    imported = {line["content_hash"] for line in (previous or {}).values() if _row_of(line) is not None}
     try:
-        if rebuilds:
-            # The source is the original, so a row that was deleted in the store
-            # by other means is written again. Whether each row the file names
-            # is still there is asked a batch at a time, as a dry run of adding
-            # the record again: the store answers a record it holds with its row.
-            tracked = [record for record in records if record.id in book.before]
-            for record, answer in _answers(store, tracked, lambda record: _again(book.before[record.id]), True):
-                if answer.get("result") != "skipped" or answer.get("id") != _row_of(book.before[record.id]):
-                    book.lost(record)
         to_add: list[Record] = []
         to_rewrite: list[tuple[Record, int]] = []
         for record in records:
-            before = book.before.get(record.id)
-            if before is not None and _unchanged(record, before):
-                continue
             if record.held:
+                continue
+            before = book.before.get(record.id)
+            if not rebuilds:
+                # The store's copy is the original: a row stays as it is whatever
+                # the source says now, and a text already imported is not
+                # imported again from another place.
+                if before is None:
+                    if record.content_hash in imported:
+                        outcome.already_there += 1
+                    else:
+                        to_add.append(record)
+                elif before["content_hash"] != record.content_hash:
+                    outcome.left_changed += 1
+                elif before["ref"] != record.ref:
+                    book.moved_only(record)
                 continue
             if before is None:
                 to_add.append(record)
-            elif not rebuilds:
-                # The store's copy is the original: the row stays as it is
-                # whatever the source says now.
-                if before["content_hash"] != record.content_hash:
-                    outcome.left_changed += 1
-                else:
-                    book.moved_only(record)
-            elif _held_as(store, origin, _row_of(before), record.id) is not None:
-                to_rewrite.append((record, _row_of(before)))
-            else:
-                # The row the file names is not this record's: asked for as a
-                # record without a row is.
+                continue
+            # The source is the original, so the row is read on every run: one
+            # that was edited in the store is written over, and one that is gone
+            # is written again.
+            row_id = _row_of(before)
+            held = _held_as(store, origin, row_id, record.id)
+            if held is None:
+                # Not this record's row: asked for as a record without a row is,
+                # which finds the record's row if the store holds one.
+                book.lost(record)
                 to_add.append(record)
+            elif _holds_text(held, run, record):
+                if before["content_hash"] != record.content_hash:
+                    # Written by a run whose file was not kept: the line catches up.
+                    book.wrote(record, row_id)
+            else:
+                to_rewrite.append((record, row_id))
 
-        def rewrite(item: tuple[Record, int]) -> dict:
-            return {"op": "update", "memory_id": item[1], "content": run.content(item[0])}
-
-        def rewrite_all(items: list[tuple[Record, int]]) -> None:
-            for (record, row_id), answer in _answers(store, items, rewrite, dry_run):
-                if answer.get("ok") is True and row_id in (answer.get("updated_id"), answer.get("would_update_id")):
-                    outcome.rewritten += 1
-                    if not dry_run:
-                        book.wrote(record, row_id)
-                else:
-                    outcome.refused.append({"ref": record.ref, "op": "update", "why": _why(answer)})
-
-        # Before the adds: a row about to be written over may hold, until then,
-        # the very text another record of this run is added with (a file moved
-        # away and a new one put under its name), and the store keeps one copy
-        # of a text.
-        rewrite_all(to_rewrite)
-        found: list[tuple[Record, int]] = []
         for record, answer in _answers(store, to_add, lambda record: _add(run, record), dry_run):
             result, row_id = answer.get("result"), answer.get("id")
             if result == "stored" and isinstance(row_id, int):
@@ -397,17 +412,34 @@ def write(
                             "folder wrote for this record; that row is left as it is",
                         }
                     )
-                elif rebuilds and not _holds_text(held, run, record):
-                    # An earlier run's row, holding what the source said then.
-                    found.append((record, row_id))
-                else:
+                elif _holds_text(held, run, record):
                     outcome.already_there += 1
                     book.wrote(record, row_id)
+                else:
+                    # An earlier run's row, holding what the source said then.
+                    book.holds(record, row_id, held)
+                    if rebuilds:
+                        to_rewrite.append((record, row_id))
+                    else:
+                        outcome.left_changed += 1
             else:
                 outcome.refused.append({"ref": record.ref, "op": "add", "why": _why(answer)})
 
-        rewrite_all(found)
+        def rewrite(item: tuple[Record, int]) -> dict:
+            return {"op": "update", "memory_id": item[1], "content": run.content(item[0])}
 
+        for (record, row_id), answer in _answers(store, to_rewrite, rewrite, dry_run):
+            if answer.get("ok") is True and row_id in (answer.get("updated_id"), answer.get("would_update_id")):
+                outcome.rewritten += 1
+                if not dry_run:
+                    book.wrote(record, row_id)
+            else:
+                outcome.refused.append({"ref": record.ref, "op": "update", "why": _why(answer)})
+
+        outcome.refused.extend(
+            {"ref": line["ref"], "op": "delete", "why": f"the file is there and was not read ({why}); its row is left as it is"}
+            for line, why in book.unread
+        )
         if not rebuilds:
             outcome.left_gone = len(book.gone)
         elif not records:
@@ -446,6 +478,9 @@ def _delete(
         row_id = answer.get("id")
         if isinstance(row_id, int) and _held_as(store, origin, row_id, line["id"]) is not None:
             to_delete.append((line, row_id))
+        elif not isinstance(row_id, int) and answer.get("result") != "would_store":
+            # The store did not say whether it holds the record, so the line stays.
+            outcome.refused.append({"ref": line["ref"], "op": "delete", "why": _why(answer)})
         else:
             outcome.refused.append(
                 {
@@ -552,11 +587,13 @@ class ServiceStore:
         if not ops:
             return []
         status, answer = self._ask("POST", "batch", json={"agent_id": self.agent_id, "dry_run": dry_run, "ops": ops})
+        said = answer.get("error") if isinstance(answer, dict) else None
         if status == 413:
-            raise TooLarge("the CPersona service answered 413: the request is longer than it takes")
+            raise NotRun("longer than the store's service takes in one request")
+        if status == 400:
+            raise NotRun(f"the store's service does not take it: {said or 'bad request'}")
         results = answer.get("results") if isinstance(answer, dict) else None
         if status != 200 or not isinstance(results, list) or len(results) != len(ops):
-            said = answer.get("error") if isinstance(answer, dict) else None
             raise WriteError(f"the CPersona service answered {status}: {said or 'not as the write route answers'}")
         return results
 
