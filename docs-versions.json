@@ -38,6 +38,11 @@
     {
       "id": "2.6",
       "title": "2.6.x",
+      "branch": "2.6.x"
+    },
+    {
+      "id": "2.7",
+      "title": "2.7.x",
       "branch": "master"
     }
   ]
