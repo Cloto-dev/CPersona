@@ -2418,7 +2418,18 @@ def test_an_interrupted_removal_leaves_the_lines_it_did_not_get_to():
     line = {**record.to_json(run), "row_id": 5}
     store, _taken = _interrupted_at(0)
     outcome, left = _stopped(lambda: write.remove(header, [line], store))
-    assert outcome.stopped == "interrupted" and outcome.deleted == 0 and left == [line]
+    assert outcome.stopped == "interrupted" and outcome.interrupted and outcome.deleted == 0 and left == [line]
+
+    class Unreachable:
+        def send(self, ops, dry_run):
+            raise write.WriteError("the CPersona service did not answer: gone")
+
+        def row(self, row_id):
+            raise write.WriteError("the CPersona service did not answer: gone")
+
+    # A removal the store stops is a stop, and not an interrupt: the command exits with its code.
+    outcome, left = write.remove(header, [line], Unreachable())
+    assert "did not answer" in outcome.stopped and not outcome.interrupted and left == [line]
 
 
 @pytest.mark.asyncio
@@ -2464,6 +2475,17 @@ async def test_the_command_ends_as_interrupted_when_a_removal_is_stopped(stage, 
     assert code == write.INTERRUPTED and said["stopped"] == "interrupted" and said["deleted"] == 0
     # Nothing was deleted, and the file still names both rows.
     assert stage.noted() == noted and len(await stage.rows()) == 2
+
+    # Stopped by the store instead, the same removal ends with the exit code of a run that stopped.
+    def gone(method, route, **request):
+        if route == "batch" and not request["json"]["dry_run"]:
+            raise write.WriteError("the CPersona service did not answer: gone")
+        return real(method, route, **request)
+
+    monkeypatch.setattr(stage.store, "_ask", gone)
+    code, said = await stage.command("--remove", stage.out, "--agent", AGENT, "--json")
+    monkeypatch.setattr(stage.store, "_ask", real)
+    assert code == 1 and "did not answer" in said["stopped"] and stage.noted() == noted
 
 
 def test_answers_that_arrived_and_could_not_be_read_are_noted_as_missing(monkeypatch):
