@@ -1,5 +1,7 @@
 """CPERSONA_RECONSTRUCT_WHOLE_RECORDS=first: only the first item's record is quoted whole.
 
+"first-lite" is "first" for mode lite and "short" for every other call.
+
 Under the "whole" sequence (and so every mode) a record no longer than a quote is
 quoted whole and joins the floor. With "first", the records of later items are divided
 into passages when their block set has two blocks or more; a later record of one block
@@ -137,6 +139,30 @@ async def test_under_first_only_the_first_item_and_unscored_records_join_the_flo
     assert seen["whole"][4:] == [i < reach for i in range(4, n)], seen
 
 
+def _fake_records():
+    return [
+        ("a" * 10, "whole", [(0, 10, None, None)]),
+        ("b" * 10, "whole", [(0, 10, 0.5, None)]),
+        ("c" * 10, "whole", [(0, 10, None, None)]),
+        ("d" * 20, "blocks", [(0, 10, 0.9, None), (10, 20, 0.1, None)]),
+    ] + [("e" * 10, "whole", [(0, 10, None, None)])] * 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, same_as", [("lite", "first"), ("pro", "short")])
+async def test_first_lite_is_first_for_lite_and_short_for_pro(monkeypatch, mode, same_as):
+    await _store(monkeypatch)
+    got = {}
+    for value in ("first", "short", "first-lite"):
+        monkeypatch.setattr(config, "RECONSTRUCT_WHOLE_RECORDS", value)
+        seen = _spy(monkeypatch, _fake_records())
+        response = await R.do_reconstruct(AGENT, "apples orchard", count=3, mode=mode)
+        got[value] = (seen["divide"], seen["whole"], response)
+    # The two settings it chooses between answer this call differently, so the match is not empty.
+    assert got["first"][:2] != got["short"][:2]
+    assert got["first-lite"] == got[same_as]
+
+
 @pytest.mark.asyncio
 async def test_under_short_every_short_record_joins_the_floor_as_before(monkeypatch):
     await _store(monkeypatch)
@@ -174,8 +200,9 @@ async def test_short_is_the_response_of_today(monkeypatch):
     assert await R.do_reconstruct(AGENT, "apples orchard", count=3, mode="lite") == short
 
 
-def test_the_setting_accepts_its_two_words_and_falls_back_on_anything_else(monkeypatch):
-    for raw, expected in [(None, "short"), ("", "short"), ("first", "first"), (" FIRST ", "first"), ("top", "short")]:
+def test_the_setting_accepts_its_words_and_falls_back_on_anything_else(monkeypatch):
+    for raw, expected in [(None, "short"), ("", "short"), ("first", "first"), (" FIRST ", "first"), ("top", "short"),
+                          ("first-lite", "first-lite"), (" First-Lite ", "first-lite"), ("first_lite", "short")]:
         if raw is None:
             monkeypatch.delenv("CPERSONA_RECONSTRUCT_WHOLE_RECORDS", raising=False)
         else:
