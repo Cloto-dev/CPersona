@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:b1473f4274dc6e75559fbedbdb6d32426618feaf -->
+<!-- i18n-source: docs/configuration.md@blob:78f6395a8a1215f1235e026411bd89ac468745d5 -->
 
 # 設定リファレンス
 

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/EVIDENCE_ALLOCATION_DESIGN.md@blob:c1ee78155afe85fcd0aa91bbfa18b0460a8cf029 -->
+<!-- i18n-source: docs/EVIDENCE_ALLOCATION_DESIGN.md@blob:81aaf1cd546707c1f275df933a72c538ae6a085f -->
 
 # 証拠の配分 — 設計 { #evidence-allocation-design }
 

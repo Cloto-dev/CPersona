@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/RELIABLE_RECALL_2_6.md@blob:b814086f95b8e38f0d9f185ff8a04e4a0a137dca -->
+<!-- i18n-source: docs/RELIABLE_RECALL_2_6.md@blob:2e9da4ef4dcfc2ab16c380694f2361200e60086e -->
 
 # Reliable Recall — 2.6 系
 
