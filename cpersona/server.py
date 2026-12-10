@@ -2855,18 +2855,18 @@ registry.auto_tool(
     "unknown) and the exact command that would update it. "
     "refresh=true performs the fetch now (3s budget) and updates the cache. "
     "apply=true runs that command as an argv list (never a shell), returning "
-    "exit_code and the last 40 lines of output — supported for pip and checkout "
-    "installs only; under uvx the environment is a cache entry keyed by the launch "
-    "arguments, so the update belongs in your client's config (uvx cpersona@latest), "
-    "and an install here would be discarded on the next launch. A checkout parked at "
-    "a tag (detached HEAD) is likewise refused before anything runs, and answers with "
-    "the `git fetch --tags && git checkout <tag>` form to use instead (`install.command` "
-    "shows it too). One apply runs at a time; a second is refused until it ends. "
+    "exit_code and the last 40 lines of output, and ONLY on a server started with "
+    "CPERSONA_UPDATE_CHECK=apply: on any other it starts nothing and answers "
+    "applied=false, and the command in `install` is for a person to run. Supported "
+    "for pip and checkout installs only; under uvx the environment is a cache entry "
+    "keyed by the launch arguments, so the update belongs in your client's config "
+    "(uvx cpersona@latest). A checkout parked at a tag (detached HEAD) is refused "
+    "before anything runs, and answers with the `git fetch --tags && git checkout "
+    "<tag>` form to use instead. One apply runs at a time. "
     "Updating is NEVER automatic and never a side effect of any other call. "
     "A RESTART IS ALWAYS REQUIRED afterwards: this process keeps serving the old "
     "code until it is replaced. "
-    "Unaffected by pause_persistence — an install writes no memory row, so a "
-    "no-persist session can still repair a withdrawn version. "
+    "Unaffected by pause_persistence: an install writes no memory row. "
     "Set CPERSONA_UPDATE_CHECK=false to disable the feature entirely: no fetch, no "
     "cache, no notice on recall or check_health, and this tool answers "
     "state=disabled.",
@@ -2884,7 +2884,9 @@ registry.auto_tool(
             "apply": {
                 "type": "boolean",
                 "description": "Run the detected update command (pip / checkout installs "
-                "only). Off by default; a restart is required afterwards.",
+                "only, and only where the server was started with "
+                "CPERSONA_UPDATE_CHECK=apply). Off by default; a restart is required "
+                "afterwards.",
                 "default": False,
             },
         },
@@ -5253,6 +5255,9 @@ async def main():
                 len(acl.active_config().per_subject_clients),
                 ledger_path,
             )
+        # Only with the grant table: without one every caller already holds
+        # write on every agent, and the export directory separates nobody.
+        config.validate_export_dir()
         if os.environ.get("CPERSONA_AUTH_TOKEN", ""):
             logger.warning(
                 "CPERSONA_AUTH_TOKEN is IGNORED while CPERSONA_ACL_FILE is set: "

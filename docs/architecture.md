@@ -319,4 +319,5 @@ a restart within the next 24 hours makes no request at all.
 
 Set `CPERSONA_UPDATE_CHECK=false` to switch the whole thing off: no fetch, no
 file, no notice. Nothing is ever installed without an explicit
-[`check_update(apply=true)`](tools.md#server-version).
+[`check_update(apply=true)`](tools.md#server-version), and that call installs
+only on a server started with `CPERSONA_UPDATE_CHECK=apply`.

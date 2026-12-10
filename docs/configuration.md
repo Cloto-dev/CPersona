@@ -6,7 +6,8 @@
 > quick-start subset. An on/off setting accepts `true`, `1`, `yes` or
 > `on` and `false`, `0`, `no` or `off`, in any case; an empty value is unset, and
 > any other value keeps the documented default and logs a warning (except
-> `CPERSONA_UPDATE_CHECK`, which such a value turns off).
+> `CPERSONA_UPDATE_CHECK`, which such a value turns off, and which takes one
+> more value, `apply`).
 
 ## Core settings
 
@@ -74,7 +75,7 @@
 | `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | Result sets smaller than this are never autocut. Autocut fires on similarity-scale signals — under confidence ordering (`CPERSONA_CONFIDENCE_ORDERING=legacy`), or on the homogeneous raw-cosine list `cascade` produces — and is deliberately inert under `rsf`/`rrf` ([contract §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals)), so the fusion mode decides whether this knob does anything |
 | `CPERSONA_FUSED_GATE_ENABLED` | `true` | The post-fusion quality gate. Disabling it is a last resort: filtering falls back to the pool-size heuristic, which is coarser but still rejects weak matches — what you lose is the operating point measured for this corpus |
 | `CPERSONA_DEGRADED_ADVISORY` | `true` | Attach an `advisory` to recall responses while embeddings are unavailable ([runbook](operations.md#detecting-a-dead-embedding-server)) |
-| `CPERSONA_UPDATE_CHECK` | `true` | Check pypi.org once per process start for a newer — or withdrawn — release of this server, and report it through `recall` / `check_health` / `check_update` ([what it sends](architecture.md#transports)). `false` disables the feature entirely: no request, no cache file, no notice. A value that is neither on nor off disables it too, with a warning, rather than taking the default as other on/off settings do. Updating is never automatic either way |
+| `CPERSONA_UPDATE_CHECK` | `true` | Check pypi.org once per process start for a newer — or withdrawn — release of this server, and report it through `recall` / `check_health` / `check_update` ([what it sends](architecture.md#transports)). `false` disables the feature entirely: no request, no cache file, no notice. `apply` is on, and is the only value under which [`check_update(apply=true)`](tools.md#server-version) installs: under `true` that call starts nothing and names the command for a person to run. A value that is none of the three disables the feature, with a warning, rather than taking the default as other on/off settings do. Updating is never automatic with any value |
 | `CPERSONA_UPDATE_CHECK_INTERVAL_SECONDS` | `86400` | How long that verdict stays usable, cached in `update-check.json` beside the database — a restart inside the window makes no request |
 | `CPERSONA_EPISODE_PENALTY_ENABLED` | `false` | Episode boundary penalty ([contract §3](behavior-contracts.md#3-episode-boundary-penalty)) |
 | `CPERSONA_EPISODE_DECAY_RATE` | `0.01` | Penalty decay rate per hour before the boundary |
@@ -197,7 +198,7 @@ machine, at a path the caller supplies.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CPERSONA_EXPORT_DIR` | *(unset)* | The directory both tools' paths must stay in. When set, a path is accepted only if it resolves, symlinks followed, to this directory or to something under it; a sibling directory whose name merely starts with the same characters is outside it. When unset, only a path with a `..` segment is refused, and with an ACL file both tools then demand access to every agent ([ACL design](ACL_DESIGN.md)) |
+| `CPERSONA_EXPORT_DIR` | *(unset)* | The directory both tools' paths must stay in. When set, a path is accepted only if it resolves, symlinks followed, to this directory or to something under it; a sibling directory whose name merely starts with the same characters is outside it. When unset, only a path with a `..` segment is refused, and with an ACL file both tools then demand access to every agent ([ACL design](ACL_DESIGN.md)). With an ACL file the server does not start while this is the database's directory or one that holds it, whichever name it is given by: the server keeps files of its own beside the database, and a client limited to one agent could create one before the server does. A directory inside the database's directory is accepted |
 | `CPERSONA_MAX_IMPORT_BYTES` | `104857600` | The largest file `import_memories` reads, in bytes (100 MiB). A larger file is refused before a line of it is imported, with an error that names this variable. `export_memories` has no such cap, so the export of a large corpus, or one written with `include_embeddings=true`, can be larger than an import accepts: raise this before restoring such a file |
 
 ## Operating context

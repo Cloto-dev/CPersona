@@ -27,7 +27,9 @@ import asyncio
 import contextlib
 import json
 import os
+import pathlib
 import stat
+import subprocess
 import sys
 import time
 import tracemalloc
@@ -55,6 +57,10 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(update_check, "__version__", RUNNING)
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "corpus.sqlite3"))
     monkeypatch.setattr(config, "UPDATE_CHECK_ENABLED", True)
+    # The operator's leave to install (CPERSONA_UPDATE_CHECK=apply): the tests
+    # below are about what an allowed apply does. What it does without the leave
+    # is tests/test_update_check.py, section 7b.
+    monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", True)
     monkeypatch.setattr(config, "UPDATE_CHECK_INTERVAL_SECONDS", 86400)
     yield
     update_check._reset()
@@ -1106,6 +1112,129 @@ async def test_check_update_refresh_fetches_now(monkeypatch):
     out = await maintenance_handlers.do_check_update(refresh=True)
     assert calls and out["state"] == update_check.STATE_NEWER
     assert out["refreshed"] is True and out["checked_at"]
+
+
+# ---------------------------------------------------------------------------
+# 7b. apply needs the operator's leave (CPERSONA_UPDATE_CHECK=apply)
+# ---------------------------------------------------------------------------
+#
+# Whoever can call the tool can pass apply=true, and an install replaces the
+# software every agent of the process shares. The description asking for the
+# user's go-ahead is a request to the caller; the setting is what the operator
+# decides. Everything else on the surface (the verdict, refresh, the notices,
+# the command it names) is the same with or without the leave.
+
+
+def _never_spawn(monkeypatch) -> list[tuple]:
+    """Every attempt to start a process, kept: a step that fails to start is
+    reported as a failed step, not raised, so the attempts are what to assert."""
+    started: list[tuple] = []
+
+    async def never(*argv, **kwargs):
+        started.append(argv)
+        raise AssertionError(f"apply started a process without the operator's leave: {argv}")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", never)
+    return started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["pip", "checkout"])
+async def test_apply_starts_nothing_without_the_operators_leave(monkeypatch, method):
+    """Not the installer, and not the question a checkout is asked first: with a
+    newer release known and an install that could be updated, nothing runs."""
+    monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", False)
+    _install(monkeypatch, method)
+    await _seed_newer(monkeypatch)
+    started = _never_spawn(monkeypatch)
+    result = await update_check.apply()
+    assert started == [], f"started without the operator's leave: {started}"
+    assert result["applied"] is False
+    assert "CPERSONA_UPDATE_CHECK=apply" in result["reason"]
+    # The command is still named, for a person to run.
+    assert result["install"]["method"] == method and result["install"]["command"]
+    assert "exit_code" not in result and "output_tail" not in result
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_for_want_of_leave_does_not_take_the_single_slot(monkeypatch):
+    """A refused call holds nothing: the apply allowed afterwards runs."""
+    _install(monkeypatch, "pip")
+    await _seed_newer(monkeypatch)
+    monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", False)
+    started = _never_spawn(monkeypatch)
+    assert (await update_check.apply())["applied"] is False
+    assert started == [] and update_check._apply_task is None
+    monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", True)
+    seen = _spy_exec(monkeypatch)
+    assert (await update_check.apply())["applied"] is True
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_check_update_apply_without_leave_reports_and_installs_nothing(monkeypatch):
+    """Through the tool's handler, which is also what the apply_update operation
+    runs: the report is whole, and the apply result says why nothing ran."""
+    monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", False)
+    _install(monkeypatch, "pip")
+    await _seed_newer(monkeypatch)
+    started = _never_spawn(monkeypatch)
+    out = await maintenance_handlers.do_check_update(apply=True)
+    assert started == [], f"started without the operator's leave: {started}"
+    assert out["state"] == update_check.STATE_NEWER and out["available"] == "2.5.11"
+    assert out["install"]["command"]
+    assert out["apply_result"]["applied"] is False
+    assert "CPERSONA_UPDATE_CHECK=apply" in out["apply_result"]["reason"]
+
+
+def _update_settings_in_a_fresh_process(value: str | None) -> dict:
+    """(the check is on, an apply may install, what was logged) as config reads them."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CPERSONA_UPDATE_CHECK")}
+    if value is not None:
+        env["CPERSONA_UPDATE_CHECK"] = value
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from cpersona import config; print(config.UPDATE_CHECK_ENABLED, config.UPDATE_APPLY_ALLOWED)",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=pathlib.Path(__file__).resolve().parent.parent,
+    )
+    enabled, allowed = out.stdout.split()
+    return {"enabled": enabled == "True", "allowed": allowed == "True", "stderr": out.stderr}
+
+
+@pytest.mark.parametrize("value", [None, "", "true", "1", "yes", "on"])
+def test_the_default_and_every_spelling_of_on_check_without_leave_to_install(value):
+    got = _update_settings_in_a_fresh_process(value)
+    assert (got["enabled"], got["allowed"]) == (True, False), value
+
+
+@pytest.mark.parametrize("value", ["apply", " APPLY "])
+def test_apply_is_on_with_leave_to_install_and_is_not_an_unreadable_value(value):
+    got = _update_settings_in_a_fresh_process(value)
+    assert (got["enabled"], got["allowed"]) == (True, True), value
+    assert "CPERSONA_UPDATE_CHECK" not in got["stderr"], got["stderr"]
+
+
+@pytest.mark.parametrize("value", ["false", "0", "off", "aply", "applied", "install"])
+def test_off_and_unreadable_values_give_no_leave_to_install(value):
+    """A value near `apply` is unreadable, and unreadable is off for this
+    setting: a typo must not open the outbound request, nor the installer."""
+    got = _update_settings_in_a_fresh_process(value)
+    assert (got["enabled"], got["allowed"]) == (False, False), value
+
+
+def test_the_tool_says_where_apply_runs():
+    from cpersona import server
+
+    tool = {t.name: t for t in server.registry._tools}["check_update"]
+    assert "CPERSONA_UPDATE_CHECK=apply" in tool.description
+    assert "CPERSONA_UPDATE_CHECK=apply" in tool.inputSchema["properties"]["apply"]["description"]
 
 
 @pytest.mark.asyncio

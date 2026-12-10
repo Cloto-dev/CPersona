@@ -327,6 +327,17 @@ Resolution rules the table relies on:
   (`/home`, `/var`) restores the agent-scoped demand while still letting a
   caller choose almost any path inside it, which re-opens what the escalation
   closed and shows nothing.
+- One root is refused outright: with a grant table the server does not start
+  while `CPERSONA_EXPORT_DIR` is the database's directory or a directory that
+  holds it. A destination that does not exist yet belongs to no agent, so the
+  demand for it is write on the caller's own agent, and the server keeps files
+  of its own beside the database that it makes on first use and trusts when it
+  finds them (the dashboard's signing key is one). A client limited to one
+  agent could create such a file first. The names are not refused one by one,
+  since that list would be wrong the day a file is added; the two directories
+  are kept apart instead, compared as directories (links followed, two names of
+  one directory taken as one). A directory inside the database's directory is
+  accepted.
 - The confined directory is one namespace that every agent and client shares,
   and a file's name does not tie it to the agent that wrote it. Confinement
   therefore does not by itself limit a call to one agent: the demand also

@@ -113,6 +113,13 @@ needs write access to every agent, so it is the user's decision.
 Nothing is ever installed as a side effect. `apply=true` is the only thing
 that installs anything, and a **restart is always required** afterwards,
 because the process that ran the install is still running the old code.
+
+`apply=true` installs only on a server started with
+`CPERSONA_UPDATE_CHECK=apply`. On any other it starts nothing and answers
+`applied: false` with that setting named, and the command in `install` is there
+for a person to run. Anyone who can call the tool can pass the argument, and an
+install replaces the software every agent of the server shares, so whether a
+call may do that is the operator's setting and not the caller's argument.
 Each step runs in your home directory (the root of the filesystem when there
 is none), not in the server's working directory, with `PYTHONSAFEPATH=1`.
 When pip is the installer, it is started as `python -P -m pip`: a `pip` in the

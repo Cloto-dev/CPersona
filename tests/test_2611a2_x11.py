@@ -42,6 +42,10 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(update_check, "__version__", RUNNING)
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "corpus.sqlite3"))
     monkeypatch.setattr(config, "UPDATE_CHECK_ENABLED", True)
+    # The operator's leave to install (CPERSONA_UPDATE_CHECK=apply): the tests
+    # below are about what an allowed apply does. What it does without the leave
+    # is tests/test_update_check.py, section 7b.
+    monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", True)
     monkeypatch.setattr(config, "UPDATE_CHECK_INTERVAL_SECONDS", 86400)
     yield
     update_check._reset()

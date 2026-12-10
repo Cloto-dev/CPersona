@@ -41,6 +41,11 @@ def _parse_choice(env_key: str, default: str, allowed: tuple[str, ...]) -> str:
     return default
 
 
+def _env_word(env_key: str) -> str:
+    """The setting as one lower-case word, '' when it is unset or empty."""
+    return (os.environ.get(env_key) or "").strip().lower()
+
+
 # The same contract for an on/off setting. Read as `value.lower() == "true"`,
 # every other spelling was off: `1`, `yes` and `on` turned a default-on feature
 # off -- the opposite of what was asked -- and nothing said so. The usual
@@ -132,6 +137,58 @@ def alias_ledger_path() -> str:
 # an absolute/relative path — the readOnlyHint=False/destructiveHint=True tool
 # annotation makes the host confirm the write. Set this for a hardened deployment.
 EXPORT_DIR = os.environ.get("CPERSONA_EXPORT_DIR", "")
+
+
+def _holds(root: str, path: str) -> bool:
+    """True when the directory ``root`` is ``path`` or one of its parents.
+
+    Compared as the files they are where both exist, and as resolved names
+    otherwise: a link, or a filesystem that ignores case, spells one directory
+    two ways, and the names alone would call them different.
+    """
+    root = os.path.realpath(root)
+    current = os.path.realpath(path)
+    while True:
+        if current == root:
+            return True
+        try:
+            if os.path.samefile(current, root):
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
+def validate_export_dir() -> None:
+    """Refuse an export directory that is, or holds, the database's directory
+    (startup check, for a server whose clients have different grants).
+
+    The export directory is one namespace every client may write into, and a
+    file that does not exist yet belongs to no agent, so a client allowed to
+    write one agent may create any name in it. The server keeps files of its
+    own beside the database and takes one it finds there as its own: the
+    dashboard's signing key is made on first use, and an owner-only file already
+    under that name is the key. With the two directories apart no export can
+    create one. The names are not listed and refused one by one, because the
+    list would be wrong the day a file is added.
+    """
+    if not EXPORT_DIR:
+        return
+    # "~" both ways: the database is opened under the name as written, and the
+    # dashboard expands it to place its key.
+    for db_path in dict.fromkeys((DB_PATH, os.path.expanduser(DB_PATH))):
+        store_dir = os.path.dirname(os.path.abspath(db_path))
+        if _holds(EXPORT_DIR, store_dir):
+            raise ValueError(
+                f"CPERSONA_EXPORT_DIR ({EXPORT_DIR!r}) is, or holds, the directory of the "
+                f"database ({store_dir!r}). With CPERSONA_ACL_FILE set, a client allowed to "
+                "write one agent could then create files the server keeps beside the database "
+                "and takes as its own. Set CPERSONA_EXPORT_DIR to a directory of its own; one "
+                "inside the database's directory is accepted."
+            )
 MAX_IMPORT_BYTES = _parse_int("CPERSONA_MAX_IMPORT_BYTES", 104857600)
 # The local service (docs/LOCAL_SERVICE_DESIGN.md) stops after this many minutes
 # with no request and no connected client; the next client starts it again. 0
@@ -893,7 +950,16 @@ TASK_QUEUE_ENABLED = _parse_bool("CPERSONA_TASK_QUEUE_ENABLED", True)
 # automatic either way. A value that is neither answer turns it off: before the
 # flag accepted `0` / `no` / `off`, every value but `true` was off, and an
 # operator who wrote `disabled` to stop the request must not start sending it.
-UPDATE_CHECK_ENABLED = _parse_bool("CPERSONA_UPDATE_CHECK", True, unreadable=False)
+#
+# `apply` is the third answer: the check is on, and check_update's apply=true
+# (and its apply_update alias) may start the installer. It is the only value
+# that does. Whoever can call the tool can ask for an install, and an install
+# replaces the software every agent of this process shares, so being able to
+# call the tool is not the leave to run one: the description asks the caller
+# for the user's go-ahead, which is a request, and this is the operator's
+# answer. Under `true` the tool still names the command, for a person to run.
+UPDATE_APPLY_ALLOWED = _env_word("CPERSONA_UPDATE_CHECK") == "apply"
+UPDATE_CHECK_ENABLED = UPDATE_APPLY_ALLOWED or _parse_bool("CPERSONA_UPDATE_CHECK", True, unreadable=False)
 # How long a fetched verdict stays usable. A release is not news twice a day,
 # and the sidecar makes a restart loop cost one request rather than one per
 # start.

@@ -1061,8 +1061,12 @@ async def apply() -> dict:
     """Run the detected update command. Never called except by an explicit
     ``check_update(apply=true)``.
 
-    Refuses rather than improvises in four cases, each of which would
-    otherwise produce a command that appears to work:
+    Refused outright unless the operator set ``CPERSONA_UPDATE_CHECK=apply``
+    (``config.UPDATE_APPLY_ALLOWED``): the call can come from anyone who
+    reaches the tool, and the install changes what every one of them runs.
+
+    Past that, refuses rather than improvises in four cases, each of which
+    would otherwise produce a command that appears to work:
 
     - nothing newer is known — there is no version to install, and installing
       "the latest" from a stale verdict is a different operation than the one
@@ -1107,6 +1111,18 @@ async def apply() -> dict:
     nothing more": the step already running completes, the next never starts.
     """
     global _apply_task
+    if not config.UPDATE_APPLY_ALLOWED:
+        # Before the single-flight claim and before any probe: nothing is
+        # started, not even the question git answers about the checkout.
+        return {
+            "applied": False,
+            "reason": (
+                "installing through this tool is not enabled on this server: it runs only "
+                "when the server was started with CPERSONA_UPDATE_CHECK=apply. Run the "
+                "command in `install` yourself, or set that value and restart the server"
+            ),
+            "install": _public_install(detect_install(current().get("available"))),
+        }
     if _apply_task is not None and not _apply_task.done():
         return {
             "applied": False,
