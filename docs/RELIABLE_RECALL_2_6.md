@@ -491,9 +491,14 @@ effective_budget = min(budget_base, max_budget)
   can therefore tell whether breadth or depth was cut, and a response the budget
   never touched says nothing about it.
 - **`mode`** (2.6.8) names an answer size and caps the `cl100k_base` tokens of
-  the whole JSON the tool returns, counted as the MCP layer sends it, notices
-  and the tool boundary's own fields included; the response states `cap` and
-  `used_tokens`. The vocabulary ships with the package, so the count needs no
+  the whole JSON the tool returns, counted as the MCP layer sends it, the tool
+  boundary's own fields included; the response states `cap` and `used_tokens`.
+  From 2.7 a notice for the person (`advisory`, `update`, `suggestion`) is
+  outside both. It is added after the cut, so the answer that carries one
+  holds what it would hold without it, and that response is larger than
+  `used_tokens` by the notice. Such a notice rides one answer in a session or
+  in a day; counted against the cap, it cut an item from that answer and
+  from no other. The vocabulary ships with the package, so the count needs no
   network. Under a mode the response is the longest prefix of the payload
   sequence whose serialized form fits the cap, so a larger cap never removes an
   item or an excerpt. When not even the first passage fits, its item keeps the
