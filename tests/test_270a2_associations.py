@@ -254,7 +254,7 @@ def _count_relation_rows(monkeypatch) -> dict:
 
         async def execute_fetchall(self, sql, *args):
             rows = await self._conn.execute_fetchall(sql, *args)
-            if "FROM relations r JOIN entities s" in sql:
+            if "CROSS JOIN relations r ON r.id = touching.id" in sql:
                 seen["rows"] += len(rows)
             return rows
 
