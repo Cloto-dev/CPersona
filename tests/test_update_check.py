@@ -1125,11 +1125,17 @@ async def test_check_update_refresh_fetches_now(monkeypatch):
 # the command it names) is the same with or without the leave.
 
 
-def _never_spawn(monkeypatch):
+def _never_spawn(monkeypatch) -> list[tuple]:
+    """Every attempt to start a process, kept: a step that fails to start is
+    reported as a failed step, not raised, so the attempts are what to assert."""
+    started: list[tuple] = []
+
     async def never(*argv, **kwargs):
+        started.append(argv)
         raise AssertionError(f"apply started a process without the operator's leave: {argv}")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", never)
+    return started
 
 
 @pytest.mark.asyncio
@@ -1140,8 +1146,9 @@ async def test_apply_starts_nothing_without_the_operators_leave(monkeypatch, met
     monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", False)
     _install(monkeypatch, method)
     await _seed_newer(monkeypatch)
-    _never_spawn(monkeypatch)
+    started = _never_spawn(monkeypatch)
     result = await update_check.apply()
+    assert started == [], f"started without the operator's leave: {started}"
     assert result["applied"] is False
     assert "CPERSONA_UPDATE_CHECK=apply" in result["reason"]
     # The command is still named, for a person to run.
@@ -1155,9 +1162,9 @@ async def test_a_refusal_for_want_of_leave_does_not_take_the_single_slot(monkeyp
     _install(monkeypatch, "pip")
     await _seed_newer(monkeypatch)
     monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", False)
-    _never_spawn(monkeypatch)
+    started = _never_spawn(monkeypatch)
     assert (await update_check.apply())["applied"] is False
-    assert update_check._apply_task is None
+    assert started == [] and update_check._apply_task is None
     monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", True)
     seen = _spy_exec(monkeypatch)
     assert (await update_check.apply())["applied"] is True
@@ -1171,8 +1178,9 @@ async def test_check_update_apply_without_leave_reports_and_installs_nothing(mon
     monkeypatch.setattr(config, "UPDATE_APPLY_ALLOWED", False)
     _install(monkeypatch, "pip")
     await _seed_newer(monkeypatch)
-    _never_spawn(monkeypatch)
+    started = _never_spawn(monkeypatch)
     out = await maintenance_handlers.do_check_update(apply=True)
+    assert started == [], f"started without the operator's leave: {started}"
     assert out["state"] == update_check.STATE_NEWER and out["available"] == "2.5.11"
     assert out["install"]["command"]
     assert out["apply_result"]["applied"] is False
