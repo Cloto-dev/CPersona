@@ -95,6 +95,32 @@ async def test_lite_true_is_mode_lite_and_both_together_are_refused(fake_embeddi
 
 @pytest.mark.usefixtures("blocks_off", "sized")
 @pytest.mark.asyncio
+async def test_full_is_the_response_without_a_cap_and_the_tool_answers_lite_when_no_size_is_named(fake_embedding_client):
+    from tests.test_reconstruct_filled_quote import _TempDB
+
+    tool = server.registry._handlers["reconstruct"]
+    base = {"agent_id": AGENT, "query": QUERY, "count": 9, "deep": True}
+    async with _TempDB() as tmp:
+        await _store_corpus(tmp)
+        plain = await reconstruct.do_reconstruct(AGENT, QUERY, count=9, deep=True)
+        full = await reconstruct.do_reconstruct(AGENT, QUERY, count=9, deep=True, mode="full")
+        unknown = await reconstruct.do_reconstruct(AGENT, QUERY, deep=True, mode="max")
+        both = await reconstruct.do_reconstruct(AGENT, QUERY, deep=True, lite=True, mode="full")
+        unnamed = await tool(dict(base))
+        named_lite = await tool({**base, "mode": "lite"})
+        named_full = await tool({**base, "mode": "full"})
+        old_flag_off = await tool({**base, "lite": False})
+    # In the function, "full" is the response of a call that names no mode, field for field.
+    assert full == plain and plain["items"] and "cap" not in plain
+    assert unknown["ok"] is False and "full" in unknown["error"] and both["ok"] is False
+    # At the tool, naming no size is lite; the uncapped response is asked for by name or by the older flag.
+    assert unnamed == named_lite and unnamed["mode"] == "lite" and unnamed["cap"] == reconstruct.MODE_CAPS["lite"]
+    assert named_full == old_flag_off and not {"mode", "cap", "used_tokens"} & set(named_full)
+    assert named_full["items"] and named_full != unnamed
+
+
+@pytest.mark.usefixtures("blocks_off", "sized")
+@pytest.mark.asyncio
 async def test_pro_widens_the_window_past_the_configured_maximum(fake_embedding_client, monkeypatch):
     from tests.test_reconstruct_filled_quote import _TempDB
 
@@ -283,7 +309,26 @@ async def test_the_tool_forwards_mode(monkeypatch):
     monkeypatch.setattr(server, "do_reconstruct", fake)
     await server.registry._handlers["reconstruct"]({"agent_id": AGENT, "query": "q", "mode": "pro"})
     assert seen.get("mode") == "pro" and seen.get("lite") is False and seen.get("envelope") == {}
-    await server.registry._handlers["reconstruct"]({"agent_id": AGENT, "query": "q"})
-    assert seen.get("mode") is None
     schema = next(t for t in server.registry._tools if t.name == "reconstruct").inputSchema
-    assert schema["properties"]["mode"]["enum"] == ["lite", "pro"]
+    assert schema["properties"]["mode"]["enum"] == ["lite", "pro", "full"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments, mode, lite", [
+    ({}, "lite", False),                      # 2.7: a call that names no answer size is answered as lite
+    ({"mode": "full"}, "full", False),        # the response without a cap, by name
+    ({"lite": False}, None, False),           # the older flag keeps its two meanings: false is the uncapped response
+    ({"lite": True}, None, True),
+    ({"mode": "lite"}, "lite", False),
+    ({"mode": "full", "lite": False}, "full", False),
+])
+async def test_what_the_tool_asks_for_when_no_or_one_answer_size_is_named(monkeypatch, arguments, mode, lite):
+    seen = {}
+
+    async def fake(agent_id, query, **kwargs):
+        seen.update(kwargs)
+        return {"items": [], "returned_count": 0}
+
+    monkeypatch.setattr(server, "do_reconstruct", fake)
+    await server.registry._handlers["reconstruct"]({"agent_id": AGENT, "query": "q", **arguments})
+    assert (seen.get("mode"), seen.get("lite")) == (mode, lite)

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/behavior-contracts.md@blob:1235514facc5c1de8b392fd24e7c338b7dd51c54 -->
+<!-- i18n-source: docs/behavior-contracts.md@blob:52eda72cff81fb5ab175d506f71087847a9af6b1 -->
 
 # 挙動契約 (Behavior Contracts)
 
@@ -355,8 +355,8 @@ byte-identical です。`reconstruct` がそれを読む場所は次のとおり
 - **entity 間の関係は根拠を足し、item は足しません**。item の候補から到達した entity を言及する
   記録は、その item の内側に `why: "relation:<predicate>"` と `hops` を伴って、ホップ数の少ない順に
   加わります。item にはならず、返る item やその順序を変えず、1 つの応答に 2 度現れもしません。
-  `mode` の下では walk をたどらないので、その根拠が mode のトークン上限を item から奪うことは
-  ありません。同じ関係は `traverse` で読めます。
+  walk をたどるのは `mode: "full"` の時だけです。`lite` と `pro` の下でたどると、その根拠が mode のトークン上限を
+  item から奪うためです。2.7 からは mode を指定しない呼び出しには `lite` で答えます。同じ関係は `traverse` で読めます。
 
 対象は宣言されたものだけです。サーバーは何も抽出せず、何も推論せず、誤った宣言は取り消される
 まで残ります。詳しくは [連想記憶の設計](ASSOCIATIVE_MEMORY_DESIGN.md) を、実装が確定させた規則は §9 を

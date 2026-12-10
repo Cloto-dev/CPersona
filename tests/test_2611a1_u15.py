@@ -112,7 +112,8 @@ async def test_a_max_evidence_past_the_sqlite_integer_range_is_served():
     """2**63 reached the walk's SQL LIMIT as per_entity + 1 and raised OverflowError
     out of the tool, losing the documented items shape."""
     await _hub(3)
-    out = await server.do_reconstruct_boundary(AGENT, QUERY, 1, None, None, 2 ** 63, False, "", None, "")
+    # mode "full": the response that follows the walk (a call that names no mode is lite from 2.7)
+    out = await server.do_reconstruct_boundary(AGENT, QUERY, 1, None, None, 2 ** 63, False, "", None, "", mode="full")
     assert "error" not in out, out
     assert out["items"] and out["bounds"]["max_evidence"] == CEILING, out
 

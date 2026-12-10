@@ -375,9 +375,10 @@ either: both are byte-identical to a store without the tables. Where
   mention an entity reached from an item's candidates are added inside that
   item with `why: "relation:<predicate>"` and `hops`, fewest hops first. They do
   not become items, do not change which items are returned or their order, and
-  do not appear twice in one response. Under a `mode` the walk is not followed,
-  so its evidence never takes the mode's token cap from the items; `traverse`
-  reads the same relations on request.
+  do not appear twice in one response. The walk is followed only under
+  `mode: "full"`: under `lite` and `pro` its evidence would take the mode's
+  token cap from the items, and from 2.7 a call that names no mode is answered
+  as `lite`. `traverse` reads the same relations on request.
 
 Coverage is exactly what was declared: the server extracts nothing and infers
 nothing, and a wrong declaration stays until it is retracted. See the

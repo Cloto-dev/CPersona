@@ -198,7 +198,11 @@ _LITE_ENVELOPE = ("bounds", "effective_budget", "used_budget", "reserved_omitted
 # Neither mode changes the response of a call that names neither.
 MODE_LITE = "lite"
 MODE_PRO = "pro"
+#: The response with no token cap, asked for by name: what a call to the tool that named
+#: no mode received until 2.7. Here it is the same as mode=None.
+MODE_FULL = "full"
 MODE_CAPS = {MODE_LITE: 3000, MODE_PRO: 5000}
+MODE_NAMES = (*MODE_CAPS, MODE_FULL)
 #: bug-988: the characters of quoted text one token of a mode's cap is taken to hold at
 #: most. A prefix of the payload sequence longer than the cap times this is over the cap
 #: and is neither assembled nor tokenized to learn so: under Pro the sequence is every
@@ -1769,11 +1773,11 @@ async def do_reconstruct(
     from . import providers
     from .memory_handlers import RECALL_LIBRARY_MAX_LIMIT
 
-    if mode is not None and (lite or mode not in MODE_CAPS):
+    if mode is not None and (lite or mode not in MODE_NAMES):
         message = (
             "pass mode or lite, not both: lite=true is mode \"lite\""
             if lite
-            else f"mode must be one of {sorted(MODE_CAPS)}"
+            else f"mode must be one of {sorted(MODE_NAMES)}"
         )
         return error_response(message, items=[], returned_count=0)
     # Half of a surrogate pair cannot be bound as text, so the first search that
@@ -1785,6 +1789,8 @@ async def do_reconstruct(
         return error_response(surrogate, items=[], returned_count=0)
     if lite:
         mode = MODE_LITE
+    if mode == MODE_FULL:
+        mode = None
     # The providers this reconstruction runs with, read once (cpersona/providers.py).
     p = providers.active()
     # The time cue (docs/RECALL_PROCESS_DESIGN.md §2) is the candidate recall's: it

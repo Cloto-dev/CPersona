@@ -127,7 +127,7 @@ from cpersona.memory_handlers import (
     do_recall_with_context,
     do_store,
 )
-from cpersona.reconstruct import do_reconstruct
+from cpersona.reconstruct import MODE_LITE, do_reconstruct
 from cpersona import checks as checks_module
 from cpersona.checks import HEALTH_CHECK_NAMES
 from cpersona.utils import CANONICAL_SOURCE_TYPES, error_response, lone_surrogate_in, source_type_alias_summary
@@ -744,7 +744,7 @@ async def do_reconstruct_boundary(
     trace: bool = False,
     budget: int | None = None,
     time_cue: dict | None = None,
-    lite: bool = False,
+    lite: bool | None = None,
     mode: str | None = None,
 ) -> dict:
     pid, warning, error = operating_context.check_project_id(project_id, agent_id, write=False)
@@ -753,6 +753,14 @@ async def do_reconstruct_boundary(
         # every reconstruct response, so a refusal carries the empty collection
         # rather than making one path KeyError.
         return {**_oc_reject(error), "items": [], "returned_count": 0}
+    # 2.7: a call that names no answer size is answered as "lite". An agent seldom
+    # names one, so the size it receives is the one given here; with lite in this
+    # place an agent answered as many questions of a registered test. The response
+    # without a cap has a name of its own, "full", and the older flag keeps its two
+    # meanings: true is "lite", false is "full".
+    if mode is None and lite is None:
+        mode = MODE_LITE
+    lite = bool(lite)
     record = _records_recall(session_key)
     sink: dict | None = {} if record and not trace else None
     started = time.perf_counter()
@@ -1910,7 +1918,7 @@ registry.auto_tool(
                 "description": (
                     "Relation hops the walk may follow from an item's candidates through declared "
                     "entity -> entity relations, at most "
-                    f"{associations_module.TRAVERSE_MAX_HOPS}. 0, or any mode, adds no walked evidence."
+                    f"{associations_module.TRAVERSE_MAX_HOPS}. Followed only under mode \"full\"; 0 adds no walked evidence."
                 ),
             },
             "max_evidence": {
@@ -1975,20 +1983,23 @@ registry.auto_tool(
             },
             "mode": {
                 "type": "string",
-                "enum": ["lite", "pro"],
+                "enum": ["lite", "pro", "full"],
                 "description": (
-                    "A named answer size whose returned JSON is at most `cap` cl100k_base tokens. "
+                    "A named answer size. \"lite\" and \"pro\" return JSON of at most `cap` "
+                    "cl100k_base tokens. "
                     "\"lite\" (cap 3,000) is for a question one or two records can answer: "
                     "up to 2,800 characters unless `budget` is given. "
                     "\"pro\" (cap 5,000) reads 15 items by default and quotes as much as the "
-                    "cap holds. Both leave out `ranges`, `bounds` and the budget fields. Omit it "
-                    "for the default response, which has no cap."
+                    "cap holds. Both leave out `ranges`, `bounds` and the budget fields. "
+                    "\"full\" has no cap, keeps those fields and follows declared relations. "
+                    "Omit it for \"lite\"."
                 ),
             },
             "lite": {
                 "type": "boolean",
                 "description": (
-                    "The older spelling of `mode: \"lite\"`. Not together with `mode`."
+                    "The older spelling: true is `mode: \"lite\"`, false is `mode: \"full\"`. "
+                    "Not together with `mode`."
                 ),
             },
         },
@@ -2010,7 +2021,9 @@ registry.auto_tool(
         ("trace", bool, False),
         ("budget", int, None),
         ("time_cue", dict, None),
-        ("lite", bool, False),
+        # None, not False: a call that passes no `lite` is told apart from one that
+        # passes false, which asks for the response without a cap.
+        ("lite", bool, None),
         ("mode", str, None),
     ],
     annotations=ToolAnnotations(readOnlyHint=True),

@@ -162,9 +162,8 @@ compete in the order of section 3 like those of a longer record, and none of
 them is cut, since the record fits one quote. A later record of one block stays
 one passage, scored by that block's cosine, and competes the same way. A record
 with no current block set has no score to compete with, so it keeps its place in
-the floor, and a store with no block index answers as it did before. `pro`, and
-a call that names no mode, keep the floor of every short record within their
-reach.
+the floor, and a store with no block index answers as it did before. `pro` and
+`full` keep the floor of every short record within their reach.
 
 On the development questions of the private real-use pack, quoting no record
 whole showed every evidence record on 7.66 points more `lite` questions and

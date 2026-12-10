@@ -502,9 +502,23 @@ effective_budget = min(budget_base, max_budget)
   `error: "cap_below_minimum"`, and its `detail` says whether the passage alone
   is over; the error still carries the notices the candidate recall delivered to
   the session, which would otherwise be lost for it. The entity walk is not
-  followed under a mode: its evidence would count against the cap and could cut
-  items, so a mode carries none (`traverse` reads the same relations). A call
-  that names no mode still follows it.
+  followed under `lite` or `pro`: its evidence would count against the cap and
+  could cut items, so they carry none (`traverse` reads the same relations).
+  `mode: "full"` follows it.
+  - **A call that names no mode is answered as `lite`** (from 2.7). Agents
+    seldom name a mode, so the answer they receive is the one a call without
+    a mode gets. From 2.7 that is the smaller answer, and a caller that needs
+    more names `pro` or `full`. In a test with a rule registered before it
+    ran, an agent whose calls without a mode were answered as `lite` answered
+    as many questions of a private pack of real agent memories as one that
+    received the uncapped response: not lower by the registered margin of 2
+    points.
+  - `mode: "full"` (2.7) is the response with no cap, which a call that names
+    no mode received through 2.6: every field, the walk of declared
+    relations, the configured sequence and the default budget
+    ([configuration](configuration.md)). The older flag keeps both of its
+    meanings: `lite: true` is `mode: "lite"`, and `lite: false` is
+    `mode: "full"`.
   - `mode: "lite"` is the preset 2.6.5a3 introduced as `lite=true`, which
     remains its other name (the two together are refused). The budget is 2,800
     characters unless the caller names one (an operator-forced budget still
@@ -536,17 +550,18 @@ effective_budget = min(budget_base, max_budget)
     Held items after every window passage would leave `lite`'s 2,800 characters
     almost nothing for them, and the keyword seat exists for a record the window
     does not hold. With `count` omitted `pro` reads 15 items, so its held items
-    sit past the 10 the floor reaches unless the window holds fewer than 10. A
-    call that names no mode quotes heads in item order, so its held items come
-    last and are cut first.
+    sit past the 10 the floor reaches unless the window holds fewer than 10.
+    `full` quotes heads in item order, so its held items come last and are cut
+    first.
   - From 2.7 the floor of `lite` holds the first item's record only. The
     records of later items, held items included, are quoted by their passages,
     which compete in the evidence order; a record with no current block set
     keeps its place in the floor
     ([evidence allocation](EVIDENCE_ALLOCATION_DESIGN.md#the-first-record-only)).
-    `pro`, and a call that names no mode, keep the floor described above.
+    `pro` and `full` keep the floor described above.
   - Both ask their candidate recall for one **keyword seat** (2.6.9), and so
-    does a call that names no mode from 2.6.12: a place
+    does `full` from 2.6.12, when it was the answer to a call that names no
+    mode: a place
     held, like the block arm's reservation, for a row only the keyword arms
     found that the answer does not hold and that the quality gate either
     refused on its rrf score or admitted before the count cut. Under rrf such a
@@ -557,8 +572,7 @@ effective_budget = min(budget_base, max_budget)
     eligible rows, the one whose text holds the most of the question's parts
     (the coverage ledger's) takes the seat, ties in the gate's order. In recall
     the seat displaces nothing; in the answer it is an item beside the window,
-    marked as a reservation, inside the mode's cap (a call that names no mode
-    has no cap). The recall tool holds no seat. Before 2.6.12 a call that names
+    marked as a reservation, inside the mode's cap (`full` has no cap). The recall tool holds no seat. Before 2.6.12 a call that names
     no mode held none either, and on a small store before calibration that lost
     records: the pool-size gate refused the one note holding an identifier the
     question named exactly, ranked first by the keyword arms alone, and nothing
@@ -568,7 +582,7 @@ effective_budget = min(budget_base, max_budget)
     block arm reached that the reservation did not seat, and they come after
     the keyword, far and cue seats, so a cap that cuts held items from the end
     cuts them before those (the extra keyword places and the depth places come
-    after them). `lite`, a call that names no mode, and the recall tool hold the
+    after them). `lite`, `full` and the recall tool hold the
     reservation's two. On development questions of a private pack of real agent
     memories, four places put more evidence records inside Pro's cap and none
     outside it; under `lite` the same four took room its 3,000 tokens did not
@@ -607,8 +621,8 @@ effective_budget = min(budget_base, max_budget)
     read and the fusion: on 100,000 records on an Intel N150, Pro's median rose
     from 1.20 to 1.36 seconds, about 1.13 to 1.17 times, against 1.7 times when
     both rankings read every arm. `lite` asks for none: one place gained 0.27
-    and 0.70 points for a second ranking of its own. A call that names no mode,
-    and the recall tool, hold no depth place.
+    and 0.70 points for a second ranking of its own. `full` and the recall tool hold no
+    depth place.
   - `pro` quotes the later passages of a held item whose record is longer than
     6,000 stored characters after every other passage of its sequence (2.6.13a2),
     the window's and the other held items' alike, while the item's first passage
@@ -634,7 +648,7 @@ effective_budget = min(budget_base, max_budget)
     same), and the share on LongMemEval-S was 69.7% (2.6.12 70.0%). The rule
     reads only the stored texts and the fused order, never the budget, so the
     response is still the longest prefix of a sequence the budget does not
-    shape. `lite` and a call that names no mode keep the fused order.
+    shape. `lite` and `full` keep the fused order.
   - Both leave out what a reader of a sized answer does not act on: items lose
     `ranges`, an item whose only claim repeats its head carries that claim's
     `as_of` instead of `claims`, and the envelope loses `bounds`,
