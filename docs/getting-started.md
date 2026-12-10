@@ -151,6 +151,35 @@ Run it with `python -m cpersona` (or `python server.py`).
 </details>
 
 <details>
+<summary>In containers, with an embedding server</summary>
+
+`compose.yaml` in this repository runs CPersona and CEmbedding together, wired
+to each other, so vector search works without a second setup:
+
+```bash
+export CPERSONA_AUTH_TOKEN=$(openssl rand -hex 32)
+docker compose run --rm embedding cembedding-download-model --model bge-m3
+docker compose up -d
+```
+
+Do not skip the middle line. Without it, the embedding server downloads its
+weights — around 550 MB — on the first request, while the port is already
+accepting connections it cannot answer. Fetching them once into the volume
+turns a timeout you would have to diagnose into a step you can watch.
+
+CPersona's port is published on 127.0.0.1 only, because the server speaks
+plain HTTP: to reach it from another machine, put a TLS-terminating reverse
+proxy in front of it rather than publishing the port wider. The embedding
+port is not published at all. CPersona reaches it over the network compose
+creates, and nothing else needs to. Both images are built locally, and the
+embedding server is pinned to a revision, so a later build gives you the same
+pair.
+
+Your memories are on the `cpersona-data` volume and the model on
+`embedding-model`; `docker compose down` leaves both, `down -v` deletes them.
+</details>
+
+<details>
 <summary>In a container</summary>
 
 ```bash
@@ -185,38 +214,11 @@ you run it:
   directory does not inherit ownership, so it has to be writable by uid
   `10001` — or pass `--user "$(id -u)"`.
 
-Recall is keyword/FTS-only until you give it an embedding backend. See the
-next section, then pass `-e CPERSONA_EMBEDDING_MODE=http -e
-CPERSONA_EMBEDDING_URL=http://<host>:8401/embed` once you have one.
-</details>
-
-<details>
-<summary>In containers, with an embedding server</summary>
-
-`compose.yaml` in this repository runs CPersona and CEmbedding together, wired
-to each other, so vector search works without a second setup:
-
-```bash
-export CPERSONA_AUTH_TOKEN=$(openssl rand -hex 32)
-docker compose run --rm embedding cembedding-download-model --model bge-m3
-docker compose up -d
-```
-
-Do not skip the middle line. Without it, the embedding server downloads its
-weights — around 550 MB — on the first request, while the port is already
-accepting connections it cannot answer. Fetching them once into the volume
-turns a timeout you would have to diagnose into a step you can watch.
-
-CPersona's port is published on 127.0.0.1 only, because the server speaks
-plain HTTP: to reach it from another machine, put a TLS-terminating reverse
-proxy in front of it rather than publishing the port wider. The embedding
-port is not published at all. CPersona reaches it over the network compose
-creates, and nothing else needs to. Both images are built locally, and the
-embedding server is pinned to a revision, so a later build gives you the same
-pair.
-
-Your memories are on the `cpersona-data` volume and the model on
-`embedding-model`; `docker compose down` leaves both, `down -v` deletes them.
+This container has no embedding backend of its own, so recall is
+keyword/FTS-only until you connect one. The compose file above runs both
+together. To use an embedding server you already run, pass `-e
+CPERSONA_EMBEDDING_MODE=http -e
+CPERSONA_EMBEDDING_URL=http://<host>:8401/embed`.
 </details>
 
 At startup the server checks pypi.org for a newer release. It reports one
@@ -224,18 +226,18 @@ through `recall` and `check_health`, and `check_update` answers on demand. Set
 `CPERSONA_UPDATE_CHECK=false` to turn the check off. Updating is never
 automatic: it takes an explicit `check_update(apply=true)` and a restart.
 
-## 2. Set up an embedding server (recommended)
+## 2. Set up an embedding server { #2-set-up-an-embedding-server-recommended }
 
-Connect a compatible embedding server. Running CPersona without one is
-supported as a fallback, but is not recommended for normal operation.
-
-Vector search is the strongest of the three retrieval layers, and the only one
-that needs an external process. Without it CPersona still runs on FTS5 +
-keyword search, and
-[says so on every recall](operations.md#detecting-a-dead-embedding-server).
+Connect a compatible embedding server before you register CPersona. It is part
+of a normal setup: vector search is the strongest of the three retrieval
+layers, and the only one that needs an external process.
 
 CEmbedding is the reference backend. Any other embedding server that satisfies
 the contract below is supported just as well. The choice is yours.
+
+CPersona can also run without one, as a fallback you choose on purpose:
+[Running without an embedding server](#running-without-an-embedding-server),
+at the end of this step.
 
 ### The contract
 
@@ -379,6 +381,22 @@ To move one:
 
 Until a row is re-embedded, recall reaches it by keyword search only.
 
+**Running without an embedding server**
+{ #running-without-an-embedding-server }
+
+CPersona runs without an embedding server, on FTS5 + keyword search. Recall
+then matches on shared words, so a memory phrased differently from the question
+can be missed, and CPersona
+[says so on every recall](operations.md#detecting-a-dead-embedding-server). It
+is a fallback for a machine that cannot run the embedding server, not the way
+to start.
+
+To choose it, set `EMBEDDING_MODE=none` in the entry you write in step 3: in
+the one-command entries for Claude Code and Codex change `http` to `none`, and
+in the JSON entries drop the two `EMBEDDING_*` lines. To add embeddings later,
+set up the server, restore the two settings, restart the client, and run
+`check_health(fix=true)`, which embeds the memories stored in the meantime.
+
 ## 3. Register CPersona with your MCP client
 
 Every client launches the same process: command `uvx`, argument `cpersona`,
@@ -427,9 +445,9 @@ is right — please report it.
 { #register-claude-code }
 
 Replace `/home/you` with your home directory (on Windows, `C:/Users/you`).
-If you have not set up an embedding server
-([step 2](#2-set-up-an-embedding-server-recommended)), change
-`"EMBEDDING_MODE":"http"` to `"EMBEDDING_MODE":"none"`.
+The command expects the embedding server from
+[step 2](#2-set-up-an-embedding-server-recommended). To run without one, see
+[Running without an embedding server](#running-without-an-embedding-server).
 
 ```bash
 claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"],"env":{"CPERSONA_DB_PATH":"/home/you/.claude/cpersona.db","EMBEDDING_MODE":"http","EMBEDDING_HTTP_URL":"http://127.0.0.1:8401/embed"}}' -s user
@@ -440,9 +458,9 @@ claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"
 { #register-codex }
 
 Replace `/home/you` with your home directory (on Windows, `C:/Users/you`).
-If you have not set up an embedding server
-([step 2](#2-set-up-an-embedding-server-recommended)), change
-`EMBEDDING_MODE=http` to `EMBEDDING_MODE=none`.
+The command expects the embedding server from
+[step 2](#2-set-up-an-embedding-server-recommended). To run without one, see
+[Running without an embedding server](#running-without-an-embedding-server).
 
 ```bash
 codex mcp add cpersona --env CPERSONA_DB_PATH=/home/you/.claude/cpersona.db --env EMBEDDING_MODE=http --env EMBEDDING_HTTP_URL=http://127.0.0.1:8401/embed -- uvx cpersona
@@ -510,9 +528,10 @@ Three things account for most setup problems:
   `data/cpersona.db`, is relative to the *client's* working directory, so a
   client launched from somewhere else opens a different, empty database. On
   Windows, write the path as `C:/Users/you/.claude/cpersona.db`.
-- **No embedding server yet?** Drop the two `EMBEDDING_*` lines (or set
-  `EMBEDDING_MODE=none`). CPersona runs on FTS5 + keyword and reports that it
-  is degraded.
+- **A store comes back `embedded: false`, or recall carries an `advisory`?**
+  The entry points at an embedding server that is not answering: start the one
+  from step 2. To run without one on purpose, see
+  [Running without an embedding server](#running-without-an-embedding-server).
 - `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` are the generic aliases of
   `CPERSONA_EMBEDDING_MODE` / `CPERSONA_EMBEDDING_URL`. The prefixed form wins
   when both are set. The [configuration reference](configuration.md) lists
