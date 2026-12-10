@@ -222,7 +222,9 @@ Your memories are on the `cpersona-data` volume and the model on
 At startup the server checks pypi.org for a newer release. It reports one
 through `recall` and `check_health`, and `check_update` answers on demand. Set
 `CPERSONA_UPDATE_CHECK=false` to turn the check off. Updating is never
-automatic: it takes an explicit `check_update(apply=true)` and a restart.
+automatic: you run the command the report names, or, on a server started with
+`CPERSONA_UPDATE_CHECK=apply`, an explicit `check_update(apply=true)` runs it.
+Either way the server must be restarted afterwards.
 
 ## 2. Set up an embedding server (recommended)
 

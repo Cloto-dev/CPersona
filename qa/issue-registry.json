@@ -15463,6 +15463,68 @@
       "note": "bug-949's note measured these by-id hydrates at 0.1 to 8.8 ms per statement on one store and left them as they were. Measured again where one agent holds most of the store, the walk is 8.65 ms at 10,000 memories and grows in step with the agent's rows, and under SQLite 3.40.1 it is 91.92 ms at 9,923, which is no longer small beside the rest of a call. Found while measuring what a cache of the block reads could save: nearly all of the time such a cache removed was this statement, and the block reads themselves were about 1 ms. The DELETE statements of delete_agent_data have the same shape and are not changed here.",
       "fix_note": "The three reads share one statement, `_rows_by_id_statement` in cpersona/reconstruct.py, which spells the agent term `+agent_id = ?`. tests/test_rows_by_id_plan.py plans it over twenty ids for the four table and column shapes its callers use and requires the primary key with no agent_id term in the plan (red for all four with the plus removed), checks that another agent's ids still return nothing, and fails if any SELECT in the package spells the by-id filter without the plus. The rows returned are unchanged.",
       "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1023",
+      "summary": "(LOW) check_update(apply=true), and the apply_update operation of the destructive gateway, ran the installer (pip, or git pull and pip for a checkout) for any caller that could reach the tool. What stood in the way was the tool description and the bundled skill asking the caller to get the user's go-ahead first, which is a request to the caller and not a decision of the operator. An install replaces the software every agent of the process shares.",
+      "severity": "LOW",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/update_check.py",
+      "pattern": "^    if not config\\.UPDATE_APPLY_ALLOWED:$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Let the operator say whether a call may install, without a new setting: give CPERSONA_UPDATE_CHECK a third value, apply, that means the check is on and an install is allowed, and refuse apply under every other value before anything is started.",
+      "note": "Found by an attack surface analysis of 2.7.0a1 on 2026-12-08, by reading the code. A value of the setting that is neither on, off nor apply stays what it was before, off with a warning, so a misspelt apply opens neither the outbound request nor the installer.",
+      "fix_note": "update_check.apply answers applied=false, names CPERSONA_UPDATE_CHECK=apply and still reports the command, unless config.UPDATE_APPLY_ALLOWED is set, which only the value apply does. The refusal comes before the single-flight claim and before the question a checkout is asked, so no process is started. Replacing the check with `if False:` makes test_apply_starts_nothing_without_the_operators_leave fail for both a pip install and a checkout, and reading any value but false as leave makes test_the_default_and_every_spelling_of_on_check_without_leave_to_install fail.",
+      "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1024",
+      "summary": "(LOW) migrate_channel_axis is a standing tool of every install, callable by name or as an operation of the destructive gateway by any caller with write access. It was a one-time repair for memories a ClotoCore bridge filed under the channel 'discord'. With dry_run=false it rewrites the channel of those rows, and with globalize_unrecoverable=true it moves the rest of that channel's rows to the shared channel, which every channel-scoped recall matches. Nothing in this package stores a row under that channel, and no default flow calls the tool.",
+      "severity": "LOW",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/server.py",
+      "pattern": "^    \"migrate_channel_axis\",$",
+      "expected": "present",
+      "status": "open",
+      "category": "security",
+      "fix_sketch": "Remove the tool, its handler, its gateway operation, its row in the ACL demand table and its tests and documentation. A setting that turns it off is not the fix: it would add a setting to keep a repair nobody is waiting for.",
+      "note": "Found by an attack surface analysis of 2.7.0a1 on 2026-12-08, by reading the code. A store that holds no row under the channel 'discord' is not changed by the call.",
+      "routing": "removes a tool, so it goes through a pre-release with the other removals of the 2.7.0 line"
+    },
+    {
+      "id": "bug-1025",
+      "summary": "(LOW) With a grant table (CPERSONA_ACL_FILE) and CPERSONA_EXPORT_DIR set to the database's directory, or to a directory that holds it, a client allowed to write only its own agent could create a file the server keeps beside the database. The guard demands write on the agent a destination file belongs to, and a file that does not exist yet belongs to no agent, so the demand was the caller's own agent only. The remote dashboard makes its signing key on first use and takes an owner-only file already under that name as the key, so an export_memories to that name before the first use made the key the hash of that client's export. Nothing at startup looked at the two directories together.",
+      "severity": "LOW",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/server.py",
+      "pattern": "^        config\\.validate_export_dir\\(\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Keep the two directories apart instead of refusing the server's file names one by one, a list that would be wrong the day a file is added: with a grant table, refuse to start while the export directory is the database's directory or holds it.",
+      "note": "Found by an attack surface analysis of 2.7.0a1 on 2026-12-08, by reading the code; the write of the key file was not reproduced. The client does not choose every byte of the file: the export's header carries a timestamp to the microsecond that the answer does not return. A server without a grant table starts as before, since every caller there already writes every agent. The alias ledger sits beside the database by default and is covered with it; one moved elsewhere with CPERSONA_ALIAS_LEDGER_FILE into a directory the export directory holds is not looked at.",
+      "fix_note": "config.validate_export_dir, called at startup once the grant table is active and before the database is opened, raises when CPERSONA_EXPORT_DIR is or holds the database's directory. The two are compared as directories: links are followed, and two names of one directory count as one. The database path is read both as written and with a leading ~ expanded. A directory inside the database's directory is accepted. tests/test_export_dir_apart_from_store.py: removing the call makes test_a_server_with_a_grant_table_does_not_start_over_the_databases_directory fail, comparing for the same directory only makes test_a_directory_that_holds_the_databases_directory_is_refused fail, and running the check without a grant table makes test_a_server_without_a_grant_table_starts_as_before fail.",
+      "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1026",
+      "summary": "(LOW) With the HTTP transport and CPERSONA_DASHBOARD_REMOTE=true, the server mounts the remote dashboard and lets requests under its prefix past the bearer check whether or not CPERSONA_DASHBOARD_PUBLIC_URL is usable. open_dashboard refuses to make a sign-in link without an https public address, so in that configuration no session can be opened, while the dashboard's routes that need no session stay reachable by anyone who reaches the port. The server starts without an error or a warning.",
+      "severity": "LOW",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/server.py",
+      "pattern": "^    remote_dashboard = config\\.DASHBOARD and config\\.DASHBOARD_REMOTE$",
+      "expected": "present",
+      "status": "open",
+      "category": "security",
+      "fix_sketch": "Decide at startup, where the other transport checks are: either refuse to start the remote dashboard without a usable public address, or do not mount it and say so in the log.",
+      "note": "Found by an attack surface analysis of 2.7.0a1 on 2026-12-08. Confirmed by reading the code that the mount and the bearer check's passthrough do not consult the public address and that open_dashboard refuses without one; what the routes that need no session answer in that state was not measured.",
+      "routing": "a startup refusal changes what an existing deployment does, so whether to refuse or to warn is decided first"
     }
   ]
 }
