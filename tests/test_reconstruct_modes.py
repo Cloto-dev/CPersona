@@ -261,6 +261,72 @@ async def _burst(texts, source_id, minute):
         )
 
 
+NOTICE = {"kind": "tool_surface", "message": "set the tool list in the client's settings. " * 400}
+CUE = {"after": "2020-01-01", "before": "2020-02-01", "confidence": "sure"}
+
+
+@pytest.mark.usefixtures("blocks_off", "sized")
+@pytest.mark.asyncio
+async def test_a_notice_for_the_person_takes_nothing_from_the_cap(fake_embedding_client, monkeypatch):
+    """A notice rides one answer in a day or a session. Counted against the cap it cut an
+    item from that answer and from no other, so the cap counts the answer without it."""
+    from tests.test_reconstruct_filled_quote import _TempDB
+
+    said = {"notice": None}
+    monkeypatch.setattr(memory_handlers.tool_surface, "notice", lambda: said["notice"])
+    caps, outs = (700, 1300, 2500), {}
+    async with _TempDB() as tmp:
+        await _store_corpus(tmp)
+        # The session's own first-answer notices ride here, so the pairs below differ by one notice only.
+        await reconstruct.do_reconstruct(AGENT, QUERY, mode="lite")
+        for cap in caps:
+            monkeypatch.setattr(reconstruct, "MODE_CAPS", {"lite": cap, "pro": cap})
+            for told in (None, NOTICE):
+                said["notice"] = told
+                outs[cap, told is not None] = await reconstruct.do_reconstruct(
+                    AGENT, QUERY, count=9, deep=True, mode="pro", time_cue=CUE)
+    cut = set()
+    for cap in caps:
+        quiet, told = outs[cap, False], outs[cap, True]
+        assert "error" not in quiet and "suggestion" not in quiet and told["suggestion"] == NOTICE
+        # The same answer with the notice as without: no item, excerpt or claim is cut for it.
+        assert {k: v for k, v in told.items() if k != "suggestion"} == quiet
+        assert told["used_tokens"] <= cap < tokens.count(json.dumps(told, ensure_ascii=False))
+        # Everything else that is sent is counted, the answer to the call's own time cue included.
+        assert "time_cue" in quiet and quiet["used_tokens"] == tokens.count(json.dumps(quiet, ensure_ascii=False))
+        cut.add(len(quiet["items"]))
+    assert len(cut) > 1, "the caps must cut the answer at different places"
+
+
+@pytest.mark.usefixtures("blocks_off", "sized")
+@pytest.mark.asyncio
+async def test_a_refusal_carries_the_notice_and_does_not_blame_it(fake_embedding_client, monkeypatch):
+    from tests.test_reconstruct_filled_quote import _TempDB
+
+    said = {"notice": None}
+    monkeypatch.setattr(memory_handlers.tool_surface, "notice", lambda: said["notice"])
+    ask = dict(count=1, budget=1, deep=True, mode="lite", time_cue=CUE)
+    async with _TempDB() as tmp:
+        await _store_corpus(tmp)
+        await reconstruct.do_reconstruct(AGENT, QUERY, mode="lite")
+        # Lower the cap to between the first passage and the whole answer until nothing fits:
+        # the passage then fits and the smallest answer does not.
+        quiet = await reconstruct.do_reconstruct(AGENT, QUERY, **ask)
+        for _ in range(8):
+            if "error" in quiet:
+                break
+            passage = tokens.count_json(quiet["items"][0]["content"])
+            assert passage + 40 < quiet["used_tokens"], (passage, quiet)
+            monkeypatch.setitem(reconstruct.MODE_CAPS, "lite", (passage + quiet["used_tokens"]) // 2)
+            quiet = await reconstruct.do_reconstruct(AGENT, QUERY, **ask)
+        said["notice"] = NOTICE
+        told = await reconstruct.do_reconstruct(AGENT, QUERY, **ask)
+    assert quiet["error"] == told["error"] == reconstruct.CAP_BELOW_MINIMUM
+    assert told["suggestion"] == NOTICE and "suggestion" not in quiet
+    # The notice is not what did not fit, so the refusal names the same parts either way.
+    assert told["detail"] == quiet["detail"] and "notices included (time_cue)" in told["detail"], told["detail"]
+
+
 @pytest.mark.usefixtures("blocks_off", "sized")
 @pytest.mark.asyncio
 async def test_raising_the_budget_never_takes_an_excerpt_away(fake_embedding_client, monkeypatch):

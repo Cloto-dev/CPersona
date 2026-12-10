@@ -1986,7 +1986,7 @@ registry.auto_tool(
                 "enum": ["lite", "pro", "full"],
                 "description": (
                     "A named answer size. \"lite\" and \"pro\" return JSON of at most `cap` "
-                    "cl100k_base tokens. "
+                    "cl100k_base tokens, a notice for the user aside. "
                     "\"lite\" (cap 3,000) is for a question one or two records can answer: "
                     "up to 2,800 characters unless `budget` is given. "
                     "\"pro\" (cap 5,000) reads 15 items by default and quotes as much as the "

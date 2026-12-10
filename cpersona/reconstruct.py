@@ -272,6 +272,11 @@ CAP_BELOW_MINIMUM = "cap_below_minimum"
 #: session when it attaches it, so every response this module returns after that
 #: recall carries them (bug-436), an error included.
 _NOTICES = ("advisory", "update", "suggestion", "time_cue")
+#: Those of them that speak to the person about the store or the server, once a session
+#: or once a day, rather than about this answer. A mode's cap does not count them: the
+#: answer that happened to carry one lost an item to it, and the next one did not.
+#: `time_cue` answers the call's own argument, so it is part of the answer and counted.
+_SESSION_NOTICES = ("advisory", "update", "suggestion")
 
 
 def _compact_item(item: dict) -> dict:
@@ -1839,9 +1844,12 @@ async def do_reconstruct(
         mode its cap fields. The trace is an audit and is not held to the cap."""
         out = _compact({k: v for k, v in response.items() if k != "trace"}, bound_lowered=bound_lowered, mode=mode)
         if mode:
+            notices = {key: out.pop(key) for key in _SESSION_NOTICES if key in out}
             out.update(envelope or {})
             out["cap"] = MODE_CAPS[mode]
             _settle_tokens(out)
+            # After the count, so the cap cuts the same prefix with a notice as without.
+            out.update(notices)
         return out
 
     # Stage 1: the declared names and aliases of the entities the query mentions go
@@ -2320,7 +2328,7 @@ async def do_reconstruct(
                 else:
                     # Say what does not fit: the passage does, so naming it would send
                     # the caller after the wrong bound.
-                    notices = [key for key in _NOTICES if key in smallest]
+                    notices = [key for key in _NOTICES if key in smallest and key not in _SESSION_NOTICES]
                     detail = (
                         f"the smallest response is {smallest['used_tokens']} tokens, over mode {mode!r}'s cap of "
                         f"{limit} tokens: the first passage is {passage} tokens, and the rest is its head claim "
