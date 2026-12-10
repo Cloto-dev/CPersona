@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:78f6395a8a1215f1235e026411bd89ac468745d5 -->
+<!-- i18n-source: docs/configuration.md@blob:f4caa25f6e7766c8c1cda99d9e6b06cb8f99fac0 -->
 
 # 設定リファレンス
 
@@ -107,12 +107,12 @@
 | `CPERSONA_RECONSTRUCT_QUOTE_CHARS` | `800` | item の先頭引用: そのレコードのうち一致した部分を、ランキング順にこの文字数まで詰め、本文中の順序で示します。recall の抜粋と同じ詰め方です。これ以下の長さのレコードは全体が引用されます。`0` にすると、2.6 より前と同様に、支配する 1 節をプレビュー階層で切って引用します |
 | `CPERSONA_RECONSTRUCT_FULL_QUOTES` | `5` | 先頭から何件の item に、上の先頭引用の大きさをそのまま使うか。2.6.4 から |
 | `CPERSONA_RECONSTRUCT_TAIL_QUOTE_CHARS` | `400` | それより後の item の先頭引用の大きさ。未設定なら、より小さい `CPERSONA_RECONSTRUCT_QUOTE_CHARS` に合わせて下がります。明示的に設定した値は 0 より大きく `CPERSONA_RECONSTRUCT_QUOTE_CHARS` 以下でないと起動時に止まります。同じ値にすると、2.6.4 より前と同じくどの item も同じ大きさで引用します。2.6.4 から |
-| `CPERSONA_RECONSTRUCT_SEQUENCE` | `items` | 予算が切る引用の列。`items` は各 item の先頭引用を item の順に並べ、そのあと各 item の抜粋を順に回す列です。`evidence` は item の先頭レコードの引用候補をすべて、レコードをまたいだ 1 つの順序に並べて切ります。item の先頭引用はそのレコードのうち切り取りに入った部分 (本文の順に表示) になり、1 つも入らなかった item は返しません ([証拠の配分](EVIDENCE_ALLOCATION_DESIGN.md))。`whole` は同じ順序に長さで引いた床を付けたものです。引用の長さ (`CPERSONA_RECONSTRUCT_QUOTE_CHARS`) 以下の先頭レコードを丸ごと item の順に先に並べ、それより長いレコードの引用候補を `evidence` の順序で続けます。予算を上げて引用が消えることはありません。`CPERSONA_RECONSTRUCT_QUOTE_CHARS` が 0 より大きい時だけ読みます。実験的な設定です。2.6.5a1 から (`whole` は 2.6.5a3 から) |
-| `CPERSONA_RECONSTRUCT_DEFAULT_BUDGET` | `4000` | 呼び出し側が `budget` を省略した時のペイロード予算 (引用本文の文字数)。ウィンドウの item の先頭引用の大きさを合計した方が大きければそちらになります。未設定ならプレビュー層の抜粋 1 つ分まで引き上がり、より小さい `CPERSONA_RECONSTRUCT_MAX_BUDGET` に合わせて下がります。件数と予算の掃引で選ぶまでの暫定値です |
+| `CPERSONA_RECONSTRUCT_SEQUENCE` | `items` | `mode: "full"` の時に予算が切る引用の列。`lite` と `pro` は、この設定に関係なく `whole` を切ります。`items` は各 item の先頭引用を item の順に並べ、そのあと各 item の抜粋を順に回す列です。`evidence` は item の先頭レコードの引用候補をすべて、レコードをまたいだ 1 つの順序に並べて切ります。item の先頭引用はそのレコードのうち切り取りに入った部分 (本文の順に表示) になり、1 つも入らなかった item は返しません ([証拠の配分](EVIDENCE_ALLOCATION_DESIGN.md))。`whole` は同じ順序に長さで引いた床を付けたものです。引用の長さ (`CPERSONA_RECONSTRUCT_QUOTE_CHARS`) 以下の先頭レコードを丸ごと item の順に先に並べ、それより長いレコードの引用候補を `evidence` の順序で続けます。予算を上げて引用が消えることはありません。`CPERSONA_RECONSTRUCT_QUOTE_CHARS` が 0 より大きい時だけ読みます。実験的な設定です。2.6.5a1 から (`whole` は 2.6.5a3 から) |
+| `CPERSONA_RECONSTRUCT_DEFAULT_BUDGET` | `4000` | `mode: "full"` で呼び出し側が `budget` を省略した時のペイロード予算 (引用本文の文字数)。`lite` は 2,800 文字を読み、`pro` は上限に収まるだけ読みます。ウィンドウの item の先頭引用の大きさを合計した方が大きければそちらになります。未設定ならプレビュー層の抜粋 1 つ分まで引き上がり、より小さい `CPERSONA_RECONSTRUCT_MAX_BUDGET` に合わせて下がります。件数と予算の掃引で選ぶまでの暫定値です |
 | `CPERSONA_RECONSTRUCT_FORCED_BUDGET` | *(未設定)* | 全呼び出しで要求値と既定値を上書きします |
 | `CPERSONA_RECONSTRUCT_MAX_BUDGET` | `20000` | 予算の絶対上限。超える要求は切り詰めて報告します。未設定なら、`CPERSONA_RECALL_PREVIEW_CHARS` の方が大きい時にプレビュー層の抜粋 1 つ分まで引き上がります。設定した既定値・強制値がこれを超える場合、または設定した値がプレビュー層の抜粋 1 つ分に満たない場合は起動時に停止します |
 | `CPERSONA_RECONSTRUCT_TOP_K` | `20` | 呼び出しが `top_k` を省略したとき、`reconstruct` の下の recall が束ねに渡す候補数。設計上 `count` とは独立で、`CPERSONA_RECALL_LIBRARY_MAX_LIMIT` が上限です |
-| `CPERSONA_RECONSTRUCT_MAX_HOPS` | `2` | 呼び出しが `max_hops` を省略したとき、関係をたどる段数。5 を超えると 5 に下げ、応答がそれを伝えます |
+| `CPERSONA_RECONSTRUCT_MAX_HOPS` | `2` | `mode: "full"` で呼び出しが `max_hops` を省略したとき、関係をたどる段数。関係をたどるのは `mode: "full"` だけです。5 を超えると 5 に下げ、応答がそれを伝えます |
 | `CPERSONA_RECONSTRUCT_MAX_EVIDENCE` | `40` | 呼び出しが `max_evidence` を省略したとき、item ごとに残す行数。100 を超えると 100 に下げ、応答がそれを伝えます |
 
 優先順位は `forced ?? requested ?? default` で、最大値で制限します。
