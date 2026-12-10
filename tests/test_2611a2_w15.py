@@ -91,6 +91,8 @@ def test_archive_v0_must_be_the_parent_of_the_environment(monkeypatch):
 @pytest.mark.parametrize(("label", "prefix", "package_dir"), _UVX_LAUNCHES)
 async def test_apply_runs_nothing_under_a_uvx_launch(monkeypatch, label, prefix, package_dir):
     _pin_location(monkeypatch, prefix, package_dir)
+    # With the operator's leave to install: the refusal under test is uvx's own.
+    monkeypatch.setattr(update_check.config, "UPDATE_APPLY_ALLOWED", True)
     monkeypatch.setattr(
         update_check, "current", lambda: {"state": "update_available", "available": "2.6.11"}
     )

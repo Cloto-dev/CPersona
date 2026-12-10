@@ -92,6 +92,8 @@ async def test_bug_1028_apply_runs_git_by_the_path_found_through_path(tmp_path, 
     monkeypatch.setattr(update_check.sys, "prefix", "/venv")
     monkeypatch.setattr(update_check, "__file__", "/srv/cpersona/cpersona/update_check.py")
     monkeypatch.setattr(update_check, "current", lambda: {"state": "newer", "available": "9.9.9"})
+    # With the operator's leave to install; without it apply starts nothing.
+    monkeypatch.setattr(update_check.config, "UPDATE_APPLY_ALLOWED", True)
     repo = update_check.detect_install("9.9.9")["repo_dir"]
     seen = _record_spawns(monkeypatch)
     result = await update_check.apply()
