@@ -4,6 +4,7 @@ Holds the module-level `_embedding_client` singleton, set by `server.main()` at 
 """
 
 import bisect
+import contextlib
 import heapq
 import json
 import logging
@@ -338,13 +339,21 @@ _global_calibration_authority: set[str] = set()
 _calibration_pending: dict[str, set[str]] = {axis: set() for axis in _CALIBRATION_AGENT_AXES}
 _global_calibration_pending: set[str] = set()
 
-# How many times each agent's calibration has been purged in this process. A calibration
-# awaits for seconds to minutes between reading an agent's corpus and writing what it
-# measured, and a delete_agent_data that lands in between removes the agent's entries
-# once, at that instant. The calibration notes the count before its first await and
-# discards its result when the count moved, or it writes a threshold and gate measured
-# on a corpus that no longer exists back into memory and onto disk.
+# How many times an agent's calibration has been purged while a calibration of that
+# agent was running in this process. A calibration awaits for seconds to minutes between
+# reading an agent's corpus and writing what it measured, and a delete_agent_data that
+# lands in between removes the agent's entries once, at that instant. The calibration
+# notes the count before its first await and discards its result when the count moved,
+# or it writes a threshold and gate measured on a corpus that no longer exists back into
+# memory and onto disk.
+#
+# bug-1027: only a running calibration reads its agent's count, so a count is kept for
+# the agents in ``_calibrations_measuring`` and dropped with the last of them. Kept for
+# every agent_id ever purged, the table grew by one entry for each id a caller named in
+# delete_agent_data, whether or not that agent had ever stored anything.
 _calibration_purges: dict[str, int] = {}
+# agent_id -> how many calibrations of it are running now (see measuring_agent_calibration).
+_calibrations_measuring: dict[str, int] = {}
 
 
 def _claim_agent_calibration(agent_id: str, *axes: str) -> None:
@@ -383,9 +392,49 @@ def _record_global_calibration_change(*axes: str) -> None:
     _global_calibration_pending.update(axes)
 
 
+@contextlib.contextmanager
+def measuring_agent_calibration(agent_id: str):
+    """Hold *agent_id* as being calibrated for the block, so a purge of it is counted.
+
+    The global calibration (an empty *agent_id*) is not purged by any agent's delete
+    and is not held.
+    """
+    if not agent_id:
+        yield
+        return
+    _calibrations_measuring[agent_id] = _calibrations_measuring.get(agent_id, 0) + 1
+    try:
+        yield
+    finally:
+        running = _calibrations_measuring[agent_id] - 1
+        if running:
+            _calibrations_measuring[agent_id] = running
+        else:
+            del _calibrations_measuring[agent_id]
+            _calibration_purges.pop(agent_id, None)
+
+
 def _note_agent_calibration_purge(agent_id: str) -> None:
     """Record that *agent_id*'s calibration was purged (see ``_calibration_purges``)."""
-    _calibration_purges[agent_id] = _calibration_purges.get(agent_id, 0) + 1
+    if agent_id in _calibrations_measuring:
+        _calibration_purges[agent_id] = _calibration_purges.get(agent_id, 0) + 1
+
+
+def _release_agent_calibration_claim(agent_id: str, owned_before: dict[str, bool]) -> None:
+    """Take back a removal claim that had nothing to remove (bug-1027).
+
+    A purge claims the agent's entries so that the removal reaches the sidecar. When
+    this process held none and the sidecar, read under its lock, holds none either,
+    there is no removal to carry: the claim would only stay, one entry per axis for
+    every agent_id ever named, and at this process's next write it would delete a
+    calibration another process had measured for a later agent of the same id.
+    *owned_before* says which axes this process already owned before the purge;
+    those stay owned.
+    """
+    for axis in _CALIBRATION_AGENT_AXES:
+        _calibration_pending[axis].discard(agent_id)
+        if not owned_before.get(axis):
+            _calibration_authority[axis].discard(agent_id)
 
 
 def _agent_calibration_purges(agent_id: str) -> int:
@@ -424,6 +473,7 @@ def reset_calibration_for_tests() -> None:
     _fused_gate_signal = None
     _reset_calibration_authority()
     _calibration_purges.clear()
+    _calibrations_measuring.clear()
 
 
 def _get_vector_threshold(agent_id: str) -> float:

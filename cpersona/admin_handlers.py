@@ -9,6 +9,7 @@ Accesses `vector._embedding_client` (remote vector index sync) and
 
 import base64
 import contextlib
+import functools
 import glob
 import hashlib
 import json
@@ -1052,6 +1053,7 @@ def _purge_agent_calibration(agent_id: str) -> bool:
     # this tells it that what it is measuring was deleted, so it discards the result
     # instead of writing it back after this function has run.
     vector._note_agent_calibration_purge(agent_id)
+    owned_before = {axis: agent_id in vector._calibration_authority[axis] for axis in vector._CALIBRATION_AGENT_AXES}
     # This is the textbook deliberate removal, so claim it: the rewrite below can
     # fail (OSError -> _save_calibration_state returns False) and leave the agent
     # in the file, and without the claim the very next calibration would carry
@@ -1062,7 +1064,8 @@ def _purge_agent_calibration(agent_id: str) -> bool:
     # calibration's are. Without it the rewrite is not made, and the claim above keeps
     # the removal pending, so the next calibration does not carry the agent back.
     with _calibration_sidecar_locked() as held:
-        state = _load_calibration_state() if held else None
+        # Unreadable, or not read at all without the lock: what the file holds is unknown.
+        state, unknown = _read_calibration_sidecar() if held else (None, True)
         if state is not None:
             for _key in ("agent_thresholds", "agent_fused_gates", "agent_betas"):
                 _sub = state.get(_key)
@@ -1100,6 +1103,10 @@ def _purge_agent_calibration(agent_id: str) -> bool:
                 if purged:
                     for _axis in vector._CALIBRATION_AGENT_AXES:
                         vector._calibration_pending[_axis].discard(agent_id)
+        if not removed_cal and not unknown:
+            # bug-1027: nothing here and nothing in the file (absent, or read and
+            # without this agent), so the claim made above has no removal to carry.
+            vector._release_agent_calibration_claim(agent_id, owned_before)
     return removed_cal
 
 
@@ -2355,6 +2362,24 @@ def _purged_during_calibration(agent_id: str) -> dict:
 _CURRENT_PRECISION = object()
 
 
+def _holding_the_agent_as_measured(calibrate):
+    """Run a calibration with its agent held as being measured (bug-1027).
+
+    A delete_agent_data that lands while the calibration is suspended is counted for
+    the agents being measured and for no others, and the count is dropped when the
+    last calibration of the agent returns (``vector.measuring_agent_calibration``).
+    """
+
+    @functools.wraps(calibrate)
+    async def held(*args, **kwargs):
+        agent_id = kwargs["agent_id"] if "agent_id" in kwargs else args[0]
+        with vector.measuring_agent_calibration(agent_id):
+            return await calibrate(*args, **kwargs)
+
+    return held
+
+
+@_holding_the_agent_as_measured
 async def do_calibrate_threshold(
     agent_id: str,
     sample_size: int = 0,

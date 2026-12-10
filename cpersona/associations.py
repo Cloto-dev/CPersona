@@ -37,6 +37,7 @@ empty, which is what keeps an empty graph a no-op (invariant 2).
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import unicodedata
@@ -177,6 +178,54 @@ async def _resolve_entity(db, scope: _Scope, normalized: str, *, exact: bool = F
     return None
 
 
+class _ScopeNames:
+    """What a normalized name or alias resolves to, for one carry: each scope read once.
+
+    `_resolve_entity` answers one name by reading every entity of the scope (its OR
+    between the name and the alias keeps the name out of the index seek), which is
+    what a declaration of a few entities needs. A carry resolves every entity and
+    alias of a graph in one write transaction, so asked per name it read the scope
+    once for each of them: the square of the graph's size, with the write lock held
+    (bug-1038). Here a scope's names and aliases are read on first use and kept
+    current with what the carry itself writes. Nothing else can write meanwhile.
+
+    The answer is the one `_resolve_entity` gives: the lowest id among the entities
+    of the first visible scope that holds the name, as a name or as an alias.
+    """
+
+    def __init__(self) -> None:
+        self._read: dict[tuple[str, str, str], dict[str, int]] = {}
+
+    async def _of(self, db, key: tuple[str, str, str]) -> dict[str, int]:
+        names = self._read.get(key)
+        if names is None:
+            names = {}
+            for sql in (
+                "SELECT e.normalized, e.id FROM entities e "
+                "WHERE e.agent_id = ? AND e.project_id = ? AND e.channel = ?",
+                "SELECT a.normalized, e.id FROM entities e JOIN entity_aliases a ON a.entity_id = e.id "
+                "WHERE e.agent_id = ? AND e.project_id = ? AND e.channel = ?",
+            ):
+                for normalized, entity_id in await db.execute_fetchall(sql, key):
+                    names[normalized] = min(entity_id, names.get(normalized, entity_id))
+            self._read[key] = names
+        return names
+
+    async def resolve(self, db, scope: _Scope, normalized: str, *, exact: bool = False) -> int | None:
+        scopes = _visible_scopes(scope)
+        for project_id, channel in scopes[:1] if exact else scopes:
+            found = (await self._of(db, (scope.agent_id, project_id, channel))).get(normalized)
+            if found is not None:
+                return found
+        return None
+
+    def wrote(self, scope: _Scope, normalized: str, entity_id: int) -> None:
+        """An entity of exactly `scope` now answers to `normalized`: the carry wrote it."""
+        names = self._read.get((scope.agent_id, scope.project_id, scope.channel))
+        if names is not None:  # a scope not read yet is read with this row in it
+            names[normalized] = min(entity_id, names.get(normalized, entity_id))
+
+
 async def _register_entity(
     db, scope: _Scope, name: str, declared_by: str, now: str, *, exact: bool = False
 ) -> tuple[int, bool]:
@@ -200,25 +249,37 @@ async def _register_entity(
     return cur.lastrowid, True
 
 
-async def _alias_refusal(db, scope: _Scope, entity_id: int, alias: str) -> str | None:
-    """Why `alias` cannot be attached to `entity_id` in this scope, or None."""
+async def _alias_refusal(
+    db, scope: _Scope, entity_id: int, alias: str, names: _ScopeNames | None = None
+) -> str | None:
+    """Why `alias` cannot be attached to `entity_id` in this scope, or None.
+
+    `names` is a carry's reading of its scopes, asked in place of the store.
+    """
     normalized = normalize(alias)
     if not normalized:
         return "empty after normalization"
-    owner = await _resolve_entity(db, scope, normalized)
+    if names is not None:
+        owner = await names.resolve(db, scope, normalized)
+    else:
+        owner = await _resolve_entity(db, scope, normalized)
     if owner is not None and owner != entity_id:
         return "already names another entity in this scope"
     return None
 
 
-async def _add_alias(db, scope: _Scope, entity_id: int, alias: str) -> str | None:
-    """Attach an alias; the reason it could not be, or None."""
-    reason = await _alias_refusal(db, scope, entity_id, alias)
+async def _add_alias(
+    db, scope: _Scope, entity_id: int, alias: str, names: _ScopeNames | None = None
+) -> str | None:
+    """Attach an alias to an entity of exactly `scope`; the reason it could not be, or None."""
+    reason = await _alias_refusal(db, scope, entity_id, alias, names)
     if reason is None:
         await db.execute(
             "INSERT OR IGNORE INTO entity_aliases (entity_id, alias, normalized) VALUES (?, ?, ?)",
             (entity_id, alias, normalize(alias)),
         )
+        if names is not None:
+            names.wrote(scope, normalize(alias), entity_id)
     return reason
 
 
@@ -586,6 +647,7 @@ async def carry(
     out = Carried(entity_map=dict(entity_map or {}))
     owners: dict[int, str] = {}
     now = _now()
+    names = _ScopeNames()  # bug-1038: each scope's names are read once, not once per entity
     for old_id, record in graph.entities.items():
         name = _text(record.get("name"))
         declared_by = record.get("declared_by")
@@ -595,7 +657,7 @@ async def carry(
             out.dropped += 1
             continue
         scope = _Scope(owner, record.get("project_id"), record.get("channel"))
-        entity_id = await _resolve_entity(db, scope, normalize(name), exact=True)
+        entity_id = await names.resolve(db, scope, normalize(name), exact=True)
         if entity_id is None:
             if dry_run:
                 entity_id = -old_id  # stands in for the row a real run would register
@@ -607,6 +669,7 @@ async def carry(
                      _stamp(record.get("created_at"), now)),
                 )
                 entity_id = cur.lastrowid
+                names.wrote(scope, normalize(name), entity_id)
         out.entity_map[old_id] = entity_id
         owners[old_id] = owner
         out.entities += 1
@@ -616,9 +679,9 @@ async def carry(
             if text is None:
                 reason = "must be a nonempty string"
             elif dry_run:
-                reason = await _alias_refusal(db, scope, entity_id, text)
+                reason = await _alias_refusal(db, scope, entity_id, text, names)
             else:
-                reason = await _add_alias(db, scope, entity_id, text)
+                reason = await _add_alias(db, scope, entity_id, text, names)
             if reason:
                 out.aliases_dropped += 1
                 out.incomplete.add(old_id)
@@ -949,16 +1012,27 @@ async def record_links(
         return []
     iso = isolation_where(agent_id=agent_id, project_id=project_id, channel=channel, alias="r")
     links: set[tuple[str, str, str]] = set()
+    # The other end has to be in the pool too, so the store is asked for those rows
+    # only. One JSON list per kind: a pool is as long as a caller's candidate list.
+    pooled = {kind: json.dumps(sorted(set(by_kind.get(kind, ())))) for kind in ("mem", "ep")}
     async with connection() as db:
         for kind, ids in sorted(by_kind.items()):
             for offset in range(0, len(ids), 500):
                 batch = ids[offset:offset + 500]
                 marks = ",".join("?" for _ in batch)
+                # bug-1037: found from the pool's records through the subject index.
+                # With the agent term beside the ids in one WHERE, a planner with no
+                # statistics read every relation the agent has declared, covering
+                # index or not, to return the few between these records. CROSS JOIN
+                # fixes the order (see _neighbourhood).
                 rows = await db.execute_fetchall(
+                    "WITH declared(id) AS ("
+                    f"SELECT id FROM relations WHERE subject_kind = ? AND subject_id IN ({marks})) "
                     "SELECT r.subject_kind, r.subject_id, r.predicate, r.object_kind, r.object_id "
-                    f"FROM relations r WHERE {iso.clause} AND r.subject_kind = ? AND r.subject_id IN ({marks}) "
-                    "AND r.object_kind IN ('mem', 'ep')",
-                    (*iso.params, kind, *batch),
+                    f"FROM declared CROSS JOIN relations r ON r.id = declared.id WHERE {iso.clause} "
+                    "AND ((r.object_kind = 'mem' AND r.object_id IN (SELECT value FROM json_each(?))) "
+                    "OR (r.object_kind = 'ep' AND r.object_id IN (SELECT value FROM json_each(?))))",
+                    (kind, *batch, *iso.params, pooled["mem"], pooled["ep"]),
                 )
                 for s_kind, s_id, predicate, o_kind, o_id in rows:
                     subject, obj = f"{s_kind}:{s_id}", f"{o_kind}:{o_id}"
@@ -1060,14 +1134,26 @@ async def _neighbourhood(
             marks = ",".join("?" for _ in batch)
             # bug-975: newest first and at most what the bound has left, plus one row
             # that tells a cut from a read that exactly fits.
+            #
+            # bug-1036: the relations are found from the entities being expanded, once
+            # as subject and once as object, each through its own index, and only
+            # those rows are then read. Written as one WHERE with an OR between the
+            # two sides, a planner with no statistics (nothing in this package runs
+            # ANALYZE) took idx_relations_object on object_kind alone whenever the
+            # call named no project, or a project and no channel, and so visited the
+            # entity relations of every agent in the store before the sort. CROSS
+            # JOIN fixes the order: SQLite never reorders across it.
             rows = await db.execute_fetchall(
+                "WITH touching(id) AS ("
+                f"SELECT id FROM relations WHERE subject_kind = 'entity' AND subject_id IN ({marks}) "
+                f"UNION SELECT id FROM relations WHERE object_kind = 'entity' AND object_id IN ({marks})) "
                 "SELECT r.id, r.subject_id, r.object_id, r.predicate, r.declared_at, r.anchor_ref, r.declared_by "
-                "FROM relations r JOIN entities s ON s.id = r.subject_id JOIN entities o ON o.id = r.object_id "
+                "FROM touching CROSS JOIN relations r ON r.id = touching.id "
+                "JOIN entities s ON s.id = r.subject_id JOIN entities o ON o.id = r.object_id "
                 f"WHERE {iso_r.clause} AND {iso_s.clause} AND {iso_o.clause} "
                 "AND r.subject_kind = 'entity' AND r.object_kind = 'entity' "
-                f"AND (r.subject_id IN ({marks}) OR r.object_id IN ({marks})) "
                 "ORDER BY r.declared_at DESC, r.id LIMIT ?",
-                (*iso_r.params, *iso_s.params, *iso_o.params, *batch, *batch, rows_left + 1),
+                (*batch, *batch, *iso_r.params, *iso_s.params, *iso_o.params, rows_left + 1),
             )
             if len(rows) > rows_left:
                 rows = rows[:rows_left]
