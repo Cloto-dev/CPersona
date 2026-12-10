@@ -64,10 +64,10 @@ degraded** if a signal in the last bullet is what brought you here.
 ## Setup
 
 CPersona is a Python MCP server. Installing it has two parts: the **memory
-server** and a strongly recommended **embedding server** (it powers the
-vector-search layer). Running without an embedding backend is supported as a
-fallback — CPersona then serves FTS5 + keyword only — but it is not
-recommended for normal operation.
+server** and an **embedding server** (it powers the vector-search layer).
+Propose both. Running without an embedding backend is a fallback the user
+chooses — CPersona then serves FTS5 + keyword only. Do not leave the
+embedding server out on your own.
 
 **Prerequisites:** Python 3.11+ (Git only for from-source installs). No Python
 on the machine? Install [uv](https://docs.astral.sh/uv/) first — `uvx` and
@@ -87,7 +87,7 @@ From source (development): `git clone https://github.com/Cloto-dev/cpersona.git`
 `cd cpersona`, `python -m venv .venv && source .venv/bin/activate`,
 `pip install .`, run with `python -m cpersona`.
 
-### 2. Install the embedding server (recommended)
+### 2. Install the embedding server
 
 CPersona is embedding-server-agnostic — it talks to any HTTP endpoint that
 implements `POST /embed` → `{ "embeddings": [[float,…],…], "dimensions": int }`.
@@ -153,8 +153,9 @@ and this skill does not repeat them. The shape is always the same triple:
 command `uvx`, args `["cpersona"]`, and the `env` above; only the file and the
 key names differ.
 
-> **No embedding server yet?** Drop the `EMBEDDING_*` lines (or set
-> `EMBEDDING_MODE=none`) — recall runs on FTS5 + keyword and reports when degraded.
+> **The user chose to run without an embedding server?** Drop the
+> `EMBEDDING_*` lines (or set `EMBEDDING_MODE=none`) — recall runs on FTS5 +
+> keyword and reports when degraded.
 > **From source:** use `"command": "python", "args": ["-m", "cpersona"]` with the
 > venv's python. **ClotoCore users:** install from the in-app marketplace
 > ([ClotoHub](https://hub.cloto.dev)) instead.
@@ -260,8 +261,10 @@ than a general "it works":
 - The MCP client lists `cpersona` as connected, and `CPERSONA_DB_PATH` is an
   absolute path you can name.
 - `check_health` reports no critical issue.
-- A `store` came back `embedded: true` (or you have told the user that recall
-  is running without the vector layer, and why).
+- A `store` came back `embedded: true` — or the user chose to run without an
+  embedding server after you said what that costs (a memory phrased
+  differently from the question can be missed). Having told them is not
+  enough: without their choice, step 2 is not finished.
 - A **new** session recalled what an earlier session stored.
 - The policy block from step 4 is in the always-loaded file with the chosen
   `agent_id` — or the user declined it, and knows that without it the next
