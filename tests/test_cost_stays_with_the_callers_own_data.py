@@ -144,18 +144,25 @@ async def _record_relations(conn, rows):
 
 
 @pytest.mark.asyncio
-async def test_record_links_are_read_from_the_pools_records_not_from_all_the_agent_declared(db, monkeypatch):
+@pytest.mark.parametrize(
+    ("project_id", "channel"),
+    [(None, ""), ("", ""), ("p", "")],
+    ids=["no_project_named", "the_shared_pool", "a_project_and_no_channel"],
+)
+async def test_record_links_are_read_from_the_pools_records_not_from_all_the_agent_declared(
+    db, monkeypatch, project_id, channel
+):
     await _record_relations(db, [(AGENT, "mem", 1, "explains", "mem", 2)])
     pool = ["mem:1", "mem:2"]
 
     with _steps_on_record_links(monkeypatch) as alone:
-        before = await associations.record_links(AGENT, pool)
+        before = await associations.record_links(AGENT, pool, project_id=project_id, channel=channel)
 
     # the same agent's relations between records that are not in the pool
     await _record_relations(db, [(AGENT, "mem", 1000 + i, "explains", "mem", 5000 + i) for i in range(1500)])
 
     with _steps_on_record_links(monkeypatch) as beside:
-        after = await associations.record_links(AGENT, pool)
+        after = await associations.record_links(AGENT, pool, project_id=project_id, channel=channel)
 
     assert before == after == [("mem:1", "explains", "mem:2")]
     assert beside[0] <= alone[0] + 5, (
@@ -243,6 +250,22 @@ async def test_a_carry_resolves_each_name_as_the_store_would(db):
     assert carried.aliases_dropped == 2 and carried.incomplete == {5, 6}, (carried.aliases_dropped, carried.incomplete)
     aliases = await db.execute_fetchall("SELECT entity_id, normalized FROM entity_aliases ORDER BY normalized")
     assert [tuple(row) for row in aliases] == [(here[3], "gam"), (beta, "second")]
+
+
+@pytest.mark.asyncio
+async def test_a_name_two_entities_answer_to_resolves_to_the_lower_id_as_the_store_does(db):
+    first, second = await _entities(db, AGENT, 2, "pair", project="p")
+    await db.executemany(
+        "INSERT INTO entity_aliases (entity_id, alias, normalized) VALUES (?, 'Twin', 'twin')", [(second,), (first,)]
+    )
+    await db.commit()
+    scope = associations._Scope(AGENT, "p", "")
+    assert await associations._resolve_entity(db, scope, "twin", exact=True) == first  # what the store answers
+
+    async with transaction() as conn:
+        carried = await associations.carry(conn, _graph(AGENT, [("TWIN", "p", [])]), None, agent_id=AGENT)
+
+    assert carried.entity_map[1] == first
 
 
 # ---------------------------------------------------------------- bug-1039
@@ -373,6 +396,20 @@ def test_a_claim_is_kept_when_the_sidecar_cannot_be_read(db):
         os.unlink(path)
 
     # What the file holds for this agent is not known, so the removal stays claimed.
+    for axis in vector._CALIBRATION_AGENT_AXES:
+        assert "unknown-to-this-process" in vector._calibration_pending[axis], axis
+
+
+def test_a_claim_is_kept_when_the_sidecars_lock_cannot_be_taken(db, monkeypatch):
+    @contextlib.contextmanager
+    def not_taken():
+        yield False
+
+    monkeypatch.setattr(admin_handlers, "_calibration_sidecar_locked", not_taken)
+
+    assert admin_handlers._purge_agent_calibration("unknown-to-this-process") is False
+
+    # Without the lock the file was not read, so what it holds for this agent is not known.
     for axis in vector._CALIBRATION_AGENT_AXES:
         assert "unknown-to-this-process" in vector._calibration_pending[axis], axis
 
