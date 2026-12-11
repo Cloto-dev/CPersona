@@ -148,6 +148,18 @@ server on a Python built with a newer SQLite, or set
 channel.
 → [Getting Started: prerequisites](getting-started.md#prerequisites)
 
+### Does working without a language model make CPersona weaker?
+
+Not on the shared benchmark it has been measured on. On OmniMemEval's
+LongMemEval-S pipeline, CPersona 2.6.11 in `pro` mode answered 89.60% of 500
+questions; systems that build their memory with a language model are in the
+same table, and the system at the top of it (91.20%) also made no
+language-model calls in its runs. What CPersona leaves out is work only a model
+can do on the stored text, such as rewriting memories or merging them into
+facts; the calling agent does that. The numbers' limits, starting with the
+fact that the modes were developed on LongMemEval-S, are listed with them.
+→ [Checking the claims](claims.md)
+
 ### Will CPersona ever merge or summarize memories with an LLM?
 
 No. *The server never calls a generative model* is a core, unchanging

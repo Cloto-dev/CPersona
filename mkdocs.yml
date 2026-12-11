@@ -285,6 +285,7 @@ nav:
   - Guide:
       - Getting Started: getting-started.md
       - Architecture: architecture.md
+      - Checking the claims: claims.md
       - Upgrading to 2.6: upgrading-to-2.6.md
       - FAQ: faq.md
   # What it does, looked up while using it.
