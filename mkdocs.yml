@@ -292,6 +292,7 @@ nav:
       - Getting Started: getting-started.md
       - Architecture: architecture.md
       - Answering from memory: reconstruct.md
+      - Checking the claims: claims.md
       - Upgrading to 2.6: upgrading-to-2.6.md
       - FAQ: faq.md
       - Troubleshooting: troubleshooting.md
