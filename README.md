@@ -138,7 +138,7 @@ A sentence in the docs that confused you is worth reporting too: it is a defect 
 - **Bugs and requests**: [open an issue](https://github.com/Cloto-dev/cpersona/issues/new/choose).
 - **Security**: report privately, as [SECURITY.md](https://github.com/Cloto-dev/cpersona/blob/master/SECURITY.md) describes.
 - **Which version to run**: [SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md).
-- **In Japanese**: the docs have a language selector, and a [book on Zenn](https://zenn.dev/cloto/books/claude-memory-mcp-server) covers the design and setup.
+- **In Japanese**: the docs have a language selector, and a [book on Zenn](https://zenn.dev/cloto/books/claude-memory-mcp-server) covers the design and setup of the 2.4 line.
 
 If CPersona has earned a place in your workflow, you can
 [sponsor the work on GitHub](https://github.com/sponsors/Cloto-dev). It buys no feature and no place
