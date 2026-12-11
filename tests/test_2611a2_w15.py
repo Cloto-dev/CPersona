@@ -222,8 +222,22 @@ def test_registry_listing_waits_for_the_upload_of_the_same_commit():
     # step; listing another commit's manifest names a version that was not shipped.
     jobs, lister, uploader = _registry_jobs()
     assert uploader in _needs(jobs[lister]), (lister, _needs(jobs[lister]))
-    assert _checkout_ref(jobs[lister]) == _checkout_ref(jobs[uploader])
+    upload_ref = _checkout_ref(jobs[uploader])
+    m = re.fullmatch(r"\$\{\{ *(.+?) *\}\}", upload_ref)
+    assert m, upload_ref
+    # Only a registry_only run (nothing uploaded) may read another commit's manifest.
+    assert _checkout_ref(jobs[lister]) == "${{ inputs.registry_only && github.ref || %s }}" % m.group(1)
     assert f"needs.{uploader}.result == 'success'" in _if_condition(jobs[lister])
+
+
+def test_the_registry_description_fits_the_registry():
+    # The registry refuses a description over 100 characters (maxLength in
+    # https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json,
+    # ServerDetail.description). 2.6.19's was 145 and was refused at publish
+    # time, after the release; this fails the change that makes it too long.
+    manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    description = manifest.get("description", "")
+    assert 1 <= len(description) <= 100, (len(description), description)
 
 
 def test_only_a_final_version_is_listed_in_the_registry():

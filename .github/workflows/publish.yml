@@ -25,7 +25,9 @@ name: Publish to PyPI
 # MCP Registry (registry.modelcontextprotocol.io), which MCP clients and server
 # directories read. Listing it by hand left the registry at 2.5.3 for every
 # release after it, so it happens here, on the same tag. The `registry_only`
-# input lists a tag that is already on PyPI without uploading it again.
+# input lists a tag that is already on PyPI without uploading it again, with the
+# server.json of the branch the run is dispatched from (it must name the tag's
+# version).
 
 on:
   push:
@@ -38,7 +40,7 @@ on:
         required: true
         type: string
       registry_only:
-        description: 'Only list the tag in the MCP Registry (it is already on PyPI): skip the tests and the upload.'
+        description: 'Only list the tag in the MCP Registry (it is already on PyPI): skip the tests and the upload, and read server.json from the branch dispatched from.'
         required: false
         type: boolean
         default: false
@@ -178,9 +180,14 @@ jobs:
       MCP_PUBLISHER_VERSION: v1.8.26
       TAG_VERSION: ${{ needs.resolve.outputs.tag_version }}
     steps:
+      # The manifest of the commit just uploaded. A `registry_only` run reads it
+      # from the branch it was dispatched from instead: a tag cannot be changed,
+      # so a manifest the registry refused (2.6.19's description was over its
+      # 100 characters) is fixed on the release line's branch and listed from
+      # there. The step below still holds it to the tag's version.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve.outputs.ref }}
+          ref: ${{ inputs.registry_only && github.ref || needs.resolve.outputs.ref }}
 
       - name: Verify server.json names the tag's version
         run: |
