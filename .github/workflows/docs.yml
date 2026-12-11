@@ -57,6 +57,7 @@ on:
       # ships on the reader's disk and no gate that walks the built site can
       # open it, because it is outside docs_dir.
       - "README.md"
+      - "llms.txt"
       - "SUPPORT.md"
       - "pyproject.toml"
       - "plugin/**"
@@ -98,6 +99,7 @@ on:
       # ships on the reader's disk and no gate that walks the built site can
       # open it, because it is outside docs_dir.
       - "README.md"
+      - "llms.txt"
       - "SUPPORT.md"
       - "pyproject.toml"
       - "plugin/**"
