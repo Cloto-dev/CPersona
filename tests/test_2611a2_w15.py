@@ -191,6 +191,72 @@ def test_publish_uploads_only_after_the_suite_passes_on_the_same_commit():
         assert _checkout_ref(jobs[gate]) == upload_ref, (gate, _checkout_ref(jobs[gate]))
 
 
+def _registry_jobs():
+    jobs = _jobs(WORKFLOWS / "publish.yml")
+    listers = [n for n, b in jobs.items() if re.search(r"^\s+.*mcp-publisher publish\b", b, re.M)]
+    uploaders = [n for n, b in jobs.items() if "pypa/gh-action-pypi-publish" in b]
+    assert len(listers) == 1, listers
+    assert len(uploaders) == 1, uploaders
+    return jobs, listers[0], uploaders[0]
+
+
+def _if_condition(job_body):
+    """The job's `if:`, folded onto one line (it may be a `>-` block)."""
+    lines = job_body.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^ {4}if: *(.*)$", line)
+        if not m:
+            continue
+        cond = [m.group(1)]
+        for cont in lines[i + 1 :]:
+            if len(cont) - len(cont.lstrip(" ")) <= 4:
+                break
+            cond.append(cont.strip())
+        return " ".join(c for c in cond if c not in (">-", ">", "|"))
+    return ""
+
+
+def test_registry_listing_waits_for_the_upload_of_the_same_commit():
+    # The registry reads this version's page on PyPI and refuses an entry for a
+    # version PyPI does not have, so listing before the upload fails the release
+    # step; listing another commit's manifest names a version that was not shipped.
+    jobs, lister, uploader = _registry_jobs()
+    assert uploader in _needs(jobs[lister]), (lister, _needs(jobs[lister]))
+    assert _checkout_ref(jobs[lister]) == _checkout_ref(jobs[uploader])
+    assert f"needs.{uploader}.result == 'success'" in _if_condition(jobs[lister])
+
+
+def test_only_a_final_version_is_listed_in_the_registry():
+    # The registry orders versions as semver. A PEP 440 pre-release (2.7.0a1)
+    # is not a semver pre-release, so listing one would make it the newest
+    # version every client sees.
+    jobs, lister, _ = _registry_jobs()
+    m = re.search(r"grep -Eq '([^']+)'", jobs["resolve"])
+    assert m, "the resolve job no longer decides which versions are final"
+    final = re.compile(m.group(1))
+    for version in ("2.6.19", "2.7.0", "10.12.3"):
+        assert final.search(version), version
+    for version in ("2.7.0a1", "2.7.0b2", "2.7.0rc1", "2.7.0.dev1", "2.6.19.post1", "v2.6.19"):
+        assert not final.search(version), version
+    assert "needs.resolve.outputs.final == 'true'" in _if_condition(jobs[lister])
+
+
+def test_a_registry_only_run_never_uploads_to_pypi():
+    jobs, lister, uploader = _registry_jobs()
+    assert _if_condition(jobs[uploader]) == "${{ !inputs.registry_only }}"
+    # The lister accepts a skipped upload only on that run.
+    assert f"(inputs.registry_only && needs.{uploader}.result == 'skipped')" in _if_condition(jobs[lister])
+
+
+def test_the_registry_publisher_is_pinned_and_verified():
+    jobs, lister, _ = _registry_jobs()
+    body = "\n".join(line for line in jobs[lister].splitlines() if not line.lstrip().startswith("#"))
+    assert re.search(r"^\s+MCP_PUBLISHER_VERSION: v\d+\.\d+\.\d+\s*$", body, re.M)
+    assert "/releases/download/${MCP_PUBLISHER_VERSION}" in body
+    assert "cosign verify-blob" in body
+    assert "releases/latest" not in body
+
+
 def _branch_filter_matches(pattern, branch):
     """GitHub's branch-filter glob (the subset the workflow uses)."""
     rx = ""
