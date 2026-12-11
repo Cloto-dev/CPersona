@@ -11,7 +11,7 @@ or any other MCP client remember what you decided, why, and what happened last t
 
 [![PyPI](https://img.shields.io/pypi/v/cpersona)](https://pypi.org/project/cpersona/) [![CI](https://github.com/Cloto-dev/cpersona/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Cloto-dev/cpersona/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://github.com/Cloto-dev/cpersona/blob/master/pyproject.toml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/Cloto-dev/cpersona/blob/master/LICENSE)
 
-[Documentation](https://cloto-dev.github.io/CPersona/) · [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) · [Tools](https://cloto-dev.github.io/CPersona/tools/) · [Discussions](https://github.com/Cloto-dev/cpersona/discussions)
+[Website](https://cpersona.cloto.dev/) · [Documentation](https://cloto-dev.github.io/CPersona/) · [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) · [Tools](https://cloto-dev.github.io/CPersona/tools/) · [Discussions](https://github.com/Cloto-dev/cpersona/discussions)
 
 <img src="https://raw.githubusercontent.com/Cloto-dev/cpersona/51261bf/docs/assets/dashboard/network.png" alt="The CPersona dashboard's memory network: each point is a memory, lines join the most similar ones, grouped by agent" width="860">
 
@@ -97,9 +97,17 @@ share of questions judged correct; Context Tokens is the average sent to the ans
 | CPersona 2.6.11 (lite mode) | local | 95.71 | 83.93 | 90.00 | 80.45 | 74.44 | 82.05 | 82.20 | 993.3 |
 | MemOS | cloud | 100.00 | 100.00 | 100.00 | 89.47 | 78.95 | 84.62 | 89.20 | 4,151 |
 
-Pro mode is level with MemOS within sampling error, and on LoCoMo it answers 84.03%. Setups, the
-registered rules and every departure from a clean run are in the
-[results](https://github.com/Cloto-dev/cpersona/blob/master/benchmarks/measurements/results-omnimemeval-2_6_11.md).
+Pro mode is level with MemOS within sampling error, and on LoCoMo it answers 84.03%. Lite answers
+82.20% while handing the answer model under a quarter of pro's tokens. Pro's row is listed in
+[OmniMemEval's results](https://github.com/MemTensor/OmniMemEval/blob/f231d8c815a165b8be730cc11976e3c9b08710f2/docs/user_memory/results.md)
+beside every other system run on the same pipeline, and the harness carries a CPersona adapter, so
+anyone can run it again. Scores that vendors publish from their own pipelines are measured
+differently and cannot be compared with this table. These are 2.6.11's numbers; 2.6.13 changed
+what pro returns. Setups, the registered rules and every departure from a clean run are in the
+[results](https://github.com/Cloto-dev/cpersona/blob/master/benchmarks/measurements/results-omnimemeval-2_6_11.md),
+the [run records](https://github.com/Cloto-dev/cpersona-omnimemeval-2.6.11) recompute every number,
+and [Checking the claims](https://cloto-dev.github.io/CPersona/claims/) lists what each claim rests
+on and what it does not show.
 
 ## Documentation
 

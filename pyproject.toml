@@ -11,7 +11,7 @@ dynamic = ["version"]
 # gate now fails on a count appearing at all. The GitHub description carries this
 # sentence and is not a file in this tree, so changing this line means also running:
 #   gh repo edit Cloto-dev/cpersona --description "<this string>"
-description = "CPersona — persistent memory for AI agents over MCP. One SQLite file you own, hybrid vector + full-text + keyword search, no LLM in the loop, and honest reporting when recall degrades. MIT licensed."
+description = "CPersona — local memory for AI agents over MCP. It never calls a generative model to store or recall, and reconstruct quotes the stored records behind each answer. One SQLite file you own. MIT licensed."
 requires-python = ">=3.11"
 license = {text = "MIT"}
 readme = "README.md"
@@ -26,6 +26,11 @@ keywords = [
     "llm",
     "agent",
     "claude",
+    "agent-memory",
+    "local-first",
+    "zero-llm",
+    "reconstructive-recall",
+    "longmemeval",
 ]
 # PyPI renders these as the sidebar filters (License / Topic / Intended
 # Audience). The field was empty until 2.5.2, so the package was absent from
@@ -110,7 +115,7 @@ dependencies = [
 # Changelog points at Releases because this repository keeps no CHANGELOG.md —
 # the release notes are the changelog. Funding is a label PyPI knows: it is
 # rendered with its own icon rather than as another anonymous link.
-Homepage = "https://github.com/Cloto-dev/cpersona"
+Homepage = "https://cpersona.cloto.dev/"
 Repository = "https://github.com/Cloto-dev/cpersona"
 Issues = "https://github.com/Cloto-dev/cpersona/issues"
 Changelog = "https://github.com/Cloto-dev/cpersona/releases"
