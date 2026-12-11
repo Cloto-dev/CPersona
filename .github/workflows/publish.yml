@@ -20,6 +20,14 @@ name: Publish to PyPI
 # Authentication: OIDC Trusted Publishing. PyPI must have a trusted publisher
 # registered for this project (owner Cloto-dev, repo CPersona, workflow
 # publish.yml, environment pypi). No PYPI_API_TOKEN secret is stored anywhere.
+#
+# MCP Registry: after the upload, a final release is also listed in the official
+# MCP Registry (registry.modelcontextprotocol.io), which MCP clients and server
+# directories read. Listing it by hand left the registry at 2.5.3 for every
+# release after it, so it happens here, on the same tag. The `registry_only`
+# input lists a tag that is already on PyPI without uploading it again, with the
+# server.json of the branch the run is dispatched from (it must name the tag's
+# version).
 
 on:
   push:
@@ -31,6 +39,11 @@ on:
         description: 'Existing tag to publish (e.g. v2.4.35). Must already point at the commit to ship.'
         required: true
         type: string
+      registry_only:
+        description: 'Only list the tag in the MCP Registry (it is already on PyPI): skip the tests and the upload, and read server.json from the branch dispatched from.'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,22 +56,33 @@ jobs:
     outputs:
       ref: ${{ steps.ref.outputs.ref }}
       tag_version: ${{ steps.ref.outputs.tag_version }}
+      final: ${{ steps.ref.outputs.final }}
     steps:
       - name: Resolve target ref
         id: ref
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "ref=${TAG}" >> "$GITHUB_OUTPUT"
-            echo "tag_version=${TAG#v}" >> "$GITHUB_OUTPUT"
+            ref="${TAG}"
           else
-            echo "ref=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
-            echo "tag_version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+            ref="${GITHUB_REF#refs/tags/}"
+          fi
+          version="${ref#v}"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "tag_version=${version}" >> "$GITHUB_OUTPUT"
+          # A final release is X.Y.Z and nothing else. 2.7.0a1, 2.7.0rc1 and
+          # 2.7.0.dev1 are not: the MCP Registry orders versions as semver,
+          # which reads none of them as a pre-release.
+          if printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "final=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "final=false" >> "$GITHUB_OUTPUT"
           fi
         env:
           TAG: ${{ inputs.tag }}
 
   test:
     needs: resolve
+    if: ${{ !inputs.registry_only }}
     runs-on: ubuntu-latest
     # Same ceiling as the CI test job: the suite finishes in seconds, so
     # anything past 15 minutes is a hang.
@@ -87,6 +111,7 @@ jobs:
 
   publish:
     needs: [resolve, test]
+    if: ${{ !inputs.registry_only }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -131,3 +156,93 @@ jobs:
 
       - name: Publish to PyPI (OIDC Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  registry:
+    # Lists the release in the official MCP Registry. Final releases only: a
+    # pre-release would be listed as the newest version (see `final` above).
+    # It waits for the upload because the registry reads this version's page on
+    # PyPI and refuses the entry unless its README carries the line
+    # `mcp-name: io.github.Cloto-dev/cpersona`. With `registry_only` the upload
+    # is skipped on purpose and the tag is already on PyPI.
+    needs: [resolve, publish]
+    if: >-
+      ${{ !cancelled() && needs.resolve.outputs.final == 'true' &&
+      (needs.publish.result == 'success' ||
+      (inputs.registry_only && needs.publish.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # OIDC login: the registry grants io.github.Cloto-dev/* to this repository's workflows
+    env:
+      # Pinned and verified against its Sigstore bundle, as the registry's guide
+      # asks. Move it deliberately; do not switch to the releases/latest URL.
+      MCP_PUBLISHER_VERSION: v1.8.26
+      TAG_VERSION: ${{ needs.resolve.outputs.tag_version }}
+    steps:
+      # The manifest of the commit just uploaded. A `registry_only` run reads it
+      # from the branch it was dispatched from instead: a tag cannot be changed,
+      # so a manifest the registry refused (2.6.19's description was over its
+      # 100 characters) is fixed on the release line's branch and listed from
+      # there. The step below still holds it to the tag's version.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.registry_only && github.ref || needs.resolve.outputs.ref }}
+
+      - name: Verify server.json names the tag's version
+        run: |
+          set -euo pipefail
+          declared=$(jq -r '.version' server.json)
+          packaged=$(jq -r '.packages[0].version' server.json)
+          if [ "$declared" != "$TAG_VERSION" ] || [ "$packaged" != "$TAG_VERSION" ]; then
+            echo "::error::server.json names $declared (package $packaged), but the tag is $TAG_VERSION"
+            exit 1
+          fi
+          echo "server.json names $declared"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Wait until PyPI serves this version
+        # PyPI's per-version page can answer 404 for a few minutes after the
+        # upload, and the registry reads exactly that page.
+        run: |
+          for _ in $(seq 1 30); do
+            if curl --fail --silent --output /dev/null "https://pypi.org/pypi/cpersona/${TAG_VERSION}/json"; then
+              echo "PyPI serves cpersona ${TAG_VERSION}"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::PyPI did not serve cpersona ${TAG_VERSION} within 10 minutes"
+          exit 1
+
+      - name: Log in to the MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish to the MCP Registry
+        run: |
+          for attempt in 1 2 3; do
+            if ./mcp-publisher publish; then
+              exit 0
+            fi
+            echo "publish attempt ${attempt} failed; retrying in 60 s"
+            sleep 60
+          done
+          echo "::error::the MCP Registry did not accept cpersona ${TAG_VERSION}"
+          exit 1
