@@ -29,6 +29,15 @@ Claude Code, Codex or any other MCP client **memory that survives across session
 
     [:octicons-arrow-right-24: Architecture](architecture.md)
 
+-   :material-scale-balance:{ .lg .middle } **Checking the claims**
+
+    ---
+
+    What each claim rests on, how to recompute the benchmark numbers yourself,
+    and what they do not show.
+
+    [:octicons-arrow-right-24: Checking the claims](claims.md)
+
 -   :material-toolbox:{ .lg .middle } **Tools**
 
     ---

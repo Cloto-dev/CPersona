@@ -1,0 +1,7 @@
+# CPersona
+
+> Local memory for AI agents over MCP: one SQLite file you own, and no generative model to store or recall. The full index for agents is on the documentation site, where it is checked against every page.
+
+- [llms.txt on the documentation site](https://cloto-dev.github.io/CPersona/llms.txt): every documentation page and what it covers
+- [Checking the claims](https://cloto-dev.github.io/CPersona/claims/): what each claim CPersona makes rests on, how to check it, and what it does not show
+- [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/): install, the embedding server, client registration, verification
