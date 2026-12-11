@@ -430,11 +430,13 @@ def check_tool_and_schema_claims(tool_count: int, schema_version: int) -> None:
 def check_manifest_version(project_version: str) -> None:
     """The registry manifest must name the version this tree builds.
 
-    server.json is published to the MCP registry by hand, so nothing in CI
+    server.json was published to the MCP registry by hand, so nothing in CI
     ever forced it to move: it was last caught up to 2.5.4 and sat there
     through two finals while pyproject went on. Tying it to pyproject makes
     the catch-up automatic — the release commit that bumps one has to bump
     the other or this fails — rather than a step someone has to remember.
+    publish.yml now lists a final tag in the registry from this file, and
+    refuses when its version is not the tag's.
 
     Both the top-level version and every package entry are checked: they are
     separate fields, and a bump that moves one and not the other publishes a
