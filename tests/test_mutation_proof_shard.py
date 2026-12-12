@@ -42,10 +42,27 @@ def test_the_shards_together_run_every_mutation_exactly_once(n):
     assert max(sizes) - min(sizes) <= 1
 
 
-def test_a_shard_is_every_nth_mutation_in_list_order():
-    ids = [m.id for m in H.MUTATIONS]
-    assert [m.id for m in H.shard(H.MUTATIONS, "2/4")] == ids[1::4]
-    assert [m.id for m in H.shard(H.MUTATIONS, "1/1")] == ids
+def _dealt_ids():
+    """The list in the order shares are taken from: equivalent mutants first, then the rest, each in list order."""
+    return [m.id for m in H.MUTATIONS if m.equivalent] + [m.id for m in H.MUTATIONS if not m.equivalent]
+
+
+def test_a_shard_is_every_nth_mutation_with_the_equivalent_ones_dealt_first():
+    dealt = _dealt_ids()
+    assert dealt != [m.id for m in H.MUTATIONS], "no equivalent mutant out of place: the order below is not tested"
+    assert [m.id for m in H.shard(H.MUTATIONS, "2/4")] == dealt[1::4]
+    assert [m.id for m in H.shard(H.MUTATIONS, "1/1")] == dealt
+
+
+def test_no_two_equivalent_mutants_share_a_shard_while_the_shards_are_enough():
+    # Each equivalent mutant runs the whole suite; two in one shard ran it past
+    # the job's time limit on a slow runner.
+    equivalent = {m.id for m in H.MUTATIONS if m.equivalent}
+    assert len(equivalent) >= 2, "fewer than two equivalent mutants: nothing to keep apart"
+    for n in range(len(equivalent), 13):
+        for i in range(1, n + 1):
+            share = [m.id for m in H.shard(H.MUTATIONS, f"{i}/{n}")]
+            assert len(equivalent.intersection(share)) <= 1, (n, i)
 
 
 @pytest.mark.parametrize("spec", ["0/4", "5/4", "1/0", "4", "a/b", "1/4/2", "-1/4", " 1/4", "01/4"])
