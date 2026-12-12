@@ -13631,6 +13631,26 @@ MUTATIONS += [
         breaks='an installed package has the script under a name the command never looks for, and its hooks add nothing',
         expect='test_agent_plugin.py::test_the_wheel_carries_the_script_where_the_command_looks',
     ),
+    Mutation(
+        id='M1506',
+        tests=('tests/test_agent_plugin.py',),
+        target='container: the build context admits the hook script the wheel force-includes',
+        file='.dockerignore',
+        find='!plugin/scripts/cpersona_hooks.py\n',
+        replace='',
+        breaks='the image build fails generating the package metadata: the wheel names a file the context leaves out',
+        expect='test_agent_plugin.py::test_the_image_build_admits_and_copies_what_the_sdist_declares',
+    ),
+    Mutation(
+        id='M1507',
+        tests=('tests/test_agent_plugin.py',),
+        target='container: the build stage copies the hook script the wheel force-includes',
+        file='Dockerfile',
+        find='COPY plugin/scripts/cpersona_hooks.py ./plugin/scripts/\n',
+        replace='',
+        breaks='the image build fails generating the package metadata: the wheel names a file the stage never copied',
+        expect='test_agent_plugin.py::test_the_image_build_admits_and_copies_what_the_sdist_declares',
+    ),
 ]
 
 

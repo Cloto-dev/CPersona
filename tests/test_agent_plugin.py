@@ -389,3 +389,25 @@ def test_the_wheel_carries_the_script_where_the_command_looks():
     assert (ROOT / target).parent == entry.HOOK_SCRIPTS[0].parent and Path(target).name == entry.HOOK_SCRIPTS[0].name
     assert entry.HOOK_SCRIPTS[1] == HOOK
     assert "/plugin/scripts/cpersona_hooks.py" in build["sdist"]["include"]
+
+
+def test_the_image_build_admits_and_copies_what_the_sdist_declares():
+    # The image builds the wheel from an allowlisted context; a file the wheel
+    # force-includes but the allowlist leaves out fails the build ("metadata-generation-failed").
+    import tomllib
+
+    sdist = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]["sdist"]
+    declared = {entry.strip("/") for entry in sdist["include"]}
+    admitted = {
+        line[1:].strip().rstrip("/")
+        for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.startswith("!")
+    }
+    assert admitted == declared
+    copied = set()
+    for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if words[:1] == ["COPY"] and not any(w.startswith("--from") for w in words):
+            copied.update(w.rstrip("/") for w in words[1:-1])
+    assert declared <= copied, declared - copied
+
