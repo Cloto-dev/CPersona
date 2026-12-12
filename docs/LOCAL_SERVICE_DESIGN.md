@@ -56,9 +56,30 @@ made absolute without deciding what it names.
 
 ## Which service a client uses
 
-A service is keyed by the **store** and the **version of this package**. Two
-versions keep separate services, as two versions of the stdio server kept
-separate processes. The older one stops once it has been idle for the idle period.
+A service is keyed by the **store** alone, so one service runs for a store
+whatever the versions of the clients that use it. Which version serves is decided
+by version:
+
+- a relay that finds the service of an **older** version asks it to stop, waits
+  for it to let go of the store (up to 60 seconds: it finishes the requests it is
+  running first), and then starts its own. If the older service has not stopped by
+  then, no second service is started beside it; the client is told why, and its
+  next request tries again;
+- a relay that finds the service of a **newer** version, or of a version it cannot
+  read, uses it.
+
+The clients of the replaced service find the new one with their next request, as
+they would after any restart ([Lifetime](#lifetime)). A store has one writer even
+while its clients are updated one at a time: keying the service by the version as
+well, as 2.7.0a1 did, gave each version a liveness lock of its own, and a client
+left open on the older version kept its service from ever being idle, so after an
+update both versions wrote the store.
+
+2.7.0a1 is the one release with that key. A relay of a later version stops a
+2.7.0a1 service of its store before it starts its own, and a later service also
+holds the liveness lock a 2.7.0a1 service of its store would hold: a client still on
+2.7.0a1 is refused with an error while the newer service runs, rather than
+starting a second writer. Update every client of a store past 2.7.0a1.
 
 The client's **settings** travel with it. Every `CPERSONA_*` and `EMBEDDING_*`
 variable is part of the store's configuration except the few that describe one
@@ -314,7 +335,9 @@ the design was fixed.
 | `<key>.alive` | held by the service for as long as it runs; whether it is held is how a relay tells that a service runs |
 | `<key>.log` | the service's output; started afresh when it passes 5 MB at a start |
 
-The key is a hash of the store path and the version.
+The key is a hash of the store path. A service also holds the `.alive` file of
+the key 2.7.0a1 used for the same store (a hash of the path and the version)
+([why](#which-service-a-client-uses)).
 
 ## What is not here yet
 
@@ -327,7 +350,7 @@ The key is a hash of the store path and the version.
 
 ## Invariants
 
-1. One service per store and version: a second client of the same store and
+1. One service per store: a second client of the same store and
    settings joins the running service (`tests/test_local_service.py`, the test that
    starts real services).
 2. A client with other settings is refused with the names of the differing settings
@@ -339,6 +362,7 @@ The key is a hash of the store path and the version.
    heartbeat), or when asked.
 6. A relay retries a message only when nothing ran (nothing was sent, or the
    service refused it unread), and only once.
-7. At most one service runs per store and version: a service takes the store's
-   liveness lock before it opens the store and exits if the lock is held, and a
-   relay starts none while it is held.
+7. At most one service runs per store, whatever the versions of its clients: a
+   service takes the store's liveness lock before it opens the store and exits if
+   the lock is held, a relay starts none while it is held, and a relay replaces an
+   older version's service only once that service has let go of the store.

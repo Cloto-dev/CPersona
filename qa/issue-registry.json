@@ -15543,6 +15543,22 @@
       "note": "The cost still grows with the number of such stamps, a page of 256 per statement in place of one. A value stored many times is passed in one step, as before. store accepting a stamp the parser cannot read is unchanged; check_health reports such rows.",
       "fix_note": "scope_stats._readable_end takes the paged statement beside the aggregate. The span returned is unchanged.",
       "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1040",
+      "summary": "(MEDIUM) Two versions of the package could write one store at the same time. The local service was keyed by the store and the version, so each version's service held a liveness lock of its own, and the older one was left to stop when idle. A client left open on the older version tells its service every few minutes that it is still there, so that service was never idle: after an update both services wrote the store, and a version that changes a table's shape would have had the older writer write the new shape.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-12T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/service.py",
+      "pattern": "^    return hashlib\\.sha256\\(store\\.encode\\(\\)\\)\\.hexdigest\\(\\)\\[:16\\]$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "concurrency",
+      "fix_sketch": "Key the service by the store alone, so every version's service for a store takes the same liveness lock. A relay that finds an older version's service asks it to stop and starts its own once the store is free; one that finds a newer version's service uses it. Stop the services of 2.7.0a1, the one release keyed by version, before starting, and have the service hold 2.7.0a1's lock for its store so a 2.7.0a1 client is refused rather than starting a second writer.",
+      "note": "Found on 2026-12-12 while reviewing how an updating desktop installer would replace the package: the heartbeat a relay sends (service.heartbeat_secs) keeps an open client's service from going idle. On master (36d0cb6) tests/test_local_service.py::test_the_key_names_the_store_and_not_the_version fails because the key includes the version, which is what gives two versions two liveness locks for one store, and test_an_older_version_s_service_is_stopped_and_replaced fails because the relay joins an older service it finds instead of replacing it.",
+      "fix_note": "service_key hashes the store alone; _running replaces a service whose version _older reads as earlier, waiting up to REPLACE_WAIT_SECS for it to let go and starting none beside one that does not; ensure holds 2.7.0a1's start lock and calls _stop_legacy first; server._hold_service_liveness also takes the 2.7.0a1 liveness lock for its store and exits if it is held. Mutations M1487 to M1497 cover each part.",
+      "fixed_in": "2.7.0a2"
     }
   ]
 }
