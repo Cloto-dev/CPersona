@@ -113,7 +113,8 @@ def tool_surface_headers(environ=None) -> dict[str, str]:
 
 #: How long a relay waits for a service it started to answer.
 START_TIMEOUT_SECS = 60.0
-#: How long one look at a recorded service waits for its answer.
+#: How long one look at a recorded service, or one request that it stop, waits for
+#: its answer.
 PROBE_TIMEOUT_SECS = 2.0
 #: How long a relay waits for a recorded service that is running but slow to answer
 #: before it gives up, rather than start a second service on the same store.
@@ -463,7 +464,7 @@ def _ask_to_stop(port: int, token: str) -> None:
         httpx.post(
             f"http://127.0.0.1:{port}/api/v1/stop",
             headers={"Authorization": f"Bearer {token}"},
-            timeout=2.0,
+            timeout=PROBE_TIMEOUT_SECS,
             trust_env=False,  # to this machine, never through a proxy
         )
 
