@@ -13551,6 +13551,36 @@ MUTATIONS += [
         breaks='a 2.7.0a1 client starts its own service beside this one',
         expect='test_local_service.py::test_a_service_finding_a_2_7_0a1_service_of_its_store_exits',
     ),
+    Mutation(
+        id='M1498',
+        tests=('tests/test_local_service.py',),
+        target='bug-1040: the replacement wait is the one the design doc promises',
+        file='cpersona/service.py',
+        find='REPLACE_WAIT_SECS = 60.0\n',
+        replace='REPLACE_WAIT_SECS = 61.0\n',
+        breaks='the design doc tells a reader the relay waits up to 60 seconds for an older service, and it waits another length',
+        expect='test_local_service.py::test_the_replacement_wait_is_the_one_the_design_doc_promises',
+    ),
+    Mutation(
+        id='M1499',
+        tests=('tests/test_local_service.py',),
+        target='bug-1040: an impatient relay looks once at an older service that has not stopped',
+        file='cpersona/service.py',
+        find='seen.get("version"), REPLACE_WAIT_SECS if patient else 0.0)',
+        replace='seen.get("version"), REPLACE_WAIT_SECS if patient else 1.0)',
+        breaks='a relay that asks again with each request holds each one for a second while an older service will not stop',
+        expect='test_local_service.py::test_an_older_service_that_does_not_stop_gets_no_second_beside_it',
+    ),
+    Mutation(
+        id='M1500',
+        tests=('tests/test_local_service.py',),
+        target='bug-1040: an impatient relay looks once at a 2.7.0a1 service that has not stopped',
+        file='cpersona/service.py',
+        find='            if not _ended(legacy, REPLACE_WAIT_SECS if patient else 0.0):\n',
+        replace='            if not _ended(legacy, REPLACE_WAIT_SECS if patient else 1.0):\n',
+        breaks='a relay that asks again with each request holds each one for a second while a 2.7.0a1 service will not stop',
+        expect='test_local_service.py::test_a_2_7_0a1_service_that_does_not_stop_gets_no_second_beside_it',
+    ),
 ]
 
 

@@ -13,6 +13,7 @@ import http.server
 import json
 import logging
 import os
+import re
 import runpy
 import socket
 import subprocess
@@ -85,6 +86,13 @@ def test_the_key_names_the_store_and_not_the_version():
     # What 2.7.0a1 computed for the same store, which its relays and services
     # still use: the key named the version too.
     assert service.legacy_keys("/a.db") == [hashlib.sha256(b"/a.db\x002.7.0a1").hexdigest()[:16]]
+
+
+def test_the_replacement_wait_is_the_one_the_design_doc_promises():
+    # The doc tells a reader how long a relay waits for an older service to stop.
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "LOCAL_SERVICE_DESIGN.md").read_text(encoding="utf-8")
+    promised = re.findall(r"let go of the store \(up to (\d+) seconds", doc)
+    assert [float(s) for s in promised] == [service.REPLACE_WAIT_SECS]
 
 
 @pytest.mark.parametrize(
@@ -1462,12 +1470,16 @@ def test_a_newer_version_s_service_is_used_not_replaced(isolated, stand_in):
 def test_an_older_service_that_does_not_stop_gets_no_second_beside_it(isolated, stand_in, monkeypatch):
     use, children = stand_in
     use(_VERSIONED_STAND_IN)
-    service.ensure(isolated | {"STAND_IN_VERSION": "2.6.0", "STAND_IN_STOPS": "0"})
+    old = service.ensure(isolated | {"STAND_IN_VERSION": "2.6.0", "STAND_IN_STOPS": "0"})
     monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.5)
     with pytest.raises(service.ServiceError, match="has not stopped yet"):
         service.ensure(isolated)
+    # A relay that asks again with each request looks once rather than waiting.
+    looks, real_held = [], service._liveness_held
+    monkeypatch.setattr(service, "_liveness_held", lambda key: looks.append(key) or real_held(key))
     with pytest.raises(service.ServiceError, match="has not stopped yet"):
         service.ensure(isolated, patient=False)
+    assert looks.count(old.key) == 1
     assert len(children) == 1 and children[0].alive()
 
 
@@ -1519,6 +1531,13 @@ def test_a_2_7_0a1_service_that_does_not_stop_gets_no_second_beside_it(isolated,
     monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.5)
     with pytest.raises(service.ServiceError, match="earlier version"):
         service.ensure(isolated)
+    # Impatient: the lock is looked at to find the service and once more to see
+    # whether it has ended, with no wait between.
+    looks, real_held = [], service._liveness_held
+    monkeypatch.setattr(service, "_liveness_held", lambda key: looks.append(key) or real_held(key))
+    with pytest.raises(service.ServiceError, match="earlier version"):
+        service.ensure(isolated, patient=False)
+    assert looks.count(legacy) == 2
     assert len(children) == 1 and children[0].alive()
     assert os.path.exists(service._info_path(legacy))
 
