@@ -224,7 +224,10 @@ rather than a score
 ([contract §12](behavior-contracts.md#12-scores-order-one-response-they-do-not-say-whether-an-answer-exists)).
 Their source is
 [`plugin/scripts/cpersona_hooks.py`](https://github.com/Cloto-dev/CPersona/blob/master/plugin/scripts/cpersona_hooks.py),
-standard library only, if you would rather register one by hand.
+standard library only, if you would rather register one by hand. An installed
+package runs the same hooks as `cpersona hook session-start`, `cpersona hook prompt`
+and `cpersona hook compact`, with its own Python, for a host that has no other
+Python to run the script with.
 
 Two mistakes fail silently on Windows. A production user made both and got no
 recall from a hand-registered hook for five days, and the plugin's hooks are

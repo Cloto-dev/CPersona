@@ -189,11 +189,15 @@ exclude = [
 # package so it imports nothing and pollutes no top-level namespace. The source
 # lives in the agent plugin (2.6.12); the installed path is unchanged.
 "plugin/skills" = "cpersona/skills"
+# The agent plugin's hook script, so that `cpersona hook <event>` runs it with the
+# package's own Python where no other Python is on PATH (a desktop install). The
+# plugin's file stays the one source; this copy is made from it at build time.
+"plugin/scripts/cpersona_hooks.py" = "cpersona/agent_hooks.py"
 
 [tool.hatch.build.targets.sdist]
 # Anchored patterns: a bare "skills" is a gitignore-style glob and would also
 # match .agents/skills/ (local delegation tooling that must not ship).
-include = ["/cpersona", "/plugin/skills", "/README.md", "/LICENSE", "/pyproject.toml"]
+include = ["/cpersona", "/plugin/skills", "/plugin/scripts/cpersona_hooks.py", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [tool.ruff.lint]
 # 2.5.0b2 (bug-114 class prevention): flake8-datetimez bans naive datetime
