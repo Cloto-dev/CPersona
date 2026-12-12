@@ -8,10 +8,12 @@ one_service``); the rest drive the pieces directly.
 
 import asyncio
 import contextlib
+import hashlib
 import http.server
 import json
 import logging
 import os
+import re
 import runpy
 import socket
 import subprocess
@@ -77,10 +79,38 @@ def test_the_digest_is_keyed_by_the_service_salt():
     assert service.settings_digest(settings, "a") == service.settings_digest(settings, "a")
 
 
-def test_versions_and_stores_keep_separate_services():
-    assert service.service_key("/a.db", "2.7.0") != service.service_key("/a.db", "2.7.1")
-    assert service.service_key("/a.db", "2.7.0") != service.service_key("/b.db", "2.7.0")
-    assert service.service_key("/a.db", "2.7.0") == service.service_key("/a.db", "2.7.0")
+def test_the_key_names_the_store_and_not_the_version():
+    # bug-1040: one key, and so one liveness lock, per store whatever the version.
+    assert service.service_key("/a.db") == hashlib.sha256(b"/a.db").hexdigest()[:16]
+    assert service.service_key("/a.db") != service.service_key("/b.db")
+    # What 2.7.0a1 computed for the same store, which its relays and services
+    # still use: the key named the version too.
+    assert service.legacy_keys("/a.db") == [hashlib.sha256(b"/a.db\x002.7.0a1").hexdigest()[:16]]
+
+
+def test_the_replacement_wait_is_the_one_the_design_doc_promises():
+    # The doc tells a reader how long a relay waits for an older service to stop.
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "LOCAL_SERVICE_DESIGN.md").read_text(encoding="utf-8")
+    promised = re.findall(r"let go of the store \(up to (\d+) seconds", doc)
+    assert [float(s) for s in promised] == [service.REPLACE_WAIT_SECS]
+
+
+@pytest.mark.parametrize(
+    ("theirs", "mine", "older"),
+    [
+        ("2.7.0a1", "2.7.0a2", True),
+        ("2.7.0a2", "2.7.0a1", False),
+        ("2.7.0a2", "2.7.0a2", False),
+        ("2.7.0rc1", "2.7.0", True),
+        ("2.7.0", "2.7.1a1", True),
+        ("2.10.0", "2.9.0", False),
+        (None, "2.7.0", False),
+        ("not a version", "2.7.0", False),
+        ("2.6.0", "not a version", False),
+    ],
+)
+def test_only_a_readable_older_version_is_replaced(theirs, mine, older):
+    assert service._older(theirs, mine) is older
 
 
 @pytest.mark.parametrize(("value", "on"), [("", True), ("on", True), ("off", False), ("OFF", False), ("0", False), ("false", False)])
@@ -954,7 +984,7 @@ def isolated(tmp_path, monkeypatch):
     service.stop()
 
 
-def test_clients_of_one_store_share_one_service(isolated):
+def test_clients_of_one_store_share_one_service(isolated, monkeypatch):
     first = service.ensure(isolated)
     assert first.started
     second = service.ensure(isolated)
@@ -969,6 +999,17 @@ def test_clients_of_one_store_share_one_service(isolated):
     assert "7" not in str(caught.value).replace(isolated["CPERSONA_DB_PATH"], "")
 
     assert service._liveness_held(first.key)
+    # bug-1040: the service holds the lock a 2.7.0a1 service of this store would
+    # hold, so a client still on 2.7.0a1 is refused rather than starting a second
+    # writer beside it, and a relay of this version does not take that lock for a
+    # 2.7.0a1 service to stop.
+    store = service.store_path(isolated)
+    legacy = service.legacy_keys(store)[0]
+    assert service._liveness_held(legacy)
+    with pytest.raises(service.ServiceError, match="was not started"):
+        service._running(legacy, store, service.store_settings(isolated), None, patient=False)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.5)
+    assert service.ensure(isolated).pid == first.pid
     assert service.stop(first.key) == [first.key]
     # A stopping or stopped service is not reused: the next client gets a new one,
     # once the stopping one has let go of the store.
@@ -1093,6 +1134,7 @@ def test_a_service_finding_its_store_held_exits_without_serving(monkeypatch, tmp
     monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
     monkeypatch.setenv("CPERSONA_SERVICE_KEY", "k1")
     monkeypatch.setattr(server, "_liveness_fd", None)
+    monkeypatch.setattr(server, "_legacy_liveness_fds", [])
     other = service.hold_liveness("k1")
     try:
         with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exited:
@@ -1105,11 +1147,39 @@ def test_a_service_finding_its_store_held_exits_without_serving(monkeypatch, tmp
     try:
         assert service._liveness_held("k1")
     finally:
-        os.close(server._liveness_fd)
+        for fd in [server._liveness_fd, *server._legacy_liveness_fds]:
+            os.close(fd)
     assert not service._liveness_held("k1")
     monkeypatch.delenv("CPERSONA_SERVICE_KEY")
     with pytest.raises(RuntimeError, match="CPERSONA_SERVICE_KEY"):
         server._hold_service_liveness()
+
+
+def test_a_service_finding_a_2_7_0a1_service_of_its_store_exits(monkeypatch, tmp_path, caplog):
+    # bug-1040: the backstop for a relay that started it while a 2.7.0a1 service
+    # still held the store. It lets go of its own lock as it exits.
+    store = str(tmp_path / "a.db")
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    monkeypatch.setenv("CPERSONA_DB_PATH", store)
+    monkeypatch.setenv("CPERSONA_SERVICE_KEY", "k2")
+    monkeypatch.setattr(server, "_liveness_fd", None)
+    monkeypatch.setattr(server, "_legacy_liveness_fds", [])
+    legacy = service.legacy_keys(store)[0]
+    other = service.hold_liveness(legacy)
+    try:
+        with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exited:
+            server._hold_service_liveness()
+        assert exited.value.code == 1 and server._liveness_fd is None
+        assert "earlier version" in caplog.text and service.alive_path(legacy) in caplog.text
+        assert not service._liveness_held("k2")
+    finally:
+        os.close(other)
+    server._hold_service_liveness()
+    try:
+        assert service._liveness_held(legacy) and service._liveness_held("k2")
+    finally:
+        for fd in [server._liveness_fd, *server._legacy_liveness_fds]:
+            os.close(fd)
 
 
 def test_a_second_service_for_a_store_exits_before_opening_it(isolated):
@@ -1335,6 +1405,143 @@ def _has_ended(child, within: float = 5.0) -> bool:
     return True
 
 
+# A stand-in that holds the store's liveness lock as a service does, answers with a
+# version (STAND_IN_VERSION, else this package's), and stops when asked unless
+# STAND_IN_STOPS is "0".
+_VERSIONED_STAND_IN = r"""
+import http.server, json, os, sys, threading
+from cpersona import service
+key = os.environ["CPERSONA_SERVICE_KEY"]
+held = service.hold_liveness(key)
+if held is None:
+    sys.exit(1)
+answer = {
+    "service": "cpersona",
+    "key": key,
+    "settings": json.loads(os.environ["CPERSONA_SERVICE_SETTINGS"]),
+    "idle_minutes": 1,
+    "version": os.environ.get("STAND_IN_VERSION", service.__version__),
+}
+stops = os.environ.get("STAND_IN_STOPS", "1") == "1"
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = json.dumps(answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_POST(self):
+        self.do_GET()
+        if stops:
+            threading.Thread(target=self.server.shutdown).start()
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(os.environ["CPERSONA_HTTP_PORT"])), Handler).serve_forever()
+"""
+
+
+def _port(found) -> int:
+    return int(found.url.rsplit(":", 1)[1].split("/", 1)[0])
+
+
+def test_an_older_version_s_service_is_stopped_and_replaced(isolated, stand_in, monkeypatch):
+    # bug-1040: not joined, and not left running beside a second service.
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    # The stand-in stops at once when asked; a relay that never asks would wait.
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    old = service.ensure(isolated | {"STAND_IN_VERSION": "2.6.0"})
+    assert old.started
+    new = service.ensure(isolated)
+    assert new.started and new.key == old.key and new.pid != old.pid and len(children) == 2
+    assert _has_ended(children[0])
+    assert service.instance(_port(new), new.token)["version"] == service.__version__
+
+
+def test_a_newer_version_s_service_is_used_not_replaced(isolated, stand_in):
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    newer = service.ensure(isolated | {"STAND_IN_VERSION": "99.0"})
+    again = service.ensure(isolated)
+    assert (again.started, again.pid, again.url) == (False, newer.pid, newer.url) and len(children) == 1
+
+
+def test_an_older_service_that_does_not_stop_gets_no_second_beside_it(isolated, stand_in, monkeypatch):
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    old = service.ensure(isolated | {"STAND_IN_VERSION": "2.6.0", "STAND_IN_STOPS": "0"})
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.5)
+    with pytest.raises(service.ServiceError, match="has not stopped yet"):
+        service.ensure(isolated)
+    # A relay that asks again with each request looks once rather than waiting.
+    looks, real_held = [], service._liveness_held
+    monkeypatch.setattr(service, "_liveness_held", lambda key: looks.append(key) or real_held(key))
+    with pytest.raises(service.ServiceError, match="has not stopped yet"):
+        service.ensure(isolated, patient=False)
+    assert looks.count(old.key) == 1
+    assert len(children) == 1 and children[0].alive()
+
+
+def test_a_2_7_0a1_service_of_the_store_is_stopped_before_this_version_starts(isolated, stand_in, monkeypatch):
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    fileperms.makedirs_private(service.service_dir())
+    store = service.store_path(isolated)
+    legacy = service.legacy_keys(store)[0]
+    old = service._start(legacy, store, service.store_settings(isolated), isolated | {"STAND_IN_VERSION": "2.7.0a1"}, None)
+    assert service._liveness_held(legacy) and os.path.exists(service._info_path(legacy))
+    new = service.ensure(isolated)
+    assert new.started and new.key == service.service_key(store) and new.pid != old.pid
+    assert _has_ended(children[0])
+    assert not os.path.exists(service._info_path(legacy))
+
+
+def test_a_relay_holds_the_2_7_0a1_start_lock_while_it_looks_and_starts(isolated, no_spawn, monkeypatch):
+    # A 2.7.0a1 relay takes that lock before it starts its service; held here, none
+    # starts one between this relay stopping it and this version's service taking
+    # its liveness lock.
+    store = service.store_path(isolated)
+    lock = os.path.join(service.service_dir(), f"{service.legacy_keys(store)[0]}.lock")
+    free = []
+
+    def look(key, store, patient):
+        fd = fileperms.open_lock(lock)
+        try:
+            free.append(fileperms.try_lock_file(fd))
+        finally:
+            os.close(fd)
+
+    monkeypatch.setattr(service, "_stop_legacy", look)
+    with pytest.raises(service.ServiceError, match="could not be started"):
+        service.ensure(isolated)
+    assert free == [False] and len(no_spawn) == 1
+
+
+def test_a_2_7_0a1_service_that_does_not_stop_gets_no_second_beside_it(isolated, stand_in, monkeypatch):
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    fileperms.makedirs_private(service.service_dir())
+    store = service.store_path(isolated)
+    legacy = service.legacy_keys(store)[0]
+    service._start(
+        legacy, store, service.store_settings(isolated), isolated | {"STAND_IN_VERSION": "2.7.0a1", "STAND_IN_STOPS": "0"}, None
+    )
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.5)
+    with pytest.raises(service.ServiceError, match="earlier version"):
+        service.ensure(isolated)
+    # Impatient: the lock is looked at to find the service and once more to see
+    # whether it has ended, with no wait between.
+    looks, real_held = [], service._liveness_held
+    monkeypatch.setattr(service, "_liveness_held", lambda key: looks.append(key) or real_held(key))
+    with pytest.raises(service.ServiceError, match="earlier version"):
+        service.ensure(isolated, patient=False)
+    assert looks.count(legacy) == 2
+    assert len(children) == 1 and children[0].alive()
+    assert os.path.exists(service._info_path(legacy))
+
+
 def test_a_service_that_never_answers_is_ended_at_the_deadline(isolated, stand_in, monkeypatch):
     # It was never recorded: left running it would hold the store, and no relay
     # could find it or stop it.
@@ -1450,9 +1657,13 @@ def test_a_retry_looks_once_where_the_first_attempt_waits(isolated, no_spawn, mo
     assert probes == ([None, 0.4] if patient else [None])
     probes.clear()
     looks.clear()
-    os.remove(service._info_path(service.service_key(service.store_path(isolated))))
+    key = service.service_key(service.store_path(isolated))
+    os.remove(service._info_path(key))
     with pytest.raises(service.ServiceError, match="has no record"):
         service.ensure(isolated, patient=patient)
+    # Looks at this store's lock; the relay also looks once at the lock a 2.7.0a1
+    # service of the store would hold (bug-1040), which is not a wait.
+    looks = [k for k in looks if k == key]
     assert len(looks) > 1 if patient else len(looks) == 1
     assert no_spawn == []
 

@@ -4915,6 +4915,10 @@ async def _record_watch(key: str, token: str, stop, grace: float) -> None:
 #: The local service's hold on its store's liveness lock (service.hold_liveness),
 #: kept open for as long as the process runs.
 _liveness_fd: int | None = None
+#: Its hold on the locks the services of service.LEGACY_KEYED_VERSIONS had for the
+#: same store, so that a client still on one of those versions is refused rather
+#: than starting a second writer beside this service.
+_legacy_liveness_fds: list[int] = []
 
 
 def _hold_service_liveness() -> None:
@@ -4935,7 +4939,21 @@ def _hold_service_liveness() -> None:
             service.alive_path(key),
         )
         raise SystemExit(1)
+    held = []
+    for legacy in service.legacy_keys(service.store_path()):
+        legacy_fd = service.hold_liveness(legacy)
+        if legacy_fd is None:
+            for open_fd in [fd, *held]:
+                os.close(open_fd)
+            logger.error(
+                "A CPersona local service of an earlier version is running for this store (it holds %s); "
+                "this one exits without serving",
+                service.alive_path(legacy),
+            )
+            raise SystemExit(1)
+        held.append(legacy_fd)
     _liveness_fd = fd
+    _legacy_liveness_fds[:] = held
 
 
 async def _run_local_service():

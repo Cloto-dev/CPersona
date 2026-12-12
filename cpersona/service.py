@@ -11,10 +11,14 @@ Design: ``docs/LOCAL_SERVICE_DESIGN.md``.
 
 What decides which service a client uses
 ----------------------------------------
-The service is keyed by the store (the absolute database path) and the version of
-this package. Two versions of the package keep separate services, as two versions
-of the stdio server kept separate processes; the older one stops when it has been
-idle for the idle period.
+The service is keyed by the store (the absolute database path) alone, so one
+service runs for a store whatever the versions of the clients that use it. A relay
+that finds the service of an older version asks it to stop and starts its own once
+it has let go of the store; one that finds a newer version's service uses it. Two
+versions writing one store at the same time is what the key keeps from happening:
+when the key named the version too, a client left open on the older version kept
+its service from ever being idle, and both versions wrote the store
+(:data:`LEGACY_KEYED_VERSIONS`).
 
 The settings a client launches with travel too. Every ``CPERSONA_*`` and
 ``EMBEDDING_*`` variable except the few that describe one connection
@@ -109,7 +113,8 @@ def tool_surface_headers(environ=None) -> dict[str, str]:
 
 #: How long a relay waits for a service it started to answer.
 START_TIMEOUT_SECS = 60.0
-#: How long one look at a recorded service waits for its answer.
+#: How long one look at a recorded service, or one request that it stop, waits for
+#: its answer.
 PROBE_TIMEOUT_SECS = 2.0
 #: How long a relay waits for a recorded service that is running but slow to answer
 #: before it gives up, rather than start a second service on the same store.
@@ -117,6 +122,9 @@ BUSY_WAIT_SECS = 30.0
 #: How long a relay waits for a running service that its record does not lead to
 #: -- most often one that is stopping -- to end before it reports it.
 END_WAIT_SECS = 10.0
+#: How long a relay waits for the service of an older version, asked to stop so
+#: that this version can start its own, to let go of the store.
+REPLACE_WAIT_SECS = 60.0
 #: The longest a relay waits between telling the service its client is still there.
 HEARTBEAT_SECS = 300.0
 #: A log larger than this is started afresh when a service starts.
@@ -222,8 +230,34 @@ def differing_settings(mine: dict[str, str], theirs: dict[str, str]) -> list[str
     return sorted(name for name in set(mine) | set(theirs) if mine.get(name) != theirs.get(name))
 
 
-def service_key(store: str, version: str = __version__) -> str:
-    return hashlib.sha256(f"{store}\0{version}".encode()).hexdigest()[:16]
+def service_key(store: str) -> str:
+    return hashlib.sha256(store.encode()).hexdigest()[:16]
+
+
+#: The released versions whose services were keyed by the store and the version, so
+#: that each version's service held a liveness lock of its own. A relay of this
+#: version stops such a service before it starts one, and a service of this version
+#: also holds their locks for its store, so that a client still on one of them is
+#: refused rather than starting a second writer beside it.
+LEGACY_KEYED_VERSIONS = ("2.7.0a1",)
+
+
+def legacy_keys(store: str) -> list[str]:
+    """The keys the services of :data:`LEGACY_KEYED_VERSIONS` had for ``store``."""
+    return [hashlib.sha256(f"{store}\0{version}".encode()).hexdigest()[:16] for version in LEGACY_KEYED_VERSIONS]
+
+
+def _older(theirs: object, mine: str = __version__) -> bool:
+    """Whether version ``theirs`` comes before ``mine``. False when either cannot be
+    read: a service whose version is not understood is used, not replaced.
+
+    The parser is the update check's, imported here and only here: the relay does
+    not load the server's modules on its common path.
+    """
+    from cpersona.update_check import _parse_version
+
+    a, b = _parse_version(theirs), _parse_version(mine)
+    return a is not None and b is not None and a.key < b.key
 
 
 @dataclass(frozen=True)
@@ -425,6 +459,68 @@ def _ended(key: str, wait: float) -> bool:
     return True
 
 
+def _ask_to_stop(port: int, token: str) -> None:
+    with contextlib.suppress(httpx.HTTPError):
+        httpx.post(
+            f"http://127.0.0.1:{port}/api/v1/stop",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=PROBE_TIMEOUT_SECS,
+            trust_env=False,  # to this machine, never through a proxy
+        )
+
+
+def _replace(key: str, store: str, port: int, token: str, version: object, wait: float) -> None:
+    """Ask the older version's service for ``key`` to stop, and wait for it to let go
+    of the store; raise :class:`ServiceError` when it has not within ``wait``."""
+    logger.info("asking the CPersona service of version %s for %s to stop for version %s", version, store, __version__)
+    _ask_to_stop(port, token)
+    if not _ended(key, wait):
+        raise ServiceError(
+            f"the CPersona service of version {version} for {store} was asked to stop so that version "
+            f"{__version__} could start its own, and has not stopped yet (it finishes the requests it is "
+            "running first). Another was not started beside it: two versions would both write the store. "
+            f"This client tries again with its next request; if it never stops, {_how_to_end(key)}."
+        )
+
+
+@contextlib.contextmanager
+def _legacy_locked(store: str):
+    """Hold the start locks the relays of :data:`LEGACY_KEYED_VERSIONS` take, so none
+    of them starts its service while this relay stops one or starts its own."""
+    with contextlib.ExitStack() as stack:
+        for key in legacy_keys(store):
+            stack.enter_context(_locked(key))
+        yield
+
+
+def _stop_legacy(key: str, store: str, patient: bool) -> None:
+    """Stop the services :data:`LEGACY_KEYED_VERSIONS` run for ``store``, under
+    :func:`_legacy_locked`, and remove their records.
+
+    A legacy lock held while ``key``'s is held is this scheme's service's own: it
+    holds the legacy locks of its store, so none of those services runs.
+    """
+    for legacy in legacy_keys(store):
+        if _liveness_held(legacy):
+            if _liveness_held(key):
+                return
+            info = _read_info(legacy)
+            if info is not None:
+                state, seen = _probe(info["port"], info["token"])
+                if state == ANSWERED and seen is not None and seen.get("key") == legacy:
+                    _ask_to_stop(info["port"], info["token"])
+            if not _ended(legacy, REPLACE_WAIT_SECS if patient else 0.0):
+                raise ServiceError(
+                    f"a CPersona service of an earlier version (2.7.0a1) is running for {store} (it holds "
+                    f"{alive_path(legacy)}) and has not stopped, so this version did not start its own: two "
+                    f"would both write the store. Update every client of the store; to stop it now, "
+                    f"{_how_to_end(legacy)}."
+                )
+        # Its service has ended; no relay of this version reads the record.
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(_info_path(legacy))
+
+
 def _how_to_end(key: str) -> str:
     """How to end the running service for ``key`` when its record does not lead to it.
 
@@ -622,7 +718,8 @@ def ensure(
         store = store_path(env)
         key = service_key(store)
         settings = store_settings(env)
-        with _locked(key):
+        with _locked(key), _legacy_locked(store):
+            _stop_legacy(key, store, patient)
             running = _running(key, store, None if any_settings else settings, connection, patient)
             return running if running is not None else _start(key, store, settings, env, connection)
     except OSError as e:
@@ -694,6 +791,11 @@ def _running(
         raise _held_but_unreachable(
             key, store, f"does not answer as this store's service on port {port}, the port its record names"
         )
+    if _older(seen.get("version")):
+        # Replaced rather than joined, whatever its settings: the store has one
+        # writer, and it is the newest version that is asked for it.
+        _replace(key, store, port, token, seen.get("version"), REPLACE_WAIT_SECS if patient else 0.0)
+        return None
     different = (
         []
         if settings is None
@@ -808,13 +910,7 @@ def stop(key: str | None = None) -> list[str]:
             continue
         info = _read_info(row["key"]) or {}
         if row["running"]:
-            with contextlib.suppress(httpx.HTTPError):
-                httpx.post(
-                    f"http://127.0.0.1:{info['port']}/api/v1/stop",
-                    headers={"Authorization": f"Bearer {info.get('token', '')}"},
-                    timeout=2.0,
-                    trust_env=False,  # to this machine, never through a proxy
-                )
+            _ask_to_stop(info["port"], info.get("token", ""))
             asked.append(row["key"])
     return asked
 
