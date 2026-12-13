@@ -121,7 +121,7 @@ and are rebuilt by the same backfill.
 
 From 2.6.7, the block arm reads the rows it examines from a file beside the
 database instead of from SQLite, with the same answer
-([operations](operations.md#the-block-index-file)).
+([operations](index-files.md#the-block-index-file)).
 
 - **The first start builds the file** on the queue, once there are blocks to
   hold. On a store of 100,000 memories with 3,480,069 blocks, it was 431,528,748
@@ -150,7 +150,7 @@ python -m cpersona.vector_index --db "$CPERSONA_DB_PATH" --table episodes build
 
 A file now records where the change log stood when it was built, and a query
 reads every row changed since from the database
-([operations](operations.md#the-contiguous-vector-index)). A file written before
+([operations](index-files.md#the-contiguous-vector-index)). A file written before
 schema 20 cannot say which of its rows changed, so it is refused: `status` exits
 2 and recall uses the scan, with the same answers and without the speed, until
 the file is built again.
@@ -317,7 +317,7 @@ Check these against what your deployment relies on. Each is off, or equal to
   say so and its answer carries a `deprecated` field. `cpersona dashboard` opens the
   dashboard without an agent: on port 48700 until `--stop`, signed in by cookie, with
   `--install-shortcut` for a desktop shortcut
-  ([operations](operations.md#the-dashboard)). From 2.6.16a3 its session ends when it
+  ([operations](dashboard.md)). From 2.6.16a3 its session ends when it
   stops, so a browser signed in by 2.6.16a2 opens it once more from the shortcut or the
   command. Over HTTP the tool is, for now, the only way to sign in to the remote
   dashboard; a way without it comes before 2.7.

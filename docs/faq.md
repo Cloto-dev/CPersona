@@ -53,7 +53,7 @@ because it is provably in sync and needs no diff logic. (B) A caller-side
 content-hash ledger, with `update_memory` for changed chunks. The one trap:
 re-storing *changed* content under the same `msg_id` is **skipped**, not
 updated, and nothing says so.
-→ [Corpus indexing patterns](operations.md#corpus-indexing-and-sync-patterns)
+→ [Corpus indexing patterns](importing.md#corpus-indexing-and-sync-patterns)
 
 ### What should I tune for a Japanese (or other CJK) corpus?
 

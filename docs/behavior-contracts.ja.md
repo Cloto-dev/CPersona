@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/behavior-contracts.md@blob:b52150d3494b234fe8951a88140ccc3ef49a60c6 -->
+<!-- i18n-source: docs/behavior-contracts.md@blob:9956dd71314bd8b7cf2b69891c696562748f3cb6 -->
 
 # 挙動契約 (Behavior Contracts)
 
@@ -217,7 +217,7 @@ recall が現在より `CPERSONA_VECTOR_REACH` − `CPERSONA_MAX_MEMORIES` 行�
 裏を返せば、依存してよい保証でもあります。**変更のない**内容の再投入は構造上
 無害なので、コーパスを単純に丸ごと再投入しても安全です。この意味論の上で
 文書の索引を運用する方法は
-[コーパス索引パターン](operations.md#corpus-indexing-and-sync-patterns)
+[コーパス索引パターン](importing.md#corpus-indexing-and-sync-patterns)
 を参照してください。
 
 ハンドラまで到達した `store` は `result` を持ちます。`stored` (行を書いた)、

@@ -13715,7 +13715,7 @@
       "severity": "LOW",
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
-      "file": "docs/operations.md",
+      "file": "docs/dashboard.md",
       "pattern": "one a CPersona server opened last, as `~/.cpersona/stores.json` records it\\.",
       "expected": "present",
       "status": "fixed",

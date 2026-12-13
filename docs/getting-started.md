@@ -284,7 +284,7 @@ Three requirements are easy to miss. Each one degrades ranking silently:
   queries; those rows are then found only by keyword.
 
   To recover, rebuild the corpus: `delete_agent_data`, then re-`store` as in
-  the [rebuild pattern](operations.md#corpus-indexing-and-sync-patterns), then
+  the [rebuild pattern](importing.md#corpus-indexing-and-sync-patterns), then
   run `calibrate_threshold`.
 
 ### The reference server
