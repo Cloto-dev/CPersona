@@ -6,6 +6,41 @@
 > what you use it for, and links to the contract whenever a tool behaves in a
 > way its name does not suggest.
 
+## What a client sees
+
+A store that this version creates shows a client nine tools: the six a session
+uses every time (`store`, `reconstruct`, `get_contents`, `archive_episode`,
+`update_memory` and `delete_memory`) and three gateways that run every other
+tool on this page as an operation.
+
+| Gateway | Runs the operations that | Some of them |
+| --- | --- | --- |
+| `read_ops` | only read | `recall`, `list_memories`, `check_health`, `traverse` |
+| `write_ops` | change settings or state and delete nothing | `lock_memory`, `update_profile`, `pause_persistence` |
+| `destructive_ops` | can delete or overwrite records or files, or install software | `delete_agent_data`, `import_memories`, `declare_associations`, `repair_health` |
+
+A gateway call names the operation in `op` and passes the operation's own
+arguments in `args`, for example
+`read_ops(op="check_health", args={"agent_id": "default"})`.
+`read_ops(op="describe", args={"op": "recall"})` returns an operation's full
+description and argument schema without running it.
+
+Three tools only read when called bare, and repair or install with one
+argument, so the gateways split each of them in two: `check_health` with
+`fix=true` is `repair_health`, `deep_check` with `fix=true` is
+`repair_deep_check`, and `check_update` with `apply=true` is `apply_update`, all
+three under `destructive_ops`. The reading forms under `read_ops` refuse that
+argument.
+
+`CPERSONA_TOOL_SURFACE` picks the list. `default` is the nine tools above, and
+`full` is every tool under its own name, without the gateways. Unset, the store
+decides: a store this version creates gets `default`, and a store that existed
+before keeps `full`, because instructions written for it call tools by name and
+a client cannot call a tool its list does not show. A store on `full` for that
+reason says so on a recall once a day, until its owner sets the variable. A
+client can set it in the environment of its own MCP entry, and the relay carries
+it to the server, so two clients of one store can see different lists.
+
 ## Everyday memory
 
 | Tool | What it does |

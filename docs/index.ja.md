@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:bb2c694f750ab6a26f83aa7a4a57f315be9ee336 -->
+<!-- i18n-source: docs/index.md@blob:a63766efba1f0167033b5536a7c726be83adabdf -->
 
 # CPersona ドキュメント
 
@@ -39,6 +39,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     全ツールを目的別にまとめています。名前から想像できない挙動をするツールは、
     その理由を説明する挙動契約へリンクしています。
+    端末で使うコマンドは[コマンドライン](cli.md)にまとめています。
 
     [:octicons-arrow-right-24: ツール一覧](tools.md)
 
@@ -80,6 +81,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
     ---
 
     運用者からよく来る質問に短く答え、それぞれ詳しいページへリンクします。
+    [トラブルシューティング](troubleshooting.md)では、起きた症状から引けます。
 
     [:octicons-arrow-right-24: FAQ](faq.md)
 

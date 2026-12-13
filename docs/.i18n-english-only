@@ -1,0 +1,5 @@
+# New pages of the documentation rebuild, published in English first. The Japanese
+# pages are written with the rest of the rebuilt pages; delete each line when its
+# translation lands, since the coverage check fails on a stale line.
+docs/cli.md
+docs/troubleshooting.md

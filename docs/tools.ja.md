@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/tools.md@blob:22e94b66d141371a59c92624ff2351aae2e57b74 -->
+<!-- i18n-source: docs/tools.md@blob:db46947e42e5ae2fccc3ea9049068b8de38a2250 -->
 
 # ツール一覧
 
@@ -8,6 +8,40 @@
 > 名前から想像できない挙動をするツールは挙動契約へリンクします。
 >
 > **翻訳について**: 原文は英語版です。日本語版が古いときは英語版を参照してください。
+
+## クライアントから見えるもの { #what-a-client-sees }
+
+このバージョンが作るストアは、クライアントに 9 つのツールを見せます。セッションが毎回使う
+6 つ (`store`、`reconstruct`、`get_contents`、`archive_episode`、`update_memory`、
+`delete_memory`) と、このページのほかのすべてのツールを操作として実行する 3 つの
+ゲートウェイです。
+
+| ゲートウェイ | 実行する操作 | 例 |
+| --- | --- | --- |
+| `read_ops` | 読み取りだけを行う | `recall`、`list_memories`、`check_health`、`traverse` |
+| `write_ops` | 設定や状態を変え、何も削除しない | `lock_memory`、`update_profile`、`pause_persistence` |
+| `destructive_ops` | 記録やファイルを削除・上書きする、またはソフトウェアをインストールすることがある | `delete_agent_data`、`import_memories`、`declare_associations`、`repair_health` |
+
+ゲートウェイを呼ぶ時は、`op` に操作名を指定し、その操作自身の引数を `args` で渡します。
+たとえば `read_ops(op="check_health", args={"agent_id": "default"})` のようにします。
+`read_ops(op="describe", args={"op": "recall"})` は、操作を実行せずにその完全な説明と
+引数スキーマを返します。
+
+そのまま呼ぶと読み取りだけを行い、引数を 1 つ足すと修復やインストールを行うツールが 3 つ
+あります。そのため、ゲートウェイではそれぞれを 2 つに分けています。`fix=true` を付けた
+`check_health` は `repair_health`、`fix=true` を付けた `deep_check` は
+`repair_deep_check`、`apply=true` を付けた `check_update` は `apply_update` となり、
+3 つとも `destructive_ops` の下に入ります。`read_ops` の下にある読み取り用の操作は、
+その引数を拒否します。
+
+一覧は `CPERSONA_TOOL_SURFACE` で選びます。`default` は上の 9 つのツール、`full` は
+ゲートウェイなしですべてのツールをそれぞれの名前で見せます。未設定の時はストアが決めます。
+このバージョンが作るストアは `default` になり、以前からあるストアは `full` のままです。
+以前からあるストア向けに書かれた指示はツールを名前で呼び、クライアントは自分の一覧に
+出ていないツールを呼べないからです。その理由で `full` になっているストアは、所有者が
+この変数を設定するまで、1 日 1 回 recall の際にその旨を伝えます。クライアントは自身の
+MCP エントリの環境変数にこれを設定でき、中継がサーバーへ運ぶため、1 つのストアに
+つなぐ 2 つのクライアントが別の一覧を見ることもできます。
 
 ## 日常の読み書き { #everyday-memory }
 

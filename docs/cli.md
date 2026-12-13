@@ -1,0 +1,17 @@
+# Command line
+
+> **Applies to: CPersona {{ version_line }}.**
+
+The `cpersona` command runs the server, and its subcommands work on a store
+from a terminal. `python -m cpersona` runs the same command. Each row links to
+the page that describes the command in full.
+
+| Command | What it does |
+| --- | --- |
+| `cpersona` | Starts the server. Under stdio, the default transport, it relays the client's messages to the store's [local service](configuration.md#the-local-service), and starts that service when none is running; `CPERSONA_LOCAL_SERVICE=off` serves the client from this process instead. Under the [HTTP transport](configuration.md#remote-http-transport) it serves HTTP. |
+| `cpersona service list` | Lists the local services recorded on this machine, without their tokens. |
+| `cpersona service stop [KEY]` | Asks every recorded local service, or the one with `KEY`, to stop. A service also stops by itself once it has been idle. |
+| `cpersona dashboard` | Opens the read-only [dashboard](dashboard.md) of a store in the browser. |
+| `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps in a folder and reports what [bringing them in](importing.md#bringing-in-memories-another-tool-keeps-as-files) would carry. With `--write` it writes them to the store as the memories of the agent `--agent` names. |
+| `python -m cpersona.vector_index build` / `status` | Builds or reports the [contiguous vector index](index-files.md#the-contiguous-vector-index), and for memories the coarse index. |
+| `python -m cpersona.block_index build` / `status` | Builds or reports the [block index file](index-files.md#the-block-index-file). |
