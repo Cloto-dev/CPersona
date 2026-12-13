@@ -118,6 +118,9 @@ the English diff did not touch must not appear in your edits at all.
 * Match the surrounding register: this documentation uses だ/である-adjacent \
 technical prose with English technical terms left in English where the existing \
 page leaves them in English.
+* Write as a technical guide: no colloquial or conversational phrasing. Where an \
+established technical verb exists, use it (症状ごとに原因と対処を確認できます, not \
+症状から引けます).
 * Write plain Japanese in the sentences you produce, following the yomiyasu \
 rules (https://github.com/nanaism/yomiyasu). Meaning still outranks them: never \
 change a claim, its certainty, a permission, a negation or a number to make a \

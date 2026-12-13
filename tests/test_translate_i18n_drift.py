@@ -451,3 +451,10 @@ def test_a_stale_first_line_marker_is_still_caught(tmp_path, monkeypatch):
     )
 
     assert _run_drift(monkeypatch, root) != 0
+
+
+def test_the_prompt_asks_for_a_technical_guide_without_colloquial_phrasing():
+    # The register is part of what every resync is asked for. A conversational verb
+    # in a translated page is the defect this rule exists to prevent, and nothing
+    # downstream reads the register, so the rule must not drop out unnoticed.
+    assert "no colloquial or conversational phrasing" in translate.SYSTEM
