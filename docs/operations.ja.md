@@ -11,7 +11,7 @@
 
 ---
 
-以前このページにあった 3 つの話題には、それぞれ独立したページ ([ダッシュボード](dashboard.md)、[索引ファイル](index-files.md)、[ファイルとほかのツールの記憶の取り込み](importing.md)) があります。
+以前このページに記載していた 3 つの項目 ([ダッシュボード](dashboard.md)、[索引ファイル](index-files.md)、[ファイルとほかのツールの記憶の取り込み](importing.md)) は、それぞれ独立したページにあります。
 <a id="the-dashboard"></a><a id="the-contiguous-vector-index"></a><a id="the-block-index-file"></a><a id="corpus-indexing-and-sync-patterns"></a><a id="bringing-in-memories-another-tool-keeps-as-files"></a>
 
 ## バックアップとリストア { #backup-and-restore }
