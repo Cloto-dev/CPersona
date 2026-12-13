@@ -28,8 +28,7 @@ and says nothing about how far the ladder has been climbed.
 
 ## What never changes
 
-These hold on every line. A feature that needs one of them to bend is not
-scheduled; it is redesigned.
+These hold on every line. A feature that requires an exception to one of them is not scheduled; it is redesigned.
 
 - **The server never calls a language model.** Summarising, extracting and
   judging are the agent's job. The server stores, indexes and retrieves
@@ -62,12 +61,11 @@ only.
 
 **Purpose.** Rebuild the internals that a deep audit showed to be fragile
 *before* touching retrieval quality: a single connection seam, one isolation
-helper, a test harness that pins behaviour, and mutation proof that the tests
-bite. Everything on the 2.6 list touches the recall hot path, and this line is
+helper, a test harness that pins behaviour, and mutation proof that the tests detect faults. Everything on the 2.6 list touches the recall hot path, and this line is
 the foundation it sits on.
 
 **What it may break.** Internal architecture, freely — that is the point. The
-tool contract, where it improves the contract's honesty or consistency, and
+tool contract, where it improves the contract's accuracy or consistency, and
 only through the pre-release ladder. The database schema, not at all: a 2.4
 database opens under 2.5 and back.
 
@@ -110,8 +108,8 @@ and chain nodes need them; restructuring is not planned.
     Its input is **Cued Recall**: the agent declares what it half-remembers (a
     temporal cue with a three-valued confidence) as a prior, never a filter.
     Off by default, and byte-identical without cues.
-- **Adaptive fusion** — the flagship. Benchmarks showed that the lexical
-  layers help a weak embedding model a lot and a strong one barely, and that
+- **Adaptive fusion** — the main feature. Benchmarks showed that the lexical
+  layers help a weak embedding model considerably and a strong one only slightly, and that
   the fixed-weight fusion cannot tell which case it is in. The goal is a
   fusion whose behaviour follows the model, the corpus and the query rather
   than a constant.
@@ -121,16 +119,15 @@ and chain nodes need them; restructuring is not planned.
   has regressed every time it was tried, so association is a third retrieval
   path that is exact where the other two are probabilistic. Off by default
   until an A/B run shows no contamination regression.
-- **Recency in scoring, and the fate of the final re-sort** — time should
+- **Recency in scoring, and what happens to the final re-sort** — time should
   weigh in candidate selection, not only in a re-ranking pass afterwards.
   Measurement showed that the current confidence re-sort overrides the fusion
-  order entirely when it is enabled, so this line decides whether that pass
-  survives, or recency becomes one term inside fusion. The weight of "far"
+  order entirely when it is enabled, so this line decides whether that pass is kept, or recency becomes one term inside fusion. The weight of "far"
   candidates beyond the scan window is designed as a special case of the same
   prior.
 - **Fusion depth separated from response size** — asking for five results
   today also fuses only five candidates per retriever, which measurably costs
-  accuracy. Depth becomes its own knob, and `limit` means what it says.
+  accuracy. Depth becomes its own setting, and `limit` sets only the number of results returned.
 - **Overflow chains** — the embedding window is shorter than the longest
   memory, so a long record's tail is invisible to vector search. Records past
   the window split into chained nodes that each carry their own embedding, and
@@ -160,6 +157,12 @@ Go index service — is written down in the
 [line's page](https://cloto-dev.github.io/CPersona/2.6/RELIABLE_RECALL_2_6/#10-what-done-means).
 
 ### 2.7 — memory intelligence
+
+This entry was written before the 2.7 line opened, and the plan has changed since: 2.7.0 makes
+CPersona one resident service, and the items below follow it in later 2.7 releases. The line's
+first pre-release, 2.7.0a1, shipped on 2026-12-01. The
+[current roadmap](https://cloto-dev.github.io/CPersona/roadmap/#27-one-resident-service-then-memory-intelligence)
+describes the line as it stands.
 
 **Purpose.** Make the server able to say how much a memory should be trusted,
 and how it changed. 2.6 builds the recall process; 2.7 gives it the signals it
@@ -216,8 +219,7 @@ The target for a default install is **one file, a small machine, millions of
 rows**. Hundreds of millions are an opt-in, or a separate dedicated service.
 
 Measured on a 100,000-row corpus, the bottleneck of vector search was not the
-arithmetic: it was moving embeddings out of SQLite into memory. The ladder
-attacks that one rung at a time, and each rung falls back to the one below
+arithmetic: it was moving embeddings out of SQLite into memory. The ladder addresses that one step at a time, and each rung falls back to the one below
 when its precondition is missing.
 
 | Rung | What | Status |
@@ -235,7 +237,7 @@ of the behaviour golden that any port must reproduce. The boundary is a
 sidecar process rather than an in-process extension, so that the PyPI package
 stays pure Python.
 
-## How this page is kept honest
+## How this page is kept accurate { #how-this-page-is-kept-honest }
 
 Entries name reasons, not tickets. When a line's purpose changes, this page
 changes with the decision. When a feature ships, the entry is not marked done

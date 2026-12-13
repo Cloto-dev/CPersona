@@ -51,7 +51,7 @@ matters when you tighten `limit`.
 
 | Tool | What it does |
 |---|---|
-| `set_recall_precision` | The main gate knob. Sets an agent's precision preference and recalibrates its **post-fusion quality gate** — reach for this before touching raw thresholds ([tuning order](operations.md#tuning-recall)) |
+| `set_recall_precision` | The main gate setting. Sets an agent's precision preference and recalibrates its **post-fusion quality gate** — use this before changing raw thresholds ([tuning order](operations.md#tuning-recall)) |
 | `get_recall_precision` | Read the effective precision for an agent |
 | `calibrate_threshold` | Re-derive the **vector** threshold from the corpus itself. The default method (`separation`) finds where a null distribution of random pairs separates from same-session positives; `percentile` and `zscore` are the alternatives. No labels needed. Run it after a re-embed or a large import |
 
@@ -68,7 +68,7 @@ matters when you tighten `limit`.
 
 | Tool | What it does |
 |---|---|
-| `check_health` | Registry-driven check with severity-tagged issues and, with `fix=true`, auto-repair: contamination, duplicates, FTS integrity, embedding-dimension drift, schema objects, stale tasks, invalid data. Some checks are report-only by design, isolation-axis hygiene among them: which spelling of an axis is canonical is an operator's call, not a repair |
+| `check_health` | Registry-driven check with severity-tagged issues and, with `fix=true`, auto-repair: contamination, duplicates, FTS integrity, embedding-dimension drift, schema objects, stale tasks, invalid data. Some checks are report-only by design, isolation-axis hygiene among them: which spelling of an axis is canonical is for the operator to decide, not for a repair |
 | `deep_check` | Semantic data-quality pass: anonymous sources, too-short content, stale profiles, orphaned episodes |
 | `get_session_findings` | The same findings, pulled on demand. This is the SuperAuditor pull contract ([standard](SUPERAUDITOR_STANDARD.md)). Whole-database by design (no agent or project filter), read-only, with `capped_kinds` naming every kind that had more than `per_kind_limit` rows. A probe that raised shows up as a finding of kind `check_crashed` rather than failing the call |
 
@@ -87,7 +87,7 @@ where it is used, in [Getting Started §5](getting-started.md#5-make-the-memory-
 |---|---|
 | `check_update` | Whether a newer release of the server itself exists, or whether the release you are running has been **withdrawn** (PyPI yank) — something an installed server can otherwise never learn. The check runs once per process start and is cached for 24h; this tool reads that verdict, `refresh=true` re-fetches, and `apply=true` runs the update (pip and source-checkout installs only) |
 
-The same verdict rides on `recall` as an `update` key, once per session and
+`recall` returns the same verdict as an `update` key, once per session and
 absent when there is nothing to say. It also appears in `check_health` as an
 `update_available` (info) or `version_yanked` (warn) issue.
 
@@ -98,7 +98,7 @@ because the process that ran the install is still running the old code.
 Two setups are declined, each with a reason. Under `uvx`, the environment is a
 cache entry keyed by the launch arguments, so the change belongs in your MCP
 client's config (`uvx cpersona@latest`). A source checkout that is **not on a
-branch** — a clone parked at a release tag, which is a normal way to deploy one
+branch** — a clone checked out at a release tag, which is a normal way to deploy one
 — is declined too: `git pull` has nothing to fast-forward from a detached
 `HEAD`. The tool refuses before running anything and answers with the
 `git fetch --tags && git checkout <tag>` form to use instead.
@@ -124,7 +124,7 @@ session sending a different key is neither silenced by it nor able to clear it.
 The key is compared, never verified, so it partitions keys rather than callers:
 anyone sending the same string shares the pause.
 
-Omit the key and you arm the bucket that every keyless caller shares
+Without the key, the pause applies to the bucket that every keyless caller shares
 (`scope: "process"`). Under stdio, where the client owns its own process, that
 bucket is the session. On a streamable-HTTP deployment one process serves every
 client, so a keyless pause silences writes for every other keyless session —

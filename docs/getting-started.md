@@ -17,10 +17,10 @@ tools that survive across sessions. Nothing else in your stack changes.
 - An MCP client: Claude Desktop, Claude Code, Codex CLI, Cursor, VS Code, or
   any other MCP host — step 3 has the entry for each
 
-## Let the agent do it (Claude Code)
+## Agent-assisted setup (Claude Code) { #let-the-agent-do-it-claude-code }
 
 The repository and the published wheel both ship an
-[Agent Skill](https://github.com/Cloto-dev/cpersona/tree/master/skills/cpersona-memory)
+[Agent Skill](https://github.com/Cloto-dev/cpersona/tree/2.5.x/skills/cpersona-memory)
 It walks Claude Code through the installation, and then teaches it *when* to
 store, recall, and archive. Installing the skill is the shortest path:
 
@@ -83,8 +83,7 @@ you run it:
   `-i` and name it: `docker run -i --rm -e CPERSONA_TRANSPORT=stdio -v
   cpersona-data:/data cpersona`.
 - **It will not start without `CPERSONA_AUTH_TOKEN`.** A published container
-  port forwards to whatever the process bound inside it, so binding inside the
-  container does not keep the outside out.
+  port forwards to whatever the process bound inside it, so binding inside the container does not block access from outside it.
 - **Your memory lives on the volume, not in the container.** The database goes
   in `/data`. Mount nothing there and every memory is lost when the container
   is replaced. A named volume (above) works as shown. A bind-mounted host
@@ -367,14 +366,13 @@ Three things account for most setup problems:
 
 ## 4. Verify it works
 
-Ask the agent to store something, then recall it in a *new* session. Surviving
-the session boundary is the whole point:
+Ask the agent to store something, then recall it in a *new* session. The memory has to survive the session boundary:
 
 > "Store this: the deploy runbook lives in ops/deploy.md."
 >
 > …then, in a fresh session: "What did I tell you about the deploy runbook?"
 
-Two checks worth running once the corpus is real:
+Two checks to run once the store holds real data:
 
 - `check_health` — the registry-driven health check. `status` is the verdict;
   issues are severity-tagged (`critical` / `warn` / `info`), and

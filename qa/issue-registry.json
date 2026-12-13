@@ -6369,6 +6369,58 @@
       "status": "fixed",
       "category": "unchecked-pointer",
       "fix_note": "The verifier refuses a registry whose `$schema` is absent, is a URL or an absolute path, or does not resolve to a file inside the repository. Repo-relative is the only form it accepts, because a gate that must work offline cannot follow a URL -- and the URL form is exactly the one that rotted elsewhere. The root `version` is removed rather than given a meaning: with one producer and one consumer, both here and versioned together by git, there is no skew for it to describe. Per-entry `version` is untouched, being a fact about the defect rather than about the file. The schema document also stops claiming the sibling scripts are kept in sync with this one -- they are not, and saying so was what let four verifiers diverge in detection power while every registry still said \"1.0\"."
+    },
+    {
+      "id": "bug-897",
+      "summary": "(LOW) The machine-readable docs index, Getting Started and the README linked the bundled agent skill at master's skills/cpersona-memory. That path was removed from master when the skill moved into the agent plugin, so a reader of the 2.5 documentation following the link got a 404. The 2.5 skill is on the 2.5.x branch.",
+      "severity": "LOW",
+      "discovered": "2026-11-24T00:00:00Z",
+      "version": "2.5.12",
+      "file": "docs/llms.txt",
+      "pattern": "cpersona/tree/2\\.5\\.x/skills/cpersona-memory\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.5.12: llms.txt, Getting Started and the README link the skill on the 2.5.x branch."
+    },
+    {
+      "id": "bug-1042",
+      "summary": "(LOW) The configuration page said CPERSONA_RECALL_PREVIEW_CHARS=0 disables the preview tier and both budgets, the second being get_contents' 40,000-char budget. get_contents enforces that budget regardless (cpersona/memory_handlers.py, GET_CONTENTS_MAX_CHARS); the value lifts only the budgets that degrade to the preview tier (full_content=true and the list tools').",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.5.12",
+      "file": "docs/configuration.md",
+      "pattern": "`get_contents` keeps its 40,000-char budget either way",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.5.12: The row, in English and Japanese, says 0 lifts the full_content=true and list budgets and that get_contents keeps its budget, deferring the refs it has not returned."
+    },
+    {
+      "id": "bug-1045",
+      "summary": "(LOW) The roadmap described 2.7 as the memory intelligence line with nothing designed yet. The 2.7 line opened as the resident-service line, and its first pre-release, 2.7.0a1, shipped on 2026-12-01.",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.5.12",
+      "file": "docs/roadmap.md",
+      "pattern": "first pre-release, 2\\.7\\.0a1, shipped on 2026-12-01",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.5.12: The section, in English and Japanese, notes that the plan changed, that 2.7.0a1 shipped on 2026-12-01, and links the current roadmap."
+    },
+    {
+      "id": "bug-1046",
+      "summary": "(LOW) The quality-assurance page cited RELEASE_LIFECYCLE_STANDARD as v1.0 while the standard itself is at v1.4.",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.5.12",
+      "file": "docs/quality-assurance.md",
+      "pattern": "RELEASE_LIFECYCLE_STANDARD\\.md\\), piloted here",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.5.12: The page, in English and Japanese, names the standard without a version, which only went stale."
     }
   ]
 }

@@ -81,7 +81,7 @@ multiplied by a decay factor:
 factor = max(exp(-RATE × hours_before_boundary), FLOOR)
 ```
 
-| Knob | Env var | Default |
+| Setting | Env var | Default |
 |------|---------|---------|
 | Enabled | `CPERSONA_EPISODE_PENALTY_ENABLED` | `true` |
 | Rate | `CPERSONA_EPISODE_DECAY_RATE` | `0.01` |
@@ -98,7 +98,7 @@ factor = max(exp(-RATE × hours_before_boundary), FLOOR)
   recency ranking: ordering decisions *within* the last few days are below its
   resolution. Set `RATE=0.002` to stretch the ramp to ~2 weeks.
 
-**Bulk-import hazard.** The boundary is simply the newest episode row. If you
+**Bulk-import hazard.** The boundary is the newest episode row. If you
 backfill historical conversations with `archive_episode`, the *import time*
 becomes the boundary, and every pre-existing memory falls into the penalized
 region. Either do not backfill episodes, or set
@@ -155,7 +155,7 @@ is scored.
 
 **Raising the window extends the reach and removes the prior in the same
 motion.** Measured, it cost 20 NDCG@10 points on recent answers to gain 5 on
-old ones ([Reach, recency and the far vote](https://cloto-dev.github.io/CPersona/2.6/REACH_AND_RECENCY_PLAN/)). It is a knob with a price, not the
+old ones ([Reach, recency and the far vote](https://cloto-dev.github.io/CPersona/2.6/REACH_AND_RECENCY_PLAN/)). It is a setting with a cost, not the
 supported answer for a larger corpus, and the default will not move until the
 far vote is priced.
 
@@ -193,7 +193,7 @@ content under the *same* `msg_id` does **not** update the stored row — it is
 skipped. To change a stored memory, use `update_memory` (which re-embeds
 automatically), or `delete_memory` followed by `store`.
 
-That cuts the other way, and gives you a guarantee to lean on: re-submitting
+The converse also holds, and it is a guarantee you can rely on: re-submitting
 **unchanged** content is harmless by construction, which makes naive full
 re-submission of a corpus safe. The
 [corpus indexing patterns](operations.md#corpus-indexing-and-sync-patterns)
@@ -221,7 +221,7 @@ breaks. That is only true of similarity-scale signals:
   quality gate for contamination control instead.
 
 So in the default configuration (confidence off, `rrf` or `rsf`), tuning
-`CPERSONA_AUTOCUT_MIN_RESULTS` **has no effect on recall size**. The knob that
+`CPERSONA_AUTOCUT_MIN_RESULTS` **has no effect on recall size**. The setting that
 does move the gate under fusion modes is `set_recall_precision`. See the
 [tuning runbook](operations.md#tuning-recall).
 
@@ -263,7 +263,7 @@ exact match is semantically distant from the query text.
 **The rescue path exists only under confidence scoring.** The rows it returns
 are marked by the same backfill that runs when `CPERSONA_CONFIDENCE_ENABLED`
 is on. In the default configuration `gate_fallback` can therefore never
-appear: an all-below-gate recall simply returns nothing.
+appear: an all-below-gate recall returns nothing.
 
 ## 9. `lock_memory` protects; it does not boost
 

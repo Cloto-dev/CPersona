@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/behavior-contracts.md@blob:55a0269769cf4175360f51788123e5ac4aca01c0 -->
+<!-- i18n-source: docs/behavior-contracts.md@blob:276282010e681af20317551e73b71f1c04e3f0a0 -->
 
 # 挙動契約 (Behavior Contracts)
 
@@ -79,7 +79,7 @@ resolved 状態・想起回数をブレンドした別の量です。完全一�
 factor = max(exp(-RATE × hours_before_boundary), FLOOR)
 ```
 
-| つまみ | 環境変数 | 既定値 |
+| 設定 | 環境変数 | 既定値 |
 |------|---------|--------|
 | 有効化 | `CPERSONA_EPISODE_PENALTY_ENABLED` | `true` |
 | レート | `CPERSONA_EPISODE_DECAY_RATE` | `0.01` |
@@ -87,18 +87,17 @@ factor = max(exp(-RATE × hours_before_boundary), FLOOR)
 
 - **境界は最新エピソードの `created_at`** で、クエリと同じ分離軸
   (agent / project / channel) にスコープされます。無関係なバケットの
-  エピソードが、あなたの境界を動かすことはありません。
+  エピソードがこの境界を変更することはありません。
 - 境界以降の記憶 (現在のセッション) は影響を受けません (係数 1.0)。
 - 既定値では係数は約 **69 時間** (`ln 2 / 0.01`) で下限に達します。つまり
   約 3 日より古いものは一律に半減します。この機構は*現在のセッションへの
   緩い優先*であって、細かい新しさランキングではありません。直近数日の
-  *内部での*順序付けは、この分解能の外です。緩やかなカーブが欲しければ
+  *内部での*順序付けは、この分解能の外です。緩やかなカーブが必要な場合は
   `RATE=0.002` でランプを約 2 週間に伸ばせます。
 
-**一括インポートの落とし穴。** 境界は単に「最も新しいエピソード行」です。
-過去の会話を `archive_episode` で後から流し込むと、*インポート時刻*が境界に
-なり、既存の記憶が全てペナルティ領域に落ちます。エピソードを後から流し込まない
-か、インポート中は `CPERSONA_EPISODE_PENALTY_ENABLED=false` にしてください。
+**一括インポートの落とし穴。** 境界は「最も新しいエピソード行」です。
+過去の会話を `archive_episode` で後からインポートすると、*インポート時刻*が境界に
+なり、既存の記憶が全てペナルティ領域に落ちます。エピソードを後からインポートしないか、インポート中は `CPERSONA_EPISODE_PENALTY_ENABLED=false` にしてください。
 
 ## 4. ベクトル走査ウィンドウ (`CPERSONA_MAX_MEMORIES`) { #4-the-vector-scan-window-cpersona_max_memories }
 
@@ -150,9 +149,8 @@ factor = max(exp(-RATE × hours_before_boundary), FLOOR)
 
 **ウィンドウを上げることは、同じ動作で到達範囲を伸ばし、新しさの優遇を消します。**
 実測では、古い答えで 5 点を得る代わりに、最近の答えで NDCG@10 を 20 点失いました
-([到達範囲・新しさ・far の票](https://cloto-dev.github.io/CPersona/2.6/ja/REACH_AND_RECENCY_PLAN/))。これは値段の付いたつまみであって、大きなコーパスに
-対するサポートされた答えではありません。既定値は far の票に値段が付くまで
-動きません。
+([到達範囲・新しさ・far の票](https://cloto-dev.github.io/CPersona/2.6/ja/REACH_AND_RECENCY_PLAN/))。これはコストを伴う設定であって、大きなコーパスに
+対するサポートされた答えではありません。既定値は far の票にコストが付与されるまで変更されません。
 
 I/O のコスト目安です。768 次元 float32 の埋め込みは 1 行あたり約 3 KB なので、
 10,000 行のウィンドウでは最悪ケースで 1 回の recall あたり約 60 MB を読みます
@@ -180,16 +178,16 @@ recall が現在より `CPERSONA_VECTOR_REACH` − `CPERSONA_MAX_MEMORIES` 行�
   channel にスコープされます。ユニーク索引が裏打ちしますが、その範囲は厳密な
   バケット (`agent_id, project_id, channel, content`) に限られる一方、先に走る
   判定はグローバルプールも見ます。したがって*異なる* project バケットへ並行に
-  書き込む 2 者は、どちらも着地しえます。
+  書き込む 2 者は、どちらも格納に成功しえます。
 
 決定的な帰結: **upsert は存在しません。** *同じ* `msg_id` で*変更された*内容を
 再保存しても、保存済みの行は**更新されません**。スキップされます。保存済みの
 記憶を変更するには `update_memory` (自動で再埋め込み) か、`delete_memory` +
 `store` を使ってください。
 
-裏を返せば、依存してよい保証でもあります。**変更のない**内容の再投入は構造上
+逆も成り立ち、依存できる保証でもあります。**変更のない**内容の再投入は構造上
 無害なので、コーパスを素朴に丸ごと再投入しても安全です。この意味論の上で
-文書索引を回す方法は
+文書索引を実行する方法は
 [コーパス索引パターン](operations.md#corpus-indexing-and-sync-patterns)
 を参照してください。
 
@@ -216,8 +214,8 @@ autocut (スコア差が最大の箇所で切り落とす仕組み) は、スコ
   担います。
 
 したがって既定構成 (confidence off、`rrf` または `rsf`) では、
-`CPERSONA_AUTOCUT_MIN_RESULTS` をいじっても **recall 件数は変わりません**。
-融合モードでゲートを動かすつまみは `set_recall_precision` です。
+`CPERSONA_AUTOCUT_MIN_RESULTS` を変更しても **recall 件数は変わりません**。
+融合モードでゲートを動かす設定は `set_recall_precision` です。
 [recall のチューニング](operations.md#tuning-recall) を参照してください。
 
 ## 7. プロフィール行はスコアを持たない { #7-profile-rows-carry-no-score }
@@ -237,13 +235,13 @@ autocut (スコア差が最大の箇所で切り落とす仕組み) は、スコ
 - この閾値を超えたうえで **confidence off** (既定) の場合、プロフィール行は
   スコアを持たず最後尾に並び、スコア付きの結果だけで `limit` が埋まっていると
   **切り落とされます**。実コーパスに `rsf` / `limit=10` で実測:
-  **生き残ったプロフィール行は 0 件**でした。
+  **残ったプロフィール行は 0 件**でした。
 - この閾値を超えたうえで **confidence on** の場合、プロフィール行は高い
   confidence スコアを受け取り、安定して上位に現れます。
 
 confidence を有効にして運用しているのでない限り、プロフィールを「常に必ず
 注入されるチャネル」として扱わないでください。*常に必ず存在してほしい*事実に
-対する正しい機構は、確率的な recall ではなく決定的注入 (あなたの `CLAUDE.md`
+対する正しい機構は、確率的な recall ではなく決定的注入 (`CLAUDE.md`
 やシステムプロンプト) です。
 [recall に頼らないという選択](operations.md#when-not-to-rely-on-recall)
 を参照してください。
@@ -258,12 +256,12 @@ recall の応答が `gate_fallback: true` を伴う場合 (伴わないときは
 **この救済経路は confidence スコアリング有効時にしか存在しません。** 返される行に
 印を付けるのは、`CPERSONA_CONFIDENCE_ENABLED` が有効なときだけ走る backfill です。
 したがって既定の構成では `gate_fallback` は決して現れません。全候補がゲートを
-下回った recall は、単に空を返します。
+下回った recall は、空を返します。
 
 ## 9. `lock_memory` は保護する、押し上げはしない { #9-lock_memory-protects-it-does-not-boost }
 
 `lock_memory` は行を削除と編集から保護します。ランキングには**影響しません**。
-ロックした記憶でも recall に負けることはあります。要件が「決して*失われて*は
+ロックした記憶でも recall で下位になることはあります。要件が「決して*失われて*は
 ならない」ならロックしてください。要件が「常に*文脈に載って*いてほしい」なら、
 決定的注入を使ってください (プロフィールに関する注意は §7 を参照)。
 

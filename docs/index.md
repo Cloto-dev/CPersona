@@ -57,7 +57,7 @@ things that does not mean:
 
     ---
 
-    Behaviours you can rely on. We treat a change to any of them as a bug.
+    Behaviours you can rely on. A change to any of them is treated as a bug.
 
     [:octicons-arrow-right-24: Behavior Contracts](behavior-contracts.md)
 
@@ -131,7 +131,7 @@ and what counts as done.
 
 **Design notes** record how one behaviour was decided, including the routes
 that were rejected. They are point-in-time records. Where a note and the
-guides disagree, the guides win.
+guides disagree, the guides take precedence.
 
 - [Per-client capabilities (ACL)](ACL_DESIGN.md) — named bearer tokens,
   per-agent read/write grants, deny-by-default.
@@ -161,7 +161,7 @@ guides disagree, the guides win.
   pre-registered comparison between a measured lexical weight now and a
   conditional-evidence fusion mode later.
 - [Embedding degradation advisory](DEGRADED_ADVISORY_DESIGN.md) — how recall
-  reports a dead embedding layer instead of quietly getting worse.
+  reports a dead embedding layer instead of degrading without an error.
 
 ## Research notes
 

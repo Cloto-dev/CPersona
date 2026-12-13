@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:7e1e55ac011357880b8f8d13ce0ff418851ac7e8 -->
+<!-- i18n-source: docs/index.md@blob:df947f54e22d66ee879ead5e3ef7e64a04d053f5 -->
 
 # CPersona ドキュメント
 
@@ -62,7 +62,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    依存してよい挙動です。ここを変えることは、好みの変更ではなくバグとして扱います。
+    依存してよい挙動です。ここを変えることは、好みの変更ではなくバグとして扱われます。
 
     [:octicons-arrow-right-24: 挙動契約](behavior-contracts.md)
 
@@ -86,7 +86,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    運用者からよく来る質問への短い回答。それぞれ詳細のあるページへリンクします。
+    運用者からよく寄せられる質問への短い回答。それぞれ詳細のあるページへリンクします。
 
     [:octicons-arrow-right-24: FAQ](faq.md)
 
@@ -150,12 +150,12 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
   広げると最近の答えを失う理由と、新しさの優遇を捨てずに窓を広げるための 2 本目の
   順位付きリスト。
 - [到達範囲・新しさ・far の票](https://cloto-dev.github.io/CPersona/2.6/ja/REACH_AND_RECENCY_PLAN/) — 3 つの計測を 1 つに
-  まとめ、それぞれ何を確立したか、そして 2.6 系で far の票に値段を付ける計画。
+  まとめ、それぞれ何を確立したか、そして 2.6 系で far の票に重みを設定する計画。
 - [適応的融合](https://cloto-dev.github.io/CPersona/2.6/ja/ADAPTIVE_FUSION_DESIGN/) — 2.6 系の計画。各検索器にプールの取り分を確保すること、
   プールサイズ gate から順位カットを外すこと、そして「いま計測済みの lexical 重み」と
   「後の条件付き証拠の融合モード」のどちらを採るかを決める事前登録済みの比較。
-- [埋め込み劣化の通知](DEGRADED_ADVISORY_DESIGN.md) — 埋め込み層が死んだとき、
-  静かに質を落とすのではなく recall がそれを報告する仕組み。
+- [埋め込み劣化の通知](DEGRADED_ADVISORY_DESIGN.md) — 埋め込み層が停止したとき、
+  エラーを出さずに劣化するのではなく recall がそれを報告する仕組み。
 
 ## 研究ノート { #research-notes }
 
@@ -175,7 +175,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
   固定しました。純 ranking のタスクは融合段で、Gorilla は admission で、EPBench は
   gate で負けています。QASPER の利得は補充によるものです。
 - [2 本のアーム、1 つの決定](https://cloto-dev.github.io/CPersona/2.6/ja/research/adaptive-fusion-identifiability/) — その損失を
-  避けるために融合則が知らねばならないもの。アームごとの較正ではなく、dense スコアを
+  避けるために融合則で必要となる情報。アームごとの較正ではなく、dense スコアを
   **与えたうえで** lexical がどれだけ情報を足すか、です。同時密度比はそれを、重みを
   当てはめずに供給します。飢餓・gate の全滅・予約の閉形式も導いています。
 
@@ -199,5 +199,5 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 ## :material-gift-outline: 支援について { #sponsorship }
 
 CPersona は MIT ライセンスで、この先も変わりません。役に立って、この作業が
-続いてほしいと思っていただけたなら、[支援のページ](sponsorship.md)をご覧ください。
-支援が買うもの・買わないものと、お金のかからない助け方を書いています。
+継続することを希望する場合は、[支援のページ](sponsorship.md)をご覧ください。
+支援が買うもの・買わないものと、金銭を伴わない支援方法を記載しています。

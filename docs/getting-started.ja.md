@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:c8547654210ed90fd9c0d642697c7ed521ff69af -->
+<!-- i18n-source: docs/getting-started.md@blob:de876db4920921c823d4ced4fba9563b32b55801 -->
 
 # はじめに
 
@@ -10,7 +10,7 @@
 
 CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。インストールして
 MCP クライアントを向ければ、クライアントのエージェントはセッションをまたいで
-生き残る `store` / `recall` ツールを得ます。それ以外のスタックは何も変わりません。
+永続する `store` / `recall` ツールを得ます。それ以外のスタックは何も変わりません。
 
 ## 前提条件 { #prerequisites }
 
@@ -19,11 +19,11 @@ MCP クライアントを向ければ、クライアントのエージェント�
 - MCP クライアント: Claude Desktop、Claude Code、Codex CLI、Cursor、VS Code、
   またはその他の MCP ホスト — 手順 3 に各クライアントのエントリがあります
 
-## エージェントに任せる (Claude Code) { #let-the-agent-do-it-claude-code }
+## エージェントを使ったセットアップ (Claude Code) { #let-the-agent-do-it-claude-code }
 
 このリポジトリと、公開されている wheel の両方に
-[Agent Skill](https://github.com/Cloto-dev/cpersona/tree/master/skills/cpersona-memory)
-が同梱されています。この skill は Claude Code にインストール手順を案内し、その後
+[Agent Skill](https://github.com/Cloto-dev/cpersona/tree/2.5.x/skills/cpersona-memory)
+が同梱されています。この skill は Claude Code にインストール手順を示し、その後
 *いつ* store / recall / archive すべきかを教えます。これが最短経路です:
 
 ```bash
@@ -35,8 +35,8 @@ git clone --depth 1 https://github.com/Cloto-dev/cpersona.git /tmp/cpersona
 mkdir -p ~/.claude/skills && cp -r /tmp/cpersona/skills/cpersona-memory ~/.claude/skills/
 ```
 
-あとは Claude Code にこう言うだけです: *「CPersona をセットアップして。永続記憶が
-ほしい」*。以下の手動手順は、それ以外のクライアント向け、および手で設定したい人向けです。
+その後、Claude Code に次のように指示するだけです: *「CPersona をセットアップして。永続記憶が
+ほしい」*。以下の手動手順は、それ以外のクライアント向け、および手動で設定したい人向けです。
 手順 5 は本来 skill が代行する部分です。記憶のトリガーを、頼まれなくても発火させる
 ための設定にあたります。
 
@@ -76,17 +76,16 @@ docker run -d --name cpersona -p 8402:8402 \
   -v cpersona-data:/data cpersona
 ```
 
-イメージは公開していないので、ビルドは手元で行ってください。動かす前に知っておく
-ことが 3 点あります:
+イメージは公開していないので、ビルドは手元で行ってください。実行前の注意点は次の 3 点です:
 
 - **このイメージが提供するのは Streamable HTTP トランスポート** (8402) です。
   MCP クライアントがサブプロセスとして起動する stdio の形にするには、`-i` を付けて
   明示します: `docker run -i --rm -e CPERSONA_TRANSPORT=stdio -v
   cpersona-data:/data cpersona`。
 - **`CPERSONA_AUTH_TOKEN` が無いと起動しません。** 公開したコンテナポートは、
-  プロセスがバインドした先へそのまま転送します。コンテナ内でバインドしていても、
-  コンテナ外から届かないことにはなりません。
-- **記憶はコンテナではなくボリュームに載ります。** データベースの置き場所は `/data` です。
+  プロセスがバインドした先へそのまま転送します。コンテナ内でバインドしても、
+  コンテナ外からのアクセスは遮断されません。
+- **記憶はコンテナではなくボリュームに保存されます。** データベースの置き場所は `/data` です。
   ここに何もマウントしないと、コンテナを置き換えた時点で記憶はすべて失われます。
   名前付きボリューム (上記) はそのまま動きます。ホストのディレクトリを bind mount
   する場合は所有権が引き継がれないので、uid `10001` が書ける状態にするか、
@@ -110,15 +109,14 @@ docker compose up -d
 ```
 
 真ん中の行は飛ばさないでください。これが無いと、embedding サーバーは最初の
-リクエストで重み (このモデルで約 800 MB) を取りに行きます。その間ポートは接続を
-受け付けますが、応答はできません。先にボリュームへ落としておけば、原因の分からない
-タイムアウトではなく、待っていればよい 1 ステップになります。
+リクエストで重み (このモデルで約 800 MB) をダウンロードします。その間ポートは接続を
+受け付けますが、応答はできません。事前にボリュームへダウンロードしておけば、原因不明のタイムアウトではなく、完了を待つだけの 1 ステップになります。
 
 embedding のポートは公開しません。CPersona は compose が作るネットワーク越しに
 到達し、それ以外から到達する必要はありません。イメージはどちらも手元でビルドし、
 embedding サーバーはリビジョンで固定してあるので、後日ビルドしても同じ組になります。
 
-記憶は `cpersona-data` ボリューム、モデルは `embedding-model` に載ります。
+記憶は `cpersona-data` ボリューム、モデルは `embedding-model` に保存されます。
 `docker compose down` はどちらも残し、`down -v` は消します。
 </details>
 
@@ -170,7 +168,7 @@ CPersona が読むのは **`embeddings`** だけです。`dimensions` はリフ�
   同一性を運ばないため、CPersona はバックエンドを埋め込みの*次元*だけで識別します。
   同じ次元の別モデルへの差し替えは検出できません。
 
-  修復ツールもここには届きません。`check_health(fix=true)` が再埋め込みするのは
+  修復ツールもこの場合は適用対象外です。`check_health(fix=true)` が再埋め込みするのは
   blob が NULL の行で、次元チェックは*長さ*の違う blob だけを NULL 化します。
   同一次元での差し替え後は全 blob が期待どおりの大きさなので、何も NULL 化されず、
   何も再埋め込みされません。既に blob を持つ行を強制的に再埋め込みするツールは
@@ -215,24 +213,22 @@ CPersona の既定値は jina-v5-nano (768 次元) に合わせて調整され�
 にあります。
 
 CPersona が必要とするのは URL だけです。ただし**参照サーバーをどう監視下で動かすか
-は重要**で、素直なやり方では動きません。
+は重要**で、単純な方法では動作しません。
 
-これはただの HTTP プロセスではなく MCP サーバーです。既定のトランスポートでは
-前景で stdio の MCP セッションを回し、REST `/embed` エンドポイントはバックグラウンド
-タスクとして提供します。つまり**プロセスの寿命は stdin に縛られています**。EOF で
+これは単なる HTTP プロセスではなく MCP サーバーです。既定のトランスポートでは
+前景で stdio の MCP セッションを実行し、REST `/embed` エンドポイントはバックグラウンド
+タスクとして提供します。つまり**プロセスの生存期間は stdin に依存しています**。EOF で
 セッションが終わり、`finally` 節が HTTP タスクを cancel します。
 
 サービスマネージャは stdin を `/dev/null` にしてプロセスを起動します。その形で
 立ち上げると、サーバーはポートを bind し `HTTP embedding endpoint started` を
 ログに出したうえで、**同じ秒のうちに終了コード 0 で終了します**。監視側は正常終了を
-見て、CPersona は誰も応答しない URL を向いたまま残ります。
+見て、CPersona は応答のない URL を参照したままになります。
 
-stdin を開いたままにしてください。サービスマネージャの下では、パイプを保持する何かを
-挟みます: `ExecStart=/bin/sh -c 'sleep infinity | cembedding'`。ターミナルでは端末が
+stdin を開いたままにしてください。サービスマネージャの下では、パイプを保持するプロセスを接続します: `ExecStart=/bin/sh -c 'sleep infinity | cembedding'`。ターミナルでは端末が
 既にその役割を果たしています。
 
-`EMBEDDING_TRANSPORT=streamable-http` は stdin を読まないので、監視下では素直に
-動きます。ただし REST `/embed` の**代わりに** MCP エンドポイントを提供するため、
+`EMBEDDING_TRANSPORT=streamable-http` は stdin を読まないので、監視下ではそのまま動作します。ただし REST `/embed` の**代わりに** MCP エンドポイントを提供するため、
 `/embed` に POST する CPersona の `http` モードでは選択肢になりません。
 
 ## 3. MCP クライアントに登録する { #3-register-cpersona-with-your-mcp-client }
@@ -255,8 +251,7 @@ stdin を開いたままにしてください。サービスマネージャの�
 
 「済」は、このページを書いた時点でメンテナのマシン上、そのクライアント自身のツ
 ールでエントリを書き、読み戻して確認したことを意味します。「ベンダーdocs」はク
-ライアントのドキュメントから形を転記したもので、ここでは実行していません。あな
-たのクライアントが受け付けるものと食い違ったら、正しいのはクライアントの方です。
+ライアントのドキュメントから形を転記したもので、ここでは実行していません。使用中のクライアントが受け付けるものと異なる場合は、クライアント側が正です。
 報告してください。
 
 **Claude Desktop** — `claude_desktop_config.json` に追加:
@@ -344,7 +339,7 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 }
 ```
 
-セットアップでつまずく原因は、たいてい次の 3 点です:
+セットアップで問題が発生する原因は、多くの場合、次の 3 点です:
 
 - **`CPERSONA_DB_PATH` は絶対パスにしてください。** 既定値 `data/cpersona.db` は
   *クライアントの*作業ディレクトリからの相対です。別の場所から起動された
@@ -355,7 +350,7 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
   動作し、劣化している旨を報告します。
 - `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` は `CPERSONA_EMBEDDING_MODE` /
   `CPERSONA_EMBEDDING_URL` の汎用エイリアスです。両方設定された場合は接頭辞つきが
-  優先されます。[設定リファレンス](configuration.md) は手を伸ばしそうな設定を扱っていますが、
+  優先されます。[設定リファレンス](configuration.md) は利用頻度の高い設定を扱っていますが、
   完全な一覧ではありません。いくつかの変数 (`CPERSONA_STORE_BLOB`、
   `CPERSONA_FTS_ENABLED`、`CPERSONA_EMBEDDING_API_KEY`、`CPERSONA_CALIBRATE_*` の
   2 つ、ほか数個) は、サーバーが読むにもかかわらずそこに載っていません。完全な
@@ -364,13 +359,13 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 ## 4. 動作を確認する { #4-verify-it-works }
 
 エージェントに何かを保存させ、*新しい*セッションでそれを想起させてください。
-セッション境界を越えることこそが目的です:
+記憶はセッション境界を越えて残る必要があります:
 
 > 「これを保存して: デプロイ手順は ops/deploy.md にある」
 >
 > …そして新しいセッションで: 「デプロイ手順について何か言っていたよね?」
 
-コーパスが実運用に入ったら、一度は走らせておきたい確認が 2 つあります:
+ストアに実データが入ったら、実行する確認が 2 つあります:
 
 - `check_health` — レジストリ駆動のヘルスチェック。判定は `status`、検出項目は
   重大度つき (`critical` / `warn` / `info`) で、`check_health(fix=true)` が機械的な
@@ -384,7 +379,7 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 
 ## 5. 記憶のトリガーを毎セッション発火させる { #5-make-the-memory-triggers-fire-in-every-session }
 
-登録はエージェントにツールを与えますが、頼まれなくても*使う*ようにはしません。
+登録はエージェントにツールを与えますが、明示的な指示なしに*使う*ようにはしません。
 セッション開始時の recall、決定時の store、セッション終了時の archive。これらは、
 会話がたまたま一致したときだけ発火する skill ではなく、クライアントが**毎**セッション
 読み込むファイルの中に置く必要があります。どのクライアントにもそのファイルが

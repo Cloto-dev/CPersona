@@ -7,7 +7,7 @@
 ### MCP Memory Server
 
 Persistent memory for AI agents, over MCP.
-One SQLite file you own. No LLM in the loop. Honest when recall degrades.
+One SQLite file you own. No LLM in the loop. Reports when recall degrades.
 
 [![PyPI](https://img.shields.io/pypi/v/cpersona)](https://pypi.org/project/cpersona/) [![CI](https://github.com/Cloto-dev/cpersona/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Cloto-dev/cpersona/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://github.com/Cloto-dev/cpersona/blob/master/pyproject.toml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/Cloto-dev/cpersona/blob/master/LICENSE) [![Sponsor](https://img.shields.io/badge/sponsor-Cloto--dev-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Cloto-dev)
 
@@ -42,12 +42,12 @@ One SQLite file you own. No LLM in the loop. Honest when recall degrades.
 
 Claude forgets everything between sessions. Every conversation starts from zero — no context about your project, your preferences, or what you discussed yesterday.
 
-cpersona fixes this. It's an [MCP](https://modelcontextprotocol.io/) server that stores memories in a local SQLite file and retrieves them through hybrid search. Claude remembers you. It runs against any MCP-compatible host — [Claude Desktop](https://claude.ai/download), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [ClotoCore](https://github.com/Cloto-dev/ClotoCore) (the AI agent platform where cpersona originated, and whose memory layer it is), or a client of your own.
+cpersona fixes this. It's an [MCP](https://modelcontextprotocol.io/) server that stores memories in a local SQLite file and retrieves them through hybrid search. It runs against any MCP-compatible host — [Claude Desktop](https://claude.ai/download), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [ClotoCore](https://github.com/Cloto-dev/ClotoCore) (the AI agent platform where cpersona originated, and whose memory layer it is), or a client of your own.
 
 ## Quick Start
 
 > **Setting this up as an AI agent?** Read the
-> [Agent Skill](https://github.com/Cloto-dev/cpersona/blob/master/skills/cpersona-memory/SKILL.md)
+> [Agent Skill](https://github.com/Cloto-dev/cpersona/blob/2.5.x/skills/cpersona-memory/SKILL.md)
 > — `skills/cpersona-memory/SKILL.md` in a clone of this repository — and follow
 > it end to end. It is the complete procedure: install, embedding server,
 > registration, **and the two steps a quick start tends to skip** — verifying
@@ -87,9 +87,9 @@ Any endpoint implementing the [embedding contract](https://cloto-dev.github.io/C
 claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"],"env":{"CPERSONA_DB_PATH":"/home/you/.claude/cpersona.db","EMBEDDING_MODE":"http","EMBEDDING_HTTP_URL":"http://127.0.0.1:8401/embed"}}' -s user
 ```
 
-**4. Verify from a new session** — ask the agent to `store` something, then `recall` it in a *fresh* session. Surviving the session boundary is the whole point.
+**4. Verify from a new session** — ask the agent to `store` something, then `recall` it in a *fresh* session. The memory has to survive the session boundary.
 
-**5. Make it stick** — registration gives the agent the tools. It does not tell the next session to use them, or which `agent_id` holds the memories: recall is scoped to an exact `agent_id`, so a session that guesses the wrong one gets nothing back. Persist the short policy block into the file your client loads every session (`~/.claude/CLAUDE.md`, `AGENTS.md`, …) — [Getting Started §5](https://cloto-dev.github.io/CPersona/getting-started/#5-make-the-memory-triggers-fire-in-every-session).
+**5. Make the memory triggers fire in every session** — registration gives the agent the tools. It does not tell the next session to use them, or which `agent_id` holds the memories: recall is scoped to an exact `agent_id`, so a session that guesses the wrong one gets nothing back. Persist the short policy block into the file your client loads every session (`~/.claude/CLAUDE.md`, `AGENTS.md`, …) — [Getting Started §5](https://cloto-dev.github.io/CPersona/getting-started/#5-make-the-memory-triggers-fire-in-every-session).
 
 At startup the server asks pypi.org whether a newer release exists and tells the
 calling agent through `recall`; set `CPERSONA_UPDATE_CHECK=false` to turn that
@@ -102,7 +102,7 @@ walkthrough: [Getting Started](https://cloto-dev.github.io/CPersona/getting-star
 
 - **Hybrid search** — vector (the layer an embedding server powers), FTS5
   (trigram, so it works on Japanese and other space-less scripts) and keyword,
-  fused by rank or relative score. The FTS and keyword layers rescue what vectors
+  fused by rank or relative score. The FTS and keyword layers catch what vectors
   miss: identifiers, error strings, exact names.
 - **Three memory types** — facts, session summaries and an accumulated profile.
 - **Zero LLM dependency** — cpersona never calls a generative model; your agent
@@ -112,9 +112,9 @@ walkthrough: [Getting Started](https://cloto-dev.github.io/CPersona/getting-star
 - **Single-file SQLite** — no external database; `sqlite3 .backup` copies the
   corpus (the calibration sidecar beside it needs copying too).
 - **Operable** — auto-calibrated thresholds, a health check with auto-repair, an
-  advisory when the embedding layer dies, JSONL export/import, agent-to-agent merge.
+  advisory when the embedding layer becomes unavailable, JSONL export/import, agent-to-agent merge.
 - **Isolation** — `agent_id`, `project_id` and `channel` let several agents and
-  projects share one database without bleeding into each other.
+  projects share one database while staying isolated from each other.
 
 How it fits together: [Architecture](https://cloto-dev.github.io/CPersona/architecture/) ·
 what the tools do: [Tools](https://cloto-dev.github.io/CPersona/tools/) ·
@@ -129,7 +129,7 @@ Measured on LMEB (Long-horizon Memory Embedding Benchmark, arXiv:2603.12572) —
 | all-MiniLM-L6-v2 | 22M | 384 | 43.67 | **50.10** | +6.43 |
 | bge-m3 | 568M | 1024 | 56.83 | **57.66** | +0.83 |
 
-Track B lands at or above Track A on both models: the fusion layers add signal rather than merely persisting vectors, and a weaker embedding gains more because the FTS5/keyword layers rescue what its vectors miss. How to read the deltas, the noise envelope, the measurement harness and the reproduction regime: [`benchmarks/`](https://github.com/Cloto-dev/cpersona/blob/master/benchmarks/README.md).
+Track B lands at or above Track A on both models: the fusion layers add signal rather than merely persisting vectors, and a weaker embedding gains more because the FTS5/keyword layers catch what its vectors miss. How to read the deltas, the noise envelope, the measurement harness and the reproduction regime: [`benchmarks/`](https://github.com/Cloto-dev/cpersona/blob/master/benchmarks/README.md).
 
 ## Documentation
 
@@ -139,7 +139,7 @@ Track B lands at or above Track A on both models: the fusion layers add signal r
 |---|---|
 | [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) | Install, embedding server, client registration, verification |
 | [Behavior Contracts](https://cloto-dev.github.io/CPersona/behavior-contracts/) | What you may rely on: recall ordering, dedup, scan window, response shapes |
-| [Tools](https://cloto-dev.github.io/CPersona/tools/) | Every tool, grouped by what you reach for it for |
+| [Tools](https://cloto-dev.github.io/CPersona/tools/) | Every tool, grouped by purpose |
 | [Architecture](https://cloto-dev.github.io/CPersona/architecture/) | Storage, the retrieval pipeline, isolation axes |
 | [Roadmap](https://cloto-dev.github.io/CPersona/roadmap/) | What each release line is for and may break; planned retrieval features and the scale ladder |
 | [Operations Runbook](https://cloto-dev.github.io/CPersona/operations/) | Backup, degradation detection, tuning, CJK guidance, corpus sync |
@@ -188,8 +188,7 @@ The same page covers CPersona, ClotoCore and the other projects published
 under that account; sponsorship goes toward development time, testing
 and infrastructure, documentation and maintenance.
 
-Money is not the only thing that helps, and it is not the thing this project
-needs most. Starring the repository, saying which part of the setup was
+Financial support is not the only form of help, and it is not the one this project needs most. Starring the repository, saying which part of the setup was
 confusing, filing a reproducible issue, or correcting a sentence in the
 documentation all move it forward.
 

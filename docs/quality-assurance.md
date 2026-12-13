@@ -44,12 +44,12 @@ enforced by AST- and behaviour-level gates in the pytest suite, run on Python
 - identity and dedup probes carry the project and channel axes;
 - `check_health` performs no embedding network I/O while holding the lock.
 
-A gate of this kind fails on the call site that forgot the rule. That is what
+A gate of this kind fails on the call site that does not follow the rule. That is what
 separates it from a test that happens to cover today's call sites.
 
 ## Documented facts are gated too
 
-Hand-written numbers rot. The schema version and environment-variable defaults
+Hand-written numbers go out of date. The schema version and environment-variable defaults
 stated in the docs are checked against the source that defines them, so a doc
 that disagrees with the code fails CI rather than misleading a reader.
 
@@ -80,7 +80,7 @@ gate, not as a pass.
 ## Release lifecycle
 
 The release process itself is specified in
-[RELEASE_LIFECYCLE_STANDARD](RELEASE_LIFECYCLE_STANDARD.md) (v1.0), piloted here
+[RELEASE_LIFECYCLE_STANDARD](RELEASE_LIFECYCLE_STANDARD.md), piloted here
 as the reference implementation for Cloto-family projects. Which line to run,
 and how long a line keeps receiving fixes, is
 [SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md).

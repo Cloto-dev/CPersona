@@ -1,9 +1,9 @@
-<!-- i18n-source: docs/faq.md@blob:7c70780a6b962fc1647628b8c7a56577bc8d091a -->
+<!-- i18n-source: docs/faq.md@blob:1661a4d3d7633c14079d99066060bc54a81c331e -->
 
 # FAQ
 
 > **対象: CPersona {{ version_line }}。** 実運用オペレーターから実際に寄せられた質問
-> (匿名化済み) を種にしています。ここには短い回答だけを置きます。正確な詳細は
+> (匿名化済み) を基にしています。ここには短い回答だけを置きます。正確な詳細は
 > [挙動契約](behavior-contracts.md) と [運用 Runbook](operations.md)
 > (いずれも英語が正本) にあります。
 
@@ -17,15 +17,15 @@ hit@k を評価するときは**末尾から**数えてください。先頭か�
 反転します。`recall_with_context` は別契約で、時系列マージを返します。
 → [契約 §1](behavior-contracts.md#1-recall-return-order-last-is-best)
 
-### 最新の決定が古い決定に負け続けます。新しさを勝たせるには？ { #my-newest-decisions-keep-losing-to-older-ones-how-do-i-make-recency-win }
+### 最新の決定が古い決定より下位になり続けます。新しさを優先するにはどうすればよいですか？ { #my-newest-decisions-keep-losing-to-older-ones-how-do-i-make-recency-win }
 
 優先順に:
 
-1. **負けたら実害が出る事実を recall に賭けない。** 現行の決定は決定的に
+1. **見落としてはならない事実は recall に頼らない。** 現行の決定は決定的に
    注入される面 (`CLAUDE.md` / system prompt) に置き、記憶は「問われたときに
    見つかるべきもの」に使います。
 2. **追記でなく上書き。** 置き換えられた決定は `update_memory` で書き換えます。
-   検索空間に存在しない古い決定は、勝ちようがありません。
+   検索空間に存在しない古い決定は、ランキングで上位になることはありません。
 3. その上で必要なら `CPERSONA_CONFIDENCE_ENABLED=true` を設定します。時間減衰が
    ランキングに混ざります。ただし順序と品質ゲートが fusion mode から confidence
    に切り替わる点に注意し、切り替え後に `calibrate_threshold` を一度実行して
@@ -46,26 +46,24 @@ hit@k を評価するときは**末尾から**数えてください。先頭か�
 
 ファイル監視も upsert も組み込まれていません。CPersona は受動サーバーで、
 投入は常に呼び出し側が駆動します。サポートされるパターンは 2 つです。(A) 索引
-専用の `agent_id` を切り、変更時に丸ごと再構築する方法 (まず推奨。差分ロジックが
+専用の `agent_id` を割り当て、変更時に全体を再構築する方法 (まず推奨。差分ロジックが
 不要で、常に正本と一致していることを証明できます)。(B) 呼び出し側で content-hash
-台帳を持ち、変更チャンクを `update_memory` で更新する方法。唯一の罠は、*変更
-された*内容を同じ `msg_id` で再 store しても、**何も告げられず skip** され、
-更新されないことです。
+台帳を持ち、変更チャンクを `update_memory` で更新する方法。唯一の注意点は、*変更された*内容を同じ `msg_id` で再 store しても、**通知なしで skip** され、更新されないことです。
 → [コーパス索引パターン](operations.md#corpus-indexing-and-sync-patterns)
 
 ### 日本語 (CJK) コーパスでは何を設定すべきですか？ { #what-should-i-tune-for-a-japanese-or-other-cjk-corpus }
 
-`CPERSONA_RECALL_MODE=rsf` を設定します。それだけです。rsf モードは FTS5 の弱い
+`CPERSONA_RECALL_MODE=rsf` を設定します。追加の設定は不要です。rsf モードは FTS5 の弱い
 CJK トークナイズを補うために存在します。既定の埋め込みモデルは、クエリと記憶が
 固有名詞・識別子のアンカーを共有すると強く、語彙が重ならない純粋な概念一致には
 弱い性質があります。具体的なアンカー語を入れてクエリを書くのは、正しい適応です。
 → [日本語 / CJK コーパス](operations.md#japanese-and-cjk-corpora)
 
-### recall の結果が少なすぎます。実際に効くつまみはどれですか？ { #recall-returns-too-few-results-which-knob-actually-widens-the-gate }
+### recall の結果が少なすぎます。ゲートを広げる設定はどれですか？ { #recall-returns-too-few-results-which-knob-actually-widens-the-gate }
 
 `set_recall_precision(agent_id, "lenient")` です。既定の fusion mode では実質
-*唯一*のポリシーつまみになります。`CPERSONA_AUTOCUT_MIN_RESULTS` は `rsf` /
-`rrf` では何もしません (autocut はランク融合スコアでは意図的に不発です)。
+*唯一*のポリシー設定になります。`CPERSONA_AUTOCUT_MIN_RESULTS` は `rsf` /
+`rrf` では何もしません (autocut はランク融合スコアでは意図的に動作しません)。
 fused gate 全体の無効化は、最後の手段です。
 → [recall のチューニング](operations.md#tuning-recall)
 
@@ -73,7 +71,7 @@ fused gate 全体の無効化は、最後の手段です。
 
 何も削除されず、何も壊れません。この定数は*ベクトル走査窓*であって、保存上限では
 ありません。窓より古い行も FTS・keyword 経路からは届きます。大規模コーパスでは
-env で窓を上げてください。それが想定された使い方で、アーカイブ運用は不要です。
+環境変数で走査窓のサイズを引き上げてください。それが想定された使い方で、アーカイブ運用は不要です。
 → [契約 §4](behavior-contracts.md#4-the-vector-scan-window-cpersona_max_memories)
 
 ### `archive_episode` はどの頻度で？過去分の一括投入は害がありますか？ { #how-often-should-archive_episode-run-and-does-bulk-backfill-hurt }
@@ -81,7 +79,7 @@ env で窓を上げてください。それが想定された使い方で、ア�
 想定頻度は、セッション終了ごとに 1 件です。
 
 エピソード境界ペナルティは現セッションの記憶を穏やかに優先します (境界より古い
-記憶は下限で半減)。そして境界は単に最新エピソードのタイムスタンプなので、
+記憶は下限で半減)。そして境界は最新エピソードのタイムスタンプなので、
 **過去の会話を一括投入すると境界が投入時刻に動き、それより古い全記憶が
 ペナルティ対象になります**。エピソードの backfill はしないか、する間だけ
 ペナルティを無効化 (`CPERSONA_EPISODE_PENALTY_ENABLED=false`) してください。
@@ -90,7 +88,7 @@ env で窓を上げてください。それが想定された使い方で、ア�
 ### `lock_memory` で記憶の順位は上がりますか？ { #does-lock_memory-make-a-memory-rank-higher }
 
 いいえ。lock は削除・編集からの保護です。ランキングには影響せず、locked でも
-recall で負けることはあります。「失われては困る」なら lock、「常にコンテキストに
+recall で下位になることはあります。「失われては困る」なら lock、「常にコンテキストに
 あってほしい」なら決定的注入です。
 
 プロフィール (`update_profile`) が確実に浮上する経路になるのは、confidence
@@ -115,19 +113,18 @@ scoring が on のときだけです。off (既定) ではプロフィール行�
 クラウド同期フォルダの外に置きます。
 → [バックアップとリストア](operations.md#backup-and-restore)
 
-### 埋め込みサーバーが死んだことに気づくには？ { #how-do-i-notice-the-embedding-server-died }
+### 埋め込みサーバーが停止したことに気づくには？ { #how-do-i-notice-the-embedding-server-died }
 
-自分で見張る必要はありません。劣化中の recall には `advisory` フィールドが付き
+独自に監視する必要はありません。劣化中の recall には `advisory` フィールドが付き
 (エージェントに表示させてください)、行を書いた `store` は `embedded: true|false`
 を報告し、`check_health(fix=true)` が停止中に書かれた行を修復します。
 
-ただし `embedded` だけを見張らないでください。`skipped` や `rejected` の store は
+ただし `embedded` だけを監視しないでください。`skipped` や `rejected` の store は
 このキーを持たないため、コーパスに既にある内容を再 store しても、encoder に
-ついては何も分かりません。また `check_health` が緑なだけでは、エンドポイントの
-生存証明になりません。
+ついては何も分かりません。`check_health` が正常であるだけでは、エンドポイントの生存証明になりません。
 → [埋め込みサーバー停止の検知](operations.md#detecting-a-dead-embedding-server)
 
-### CPersona が LLM で記憶を統合・要約する日は来ますか？ { #will-cpersona-ever-merge-or-summarize-memories-with-an-llm }
+### 今後、CPersona が LLM で記憶を統合・要約することはありますか？ { #will-cpersona-ever-merge-or-summarize-memories-with-an-llm }
 
 来ません。*サーバーは生成モデルを呼ばない*ことは不変の核ドクトリンです。
 モデルとの通信は embedding だけなので、記憶自体に API コストがなく、決定論的に
@@ -135,12 +132,12 @@ scoring が on のときだけです。off (既定) ではプロフィール行�
 
 将来ラインで計画されている想起側の機能も、決定論的な SQL と純関数の範囲に留まり、
 生成文ではなく出典を追跡できる結果を返し、元の記憶を改変も置換もしません。
-意味的な要約は従来どおり呼び出し側エージェントの仕事で、その結果の置き場が
+意味的な要約は従来どおり呼び出し側エージェントの役割で、その結果の保存先が
 `archive_episode` です。
 
 ### 支援しないと CPersona は使えませんか？ { #do-i-have-to-sponsor-anything-to-use-cpersona }
 
-いいえ。MIT ライセンスであり、支援しない人に対して何かを出し惜しみすることは
+いいえ。MIT ライセンスであり、支援していない利用者に対して提供を制限することは
 ありません。有料ティアも、支援者限定ビルドも無く、issue の扱いにも影響しません。
-[支援について](sponsorship.md)に「買うもの・買わないもの」と、お金がかからない
+[支援について](sponsorship.md)に「買うもの・買わないもの」と、費用のかからない
 助け方を書いています。
