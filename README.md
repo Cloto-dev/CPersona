@@ -53,7 +53,7 @@ Already keeping memories elsewhere — ChatGPT, Gemini or Claude memory, a `MEMO
 vault? Say *"Bring my memories into CPersona."* The plugin's onboarding skill finds them, shows a
 plan, and moves or indexes them without touching the originals.
 
-**By hand**, in three steps:
+**By hand**, in four steps:
 
 ```bash
 # 1. Run an embedding server (recommended; it powers vector search)
@@ -66,7 +66,7 @@ claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"
 # 3. In a new session, ask the agent to store something, then recall it in another new session
 
 # 4. See what it remembers, in the browser
-cpersona dashboard
+uvx cpersona dashboard
 ```
 
 [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) covers the other clients,
@@ -123,7 +123,7 @@ Bug fixes, tests and documentation can be sent as a pull request straight away. 
 database schema, the tool contracts or the tool list, open an issue first.
 [CONTRIBUTING.md](https://github.com/Cloto-dev/cpersona/blob/master/CONTRIBUTING.md) has the setup —
 no embedding server is needed to run the
-**~4,600 test functions** — and the three checks CI runs.
+**~5,100 test functions** — and the three checks CI runs.
 
 Questions and ideas are welcome in [Discussions](https://github.com/Cloto-dev/cpersona/discussions).
 A sentence in the docs that confused you is worth reporting too: it is a defect of its own.

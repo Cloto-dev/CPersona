@@ -236,10 +236,14 @@ A `store` that reaches the handler carries `result`: `stored` (row written),
 `skipped` (dedup hit or persistence paused — nothing wrong), or `rejected`
 (refused, with `reason`).
 
-One layer sits above that and answers in the generic shape instead. With an
-ACL configured, a call the client is not permitted to make returns
-`{ok: false, error: "permission_denied", tool, client_id}` and no `result`.
-Branch on `ok is false` first, then on `result`.
+One layer sits above that. With an ACL configured, a call the client is not
+permitted to make returns
+`{ok: false, error: "permission_denied", tool, client_id}`. A denied `store` or
+`declare_associations` also carries `result: "rejected"`, and a denied `store`
+sent with `lock: true` carries `locked: false`, because those tools promise
+`result` on every response and `store` promises `locked` under `lock: true`.
+Branch on `ok is false` first, and tell a denial from a handler's refusal by
+`error: "permission_denied"`, not by a missing `result`.
 
 ## 6. Autocut fires only on similarity-scale signals
 

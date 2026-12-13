@@ -144,8 +144,8 @@ full-text index uses the FTS5 trigram tokenizer, which first shipped in 3.34.
 Check with `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`. On an
 older SQLite the first start stops with `no such tokenizer: trigram`. Run the
 server on a Python built with a newer SQLite, or set
-`CPERSONA_FTS_ENABLED=false` to skip that index; recall then has no keyword
-channel.
+`CPERSONA_FTS_ENABLED=false` to skip that index; keyword search over memories
+then falls back to a `LIKE` scan, and episodes get no keyword search.
 → [Getting Started: prerequisites](getting-started.md#prerequisites)
 
 ### Will CPersona ever merge or summarize memories with an LLM?
