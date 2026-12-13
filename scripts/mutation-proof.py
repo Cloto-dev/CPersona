@@ -6537,8 +6537,8 @@ MUTATIONS += [
         tests=('tests/test_mutation_proof_shard.py',),
         target="mutation proof — the CI shards together run every mutation once",
         file='scripts/mutation-proof.py',
-        find='    return mutations[i - 1 :: n]\n',
-        replace='    return mutations[i :: n]\n',
+        find='    return dealt[i - 1 :: n]\n',
+        replace='    return dealt[i :: n]\n',
         breaks="the first mutation of every shard is never applied, and no job goes red for it",
         expect='test_mutation_proof_shard.py::test_the_shards_together_run_every_mutation_exactly_once',
     ),
@@ -13581,6 +13581,16 @@ MUTATIONS += [
         breaks='a relay that asks again with each request holds each one for a second while a 2.7.0a1 service will not stop',
         expect='test_local_service.py::test_a_2_7_0a1_service_that_does_not_stop_gets_no_second_beside_it',
     ),
+    Mutation(
+        id='M1505',
+        tests=('tests/test_mutation_proof_shard.py',),
+        target='mutation-proof — the equivalent mutants are dealt first, so they fall in different shards',
+        file='scripts/mutation-proof.py',
+        find='    dealt = [m for m in mutations if m.equivalent] + [m for m in mutations if not m.equivalent]\n',
+        replace='    dealt = list(mutations)\n',
+        breaks='two equivalent mutants, each a whole-suite run, land in one shard and run it past the job time limit on a slow runner',
+        expect='test_mutation_proof_shard.py::test_no_two_equivalent_mutants_share_a_shard_while_the_shards_are_enough',
+    ),
 ]
 
 
@@ -13797,19 +13807,27 @@ def missing_test_files(selected: list[Mutation]) -> list[str]:
 
 
 def shard(mutations: list[Mutation], spec: str) -> list[Mutation]:
-    """The `i/N` share of `mutations`: every Nth one, from position i - 1.
+    """The `i/N` share of `mutations`: every Nth one, from position i - 1, with
+    the equivalent mutants dealt first.
 
     The N shares of a list are disjoint and together are the whole list, so
     running every shard runs every mutation exactly once. Taking positions in
     turn keeps the shares within one mutation of each other in size, and
     spreads the mutations of one area (which sit together in the list) across
     the shards.
+
+    An equivalent mutant runs the whole suite (see `verdict`), several minutes
+    on a CI runner, where any other mutant runs its own test files. Left at its
+    place in the list, two of them fell in one shard, which ran into the job's
+    time limit when the runner was slow. Dealt first, they go to different
+    shards while there are no more of them than shards.
     """
     match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", spec)
     if not match or int(match.group(1)) > int(match.group(2)):
         raise SystemExit(f"--shard takes i/N with 1 <= i <= N, not {spec!r}")
     i, n = int(match.group(1)), int(match.group(2))
-    return mutations[i - 1 :: n]
+    dealt = [m for m in mutations if m.equivalent] + [m for m in mutations if not m.equivalent]
+    return dealt[i - 1 :: n]
 
 
 def main() -> int:
