@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/operations.md@blob:d60f6bbc5f626ca3d1caed836b5931c6cc277e22 -->
+<!-- i18n-source: docs/operations.md@blob:7d48cc12b8b1881e716a6519f881f6c8acbda723 -->
 
 # 運用 Runbook
 
@@ -220,7 +220,9 @@ Claude Code と Codex のどちらにも 3 つのフックを入れます。セ�
 ([契約 §12](behavior-contracts.md#12-scores-order-one-response-they-do-not-say-whether-an-answer-exists))。
 手で登録したい場合のソースは
 [`plugin/scripts/cpersona_hooks.py`](https://github.com/Cloto-dev/CPersona/blob/master/plugin/scripts/cpersona_hooks.py)
-です (標準ライブラリだけで書いています)。
+です (標準ライブラリだけで書いています)。インストール済みのパッケージは、自身の Python で
+同じフックを `cpersona hook session-start`、`cpersona hook prompt`、`cpersona hook compact`
+として実行します。スクリプトを動かす別の Python が無いホスト向けです。
 
 Windows では、次の 2 つの誤りが気づかないうちに失敗を招きます。ある実運用の利用者は、手で登録した
 フックで両方に当たり、5 日間 recall が一度も働きませんでした。プラグインのフックは両方に対処しています。

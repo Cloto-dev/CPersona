@@ -8,12 +8,14 @@
 # local virtualenv into the image.
 #
 # The admitted set is exactly what building the wheel reads, which is the same
-# set pyproject's sdist declares: the package, the skills it force-includes, and
-# the three files hatchling opens (metadata, readme, licence).
+# set pyproject's sdist declares: the package, the skills and the hook script it
+# force-includes, and the three files hatchling opens (metadata, readme, licence).
+# tests/test_agent_plugin.py holds the two lists, and the Dockerfile's COPY lines, together.
 *
 
 !cpersona/
 !plugin/skills/
+!plugin/scripts/cpersona_hooks.py
 !pyproject.toml
 !README.md
 !LICENSE

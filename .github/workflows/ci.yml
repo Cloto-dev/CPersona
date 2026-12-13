@@ -340,6 +340,19 @@ jobs:
               'the server reports %s while running %s' % (reported, cpersona.__version__)
           )
           "
+      - name: Run the agent hooks through the installed command (never from the checkout)
+        # The wheel carries the plugin's hook script (pyproject force-include), so an
+        # install with no other Python on PATH runs the hooks as `cpersona hook <event>`.
+        # Only an installed wheel shows the copy took: in the checkout, the command
+        # falls back to the plugin's own file.
+        run: |
+          cd /tmp
+          out=$(printf '{"prompt": "what did we decide about the export directory"}' | /tmp/smoke/bin/cpersona hook prompt)
+          echo "$out"
+          case "$out" in
+            *'"hookEventName": "UserPromptSubmit"'*) ;;
+            *) echo "the installed command added no note" >&2; exit 1 ;;
+          esac
 
   mutation-proof-shard:
     # First increment: the 2.5.2 refactor seams are guarded by

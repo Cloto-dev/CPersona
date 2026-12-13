@@ -331,3 +331,83 @@ def test_the_command_falls_back_to_python_when_python3_is_missing(tmp_path):
     )
     _note(run, "SessionStart")
     assert shutil.which("python3", path=str(tmp_path)) is None
+
+
+# --- the same hooks through `cpersona hook` ----------------------------------------------
+# A desktop install puts no Python on PATH, so the host cannot run the script itself. The
+# package's command runs the plugin's own file (the wheel carries a copy made from it), so
+# a host that calls `cpersona hook <event>` gets exactly what the script gives.
+
+
+@pytest.mark.parametrize(
+    ("event", "fields"),
+    [
+        ("session-start", {"source": "startup"}),
+        ("session-start", {"source": "resume"}),
+        ("compact", {"source": "compact"}),
+        ("prompt", {"prompt": PROMPT}),
+        ("prompt", {"prompt": "/help"}),
+    ],
+)
+def test_the_command_answers_each_event_as_the_script_does(event, fields):
+    script = _run([str(HOOK), event], _payload(**fields))
+    command = _run(["-m", "cpersona", "hook", event], _payload(**fields))
+    assert command.returncode == script.returncode == 0, command.stderr
+    assert command.stdout == script.stdout
+    # The cases that add a note do add one, so the equality is not two empty outputs.
+    assert bool(script.stdout) == (fields.get("source") in ("startup", "compact") or fields.get("prompt") == PROMPT)
+
+
+def test_the_command_with_no_script_adds_nothing_and_does_not_block(monkeypatch, tmp_path, capsys):
+    from cpersona import entry
+
+    monkeypatch.setattr(entry, "HOOK_SCRIPTS", (tmp_path / "a.py", tmp_path / "b.py"))
+    assert entry._hook_command(["prompt"]) == 0
+    out = capsys.readouterr()
+    assert out.out == "" and "not installed" in out.err
+
+
+def test_the_packaged_copy_is_run_before_the_checkout_s(monkeypatch, tmp_path):
+    from cpersona import entry
+
+    packaged, checkout = tmp_path / "packaged.py", tmp_path / "checkout.py"
+    packaged.write_text("def main(argv):\n    return 11 if argv[1:] == ['prompt'] else 12\n", encoding="utf-8")
+    checkout.write_text("def main(argv):\n    return 21\n", encoding="utf-8")
+    monkeypatch.setattr(entry, "HOOK_SCRIPTS", (packaged, checkout))
+    assert entry._hook_command(["prompt"]) == 11
+    packaged.unlink()
+    assert entry._hook_command(["prompt"]) == 21
+
+
+def test_the_wheel_carries_the_script_where_the_command_looks():
+    import tomllib
+
+    from cpersona import entry
+
+    build = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]
+    target = build["wheel"]["force-include"]["plugin/scripts/cpersona_hooks.py"]
+    assert (ROOT / target).parent == entry.HOOK_SCRIPTS[0].parent and Path(target).name == entry.HOOK_SCRIPTS[0].name
+    assert entry.HOOK_SCRIPTS[1] == HOOK
+    assert "/plugin/scripts/cpersona_hooks.py" in build["sdist"]["include"]
+
+
+def test_the_image_build_admits_and_copies_what_the_sdist_declares():
+    # The image builds the wheel from an allowlisted context; a file the wheel
+    # force-includes but the allowlist leaves out fails the build ("metadata-generation-failed").
+    import tomllib
+
+    sdist = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]["sdist"]
+    declared = {entry.strip("/") for entry in sdist["include"]}
+    admitted = {
+        line[1:].strip().rstrip("/")
+        for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.startswith("!")
+    }
+    assert admitted == declared
+    copied = set()
+    for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if words[:1] == ["COPY"] and not any(w.startswith("--from") for w in words):
+            copied.update(w.rstrip("/") for w in words[1:-1])
+    assert declared <= copied, declared - copied
+

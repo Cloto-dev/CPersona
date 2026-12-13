@@ -7,6 +7,9 @@ arguments and the environment alone.
 
 - ``cpersona dashboard [...]`` opens the read-only dashboard.
 - ``cpersona service list|stop [KEY]`` lists or stops local services.
+- ``cpersona hook session-start|prompt|compact`` runs the agent plugin's hook for
+  that event with this package's Python, for a host that has no other Python to
+  run the plugin's script with.
 - ``cpersona import ROOT --profile NAME`` reads another system's memories and
   reports what bringing them in would carry; with ``--write`` it sends them to
   the store's local service.
@@ -15,9 +18,36 @@ arguments and the environment alone.
 - Anything else starts the server in this process, as before.
 """
 
+import importlib.util
 import json
 import os
 import sys
+from pathlib import Path
+
+#: Where the plugin's hook script is, in the order looked at: the copy the wheel
+#: carries inside the package (pyproject.toml, force-include), then the plugin's
+#: own file in a source checkout. The plugin's file is the one source; the wheel's
+#: copy is made from it at build time.
+HOOK_SCRIPTS = (
+    Path(__file__).with_name("agent_hooks.py"),
+    Path(__file__).resolve().parent.parent / "plugin" / "scripts" / "cpersona_hooks.py",
+)
+
+
+def _hook_command(args: list[str]) -> int:
+    """Run the plugin's hook for the event named in ``args``.
+
+    A hook never blocks its host: with no script to run, it adds nothing and
+    exits 0, as the script itself does on input it cannot read.
+    """
+    script = next((path for path in HOOK_SCRIPTS if path.is_file()), None)
+    if script is None:
+        print("cpersona hook: the hook script is not installed", file=sys.stderr)
+        return 0
+    spec = importlib.util.spec_from_file_location("cpersona_agent_hooks", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main(["cpersona hook", *args])
 
 
 def _service_command(args: list[str]) -> int:
@@ -43,6 +73,8 @@ def run() -> None:
         sys.exit(dashboard_main(sys.argv[2:]))
     if sys.argv[1:2] == ["service"]:
         sys.exit(_service_command(sys.argv[2:]))
+    if sys.argv[1:2] == ["hook"]:
+        sys.exit(_hook_command(sys.argv[2:]))
     if sys.argv[1:2] == ["import"]:
         from cpersona.importer.cli import main as import_main
 
