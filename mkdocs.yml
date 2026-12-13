@@ -110,6 +110,7 @@ plugins:
             Home: ホーム
             Getting Started: はじめに
             Architecture: アーキテクチャ
+            Answering from memory: 記憶からの回答
             Roadmap: ロードマップ
             Reliable Recall (2.6): Reliable Recall (2.6 系)
             Memory Intelligence (2.7): Memory Intelligence (2.7 系)
@@ -290,6 +291,7 @@ nav:
   - Guide:
       - Getting Started: getting-started.md
       - Architecture: architecture.md
+      - Answering from memory: reconstruct.md
       - Upgrading to 2.6: upgrading-to-2.6.md
       - FAQ: faq.md
       - Troubleshooting: troubleshooting.md

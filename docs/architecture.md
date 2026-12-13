@@ -173,6 +173,9 @@ the caller can see:
    This is deliberate: LLMs attend most strongly to the end of their context,
    so the best memory is placed nearest the injection point.
 
+`reconstruct` runs the same search and returns items that quote records,
+rather than rows: [Answering from memory](reconstruct.md) describes it.
+
 Two bounds sit on either side of fusion. `CPERSONA_MAX_MEMORIES` is the
 vector retriever's
 [scan window](behavior-contracts.md#4-the-vector-scan-window-cpersona_max_memories),
@@ -181,6 +184,32 @@ not a storage cap, and it bounds what fusion ever gets to see. The
 when enabled (it is off by default from 2.6.0a7), works on the other side: it
 multiplies the *already fused* score of memories older than the most recent
 `archive_episode`, before the gate runs.
+
+## Reaching past the scan window
+
+Vector search ranks only the newest `CPERSONA_MAX_MEMORIES` records. Older
+records stay in the store and stay reachable by keyword, and four mechanisms
+reach them by meaning or by time. All but the time cue stay off until you turn
+them on or build the index they need.
+
+| Mechanism | What it does | How it is turned on |
+| --- | --- | --- |
+| Reach | Ranks the records between the window and `CPERSONA_VECTOR_REACH` as a second list, whose vote in the fusion is cut to `CPERSONA_VECTOR_FAR_LIMIT` rows | `CPERSONA_VECTOR_REACH` above the window |
+| Coarse index | Keeps a one-bit code per record past the window, searched first, and re-ranks its best 256 candidates exactly | built by `python -m cpersona.vector_index build`; nothing builds it automatically |
+| Far seats | Holds two places in the result for the best records the coarse index finds past both the window and the reach | `CPERSONA_FAR_SEATS_ENABLED=true`, and a coarse index |
+| Time cue | `time_cue` on `recall` or `reconstruct` also searches the period it names. Rows from that period move up by at most 3, 2 or 1 places (for `sure`, `likely` or `vague`), and as many places are held for records the period holds and the answer does not. Past the window it searches through the coarse index when there is one | used whenever a request says when |
+
+A time cue never removes or re-scores a row. It is widened once when its period
+holds nothing, and ignored when the period starts within the last 24 hours,
+since such a period points only at today. A recall in a scope with at least
+1,000 records with a vector past the window and no coarse index says so once per
+session, with the command that builds one.
+
+Design records: [reach in the scan window](SCAN_WINDOW_REACH_DESIGN.md),
+[reach, recency and the far vote](REACH_AND_RECENCY_PLAN.md),
+[binary coarse search](BINARY_COARSE_SEARCH_DESIGN.md),
+[the recall process](RECALL_PROCESS_DESIGN.md) (the time cue) and the
+[contiguous embedding index](CONTIGUOUS_INDEX_DESIGN.md).
 
 ## The three memory types
 
@@ -198,6 +227,27 @@ multiplies the *already fused* score of memories older than the most recent
   [carries no score](behavior-contracts.md#7-profile-rows-carry-no-score), so
   in the default configuration it sorts last and can be cut by `limit` (in a
   listing for an empty query it keeps the last place instead).
+
+## Declared associations
+
+An agent can declare what its memories are about: entities, each with aliases,
+and relations between them (`subject`, `predicate`, `object`), through
+`declare_associations` or the `associations` argument of `store`. The server
+stores declarations and never infers one. A name is only normalised (NFKC,
+case-folded, runs of whitespace collapsed), so `CPersona` and `cpersona` are one
+entity and nothing else is merged. Declarations follow the same isolation axes
+as memories.
+
+`recall` never reads them. `reconstruct` does, in three ways: an entity's
+aliases widen the keyword search, records that share a declared relation are
+bundled into one item, and under `mode: "full"` a walk along entity-to-entity
+relations adds evidence inside items, up to `max_hops` (at most 5). The walk
+adds evidence and never adds or reorders an item. `traverse` returns the
+relations around one entity: one hop and 20 rows by default, at most 5 hops and
+100 rows. No walk visits more than 256 entities or 1,024 relations.
+
+Design record: [associative memory](ASSOCIATIVE_MEMORY_DESIGN.md). Contract:
+[§11](behavior-contracts.md#11-declared-associations-are-read-by-reconstruct-and-traverse-only).
 
 ## Isolation axes
 
