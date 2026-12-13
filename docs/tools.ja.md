@@ -1,9 +1,9 @@
-<!-- i18n-source: docs/tools.md@blob:fbbe3a3b4a40e3b0a79eb2f2eedfe295a3875306 -->
+<!-- i18n-source: docs/tools.md@blob:59e8983dbfb0136e16df78ec0ccac4015712ab74 -->
 
 # ツール一覧
 
 > **対象: CPersona {{ version_line }}**。各引数の正式な説明は、そのツール自身の MCP
-> description です。あなたのクライアントがそれを読み、いま動かしているバージョンと一緒に
+> description です。クライアントがそれを読み込み、実行中のバージョンと一緒に
 > 配布されます。このページは**すべてのツール**を「何に使うか」でグループ分けし、
 > 名前から想像できない挙動をするツールは挙動契約へリンクします。
 >
@@ -13,14 +13,14 @@
 
 | ツール | 何をするか |
 |---|---|
-| `store` | 記憶を 1 件書きます。2.6.6 からは本文を `content` に入れ、ACL が書き込みを 1 つの agent にだけ許す接続では `agent_id` を省けて (使われた agent は `resolved_agent_id` で返ります)、`source` の既定は書き込んだ agent、`lock: true` で同じ呼び出しのうちに鍵もかかります。それ以前のバージョンの `message={content, id, source, timestamp, metadata}` の形も、その形の既定のまま受け付けます。`[Memory from …]` の印 (初期のバージョンが recall の本文に付けていたもの) は、どこにあっても取り除きます。分岐は `ok` ではなく `result` (`stored` / `skipped` / `rejected`) で行ってください ([重複排除の契約](behavior-contracts.md#5-dedup-semantics-skip-not-upsert)) |
+| `store` | 記憶を 1 件書きます。2.6.6 からは本文を `content` に入れ、ACL が書き込みを 1 つの agent にだけ許す接続では `agent_id` を省けて (使われた agent は `resolved_agent_id` で返ります)、`source` の既定は書き込んだ agent、`lock: true` を指定すると同じ呼び出し内でロックも適用されます。それ以前のバージョンの `message={content, id, source, timestamp, metadata}` の形も、その形の既定のまま受け付けます。`[Memory from …]` の印 (初期のバージョンが recall の本文に付けていたもの) は、どこにあっても取り除きます。分岐は `ok` ではなく `result` (`stored` / `skipped` / `rejected`) で行ってください ([重複排除の契約](behavior-contracts.md#5-dedup-semantics-skip-not-upsert)) |
 | `recall` | 3 層ハイブリッド検索で記憶を取り出します。**末尾の要素が最良のマッチ**です ([順序の契約](behavior-contracts.md#1-recall-return-order-last-is-best))。`trace: true` を渡すと、各段が何を残し・落とし・並べ替えたかの記録も返します。参照とスコアだけで、保存された本文は含みません ([想起の記録](RECALL_PROCESS_DESIGN.md#1-the-recall-trace))。`time_cue` を渡すと、答えがいつ保存されたかを確かさつきで伝えられます。その期間で見つかった行は決まった段数まで順位が上がり、その検索が見つけて答えに入っていない記録に最大 3 行の別枠 (確かさ別に 3 / 2 / 1) が取られます。品質ゲートを通る行は変わりません ([時期の手がかり](RECALL_PROCESS_DESIGN.md#2-the-loops-basic-form)) |
 | `recall_with_context` | 想起 *と同時に*、渡した会話履歴と重複排除しつつ統合します。返るのはスコア順ではなく**時系列**の統合です |
 | `get_contents` | recall が返したプレビュー参照 (`mem:<id>` / `ep:<id>`) を全文に展開します ([プレビュー階層の設計](RECALL_PREVIEW_TIER_DESIGN.md))。ref でレコードの一部 (overflow tree のノードまたは文字範囲) を指定することもでき、`reconstruct` の引用をレコード全体でなく前後のノードだけに展開できます |
 | `reconstruct` | recall の候補行から**想起単位**を構成します。選択・整列・役割付与であり、文章の合成はしません。`count` は上限であって充足目標や検索深度ではありません。探索の幅 (`top_k`、`max_hops`、`max_evidence`) は別に決める上限です ([出口の設計](RELIABLE_RECALL_2_6.md#7-reconstructive-recall-the-exit))。宣言された連想は、キーワード検索に使う別名の手がかり、関係した記録の束ね、item の内側にたどった根拠を足します ([契約](behavior-contracts.md#11-declared-associations-are-read-by-reconstruct-and-traverse-only)) |
 | `archive_episode` | セッション要約を保存します。同時に [エピソード境界](behavior-contracts.md#3-episode-boundary-penalty) を動かします。それ以前に書かれたものが減点されるのは `CPERSONA_EPISODE_PENALTY_ENABLED` を有効にした場合だけです (既定では無効) |
 | `update_memory` | 既存の記憶の内容を変更します。保存済みの事実を訂正するのはこのツールで、同じ `msg_id` での再 `store` ではありません |
-| `declare_associations` | 連想記憶を後から宣言します。別名付きの entity と、主語・述語・目的語の関係を、名指した記録に結び付けます。`retract` で宣言を取り消します。同じオブジェクトは `store` の `associations` に載せて渡すこともできます。そのまま保存され、`reconstruct` が読みます ([連想記憶の設計](ASSOCIATIVE_MEMORY_DESIGN.md)) |
+| `declare_associations` | 連想記憶を後から宣言します。別名付きの entity と、主語・述語・目的語の関係を、名指した記録に結び付けます。`retract` で宣言を取り消します。`store` も同じオブジェクトを `associations` で受け取ります。そのまま保存され、`reconstruct` が読みます ([連想記憶の設計](ASSOCIATIVE_MEMORY_DESIGN.md)) |
 | `organize_folders` | `CPERSONA_DECLARED_FOLDERS=true` の時だけ登録されます。project の下にフォルダを宣言し (作成・名前の変更・移動・空の時の削除)、各記憶とエピソードをそのどれか 1 つに入れます。`store` も同じフォルダを `folder` で受け取ります。フォルダは分類するだけで絞り込みません。どの検索もフォルダを読みません ([設定](configuration.md)) |
 | `traverse` | 宣言された entity の近傍をグラフとして返します。中身は、別名と、その entity とそこからたどった entity に宣言された関係 (`max_hops` まで) と、各 entity に言及する記録の ref です。記録のテキストは返しません。`limit` は entity 数と entity ごとの ref 数を抑えます ([連想記憶の設計](ASSOCIATIVE_MEMORY_DESIGN.md#4-traverse)) |
 
@@ -29,7 +29,7 @@
 | ツール | 何をするか |
 |---|---|
 | `get_profile` | エージェントに蓄積されたユーザー/プロジェクトのプロフィールを読みます |
-| `update_profile` | あなたが計算した要約でプロフィールを置き換えます。CPersona が代わりに書くことはありません ([LLM 非依存](architecture.md#zero-llm-dependency) を参照) |
+| `update_profile` | 呼び出し側が計算した要約でプロフィールを置き換えます。CPersona が代わりに書くことはありません ([LLM 非依存](architecture.md#zero-llm-dependency) を参照) |
 | `get_operating_context` | 接続中の全クライアントへ配られる運用者所有の指示を読みます。MCP 越しでは読み取り専用で、編集はファイルシステム上で行います ([設計](OPERATING_CONTEXT_DESIGN.md)) |
 
 プロフィール行は recall 応答に注入されますが
@@ -43,7 +43,7 @@
 | `list_memories` | 直近の記憶を新しい順に返します。検索もスコアリングもしません |
 | `list_episodes` | アーカイブ済みのエピソードを新しい順に返します |
 | `get_queue_status` | バックグラウンドのタスクキューの深さと再試行の状態を返します |
-| `open_dashboard` | stdio のトランスポートで `CPERSONA_DASHBOARD` が on (既定) の時に登録されます。HTTP では、さらに `CPERSONA_DASHBOARD_REMOTE` が on の時だけ登録されます。stdio では、この記録先の読み取り専用の[ダッシュボード](operations.md#the-dashboard)を 127.0.0.1 で開き、人に渡すアドレスを返します。ページには、このサーバー自身の検査によるデータベースの状態も出ます。HTTP では、このサーバーのページへの新しい 1 回限りのリンクを返し、呼んだクライアントが読めるエージェントの分だけを見せます |
+| `open_dashboard` | stdio のトランスポートで `CPERSONA_DASHBOARD` が on (既定) の時に登録されます。HTTP では、さらに `CPERSONA_DASHBOARD_REMOTE` が on の時だけ登録されます。stdio では、この記録先の読み取り専用の[ダッシュボード](operations.md#the-dashboard)を 127.0.0.1 で開き、ユーザーに渡すアドレスを返します。ページには、このサーバー自身の検査によるデータベースの状態も出ます。HTTP では、このサーバーのページへの新しい 1 回限りのリンクを返し、呼んだクライアントが読めるエージェントの分だけを見せます |
 
 ## 保護と削除 { #protection-and-deletion }
 
@@ -59,7 +59,7 @@
 
 | ツール | 何をするか |
 |---|---|
-| `set_recall_precision` | 品質ゲートを調整する主なつまみです。エージェントの精度設定を変え、**融合後の品質ゲート**を較正し直します。生の閾値を変える前に、まずこちらを使ってください ([調整の順序](operations.md#tuning-recall)) |
+| `set_recall_precision` | 品質ゲートを調整する主な設定です。エージェントの精度設定を変え、**融合後の品質ゲート**を較正し直します。生の閾値を変える前に、まずこちらを使ってください ([調整の順序](operations.md#tuning-recall)) |
 | `get_recall_precision` | そのエージェントに効いている精度設定を読みます |
 | `calibrate_threshold` | **ベクトル**の閾値をコーパス自身から導出し直します。既定 (`separation`) はランダムペアの null 分布と同一セッション正例が分離する点から求め、`percentile` / `zscore` も選べます。ラベルは要りません。再埋め込みや大量インポートの後に実行してください |
 
@@ -88,15 +88,15 @@
 
 | ツール | 何をするか |
 |---|---|
-| `check_update` | サーバー自身の新しいリリースがあるか、または今動いているリリースが PyPI で**撤回 (yank) された**か。後者は、インストール済みのサーバーがほかの手段では知りようのない事実です。検査はプロセスの起動ごとに 1 回走り、24 時間キャッシュされます。このツールはその判定を読み、`refresh=true` で取得し直し、`apply=true` で更新を実行します (pip とソースチェックアウトのみ) |
+| `check_update` | サーバー自身の新しいリリースがあるか、または今動いているリリースが PyPI で**撤回 (yank) された**か。後者は、インストール済みのサーバーではほかの手段で検出できない事実です。検査はプロセスの起動ごとに 1 回走り、24 時間キャッシュされます。このツールはその判定を読み、`refresh=true` で取得し直し、`apply=true` で更新を実行します (pip とソースチェックアウトのみ) |
 
-同じ判定は `recall` 応答に `update` キーとして乗ります (セッションごとに 1 回、
+`recall` は同じ判定を `update` キーとして返します (セッションごとに 1 回、
 伝えることがなければキー自体が付きません)。`check_health` でも `update_available`
 (info) または `version_yanked` (warn) の検出項目として現れます。
 
 新しいリリースを示す答えには、そのリリースのリリースノートへのリンク `release_notes` が付き、
-`message` は更新の前にそれを読むようエージェントに求めます。プラグインを入れる・入れ替えるといった、
-更新で利用者が手ですることは、リリースノートの *When you upgrade* の節に書いてあります。
+`message` は更新の前にそれを読むようエージェントに求めます。プラグインのインストールや置き換えといった、
+更新時に利用者が手動で行う作業は、リリースノートの *When you upgrade* の節に書いてあります。
 動いているサーバーはそのリリースノートより前に出たものなので、自分では伝えられません。
 撤回されたリリースで、ほかに新しいものが無い時はリンクを付けません。
 
@@ -112,8 +112,8 @@
 
 拒否される構成が 2 つあり、それぞれ理由があります。`uvx` では実行環境が起動引数を
 キーとするキャッシュエントリなので、変更すべきは MCP クライアント側の設定です
-(`uvx cpersona@latest`)。**ブランチ上にない**ソースチェックアウト (リリースタグに
-留め置いたクローンで、配備の仕方としては普通のものです) も同じように拒否されます。
+(`uvx cpersona@latest`)。**ブランチ上にない**ソースチェックアウト (リリースタグを
+チェックアウトしたクローンで、配備の仕方としては普通のものです) も同じように拒否されます。
 detached `HEAD` からは `git pull` が fast-forward する先を持たないため、ツールは何も
 実行する前に拒み、代わりに使うべき `git fetch --tags && git checkout <tag>` の形を
 答えます。そのようなチェックアウトでは、`recall`・`check_health`・`check_update` が
@@ -147,11 +147,11 @@ detached `HEAD` からは `git pull` が fast-forward する先を持たない�
 ないので、分割されるのは呼び出し元ではなくキーです。同じ文字列を送る者は誰でも同じ
 停止を共有します。
 
-キーを省略すると、キーを持たない全呼び出し元が共有するバケットを止めます
+キーを省略すると、停止はキーを持たない全呼び出し元が共有するバケットに適用されます
 (`scope: "process"`)。クライアントが自分のプロセスを所有する stdio では、その
 バケットがセッションそのものです。streamable-HTTP の配備では 1 プロセスが全
 クライアントに応じるため、キーなしの停止は、ほかのキーなしのセッションすべての書き込みを
-止めます。しかも、それらのセッションには何も伝わりません。
+止めます。また、それらのセッションには通知されません。
 
 `persisted: false` の形に収まらない経路が 2 つあります。`check_health` と
 `deep_check` はブロックされず `fix=false` に降格します。`migrate_channel_axis` は

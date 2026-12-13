@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/faq.md@blob:17405141f1141ec5a5695c3816c328cafab69c2b -->
+<!-- i18n-source: docs/faq.md@blob:7ad75ffd4da7ae6f1314ec49ac0c5aefbb9b7db2 -->
 
 # FAQ
 
@@ -17,18 +17,18 @@ hit@k を評価するときは**末尾から**数えてください。先頭か�
 反転します。`recall_with_context` は別の契約で、時系列で併合した結果を返します。
 → [契約 §1](behavior-contracts.md#1-recall-return-order-last-is-best)
 
-### 最新の決定が古い決定に負け続けます。新しさを勝たせるには？ { #my-newest-decisions-keep-losing-to-older-ones-how-do-i-make-recency-win }
+### 最新の決定が古い決定より下位になり続けます。新しさを優先するにはどうすればよいですか？ { #my-newest-decisions-keep-losing-to-older-ones-how-do-i-make-recency-win }
 
 優先する順に挙げます。
 
-1. **負けたら実害が出る事実を recall に頼らない**。現行の決定は決定的に
+1. **見落としてはならない事実を recall に頼らない**。現行の決定は決定的に
    注入される場所 (`CLAUDE.md` / system prompt) に置き、記憶は「問われたときに
    見つかるべきもの」に使います。
 2. **追記でなく上書きする**。置き換えた決定は `update_memory` で書き換えます。
-   検索の対象に残っていない古い決定は勝ちようがありません。
+   検索の対象に残っていない古い決定が上位になることはありません。
 3. その上で必要なら、[事前分布](PRIOR_FUNCTION_DESIGN.md) の経過時間の重み
    `CPERSONA_PRIOR_AGE_RATE` を設定します。品質ゲートが通した行の中で新しい記憶を
-   上に来させ、古い記憶を除くことはありません。率の値を決める計測が済むまで、既定では無効です。
+   上位に配置し、古い記憶を除くことはありません。率の値を決める計測が済むまで、既定では無効です。
    2.6.0a7 からは `CPERSONA_CONFIDENCE_ENABLED=true` はランキングに時間を混ぜず、
    各行の横に `confidence` の値を返すだけです。
 
@@ -48,7 +48,7 @@ hit@k を評価するときは**末尾から**数えてください。先頭か�
 
 ファイル監視も upsert も組み込まれていません。CPersona は受け身のサーバーで、
 記憶の投入は常に呼び出し側が行います。サポートされるパターンは 2 つです。(A) 索引
-専用の `agent_id` を切り、変更時に丸ごと再構築する方法 (最初に勧める方法です。差分の処理が
+専用の `agent_id` を割り当て、変更時に全体を再構築する方法 (最初に勧める方法です。差分の処理が
 要らず、常に元のファイルと一致していることを証明できます)。(B) 呼び出し側で content-hash
 の一覧を持ち、変わったチャンクを `update_memory` で更新する方法。唯一の落とし穴は、*変更
 した*内容を同じ `msg_id` でもう一度 store しても、**何も知らされずに skip** され、
@@ -57,26 +57,26 @@ hit@k を評価するときは**末尾から**数えてください。先頭か�
 
 ### 日本語 (CJK) コーパスでは何を設定すべきですか？ { #what-should-i-tune-for-a-japanese-or-other-cjk-corpus }
 
-`CPERSONA_RECALL_MODE=rsf` を設定します。それだけです。rsf モードは、FTS5 の
+`CPERSONA_RECALL_MODE=rsf` を設定します。追加の設定は不要です。rsf モードは、FTS5 の
 CJK のトークナイズが弱い点を補うためにあります。既定の埋め込みモデルには、クエリと記憶に
 共通の固有名詞や識別子があると強く、語彙が重ならない純粋な概念の一致には
 弱いという性質があります。クエリに具体的な手がかりの語を入れるのは正しい対処です。
 → [日本語 / CJK コーパス](operations.md#japanese-and-cjk-corpora)
 
-### recall の結果が少なすぎます。実際に効くつまみはどれですか？ { #recall-returns-too-few-results-which-knob-actually-widens-the-gate }
+### recall の結果が少なすぎます。ゲートを広げる設定はどれですか？ { #recall-returns-too-few-results-which-knob-actually-widens-the-gate }
 
 `set_recall_precision(agent_id, "lenient")` です。既定の fusion mode では、実質的に
-*唯一*のポリシーのつまみです。`CPERSONA_AUTOCUT_MIN_RESULTS` は `rsf` /
+*唯一*のポリシー設定です。`CPERSONA_AUTOCUT_MIN_RESULTS` は `rsf` /
 `rrf` では何もしません (autocut はランク融合のスコアでは意図的に働きません)。
 fused gate 全体を無効にするのは最後の手段です。
 → [recall のチューニング](operations.md#tuning-recall)
 
 ### コーパスが `CPERSONA_MAX_MEMORIES` を超えたらどうなりますか？ { #what-happens-when-the-corpus-grows-past-cpersona_max_memories }
 
-何も削除されず、何もおかしくなりません。この定数は*ベクトルの走査窓*であって、保存の上限では
+何も削除されず、異常も発生しません。この定数は*ベクトルの走査窓*であって、保存の上限では
 ありません。窓より古い行も FTS と keyword の経路からは届き、アーカイブの運用は不要です。
 意味でも届かせたいときは、`CPERSONA_VECTOR_REACH` を窓より大きく設定するか、
-窓の外の席 (`CPERSONA_FAR_SEATS_ENABLED`) を有効にしてください。窓そのものを大きくするのは代償のあるつまみです。
+窓の外の席 (`CPERSONA_FAR_SEATS_ENABLED`) を有効にしてください。窓そのものを大きくするのは代償のある設定です。
 実測では、新しい答えで NDCG@10 を 20 ポイント失い、古い答えで 5 ポイント得ました。
 → [契約 §4](behavior-contracts.md#4-the-vector-scan-window-cpersona_max_memories)
 
@@ -87,7 +87,7 @@ fused gate 全体を無効にするのは最後の手段です。
 既定の設定なら、過去分を一括投入しても害はありません。問題になるのは、
 エピソード境界ペナルティ (2.6.0a7 から既定で無効) を有効にしている場合だけです。
 このペナルティは現在のセッションの記憶を緩やかに優先します (境界より古い記憶は下限で
-半減)。境界は最新のエピソードのタイムスタンプにすぎないので、ペナルティが有効だと
+半減)。境界は最新のエピソードのタイムスタンプなので、ペナルティが有効だと
 **過去の会話を一括投入すると境界が投入時刻に動き、それより古いすべての記憶が
 ペナルティの対象になります**。エピソードの backfill はしないか、する間は
 ペナルティを無効のまま (`CPERSONA_EPISODE_PENALTY_ENABLED=false`) にしてください。
@@ -96,7 +96,7 @@ fused gate 全体を無効にするのは最後の手段です。
 ### `lock_memory` で記憶の順位は上がりますか？ { #does-lock_memory-make-a-memory-rank-higher }
 
 いいえ。lock は削除・編集からの保護です。ランキングには影響せず、locked でも
-recall で負けることはあります。「失われては困る」なら lock、「常にコンテキストに
+recall で下位になることはあります。「失われては困る」なら lock、「常にコンテキストに
 あってほしい」なら決定的な注入です。
 
 プロフィール (`update_profile`) は、いつも上位に出る経路ではありません。確実に上位に
@@ -124,20 +124,20 @@ recall で負けることはあります。「失われては困る」なら loc
 
 ### 埋め込みサーバーが止まったことに気づくには？ { #how-do-i-notice-the-embedding-server-died }
 
-自分で見張る必要はありません。劣化中の recall には `advisory` フィールドが付き
+独自に監視する必要はありません。劣化中の recall には `advisory` フィールドが付き
 (エージェントに表示させてください)、行を書いた `store` は `embedded: true|false`
 を報告し、`check_health(fix=true)` が停止中に書かれた行を修復します。
 
-ただし `embedded` だけを見張らないでください。`skipped` や `rejected` の store は
+ただし `embedded` だけを監視しないでください。`skipped` や `rejected` の store は
 このキーを持たないため、コーパスに既にある内容を再 store しても、encoder に
-ついては何も分かりません。また、`check_health` が緑なだけでは、エンドポイントが
+ついては何も分かりません。`check_health` が正常なだけでは、エンドポイントが
 動いている証明になりません。
 → [埋め込みサーバー停止の検知](operations.md#detecting-a-dead-embedding-server)
 
 ### CPersona にはどの SQLite が要りますか？ { #which-sqlite-does-cpersona-need }
 
 サーバーを動かす Python が使う SQLite が 3.34 以上である必要があります。全文索引は
-FTS5 の trigram トークナイザーを使い、これは SQLite 3.34 で入りました。
+FTS5 の trigram トークナイザーを使い、これは SQLite 3.34 で導入されました。
 `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"` で確かめられます。
 それより古い SQLite では、最初の起動が `no such tokenizer: trigram` で止まります。
 新しい SQLite を使う Python でサーバーを動かすか、`CPERSONA_FTS_ENABLED=false` で
@@ -145,7 +145,7 @@ FTS5 の trigram トークナイザーを使い、これは SQLite 3.34 で入�
 スキャンにフォールバックし、エピソードではキーワード検索が使えません。
 → [はじめに: 前提条件](getting-started.md#prerequisites)
 
-### CPersona が LLM で記憶を統合・要約する日は来ますか？ { #will-cpersona-ever-merge-or-summarize-memories-with-an-llm }
+### 今後、CPersona が LLM で記憶を統合・要約することはありますか？ { #will-cpersona-ever-merge-or-summarize-memories-with-an-llm }
 
 来ません。*サーバーは生成モデルを呼ばない*ことは、変えることのない基本方針です。
 モデルとの通信は embedding だけなので、記憶自体に API コストがなく、決定論的に
@@ -153,12 +153,12 @@ FTS5 の trigram トークナイザーを使い、これは SQLite 3.34 で入�
 
 今後の系列で計画されている想起側の機能も、決定論的な SQL と純関数の範囲に留まります。
 生成した文ではなく出典をたどれる結果を返し、元の記憶を書き換えも置き換えもしません。
-意味的な要約は従来どおり呼び出し側エージェントの仕事で、その結果の置き場が
+意味的な要約は従来どおり呼び出し側エージェントの役割で、その結果の保存先が
 `archive_episode` です。
 
 ### 支援しないと CPersona は使えませんか？ { #do-i-have-to-sponsor-anything-to-use-cpersona }
 
-いいえ。MIT ライセンスで、支援しない人に対して何かを出し惜しみすることは
+いいえ。MIT ライセンスで、支援していない利用者に対して提供を制限することは
 ありません。有料ティアも、支援者限定ビルドも無く、issue の扱いにも影響しません。
-[支援について](sponsorship.md)に、支援で得られるもの・得られないものと、お金がかからない
+[支援について](sponsorship.md)に、支援で得られるもの・得られないものと、費用のかからない
 助け方を書いています。

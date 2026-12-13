@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:317a342aba8436032e1ed5157eadb556dcd1c8f7 -->
+<!-- i18n-source: docs/configuration.md@blob:f29d37d3c7331f331d72983aed4b126bfc8128ae -->
 
 # 設定リファレンス
 
@@ -28,23 +28,23 @@
 | `CPERSONA_EMBEDDING_CACHE_TTL` | `300` | キャッシュしたクエリの埋め込みを使える秒数 |
 | `CPERSONA_EMBEDDING_MODEL_MODE` | `warn` | 保存されたベクトルに、現在と違うモデルのラベルが付いていたときの扱い。ベクトルは、それを作ったものを示すラベル付きで書き込まれます。ラベルは、バックエンドが `GET /capabilities` で返すフィンガープリント (CEmbedding 0.9.0 以降)、それが無ければ `api` トランスポートが送るモデル名か設定したモデル名で、どれも無ければ空です。ラベルを比べるのは、現在の識別子があるとき (フィンガープリントが返ってきたとき、または `api` トランスポートのモデル) だけです。`warn` は別のモデルが書いたベクトルを `check_health` (`embedding_model`) で報告し、recall の結果は何も変えません。`reject` はそのベクトルを問いと比べなくなり、該当する行はキーワードでだけ見つかり、ベクトルの票なしで採点されます。`off` は報告を外します。2.6.3 より前に保存したベクトルにはラベルが無く、数えられません |
 | `CPERSONA_VECTOR_SEARCH_MODE` | `local` | ベクトル検索の実行場所 (`local` = プロセス内コサイン、`remote` = 外部委譲)。`remote` は `/index`・`/search`・`/remove`・`/purge` を `CPERSONA_EMBEDDING_URL` と同じ階層のルートへクエリ文字列ごと送るため、その URL は `/embed` で終わる必要があります。それ以外の URL ではリモート呼び出しを行わず、その旨の警告を 1 度だけ出します |
-| `CPERSONA_STORE_BLOB` | `true` | `remote` のとき、各埋め込みをデータベースの行にも保持する (ローカル検索では常に保持します)。`false` ではベクトルはリモートの索引にしか無く、`/search` が止まると recall はキーワード経路だけになり、データベースのバックアップにもベクトルが入りません ([バックアップ](operations.md#backup-and-restore)) |
+| `CPERSONA_STORE_BLOB` | `true` | `remote` のとき、各埋め込みをデータベースの行にも保持します (ローカル検索では常に保持します)。`false` ではベクトルはリモートの索引にしか無く、`/search` が止まると recall はキーワード経路だけになり、データベースのバックアップにもベクトルが入りません ([バックアップ](operations.md#backup-and-restore)) |
 | `CPERSONA_REMOTE_SEARCH_TIMEOUT_SECS` | `5.0` | リモートの `/search` 呼び出しに許す秒数。超えると recall はローカル検索に切り替わります |
 | `CPERSONA_REMOTE_INDEX_TIMEOUT_SECS` | `10.0` | 書き込み時のリモート `/index` 送信に許す秒数。送信に失敗しても書き込みは失敗しません |
-| `CPERSONA_FTS_ENABLED` | `true` | 起動時に全文 (キーワード) 索引を作る。`false` では索引を持たないデータベースに索引を作らないため、その上の recall にはキーワード経路がありません。`true` に戻すと、次の起動で索引を作り、保存済みの行から埋めます。すでにある索引を消すことはありません |
+| `CPERSONA_FTS_ENABLED` | `true` | 起動時に全文 (キーワード) 索引を作成します。`false` では索引を持たないデータベースに索引を作成しないため、その上の recall にはキーワード経路がありません。`true` に戻すと、次の起動で索引を作り、保存済みの行から埋めます。すでにある索引を消すことはありません |
 | `CPERSONA_LOGICAL_DIRECTORY` | `false` | 2.6 系での試験。`true` にすると、`list_memories` が `path` を受け取り、記録を読み取り専用のフォルダの階層として 1 段ずつ返す。階層は エージェント、project、channel、記録の時刻の UTC の年と月の順で、各フォルダに記憶とエピソードの件数を、月のフォルダに ref を出す。保存も移動も絞り込みもせず、想起は変わらない。`false` ではツールの定義も応答も今までどおり |
 | `CPERSONA_DECLARED_FOLDERS` | `false` | `true` にすると、エージェントが project の下にフォルダを宣言し、各記憶とエピソードをそのどれか 1 つに入れられる。`store` が `folder` を受け取り、`organize_folders` ツールがフォルダの作成・名前の変更・移動・削除と、記録の出し入れをする。`list_memories` は `view: "folders"` で、`path` ([エージェント, project, フォルダ, ...]) のフォルダを開く。`recall` と `reconstruct` は `include_folders: true` で各記録のフォルダを返す。フォルダは答えを切り詰めた後で足し、mode の上限の外に置く (`folder_tokens`)。フォルダは分類するだけで絞り込まない。どの検索もフォルダを読まず、記録の行は書き換えないので、ロックした記録も入れられる。`check_health` に `folder_unfiled` (info) と `folder_integrity` が加わる。`false` ではどのツールの定義も応答も今までどおりで、2 つのテーブルはどちらでも作られ、空のまま |
-| `CPERSONA_DASHBOARD` | `true` | ツールとともに非推奨で、ツールは 2.7 で外す (`cpersona dashboard` なら、エージェントなしでダッシュボードを開ける)。`open_dashboard` ツールを登録する。エージェントはこのツールで、このサーバーが使っているデータベースの読み取り専用の[ダッシュボード](operations.md#the-dashboard)を開き、人にアドレスを渡す。既定では stdio のトランスポートの時だけ登録する。HTTP ではページがサーバー自身のループバックで開き、人の手が届かないので、`CPERSONA_DASHBOARD_REMOTE` が on の時だけ登録する。`false` でツールの定義を消す。`cpersona dashboard --db <path>` はどちらでも使える |
+| `CPERSONA_DASHBOARD` | `true` | ツールとともに非推奨で、ツールは 2.7 で外す (`cpersona dashboard` なら、エージェントなしでダッシュボードを開ける)。`open_dashboard` ツールを登録する。エージェントはこのツールで、このサーバーが使っているデータベースの読み取り専用の[ダッシュボード](operations.md#the-dashboard)を開き、人にアドレスを渡す。既定では stdio のトランスポートの時だけ登録する。HTTP ではページがサーバー自身のループバックで開き、アクセスできないため、`CPERSONA_DASHBOARD_REMOTE` が on のときだけ登録する。`false` でツールの定義を消す。`cpersona dashboard --db <path>` はどちらでも使える |
 | `CPERSONA_DASHBOARD_REMOTE` | `false` | `true` で、HTTP のトランスポートが `/dashboard/` の下で[ダッシュボード](operations.md#the-dashboard)を配る。ページは、`open_dashboard` が認証を通ったクライアントに返す 1 回限りのリンクで開き、そのクライアントが読めるエージェントの分だけを見せる。`CPERSONA_DASHBOARD_PUBLIC_URL` が要る。`CPERSONA_DASHBOARD` を on (既定値) のままにしておく必要がある。stdio では効かない |
 | `CPERSONA_DASHBOARD_SESSION_KEY` | *(未設定)* | リモートのダッシュボードのセッションの Cookie に署名する秘密の値。未設定なら、初めて使う時に、サーバーがデータベースの横のファイル (`<名前>-dashboard.key`、所有者だけが読める) に作る。この値を変えるか、そのファイルを消すと、すべてのセッションが終わる |
 | `CPERSONA_DASHBOARD_PUBLIC_URL` | *(未設定)* | 人がこのサーバーに届くアドレス。リモートのダッシュボードのリンクはこのアドレスで始まる (例: `https://memory.example.com`)。ダッシュボードのセッションの Cookie は Secure なので、https か、localhost の http でなければならない |
-| `CPERSONA_DASHBOARD_STORES_PATH` | `~/.cpersona/` の `stores.json` | サーバーが起動した時に、開いたデータベースの場所を書き足す一覧。端末やショートカットから実行した `cpersona dashboard` は、ここから最後に使われたデータベースを開く。書くのはパスと時刻だけで、本人だけが読める。`~` は展開されます |
+| `CPERSONA_DASHBOARD_STORES_PATH` | `~/.cpersona/` の `stores.json` | サーバーが起動した時に、開いたデータベースの場所を書き足す一覧。端末やショートカットから実行した `cpersona dashboard` は、ここから最後に使われたデータベースを開く。書き込まれるのはパスと時刻のみで、本人だけが読めます。`~` は展開されます |
 | `CPERSONA_DASHBOARD_STORES` | `true` | `false` にすると、サーバーは開いたデータベースの場所をその一覧に書き足さなくなる。すでにある一覧は読むので、`--db` を付けない `cpersona dashboard` はそこにあるデータベースを開き、一覧が空なら `--db` を求める。 |
 | `CPERSONA_RECALL_LOG` | `false` | `true` にすると、`recall` と `reconstruct` の呼び出しごとに、そのトレース (参照・順位・スコア・理由。保存した本文は含まない) を、時刻・範囲・質問の文・返した参照と一緒に、ストアの横のファイル (`<db>.recall-log.db`、本人だけが読める) に圧縮して残す。ほかでは保存しない質問の文が残る。永続化を止めたセッションは何も書かない。呼び出し側が受け取る応答は変わらない。12,000 行のストアで測ると、有効にした想起は 2 割ほど長くかかった |
 | `CPERSONA_RECALL_LOG_SIZE` | `200` | 想起の記録に残す、新しい順の呼び出しの数 (1 以上)。新しい行を書くたびに、古い行を消す |
 | `CPERSONA_FOLDER_MAX_DEPTH` | `6` | project の下に置けるフォルダの段の数 (1〜16)。下げても、それより深いフォルダは読めるまま残る。上限より下への新しいフォルダと記録の出し入れは拒まれ、`folder_integrity` が上限を超えたフォルダを挙げる |
 | `CPERSONA_RECALL_MODE` | `rrf` | recall の融合戦略 (`rrf` / `rsf` / `cascade`)。後述 |
-| `CPERSONA_RECALL_PREVIEW_CHARS` | `500` | プレビュー階層: recall 系ツールが返す本文の最大文字数。`full_content=true` は 1 応答あたり 200,000 文字の予算内で全文を返します (bug-211)。超えた分の行はプレビュー階層に戻り (関連度の高い行から全文で残します、bug-214)、応答に `full_content_budget_chars` が付きます。残りは `get_contents` が自身の 40,000 文字予算で取得します。`0` はプレビュー階層と、そこへ降格する予算 (`full_content=true` と一覧系ツールの予算) を無効にします。無効な階層へ降格すると本文が知らないうちに落ちるため、切り詰めをやめる選択は、そこでも切り詰めないという選択になります。`get_contents` はどちらの場合も 40,000 文字の予算を保ちます。切り詰めは行わず、予算を超えると、返していない ref は `deferred` で返ります。`CPERSONA_RECONSTRUCT_DEFAULT_BUDGET` と `CPERSONA_RECONSTRUCT_MAX_BUDGET` は、未設定ならこの大きさの抜粋 1 つ分まで引き上がります |
+| `CPERSONA_RECALL_PREVIEW_CHARS` | `500` | プレビュー階層: recall 系ツールが返す本文の最大文字数。`full_content=true` は 1 応答あたり 200,000 文字の予算内で全文を返します (bug-211)。超えた分の行はプレビュー階層に戻り (関連度の高い行から全文で残します、bug-214)、応答に `full_content_budget_chars` が付きます。残りは `get_contents` が自身の 40,000 文字予算で取得します。`0` はプレビュー階層と、そこへ降格する予算 (`full_content=true` と一覧系ツールの予算) を無効にします。無効な階層へ降格すると本文が通知なく欠落するため、切り詰めをやめる選択は、そこでも切り詰めないという選択になります。`get_contents` はどちらの場合も 40,000 文字の予算を保ちます。切り詰めは行わず、予算を超えると、返していない ref は `deferred` で返ります。`CPERSONA_RECONSTRUCT_DEFAULT_BUDGET` と `CPERSONA_RECONSTRUCT_MAX_BUDGET` は、未設定ならこの大きさの抜粋 1 つ分まで引き上がります |
 | `CPERSONA_RECALL_EXCERPT_CHARS` | `800` | プレビューが本文を切ったとき、recall の行がプレビューの傍らに持つクエリに関連する抜粋。一致したレコードの部分を、ランキング順にこの文字数まで詰め、本文中の順序で並べて示します ([設計](RECALL_PREVIEW_TIER_DESIGN.md#excerpt-26))。全文が示される行 (`full_content=true` で応答の予算内に収まる行を含む) には付きません。`full_content=true` の行のうち予算でプレビューへ切り戻された行には付きます。`0` で無効化され、プレビュー階層が無効なときは常に off です |
 | `CPERSONA_RRF_K` | `60` | RRF の平滑化パラメータ |
 | `CPERSONA_RECALL_LIBRARY_MAX_LIMIT` | `10000` | ライブラリ層での `limit` と想起深度の上限。recall ツールのスキーマは `limit` を 100 までに制限するので、これが縛るのは、全件順位付けのベンチマークのようにライブラリを直接呼ぶ側です。この上限で下げた `limit` は警告としてログに残ります |
@@ -60,7 +60,7 @@
 | `CPERSONA_TASK_QUEUE_ENABLED` | `true` | バックグラウンドタスクキュー (DB 永続・クラッシュ復帰可能) |
 | `CPERSONA_TASK_MAX_RETRIES` | `3` | バックグラウンドタスクの試行回数。この回数だけ失敗したタスクは破棄されます |
 | `CPERSONA_TASK_RETRY_DELAY` | `30` | 失敗したタスクを再試行するまでキューが待つ秒数。ただし索引や Block の構築が失敗し、他の仕事が待っているときは、その仕事を止めないよう構築をキューの末尾に回します |
-| `CPERSONA_SCOPE_STATS_CACHE` | `true` | recall が読むスコープごとの集計 (品質ゲートのプールの件数と、confidence が on のときはコーパスの時間幅) をキャッシュする。このプロセス自身の書き込みは正確に無効化します。`false` では recall のたびに計算し直します |
+| `CPERSONA_SCOPE_STATS_CACHE` | `true` | recall が読むスコープごとの集計 (品質ゲートのプールの件数と、confidence が on のときはコーパスの時間幅) をキャッシュします。このプロセス自身の書き込みは正確に無効化します。`false` では recall のたびに計算し直します |
 | `CPERSONA_SCOPE_STATS_TTL_SECONDS` | `60.0` | 同じデータベースファイルへの別プロセスの書き込みの後も、キャッシュした集計を使い続けてよい時間。2 つ目の書き手が動いている共有ファイルでは下げてください。`0` で再利用しません |
 | `CPERSONA_RECENT_RECALL_PENALTY` | `0.7` | 直近に想起された記憶へのペナルティ |
 | `CPERSONA_RECENT_RECALL_WINDOW_MIN` | `5` | 上記ペナルティの対象時間窓 (分) |
@@ -73,12 +73,12 @@
 | `CPERSONA_RECALL_DEPTH_FLOOR` | `0` | 想起深度: 応答の `limit` にかかわらず、各検索経路が融合に渡す候補数の下限です。深度は `max(limit, この値)` で、`CPERSONA_RECALL_LIBRARY_MAX_LIMIT` が上限です。`0` では `limit` と等しく、2.5 系の結合を維持します。設定しない限り順位は変わりません。`limit` を超える場合、応答の `depth` で候補の深さを確認できます。融合モードのみ有効です。`cascade` は段階的に `limit` 件を埋めるため対象外です ([設計](RELIABLE_RECALL_2_6.md#4-depth-is-not-count)) |
 | `CPERSONA_RECALL_PROPAGATION_SEAT` | `false` | 関連の別枠: `recall` の答えの後ろに 1 行ぶんの場所を保持し、同じ問いを想起深度 100 でもう一度順位付けしたとき、その深い順での位置と答えの 1 行目への近さで最もよい行を置きます。何も押し出さないため、`recall` は `limit` より 1 行多く返ることがあり、その行には `match_reason.signal: "propagation"` が付きます。別枠を使う recall ごとに順位付けがもう 1 回加わります。`recall` のみ (`recall_with_context` と `reconstruct` は対象外)、融合モードのみ、空の問いは対象外です ([設計](RELIABLE_RECALL_2_6.md#the-propagation-seat)) |
 | `CPERSONA_RECALL_CUE_TIME_LIMIT_MS` | `1000` | 時期の手がかりの広げ直し (`time_cue` を渡した `recall` / `reconstruct`): 手がかりの期間に何も無いとき、期間を 1 回だけ広げて探し直します。ただし recall が既にこのミリ秒数かかっていれば行いません。上限で止まったことは想起の記録に残ります ([設計](RECALL_PROCESS_DESIGN.md#25-one-revision)) |
-| `CPERSONA_AUTOCUT_ENABLED` | `true` | autocut: 結果のリストを、スコアの差が最も大きいところで切る。発火できるかどうかは融合モードで決まります (`CPERSONA_AUTOCUT_MIN_RESULTS` を参照) |
+| `CPERSONA_AUTOCUT_ENABLED` | `true` | autocut: 結果のリストを、スコアの差が最も大きいところで切ります。発火できるかどうかは融合モードで決まります (`CPERSONA_AUTOCUT_MIN_RESULTS` を参照) |
 | `CPERSONA_AUTOCUT_MIN_GAP_RATIO` | `0.15` | autocut が切れ目とみなす最小の差 (先頭スコアに対する割合)。どの差もこれに届かなければ、リストはそのまま残ります |
-| `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | この件数未満の結果集合は autocut されません。autocut が発火するのは類似度スケールのシグナル、つまり confidence による並べ替えの下 (`CPERSONA_CONFIDENCE_ORDERING=legacy`) か、`cascade` が作る生 cosine だけの均質なリストに対してで、`rsf`/`rrf` では意図して働かせていません ([契約 §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals))。したがってこのつまみが働くかどうかを決めるのは融合モードです |
+| `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | この件数未満の結果集合は autocut されません。autocut が発火するのは類似度スケールのシグナル、つまり confidence による並べ替えの下 (`CPERSONA_CONFIDENCE_ORDERING=legacy`) か、`cascade` が作る生 cosine だけの均質なリストに対してで、`rsf`/`rrf` では意図して働かせていません ([契約 §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals))。したがってこの設定が働くかどうかを決めるのは融合モードです |
 | `CPERSONA_FUSED_GATE_ENABLED` | `true` | 融合後の品質ゲート。無効にするのは最終手段です。フィルタはプール規模のヒューリスティックにフォールバックし、粗くはなりますが弱い一致は依然として弾かれます。失うのは、このコーパスに対して測定された動作点です |
 | `CPERSONA_DEGRADED_ADVISORY` | `true` | 埋め込みが利用不能な間、recall 応答に `advisory` を付ける ([runbook](operations.md#detecting-a-dead-embedding-server)) |
-| `CPERSONA_UPDATE_CHECK` | `true` | プロセス起動ごとに 1 回 pypi.org を参照し、このサーバーの新しいリリース、または撤回されたリリースを検出して `recall` / `check_health` / `check_update` で報告する ([何を送るか](architecture.md#transports))。`false` で機能全体を無効にします。リクエストもキャッシュファイルも通知もありません。on とも off とも読めない値も、他の on/off の設定のように既定値を取らず、警告を記録して無効化します。どちらの設定でも更新が自動で行われることはありません |
+| `CPERSONA_UPDATE_CHECK` | `true` | プロセス起動ごとに 1 回 pypi.org を参照し、このサーバーの新しいリリース、または撤回されたリリースを検出して `recall` / `check_health` / `check_update` で報告します ([何を送るか](architecture.md#transports))。`false` で機能全体を無効にします。リクエストもキャッシュファイルも通知もありません。on とも off とも読めない値も、他の on/off の設定のように既定値を取らず、警告を記録して無効化します。どちらの設定でも更新が自動で行われることはありません |
 | `CPERSONA_UPDATE_CHECK_INTERVAL_SECONDS` | `86400` | その判定が有効な期間。データベースの隣の `update-check.json` にキャッシュされ、この時間内の再起動ではリクエストが発生しません |
 | `CPERSONA_EPISODE_PENALTY_ENABLED` | `false` | エピソード境界ペナルティ ([契約 §3](behavior-contracts.md#3-episode-boundary-penalty)) |
 | `CPERSONA_EPISODE_DECAY_RATE` | `0.01` | 境界より前の記憶に対する 1 時間あたりの減衰率 |
@@ -107,7 +107,7 @@
 | `CPERSONA_RECONSTRUCT_QUOTE_CHARS` | `800` | item の先頭引用: そのレコードのうち一致した部分を、ランキング順にこの文字数まで詰め、本文中の順序で示します。recall の抜粋と同じ詰め方です。これ以下の長さのレコードは全体が引用されます。`0` にすると、2.6 より前と同様に、支配する 1 節をプレビュー階層で切って引用します |
 | `CPERSONA_RECONSTRUCT_FULL_QUOTES` | `5` | 先頭から何件の item に、上の先頭引用の大きさをそのまま使うか。2.6.4 から |
 | `CPERSONA_RECONSTRUCT_TAIL_QUOTE_CHARS` | `400` | それより後の item の先頭引用の大きさ。未設定なら、より小さい `CPERSONA_RECONSTRUCT_QUOTE_CHARS` に合わせて下がります。明示的に設定した値は 0 より大きく `CPERSONA_RECONSTRUCT_QUOTE_CHARS` 以下でないと起動時に止まります。同じ値にすると、2.6.4 より前と同じくどの item も同じ大きさで引用します。2.6.4 から |
-| `CPERSONA_RECONSTRUCT_SEQUENCE` | `items` | 予算が切る引用の列。`items` は各 item の先頭引用を item の順に並べ、そのあと各 item の抜粋を順に回す列です。`evidence` は item の先頭レコードの引用候補をすべて、レコードをまたいだ 1 つの順序に並べて切ります。item の先頭引用はそのレコードのうち切り取りに入った部分 (本文の順に表示) になり、1 つも入らなかった item は返しません ([証拠の配分](EVIDENCE_ALLOCATION_DESIGN.md))。`whole` は同じ順序に長さで引いた床を付けたものです。引用の長さ (`CPERSONA_RECONSTRUCT_QUOTE_CHARS`) 以下の先頭レコードを丸ごと item の順に先に並べ、それより長いレコードの引用候補を `evidence` の順序で続けます。予算を上げて引用が消えることはありません。`CPERSONA_RECONSTRUCT_QUOTE_CHARS` が 0 より大きい時だけ読みます。実験的な設定です。2.6.5a1 から (`whole` は 2.6.5a3 から) |
+| `CPERSONA_RECONSTRUCT_SEQUENCE` | `items` | 予算が切る引用の列。`items` は各 item の先頭引用を item の順に並べ、そのあと各 item の抜粋を順に回す列です。`evidence` は item の先頭レコードの引用候補をすべて、レコードをまたいだ 1 つの順序に並べて切ります。item の先頭引用はそのレコードのうち切り取りに入った部分 (本文の順に表示) になり、1 つも入らなかった item は返しません ([証拠の配分](EVIDENCE_ALLOCATION_DESIGN.md))。`whole` は同じ順序に長さの下限を設けたものです。引用の長さ (`CPERSONA_RECONSTRUCT_QUOTE_CHARS`) 以下の先頭レコードを丸ごと item の順に先に並べ、それより長いレコードの引用候補を `evidence` の順序で続けます。予算を上げて引用が消えることはありません。`CPERSONA_RECONSTRUCT_QUOTE_CHARS` が 0 より大きい時だけ読みます。実験的な設定です。2.6.5a1 から (`whole` は 2.6.5a3 から) |
 | `CPERSONA_RECONSTRUCT_DEFAULT_BUDGET` | `4000` | 呼び出し側が `budget` を省略した時のペイロード予算 (引用本文の文字数)。ウィンドウの item の先頭引用の大きさを合計した方が大きければそちらになります。未設定ならプレビュー層の抜粋 1 つ分まで引き上がり、より小さい `CPERSONA_RECONSTRUCT_MAX_BUDGET` に合わせて下がります。件数と予算の掃引で選ぶまでの暫定値です |
 | `CPERSONA_RECONSTRUCT_FORCED_BUDGET` | *(未設定)* | 全呼び出しで要求値と既定値を上書きします |
 | `CPERSONA_RECONSTRUCT_MAX_BUDGET` | `20000` | 予算の絶対上限。超える要求は切り詰めて報告します。未設定なら、`CPERSONA_RECALL_PREVIEW_CHARS` の方が大きい時にプレビュー層の抜粋 1 つ分まで引き上がります。設定した既定値・強制値がこれを超える場合、または設定した値がプレビュー層の抜粋 1 つ分に満たない場合は起動時に停止します |
@@ -131,7 +131,7 @@
 
 | 変数 | 既定値 | 説明 |
 |----------|---------|-------------|
-| `CPERSONA_VECTOR_MIN_SIMILARITY` | `0.3` | 自分用の較正済みしきい値を持たないエージェントに使う、ベクトルのアームのコサイン下限。`agent_id` なしの較正がこれを置き換えます |
+| `CPERSONA_VECTOR_MIN_SIMILARITY` | `0.3` | 個別の較正済みしきい値を持たないエージェントに使用する、ベクトルのアームのコサイン下限。`agent_id` なしの較正がこれを置き換えます |
 | `CPERSONA_RRF_THRESHOLD_FACTOR` | `0.5` | `rrf` と `rsf` では、融合とゲートが後で決めるため、ベクトルのアームは下限にこの値を掛けたところまで行を通します。`cascade` は下限そのものを使います |
 | `CPERSONA_CALIBRATE_SAMPLE_SIZE` | `200` | 呼び出しが `sample_size` を指定しないときに抽出する記憶の数。`CPERSONA_CALIBRATE_MAX_SAMPLE` が上限です |
 | `CPERSONA_CALIBRATE_METHOD` | `separation` | 呼び出しが `method` を指定しないときのベクトル下限の決め方。`separation` は、無作為な組と、時間的に近く保存された記憶の組を最もよく分けるコサインを選びます。`percentile` は無作為な組の類似度の分位点を、`zscore` はその平均に `CPERSONA_CALIBRATE_Z_FACTOR` 個ぶんの標準偏差を足した値を取ります |
@@ -139,7 +139,7 @@
 | `CPERSONA_CALIBRATE_Z_FACTOR` | `1.0` | 呼び出しが指定しないときに `zscore` が使う `z`。±10 に収めます |
 | `CPERSONA_CALIBRATE_FLOOR` | `0.05` | 較正が設定してよい最小の値。ベクトル下限にもゲートにも同じく効きます |
 | `CPERSONA_CALIBRATE_TEMPORAL_WINDOW_MIN` | `30` | 2 つの記憶を関連ありとみなす間隔 (分)。`separation` とゲートの両方が使います。そうした組が 10 未満なら、ベクトルの較正は抽出した各記憶の最近傍で代えます |
-| `CPERSONA_CALIBRATE_ON_MODEL_CHANGE` | `true` | 保存された較正が使えないとき (較正が無い、コーパスの埋め込み次元が変わった、採点のバージョンが変わった) に起動時に較正し直す。これと `CPERSONA_AUTO_CALIBRATE` の両方が off なら、古い較正は適用されず、`calibrate_threshold` を実行するまで `deep_check` がそれを報告します |
+| `CPERSONA_CALIBRATE_ON_MODEL_CHANGE` | `true` | 保存された較正が使えないとき (較正がない、コーパスの埋め込み次元が変わった、採点のバージョンが変わった) に起動時に較正し直します。これと `CPERSONA_AUTO_CALIBRATE` の両方が off なら、古い較正は適用されず、`calibrate_threshold` を実行するまで `deep_check` がそれを報告します |
 | `CPERSONA_RECALL_PRECISION` | `balanced` | 較正した曲線のどこにゲートを置くか: `strict` (無関係な行が減り、取りこぼしが増える)、`balanced`、`lenient` (取りこぼしが減り、無関係な行が増える)。特異度の重みはそれぞれ 2.0・1.0・0.5 です。`set_recall_precision` がエージェントごとに上書きします |
 | `CPERSONA_FUSED_GATE_BETA` | `CPERSONA_RECALL_PRECISION` に従う | 名前付きの水準の代わりに使う、特異度の重みの生の値 |
 | `CPERSONA_FUSED_GATE_SAMPLE_QUERIES` | `40` | ゲートの較正 1 回の試行で疑似クエリとして使う保存済みの記憶の数。それぞれが recall を 1 回実行します |
@@ -176,13 +176,13 @@
 
 いずれも絶対的な行数で、およそ 10,000 行のコーパスを想定して決められています。
 その規模では全体を覆いますが、150,000 行のコーパスに対しては同じ数値が「標本」に
-なります。上限に当たってもエラーにはならず、単に小さい答えが返ります。症状が出るのを
-待つのではなく、意図して引き上げてください。
+なります。上限が適用されてもエラーにはならず、単に小さい答えが返ります。症状が出る
+のを待つのではなく、意図して引き上げてください。
 
 | 変数 | 既定値 | 説明 |
 |----------|---------|-------------|
-| `CPERSONA_VECTOR_INDEX_MAX_EXCLUDED_IDS` | `10000` | ベクトルインデックスが*穴 (hole)* として名前を記録できる行数。ファイルに載せられなかった行 (`created_at` が標準形でない) と、ビルド時点で埋め込みを持たなかった行の合計です。これらは毎クエリで実テーブルから id 指定で読まれます。この数を超えるとインデックスのビルド自体を見送り、recall は (正しいが遅い) 全走査のままです。一括インポートの後、埋め込みの未処理分が片付くまでがこの状態です。既定値は 150,000 行コーパスの 6.7% を覆います。最悪ケース (記録済みの穴すべてが後から埋め込みを得た場合) でもクエリあたり約 65 ms で、次回リビルドが穴を吸収すれば解消します |
-| `CPERSONA_REEMBED_ROW_CAP` | `5000` | 1 回の `check_health(fix=true)` が再埋め込みする「埋め込みなし」行数。報告される `repairable` の上限でもあります。埋め込みは書き込みロックを取る前に行われるため、この値が縛るのは prefetch の実時間とロック中の `UPDATE` 件数です。大きな未処理分を少ない回数で片付けたい場合は引き上げてください。旧既定値 500 では 50,000 行のバックログに 100 回の実行が必要で、しかもバックログが `CPERSONA_VECTOR_INDEX_MAX_EXCLUDED_IDS` を超えている間はインデックスもビルドできません |
+| `CPERSONA_VECTOR_INDEX_MAX_EXCLUDED_IDS` | `10000` | ベクトルインデックスが*穴 (hole)* として名前を記録できる行数。ファイルに載せられなかった行 (`created_at` が標準形でない) と、ビルド時点で埋め込みを持たなかった行の合計です。これらは毎クエリで実テーブルから id 指定で読まれます。この数を超えるとインデックスのビルド自体を見送り、recall は (正しいが遅い) 全走査のままです。一括インポートの後、未処理の埋め込みが完了するまでがこの状態です。既定値は 150,000 行コーパスの 6.7% を覆います。最悪ケース (記録済みの穴すべてが後から埋め込みを得た場合) でもクエリあたり約 65 ms で、次回リビルドが穴を吸収すれば解消します |
+| `CPERSONA_REEMBED_ROW_CAP` | `5000` | 1 回の `check_health(fix=true)` が再埋め込みする「埋め込みなし」行数。報告される `repairable` の上限でもあります。埋め込みは書き込みロックを取る前に行われるため、この値が縛るのは prefetch の実時間とロック中の `UPDATE` 件数です。大きな未処理分を少ない回数で処理したい場合は引き上げてください。旧既定値 500 では 50,000 行のバックログに 100 回の実行が必要で、しかもバックログが `CPERSONA_VECTOR_INDEX_MAX_EXCLUDED_IDS` を超えている間はインデックスもビルドできません |
 | `CPERSONA_NEAR_DUPLICATE_ROW_CAP` | `5000` | `deep_near_duplicate` が比較する埋め込み済み行数。この比較はメモリが O(n²) です。1024 次元ベクトルでの実測では、5,000 行でピーク 266 MB / 約 100 ms、10,000 行で 982 MB でした。既定値が大きなコーパス全体を覆わず標本に留めているのは、このためです |
 | `CPERSONA_INVALID_SOURCE_CLASSIFY_CAP` | `10000` | 1 回の `check_invalid_source_type` が分類する不正な `source` 行数。コストは行ごとの JSON パース (マイクロ秒オーダー) なので、上の 2 つより大きく取れます。上限を超えると標本が不完全になり、チェックは自身の severity を下げることを見送ります。失われるのは判定であって、正しさではありません |
 | `CPERSONA_NORMALIZATION_SCAN_CAP` | `10000` | `deep_unnormalized_content` が 1 回の実行で読む行数。Unicode 正規化は SQL の述語にできない (SQLite に NFC 関数が無い) ので、これは本文を読まないと答えられない唯一の check であり、この上限が「本文を読む」を「コーパス全体を読む」にしないための線です。上限を超えた実行は `complete: false` を返し、下限値を総数と読ませません |
@@ -225,14 +225,14 @@
 | `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP` | `false` | HTTP トランスポートを認証なしで動かす。`true` という語 (大文字小文字を問わない) だけで on になり、真に見えるだけの値で認証が切れないようにしている。`1`・`yes`・`on` を指定しても、`CPERSONA_AUTH_TOKEN` が無ければサーバーは引き続き HTTP トランスポートの起動を拒否する |
 | `CPERSONA_ACL_FILE` | *(未設定)* | クライアント別ケーパビリティ: 名前つき Bearer トークンにエージェント別の read/write 権限を与え、既定は拒否 ([ACL 設計](ACL_DESIGN.md)) |
 | `CPERSONA_OAUTH_RESOURCE` | *(未設定)* | RFC 9728 metadata で公開し、クライアントから返されることを期待する正規のリソース識別子。空の間は discovery は無効のまま ([OAuth 設計](OAUTH_DESIGN.md)) |
-| `CPERSONA_OAUTH_AUTHORIZATION_SERVERS` | *(未設定)* | クライアントが認証しに行くべき issuer URL。空白またはカンマ区切り。1 つも列挙されていない間は discovery は無効のまま |
-| `CPERSONA_OAUTH_SCOPES` | *(未設定)* | 401 と `scopes_supported` で広告する scope。クライアントは要求されたとおりの scope を返してきて、authorization server は自分が定義しない scope を `invalid_scope` で拒否する。issuer が定義する scope だけを広告すること |
+| `CPERSONA_OAUTH_AUTHORIZATION_SERVERS` | *(未設定)* | クライアントが認証を行うべき issuer URL。空白またはカンマ区切り。1 つも列挙されていない間は discovery は無効のまま |
+| `CPERSONA_OAUTH_SCOPES` | *(未設定)* | 401 と `scopes_supported` で広告する scope。クライアントは要求されたとおりの scope を返し、authorization server は自身で定義していない scope を `invalid_scope` で拒否する。issuer が定義する scope だけを広告すること |
 | `CPERSONA_OAUTH_JWKS_URI` | *(未設定)* | このサーバーが metadata を読めない provider のための、issuer の署名鍵の所在。通常は issuer 自身の metadata から解決される。authorization server がちょうど 1 つのときだけ有効 |
 | `CPERSONA_ALIAS_LEDGER_FILE` | DB と同じ場所の `alias_ledger.json` | subject 別の alias 台帳の置き場所。`"per_subject": true` の行の背後にある、サーバーが書く `(issuer, subject) → alias` の対応表 ([OAuth 設計 §12](OAUTH_DESIGN.md))。運用者が所有する ACL ファイルと違い、これはサーバーが書くため既定でデータベースの隣に置かれます |
 | `CPERSONA_HTTP_MAX_BODY_BYTES` | `4194304` | リクエストボディ 1 本あたりの予算 (バイト)。`Content-Length` を読むのではなく、到着したバイトを数えます |
 | `CPERSONA_HTTP_BODY_LIMIT_MODE` | `warn` | 予算を超えたときの扱い: `warn` は記録した上でそのまま応答し、`reject` は 413 を返して読み取りを止め、`off` は計測自体を無効にします |
 | `CPERSONA_EXTERNAL_CONTEXT_MODE` | `warn` | `recall_with_context` のエントリで、宣言されたフィールドが文字列でなかったときの扱い: `warn` はそのフィールドを「無かったもの」として読み、該当エントリを `context_field_issues` に載せます。`reject` は呼び出し自体を拒否し、`off` は安全な読みは保ったまま報告だけを外します |
-| `CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` | `300` | 呼び出し側が指定した `timestamp` が、このサーバーの時計よりどれだけ先を指してよいか。これを超えたものを、書き込みの処理が「誤り」と判定します |
+| `CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` | `300` | 呼び出し側が指定した `timestamp` が、このサーバーの時計よりどれだけ先を指してよいか。これを超えたものは、書き込み時に誤りとして扱います |
 | `CPERSONA_FUTURE_TIMESTAMP_MODE` | `warn` | 許容量を超えた stamp の扱い: `warn` は行をそのまま格納したうえで、ログと書き込み自身の応答に報告します。`reject` は書き込みを拒否し、`off` は報告せずに格納します |
 
 **ボディ予算は「測る」ものであって、まだ「拒否する」ものではありません**。
@@ -245,25 +245,25 @@
 受け取ったチャンクの合計で数えます。`Content-Length` を持たない分割送信も、
 `Content-Length` が実際より小さいボディも、どちらも到着した実量で測られます。
 既定の 4 MiB は、このサーバーが受理しうる最大の `store` のおよそ 29 倍、200 ターンの
-会話を載せた `recall_with_context` のおよそ 10 倍なので、通常のトラフィックが
-近づくことはありません。
+会話を載せた `recall_with_context` のおよそ 10 倍なので、通常のトラフィックは
+この上限を大きく下回ります。
 
 既定のモードが `warn` なのは意図的です。リクエストはそのまま完全に処理され、
 超過だけがログに出ます (1 回目・10 回目・100 回目・1,000 回目と、桁が上がるごとに
 出るので、埋もれることも消えることもありません)。
 
-あなたのペイロードが実際にどんな分布なのかを、このプロジェクト側は知りません。
-誰も測っていないうちに拒否する上限は、当て推量で決めた上限です。まず既定のまま
-動かしてログを読み、その数値が自分のトラフィックに合うと確認できてから
-`CPERSONA_HTTP_BODY_LIMIT_MODE=reject` を設定してください。どちらの経路も
-テスト済みです。強制の有効化は設定の変更であって、コード経路の追加ではありません。
+ペイロードの大きさは事前には分からず、誰も測っていないうちにリクエストを拒否する
+上限は推測によるものです。まず既定のまま動かしてログを読み、その数値が自分の
+トラフィックに合うと確認できてから `CPERSONA_HTTP_BODY_LIMIT_MODE=reject` を
+設定してください。どちらの経路もテスト済みです。強制の有効化は設定の変更であって、
+コード経路の追加ではありません。
 
-**コンテキストのエントリは、自分の形を宣言するようになりました**。
+**コンテキストのエントリの構造が宣言されるようになりました**。
 `recall_with_context` の `external_context` の各エントリは、文字列のフィールドを
 5 つ (`role` / `content` / `name` / `user_id` / `timestamp`) 宣言します。2.5.12 まで
 schema が名前を挙げていたのは最初の 2 つだけでした。
 
-残る 3 つはずっと読まれていたので、schema を見て実装した呼び出し側には `timestamp`
+残る 3 つは従来から読まれていたため、schema を見て実装した呼び出し側には `timestamp`
 が参照されていること自体を知る手立てがありませんでした。`timestamp` を付けずに
 送られたエントリは、日付を持つすべてのメッセージより前に並ぶ「日付なしグループ」に
 入っていました。
@@ -271,29 +271,28 @@ schema が名前を挙げていたのは最初の 2 つだけでした。
 値はあるが文字列でないフィールドは、そのフィールドが意味しうる何かを指していない
 ので、「無かったもの」として読み、エントリはそのフィールド抜きで併合されます。
 応答には `context_field_issues` が付き、該当エントリの index とフィールド名を
-挙げるので、知らないうちに吸収されることはありません。
+挙げるので、暗黙に吸収されることはありません。
 
-そういう呼び出しを拒否したい場合は `CPERSONA_EXTERNAL_CONTEXT_MODE=reject` を
+そのような呼び出しを拒否したい場合は `CPERSONA_EXTERNAL_CONTEXT_MODE=reject` を
 設定してください。既定を `warn` のままにしてあるのは、規則を初めて明文化した
 リリースで、今日動いているペイロードが動かなくなるべきではないからです。schema が
 **宣言していない**フィールドは、これまでどおり受理して無視します。独自の管理情報を
 一緒に載せている呼び出し側は、そのまま動き続けます。
 
-**時計より先の timestamp は、小さな誤差ではなく 1 つの主張です**。`store` は
+**時計より先の timestamp は、小さな誤差ではなく明示的な指定として扱われます**。`store` は
 呼び出し側が指定した `timestamp` をそのまま受け取り、confidence の曲線は
 `max(0, now - timestamp)` を読みます。つまり未来の stamp を持つ行は「たった今
 書かれた行」として採点され、しかも翌日もまだ未来なので**減衰しません**。
 
-より大きいのは周囲への影響です。コーパスの時間幅に合わせて減衰*率*を調整するため、
+より大きいのはほかの行への影響です。コーパスの時間幅に合わせて減衰*率*を調整するため、
 2099 と記録された 1 行だけで 3 週間分のコーパスが 70 年の幅に広がり、その scope の
 ほかのすべての行について時間軸が平らになります。
 
 許容量があるのは、呼び出し側の時計がこのサーバーの時計ではないからです。stamp は
 別のホストで生成され、ネットワークを 1 往復してから届くので、正しいクライアントでも
 サーバーが読む瞬間より少し先の時刻を示し得ます。
-`CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` は、それと「単に間違っている stamp」とを
-分ける線です。ちょうど `now + 許容量` は受理され、それを超えたものだけが
-報告されます。
+`CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` は、それと誤った stamp とを分ける線です。
+ちょうど `now + 許容量` は受理され、それを超えたものだけが報告されます。
 
 既定が `warn` なのは、ボディ予算と同じ理由です。行はこれまでどおり格納され、
 書き込みの応答が `timestamp_ahead_of_clock` を伴い、ログが変更すべき設定名を
@@ -313,8 +312,8 @@ schema が名前を挙げていたのは最初の 2 つだけでした。
 あるエピソードの件数を数えます。export したものはそのまま戻せなければならず、ここで拒否すると、まさに点検したい行に
 ついてラウンドトリップが不可逆になるからです。
 
-読めない stamp は、この finding の担当ではありません。その行は `invalid_timestamp`
-が持ちます。ここでの「読めない」は、この列を読むどの読み手もその時刻を決められない
+読めない stamp もこの finding では報告しません。その行は `invalid_timestamp` が
+報告します。ここでの「読めない」は、この列を読むどの読み手もその時刻を決められない
 という意味です。SQLite の日付関数だけが読める表記 (`2500000` のようなユリウス日、
 2 月 30 日、小文字の `z`) は、SQLite の読み方で判定します。`future_timestamp` の
 チェックも時刻フィルタもそう読むからです。`2500000` はそれらにとって 2132 年なので、
@@ -323,7 +322,7 @@ schema が名前を挙げていたのは最初の 2 つだけでした。
 置き換えます。
 
 すでに格納済みの行については `check_health` が `future_timestamp` を報告し、
-`fix=true` が各行を自身の `created_at` (その行が正直に保持している挿入時刻) から
+`fix=true` が各行を自身の `created_at` (その行が正しく記録している挿入時刻) から
 復元します。locked な行には触れません。エピソードは `future_episode_timestamp` の
 担当で、`fix=true` は先にある開始・終了を、同じようにそのエピソード自身の
 `created_at` から復元します。
@@ -331,7 +330,7 @@ schema が名前を挙げていたのは最初の 2 つだけでした。
 **discovery は明示的に有効にするまで無効です**。OAuth に対応したクライアントは
 RFC 9728 の metadata を探し、見つからなければ人間に client id を手で入力させる段階に
 移ります。発見すべきものを与えられなかったクライアントとしては正しい挙動ですが、
-資格情報がおかしいと誤解されがちです。
+資格情報が不正であると誤解されがちです。
 
 `CPERSONA_OAUTH_RESOURCE` **と** `CPERSONA_OAUTH_AUTHORIZATION_SERVERS` に最低 1 件を
 設定すると metadata が公開され、401 に `resource_metadata` と `scope` が乗ります。
@@ -357,18 +356,18 @@ grant は client ごとです。誰かが行を足すまで、新しく接続し
 コンテナポートは、いずれも `127.0.0.1` に転送します。つまり「ループバックに
 bind した」ことは、誰が到達できるかについて何も示しません。到達できる者には
 全ツールが露出します。`delete_agent_data` も、ファイルを読み書きする
-`export_memories` / `import_memories` も含めてです。あなただけが話しかけられる
-とは言えないプロセスなら、`CPERSONA_AUTH_TOKEN` を設定してください。
+`export_memories` / `import_memories` も含めてです。自分以外の誰かがプロセスに
+到達できるなら、`CPERSONA_AUTH_TOKEN` を設定してください。
 
 v2.5.3 以降、サーバーはこれを強制します。`CPERSONA_TRANSPORT=streamable-http`
 かつ `CPERSONA_AUTH_TOKEN` 未設定なら、**起動を拒否**します。
 
 **2.5.2 以前からアップグレードし、トークンなしで HTTP トランスポートを動かして
-いる場合、サーバーは起動しません**。`CPERSONA_AUTH_TOKEN` を設定するか、本当に
-認証なしでよいことを `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP=true` で宣言してください
+いる場合、サーバーは起動しません**。`CPERSONA_AUTH_TOKEN` を設定するか、認証なしで
+よいことを `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP=true` で明示してください
 (ローカル開発限定)。それ以前のバージョンは認証なしのループバック bind を許し、
-「ループバックのみに bind した」とログに出していました。これは安全宣言のように
-読めますが、安全宣言ではありませんでした。
+「ループバックのみに bind した」とログに出していました。これは安全であるかの
+ように読めますが、安全ではありませんでした。
 
 **認証なしでは、ローカルな名前にのみ応答します**。そのモードでは、サーバーは
 `Host` ヘッダーが `localhost` でもループバックアドレスでもないリクエストを 421
@@ -391,7 +390,7 @@ v2.5.3 以降、サーバーはこれを強制します。`CPERSONA_TRANSPORT=st
 
 ### stdio プロキシ { #the-stdio-proxy }
 
-`python -m cpersona.proxy_stdio` は、stdio しか話せないクライアントから HTTP トランスポートで
+`python -m cpersona.proxy_stdio` は、stdio のみに対応するクライアントから HTTP トランスポートで
 動くサーバーを使えるようにします。読んだメッセージをそのサーバーへ転送し、
 `CPERSONA_AUTH_TOKEN` をベアラートークンとして送ります。
 

@@ -26,7 +26,7 @@ Two things follow from this shape:
   and it is reached over HTTP, which makes it the only part that can fail at a
   network boundary. That is why degradation has [its own detection
   surface](operations.md#detecting-a-dead-embedding-server), rather than
-  showing up as answers that quietly got worse.
+  showing up as answers that degraded without an error.
 - **Almost everything else is one file.** There is no daemon to supervise and
   no service to provision: the corpus is a `.db` you can copy. Three small
   files live *outside* it, and they are the ones people forget when moving
@@ -74,8 +74,7 @@ exists, and a query reads those rows from SQLite
 The FTS5 indexes use the **trigram** tokenizer. That is what makes CPersona
 work on Japanese and other space-less scripts at all. A word-boundary
 tokenizer indexes a Japanese sentence as one enormous token; trigrams match
-substrings wherever words begin. It is also why the keyword channel earns its
-keep on identifiers and error strings, which vector search routinely misses.
+substrings wherever words begin. It is also why the keyword channel is useful for identifiers and error strings, which vector search routinely misses.
 
 WAL keeps a live `-wal` sidecar, so **a plain `cp` of a running database can
 straddle a checkpoint and produce a corrupt copy**. The
@@ -142,14 +141,13 @@ the caller can see:
    is legacy.
 2. **The quality gate** decides what is good enough to return at all. Its
    threshold is derived from the corpus by `calibrate_threshold`, and
-   `set_recall_precision` is the knob you actually turn. When every candidate
+   `set_recall_precision` is the setting you change. When every candidate
    falls below it, the response comes back **empty**. The exception is
    confidence scoring: there the below-gate lexical matches are returned,
    marked with
    [`gate_fallback`](behavior-contracts.md#8-gate_fallback-responses-are-low-confidence).
    That marker is unreachable unless confidence is on under
-   `CPERSONA_CONFIDENCE_ORDERING=legacy`, which is worth knowing before you go
-   looking for it.
+   `CPERSONA_CONFIDENCE_ORDERING=legacy`, so it does not appear otherwise.
 3. **Confidence scoring** (`CPERSONA_CONFIDENCE_ENABLED`, off by default)
    returns a `confidence` value beside each row. From 2.6.0a7 it neither
    orders the result nor keys the gate; the age weight of the
@@ -169,7 +167,7 @@ the caller can see:
 Two bounds sit on either side of fusion. `CPERSONA_MAX_MEMORIES` is the
 vector retriever's
 [scan window](behavior-contracts.md#4-the-vector-scan-window-cpersona_max_memories),
-not a storage cap, and it bounds what fusion ever gets to see. The
+not a storage cap, and it bounds the candidates fusion receives. The
 [episode boundary penalty](behavior-contracts.md#3-episode-boundary-penalty),
 when enabled (it is off by default from 2.6.0a7), works on the other side: it
 multiplies the *already fused* score of memories older than the most recent
@@ -182,8 +180,7 @@ multiplies the *already fused* score of memories older than the most recent
 - **Episodic** (`archive_episode`) — session summaries. They are searched
   alongside declarative memories. Archiving one also moves the episode
   boundary; with the boundary penalty enabled (it is off by default), that
-  boundary ages everything written before it, so an old corpus does not drown
-  today's answers.
+  boundary ages everything written before it, so an old corpus does not outrank today's answers.
 - **Profile** (`update_profile`) — accumulated attributes about the user or
   project. It is appended to recall responses **when the scope holds at least
   50 rows** (memories and episodes together, the pool the gate governs; below
@@ -289,8 +286,7 @@ rather than a symptom.
 
 The default is **stdio**: the MCP client owns the process, and no network is
 involved. `CPERSONA_TRANSPORT=streamable-http` serves several clients over
-HTTP instead, and at that point the server makes you decide about
-authentication. Set `CPERSONA_AUTH_TOKEN`, configure an ACL file, or say
+HTTP instead, and at that point the server requires an authentication setting. Set `CPERSONA_AUTH_TOKEN`, configure an ACL file, or say
 explicitly with `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP=true` that you want none.
 v2.5.3 made that refusal **unconditional**; earlier versions inferred it from
 the bind address, which is not a reachability boundary. The requirements and

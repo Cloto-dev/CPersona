@@ -71,7 +71,7 @@
 | `CPERSONA_RECALL_CUE_TIME_LIMIT_MS` | `1000` | The time cue's one revision (`recall` / `reconstruct` with `time_cue`): when the cue's period holds nothing, the period is widened once and searched again, unless the recall has already taken this many milliseconds. A stop at the limit is recorded in the recall trace ([design](RECALL_PROCESS_DESIGN.md#25-one-revision)) |
 | `CPERSONA_AUTOCUT_ENABLED` | `true` | Autocut: cut the result list at its largest score gap. Whether it can fire depends on the fusion mode (see `CPERSONA_AUTOCUT_MIN_RESULTS`) |
 | `CPERSONA_AUTOCUT_MIN_GAP_RATIO` | `0.15` | The smallest gap, as a fraction of the top score, that autocut treats as a break; when no gap reaches it, the list is kept whole |
-| `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | Result sets smaller than this are never autocut. Autocut fires on similarity-scale signals — under confidence ordering (`CPERSONA_CONFIDENCE_ORDERING=legacy`), or on the homogeneous raw-cosine list `cascade` produces — and is deliberately inert under `rsf`/`rrf` ([contract §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals)), so the fusion mode decides whether this knob does anything |
+| `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | Result sets smaller than this are never autocut. Autocut fires on similarity-scale signals — under confidence ordering (`CPERSONA_CONFIDENCE_ORDERING=legacy`), or on the homogeneous raw-cosine list `cascade` produces — and is deliberately inert under `rsf`/`rrf` ([contract §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals)), so the fusion mode decides whether this setting does anything |
 | `CPERSONA_FUSED_GATE_ENABLED` | `true` | The post-fusion quality gate. Disabling it is a last resort: filtering falls back to the pool-size heuristic, which is coarser but still rejects weak matches — what you lose is the operating point measured for this corpus |
 | `CPERSONA_DEGRADED_ADVISORY` | `true` | Attach an `advisory` to recall responses while embeddings are unavailable ([runbook](operations.md#detecting-a-dead-embedding-server)) |
 | `CPERSONA_UPDATE_CHECK` | `true` | Check pypi.org once per process start for a newer — or withdrawn — release of this server, and report it through `recall` / `check_health` / `check_update` ([what it sends](architecture.md#transports)). `false` disables the feature entirely: no request, no cache file, no notice. A value that is neither on nor off disables it too, with a warning, rather than taking the default as other on/off settings do. Updating is never automatic either way |
@@ -178,7 +178,7 @@ and calibration sampling.
 
 Each one is an absolute row count, sized against a corpus of roughly 10,000
 rows, where it covered the whole thing. Against a 150,000-row corpus the same
-number is a sample. A cap that bites never raises an error — it returns a
+number is a sample. A cap that takes effect never raises an error — it returns a
 smaller answer. Raise these deliberately rather than waiting for a symptom.
 
 | Variable | Default | Description |
@@ -235,7 +235,7 @@ HTTP instead: one server, several clients, reachable over a network.
 | `CPERSONA_HTTP_MAX_BODY_BYTES` | `4194304` | Budget for one request body, in bytes, counted as it arrives rather than read from `Content-Length` |
 | `CPERSONA_HTTP_BODY_LIMIT_MODE` | `warn` | What crossing that budget costs: `warn` reports it and serves the request anyway, `reject` answers 413 and stops reading, `off` disables the accounting |
 | `CPERSONA_EXTERNAL_CONTEXT_MODE` | `warn` | What a `recall_with_context` entry whose declared field is not a string costs: `warn` reads that field as absent and names the entry in `context_field_issues`, `reject` refuses the call, `off` keeps the safe read and drops the report |
-| `CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` | `300` | How far ahead of this server's clock a caller-supplied `timestamp` may be before the write seam calls it wrong |
+| `CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` | `300` | How far ahead of this server's clock a caller-supplied `timestamp` may be before a write treats it as wrong |
 | `CPERSONA_FUTURE_TIMESTAMP_MODE` | `warn` | What a stamp past that allowance costs: `warn` stores the row and reports it in the log and in the write's own answer, `reject` refuses the write, `off` stores it silently |
 
 **The body budget measures, it does not yet refuse.** Every other cap in this
@@ -248,14 +248,13 @@ the chunks the server actually receives. A body sent in chunks with no
 `Content-Length`, and a body whose `Content-Length` understates it, are both
 measured by what arrived. The default of 4 MiB is roughly 29x the largest
 single `store` this server can accept, and 10x a `recall_with_context` carrying
-200 conversation turns, so ordinary traffic is nowhere near it.
+200 conversation turns, so ordinary traffic stays far below it.
 
 The default mode is `warn` on purpose. The request is served in full and the
 crossing is logged at the 1st, 10th, 100th, 1,000th occurrence and on at each
 power of ten, so the line neither floods nor disappears.
 
-Nothing in this project knows what your payloads look like, and a limit that
-refuses before anyone has measured is a limit set by guessing. Run with the
+The size of your payloads is not known in advance, and a limit that refuses requests before anyone has measured them is a guess. Run with the
 default, read the log, and set `CPERSONA_HTTP_BODY_LIMIT_MODE=reject` once you
 know the number fits your traffic. Both paths are tested: enabling enforcement
 changes a setting, not a code path.
@@ -285,15 +284,14 @@ the `timestamp` a caller supplies, and the confidence curve reads
 one written this instant, and it never decays, because tomorrow it is still
 ahead.
 
-The larger half is what it does to its neighbours. The corpus span scales the
+The larger effect is on the other rows. The corpus span scales the
 decay *rate*, so a single row stamped 2099 can widen a three-week corpus to
 seventy years and flatten the time axis for every other row in the scope.
 
 The allowance exists because a caller's clock is not this one. A stamp is
 generated on another host and arrives after a network hop, so a correct client
 can legitimately name a moment a little ahead of the moment the server reads
-it. `CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` is what separates that from a
-stamp that is simply wrong. Exactly `now + allowance` is accepted; only what is
+it. `CPERSONA_FUTURE_TIMESTAMP_SKEW_SECONDS` is what separates that from a stamp that is wrong. Exactly `now + allowance` is accepted; only what is
 past it is reported.
 
 The default mode is `warn`, for the same reason the body budget's is. The row
@@ -316,8 +314,7 @@ every mode: `future_timestamps` counts the memories and
 export must be able to come back exactly as it left, and refusing here would
 make the round trip lossy for precisely the rows worth inspecting.
 
-An unreadable stamp is not this finding's business either: `invalid_timestamp`
-owns that row. Unreadable means no reader of the column can place it. A
+An unreadable stamp is not reported by this finding either: `invalid_timestamp` reports that row. Unreadable means no reader of the column can place it. A
 spelling only SQLite's date functions read — a Julian-day number such as
 `2500000`, 30 February, a lower-case `z` — is judged the way SQLite reads it,
 because the `future_timestamp` check and the time filters read it that way:
@@ -326,8 +323,7 @@ ahead of the clock (`now`, say) is still `invalid_timestamp`'s, and `fix=true`
 replaces it with the row's `created_at`.
 
 For rows already stored, `check_health` reports `future_timestamp`, and
-`fix=true` restores each one from its own `created_at` — the insertion time the
-row still carries honestly — leaving locked rows untouched. Episodes are
+`fix=true` restores each one from its own `created_at` — the insertion time the row still records correctly — leaving locked rows untouched. Episodes are
 `future_episode_timestamp`'s: `fix=true` restores a start or end that is ahead
 from the episode's own `created_at` the same way.
 
@@ -362,8 +358,7 @@ reverse proxies, `kubectl port-forward` and published container ports all
 forward to `127.0.0.1`, so binding there says nothing about who can reach the
 port. Every tool is exposed to whoever can, including `delete_agent_data` and
 the file-reading and file-writing `export_memories` / `import_memories`. Set
-`CPERSONA_AUTH_TOKEN` whenever the process is not something only you can talk
-to.
+`CPERSONA_AUTH_TOKEN` whenever anyone other than you can reach the process.
 
 Since v2.5.3 the server enforces that. With
 `CPERSONA_TRANSPORT=streamable-http` and no `CPERSONA_AUTH_TOKEN`, it refuses
@@ -371,10 +366,9 @@ to start.
 
 **If you are upgrading from 2.5.2 or earlier and run the HTTP transport without
 a token, it will not start.** Set `CPERSONA_AUTH_TOKEN`, or set
-`CPERSONA_ALLOW_UNAUTHENTICATED_HTTP=true` to state that you really do want no
-authentication (local development only). Earlier versions allowed an
+`CPERSONA_ALLOW_UNAUTHENTICATED_HTTP=true` to state explicitly that you want no authentication (local development only). Earlier versions allowed an
 unauthenticated loopback bind and logged that it was "bound to loopback only",
-which read as an all-clear and was not one.
+which read as safe and was not.
 
 **Without authentication, only local names are answered.** In that mode the
 server refuses a request whose `Host` header names anything other than

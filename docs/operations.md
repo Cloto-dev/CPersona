@@ -95,8 +95,7 @@ instead.
 
 ## Detecting a dead embedding server
 
-Vector search is the strongest retrieval layer, and it degrades without
-announcing itself at the network boundary. Three detection surfaces exist, and
+Vector search is the strongest retrieval layer, and it degrades without an error at the network boundary. Three detection surfaces exist, and
 the calling agent should be instructed to watch the first.
 
 1. **`advisory` on recall responses** (v2.4.33+, the primary surface). A state
@@ -109,8 +108,7 @@ the calling agent should be instructed to watch the first.
     again). A shortened runbook means "you were already told", and
     `advisory_scope` says who "you" was: `session` when the process is yours
     alone, `process` on the HTTP transport, where the state is the whole
-    server's. On a shared server a fault repeats its full runbook rather than
-    assume your session saw it (bug-251).
+    server's. On a shared server a fault repeats its full runbook, because the server cannot tell whether your session saw it (bug-251).
 
     `CPERSONA_DEGRADED_ADVISORY=false` silences the advisory. Set it to record
     that the operator accepts running without an embedding backend, which is a
@@ -146,9 +144,9 @@ the calling agent should be instructed to watch the first.
 
 ## Tuning recall
 
-The knobs, in the order you should reach for them:
+The settings, in the order to change them:
 
-1. **`set_recall_precision(agent_id, precision)`** — the main policy knob, and
+1. **`set_recall_precision(agent_id, precision)`** — the main policy setting, and
    under the default fusion modes effectively the only one. It moves the
    operating point β of the fused quality gate: `strict=2.0` (fewer
    contaminants, more misses), `balanced=1.0` (default), `lenient=0.5` (fewer
@@ -166,11 +164,11 @@ The knobs, in the order you should reach for them:
    which is what `cascade` produces with confidence on or off. It is
    deliberately inert under `rsf` and `rrf`
    ([contract §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals)),
-   so under the default configuration this knob does nothing. Note that it is
+   so under the default configuration this setting has no effect. Note that it is
    the fusion mode that decides that, not the confidence flag.
 4. **`CPERSONA_FUSED_GATE_ENABLED=false`** — last resort. Without the gate,
    filtering falls back to the pool-size heuristic (`_adaptive_min_score`),
-   which still rejects weak matches: it is a coarser gate, not an open door.
+   which still rejects weak matches: it is a coarser gate, not a disabled one.
    What you give up is the operating point measured for *this* corpus.
 
 **Choosing a precision.** The trade is asymmetric per use case. For
@@ -182,7 +180,7 @@ window, prefer `balanced` or `strict`.
 
 ### When not to rely on recall
 
-Probabilistic retrieval can lose. Facts whose *absence from context causes
+Probabilistic retrieval can miss a record. Facts whose *absence from context causes
 harm* — the current top-priority decision, standing safety rules — belong in a
 **deterministically injected** surface: `CLAUDE.md`, a system prompt, or an
 index file your agent always loads. They do not belong primarily in memory.
@@ -192,9 +190,7 @@ injection; what should be findable when asked goes in memory.* Two corollaries
 follow.
 
 - **Update decisions by overwrite, not append.** When a decision changes,
-  `update_memory` the old row (it re-embeds automatically). The most reliable
-  way to stop a stale decision from winning recall is for it not to exist in
-  the search space.
+  `update_memory` the old row (it re-embeds automatically). The most reliable way to keep a stale decision from ranking first is to remove it from the search space.
 - `lock_memory` protects against loss, not against losing a ranking
   ([contract §9](behavior-contracts.md#9-lock_memory-protects-it-does-not-boost)).
 
@@ -238,8 +234,7 @@ written against both:
   proper-noun or identifier anchor overlaps** between query and memory;
   **weak on pure concept matches** with no shared vocabulary. They have not
   been measured again on bge-m3. Where a model behaves this way, phrasing
-  queries with a concrete anchor term ("keyword anchoring") is a correct
-  adaptation to it, not a workaround to feel bad about.
+  queries with a concrete anchor term ("keyword anchoring") is a correct adaptation to it, not a workaround.
 - The model slot is replaceable (`CEmbedding` provider). If you swap the
   embedding model, re-embed the corpus in full and then run
   `calibrate_threshold`. The server auto-recalibrates on a *dimension* change,
@@ -257,8 +252,7 @@ upsert** ([contract §5](behavior-contracts.md#5-dedup-semantics-skip-not-upsert
 first).**
 
 1. Give the index a **dedicated `agent_id`** (for example `md-index`). Do not
-   mix index chunks into a conversational agent's memory. A separate agent
-   also keeps the episode boundary machinery out of the picture.
+   mix index chunks into a conversational agent's memory. A separate agent also keeps the episode boundary from affecting the index.
 2. When the source documents change: `delete_agent_data(agent_id="md-index")`,
    then re-`store` every chunk.
 3. **Re-run `calibrate_threshold` after each rebuild**, and re-apply
@@ -266,8 +260,7 @@ first).**
    agent's calibration state along with its rows. If the rebuild is a nightly
    batch, make the recalibration part of the batch.
 4. Cost: re-embedding a few thousand chunks on CPU takes minutes to tens of
-   minutes, depending on the environment. What you buy is no diff logic, and
-   an index that matches the source once the rebuild finishes.
+   minutes, depending on the environment. In exchange, no diff logic is needed, and the index matches the source once the rebuild finishes.
 
     It does **not** match during one. `delete_agent_data` commits before the
     re-`store` begins, so a recall issued inside that window sees a partial
@@ -284,19 +277,17 @@ first).**
 2. Keep a caller-side ledger of `key → content hash`, and process only chunks
    whose hash changed.
 3. **Changed chunks must go through `update_memory`**, or `delete_memory` plus
-   `store`. Re-storing changed content under the same `msg_id` is skipped
-   without a word. Unchanged chunks may be re-submitted blindly, because
+   `store`. Re-storing changed content under the same `msg_id` is skipped without a warning. Unchanged chunks may be re-submitted blindly, because
    exact-match dedup guarantees that is harmless.
 
-Prefer A until the corpus is large enough that rebuild time actually hurts. It
+Prefer A until the corpus is large enough for rebuild time to become a problem. It
 has no ledger to corrupt and no drift mode.
 
 ## Scale
 
 Growth needs no archival or thinning routine. The vector layer scans a recency
 window (`CPERSONA_MAX_MEMORIES`, default 10,000). The FTS and keyword channels
-reach the full history, and old rows sink through windows and decay rather than
-being deleted.
+reach the full history, and old rows drop out of the scan window and lose weight through decay rather than being deleted.
 
 To let the vector arm reach rows past the window, set `CPERSONA_VECTOR_REACH`
 above it or turn on the far seats (`CPERSONA_FAR_SEATS_ENABLED`). Widening the
@@ -309,7 +300,7 @@ NDCG@10 points on recent answers to gain 5 on old ones
 The local vector scan reads every embedding in its window out of SQLite one
 row at a time, and that read — not the arithmetic — is where the scan's time
 goes. The contiguous index is a file beside the database holding the same
-embeddings in the layout the arithmetic wants, so the scan reads them in one
+embeddings in the layout the computation needs, so the scan reads them in one
 pass. Same rows, same scores, same order: only the latency changes. On the
 reference machine at 100,000 rows, the vector arm went from 604 ms to 77 ms.
 
@@ -359,7 +350,7 @@ python -m cpersona.vector_index --db "$CPERSONA_DB_PATH" --table episodes status
 atomically. Its one write is the change log's switch: it turns the log on before
 it reads, and afterwards drops the log rows every index file present already
 holds. The server picks the new file up on its next query, with no
-restart. It exits 0 when built, and 1 when it declined, printing why: a corpus
+restart. It exits 0 when it built the file, and 1 when it did not, printing the reason: a corpus
 with no embedded rows, one that carries two embedding widths at once (the
 transient state of a model change; build again when the re-embedding has
 finished), or a database no server has migrated yet (start the server once).
@@ -374,8 +365,7 @@ embedding yet (`unembedded`). A named row costs a read only once it has an
 embedding, and filling missing embeddings is what `check_health` with
 `fix=true` does. So after that repair, `rows_read_exactly` can grow while
 `rows_since_build` stays at 0. It exits 1 when there is no index, and 2 when
-the file exists but cannot be used, which includes a change log that can no
-longer vouch for it. Add `--json` to either for a
+the file exists but cannot be used, which includes a change log that can no longer confirm it is current. Add `--json` to either for a
 machine-readable line.
 
 **For memories, `build` also writes the coarse index**, a second derived file
@@ -401,8 +391,7 @@ or `coarse_index_log_refused` as warnings, and `coarse_index_tail_grown` as an
 observation, and says nothing while both settings are off or the store fits the
 window.
 
-With `CPERSONA_CUE_COARSE_ENABLED` unset, its default, a time cue asks the file
-only: without a usable one the part of a period past the window is not
+With `CPERSONA_CUE_COARSE_ENABLED` unset, its default, a time cue reads only the file: without a usable one the part of a period past the window is not
 searched, and the recall says so in `time_cue.remainder`. While the far seats
 are off, no recall then pays for a missing file, so the same four states are
 reported as observations (info), not warnings. A recall that searches vectors locally, whose scope holds 1,000 or more
@@ -410,12 +399,10 @@ records with a stored vector past the window and no file, also carries a
 `suggestion`, once per session, for the agent to relay to the user. Building the file is never automatic. `check_health(checks=["coarse_index"], fix=true)` builds the file again, from
 the first record past the window;
 it holds every agent's records, so the repair asks for write access to every
-agent. The findings reach `get_session_findings` like every other check's, so a
-monitor can hear of the cost before anyone notices it as latency. Whether a
+agent. The findings reach `get_session_findings` like every other check's, so monitoring can report the cost before it shows as latency. Whether a
 finding leads to the repair is the monitor's decision, not the server's.
 
-**What happens between builds.** The index knows the highest row id that
-existed when it was built. Rows written after that are not in it, and are not
+**What happens between builds.** The index records the highest row id that existed when it was built. Rows written after that are not in it, and are not
 lost: every query reads them from the database exactly as the scan always did,
 and merges them with the indexed rows. Rows it holds that changed since are read
 the same way, through the change log.
@@ -429,15 +416,13 @@ Nightly is a reasonable default, hourly for a corpus that grows fast, and
 **When the index is not used.** The scan the index replaces is still there,
 and is the fallback. Recall falls back to it — slower, and still correct — when
 the file is missing, when it fails its own integrity check, when the query
-vector's width does not match the index, and when the change log cannot vouch
-for the file: the log was turned off or restarted since the build, a later build
+vector's width does not match the index, and when the change log cannot confirm that the file is current: the log was turned off or restarted since the build, a later build
 dropped changes this file needs, or the schema changed since.
 
 Each of these is reported where an operator reads health. `check_health` raises
 `vector_index_absent` (with the count of rows it would cover) when there is no
 index, `vector_index_unusable` when the file cannot be trusted, and
-`vector_index_log_refused` (with the `reason`) when the change log cannot vouch
-for it — one line per table, each naming its `table` — and the server logs a
+`vector_index_log_refused` (with the `reason`) when the change log cannot confirm it is current — one line per table, each naming its `table` — and the server logs a
 warning on every query it had to hand back to the scan.
 
 An index that had been unusable for a week without anyone noticing would
@@ -460,7 +445,7 @@ delete, and removed by a purge under the same rule.
 The file takes 28 bytes per block row plus one bit per dimension of the model:
 124 bytes with a 768-dimension model, 156 with a 1,024-dimension one. On Linux
 and macOS it is mapped, so the operating system pages in what a recall reads; on
-Windows it is read into memory whole. To go without it, set
+Windows it is read into memory whole. To run without it, set
 `CPERSONA_BLOCK_INDEX=false` and restart: the server stops the log at startup,
 recalls read SQLite, and the file can be deleted.
 
@@ -527,7 +512,7 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   on the desktop and in the Start menu (pin it to the taskbar from there), on
   macOS an app in `~/Applications` with a link on the desktop (drag it to the
   Dock), on Linux an entry among the applications and on the desktop.
-  `--remove-shortcut` takes it away. The shortcut runs the Python CPersona is
+  `--remove-shortcut` removes it. The shortcut runs the Python CPersona is
   installed in, so install CPersona with `uv tool install` or `pip` for it:
   `uvx` runs from a cache that can be cleared. The page can also be installed
   from the browser as an app (Chrome and Edge; Safari's Add to Dock); its service
@@ -636,7 +621,7 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   folder, a month, an entity or a group of similar memories when a link narrows
   it.
 - **How it looks**: on a ground that follows the theme (graphite marks on light
-  grey, or light marks on a night ground), memories are small plain dots and each
+  grey, or light marks on a dark background), memories are small plain dots and each
   agent is a flat dot carrying a figure (stripes, a crescent, a ring, dots or
   quarters) chosen from its id, so the same agent looks the same on every load.
   Colour marks only the point pointed at and its lines, or every agent when
@@ -719,7 +704,7 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
 - **Monthly**: `check_health(agent_id, fix=true)` for deterministic integrity
   checks and auto-repair, `deep_check(agent_id, fix=true)` for the semantic
   pass, and a logical `export_memories` backup.
-- **After corpus upheaval** (bulk import, rebuild, model change):
+- **After a large change to the corpus** (bulk import, rebuild, model change):
   `calibrate_threshold(agent_id)`.
 - **On a timer, if the vector index is in use**:
   `python -m cpersona.vector_index build`, and the same with

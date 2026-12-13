@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:79bde279274914b723a7efa3754bc657942f05fa -->
+<!-- i18n-source: docs/index.md@blob:c86ba69f1c15ce7dcaf8962efa0138826845ff00 -->
 
 # CPersona ドキュメント
 
@@ -28,7 +28,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    記憶の保存先、3 つの検索器の探し方、融合 → ゲート → 反転のパイプラインの
+    記憶の保存先、3 つの検索器の検索方法、融合 → ゲート → 反転のパイプラインの
     働きを、図で説明します。
 
     [:octicons-arrow-right-24: アーキテクチャ](architecture.md)
@@ -46,7 +46,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    依存してよい挙動です。ここを変えることは、好みの変更ではなくバグとして扱います。
+    依存してよい挙動です。ここを変えることは、好みの変更ではなくバグとして扱われます。
 
     [:octicons-arrow-right-24: 挙動契約](behavior-contracts.md)
 
@@ -79,7 +79,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    運用者からよく来る質問に短く答え、それぞれ詳しいページへリンクします。
+    運用者からのよくある質問に簡潔に回答し、それぞれ詳しいページへリンクします。
 
     [:octicons-arrow-right-24: FAQ](faq.md)
 
@@ -138,5 +138,5 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 ## :material-gift-outline: 支援 { #sponsorship }
 
 CPersona は MIT ライセンスで、この先も変わりません。役に立って、この作業が
-続いてほしいと思っていただけたなら、[支援のページ](sponsorship.md)をご覧ください。
-支援で得られるもの・得られないものと、お金のかからない助け方を書いています。
+継続することを希望する場合は、[支援のページ](sponsorship.md)をご覧ください。
+支援で得られるもの・得られないものと、金銭を伴わない支援方法を記載しています。
