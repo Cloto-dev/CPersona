@@ -95,7 +95,7 @@ block that matched ([design](BLOCK_REACH_DESIGN.md)).
   It embeds every block through the same embedding server that embeds your
   records, one call per batch of blocks; on this project's own store, 4,478
   records divided into 70,130 blocks. `check_health` shows the progress as
-  `missing_blocks` and moves it along under `fix=true`. Until a record's blocks
+  `missing_blocks` and advances it under `fix=true`. Until a record's blocks
   exist, recall reaches it through the other arms, as it does with block reach
   off.
 - **Each block is stored twice**, as one bit per dimension and as one byte per
@@ -131,7 +131,7 @@ database instead of from SQLite, with the same answer
   before the run, the median recall fell from 960 to 798 ms and from 931 to
   844 ms, the block arm from about 575 ms to 64 ms, and every recall returned
   the same rows in the same order ([results](https://github.com/Cloto-dev/CPersona/blob/master/benchmarks/measurements/results-recall-latency-block-index-file.md)).
-- **Writes pay a little.** The server logs each block row written or deleted,
+- **Writes cost slightly more.** The server logs each block row written or deleted,
   about 16 bytes per entry, which added under 1% to a block build there. The
   file is rebuilt once the log has more than 35,000 entries since it was built.
 - **On Windows the file is read into memory** rather than mapped.
@@ -258,12 +258,11 @@ Check these against what your deployment relies on. Each is off, or equal to
   definitions, and startup waits up to 5 seconds for the server's tools. Five
   tool descriptions are shorter; what they dropped is in the design documents
   they name.
-- **Rows held beside the answer earn no recall count** (2.6.0). With confidence
+- **Rows held beside the answer do not add to the recall count** (2.6.0). With confidence
   enabled, the block reservation, the time cue's seats and the propagation seat
   no longer raise `recall_count`, and their `confidence` reads their own history.
 - **Smaller corrections** (2.6.0): a `reconstruct` quote cut to the preview
-  tier hands over the whole range it began in `expand`; `shortfall_reason`
-  blames the budget only when it cut an item of the window; `bounds.reached`
+  tier hands over the whole range it began in `expand`; `shortfall_reason` names the budget only when it cut an item of the window; `bounds.reached`
   counts only the rows inside recall's limit; a `time_cue` past the
   representable range is clipped rather than raising, and a unit that is not a
   string is refused; a failing node or block build no longer holds the other

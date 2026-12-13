@@ -172,8 +172,7 @@ you run it:
   `-i` and name it: `docker run -i --rm -e CPERSONA_TRANSPORT=stdio -v
   cpersona-data:/data cpersona`.
 - **It will not start without `CPERSONA_AUTH_TOKEN`.** A published container
-  port forwards to whatever the process bound inside it, so binding inside the
-  container does not keep the outside out.
+  port forwards to whatever the process bound inside it, so binding inside the container does not block access from outside it.
 - **The port is published on 127.0.0.1 only, and it is plain HTTP.** The
   bearer token on every request, and every memory in the requests and answers,
   would cross the network as they are. To reach the server from another
@@ -520,8 +519,7 @@ Three things account for most setup problems:
 
 ## 4. Verify it works
 
-Ask the agent to store something, then recall it in a *new* session. Surviving
-the session boundary is the whole point:
+Ask the agent to store something, then recall it in a *new* session. The memory has to survive the session boundary:
 
 > "Store this: the deploy runbook lives in ops/deploy.md."
 >
@@ -534,7 +532,7 @@ tool on this page is an operation of a gateway under the same name:
 the full list. [`CPERSONA_TOOL_SURFACE`](configuration.md#core-settings)
 chooses.
 
-Two checks worth running once the corpus is real:
+Two checks to run once the store holds real data:
 
 - `check_health` — the registry-driven health check. `status` is the verdict;
   issues are severity-tagged (`critical` / `warn` / `info`), and

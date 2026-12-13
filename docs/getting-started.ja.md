@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:ac3972d4d508b635466f7c0dcf0b5e589ad58e61 -->
+<!-- i18n-source: docs/getting-started.md@blob:f116c62c3589b470fccf1f15bb75217bc4e4976d -->
 
 # はじめに
 
@@ -14,7 +14,7 @@ MCP クライアントの接続先にすれば、クライアントのエージ�
 
 ## エージェントに任せる { #let-your-agent-set-it-up }
 
-Claude Code か Codex に、[公式サイト](https://cpersona.cloto.dev/ja/#setup)のセットアップ用プロンプトを貼り付けてください。プロンプトはエージェントにこのガイドを読ませ、各手順を先に見せ、コマンドの実行・インストール・ファイルの変更の前にあなたの承認を待つよう指示します。始めるのに必要なのはエージェントだけです。下の手順に要るもの (Python 3.11 以上や uv など) はエージェントが提案し、承認するまで何もインストールしません。
+Claude Code か Codex に、[公式サイト](https://cpersona.cloto.dev/ja/#setup)のセットアップ用プロンプトを貼り付けてください。プロンプトはエージェントにこのガイドを読ませ、各手順を先に見せ、コマンドの実行・インストール・ファイルの変更の前に承認を待つよう指示します。始めるのに必要なのはエージェントだけです。下の手順に要るもの (Python 3.11 以上や uv など) はエージェントが提案し、承認するまで何もインストールしません。
 
 このページの残りは、同じセットアップを自分で進めるための手順です。
 
@@ -23,7 +23,7 @@ Claude Code か Codex に、[公式サイト](https://cpersona.cloto.dev/ja/#set
 自分で進める場合に必要なものは次のとおりです。
 
 - **Python 3.11 以上**で、その `sqlite3` モジュールが **SQLite 3.34 以上**を使っていること。
-  全文索引は FTS5 の trigram トークナイザーを使い、これは SQLite 3.34 で入りました。
+  全文索引は FTS5 の trigram トークナイザーを使い、これは SQLite 3.34 で追加されました。
   `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"` で確かめられます。
   それより古い SQLite では、最初の起動が `no such tokenizer: trigram` で止まります。
   `CPERSONA_FTS_ENABLED=false` にするとその索引を作らなくなります。
@@ -33,11 +33,11 @@ Claude Code か Codex に、[公式サイト](https://cpersona.cloto.dev/ja/#set
 - MCP クライアント: Claude Desktop、Claude Code、Codex CLI、Cursor、VS Code、
   またはその他の MCP ホスト (手順 3 に各クライアントのエントリがあります)
 
-## エージェント用のプラグインを入れる (Claude Code と Codex) { #let-the-agent-do-it-claude-code }
+## エージェント用のプラグインをインストールする (Claude Code と Codex) { #let-the-agent-do-it-claude-code }
 
-このリポジトリは Claude Code と Codex のプラグインの配布元 (marketplace) も兼ねており、`cpersona` というプラグインを 1 つ配布しています。このプラグインには 3 つのものが含まれており、1 つ目の skill [`cpersona-memory`](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory) は、エージェントにインストール手順を案内し、その後いつ store / recall / archive すべきかを教えます。2 つ目の skill [`cpersona-onboarding`](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-onboarding) は、チャットの AI の記憶機能、`MEMORY.md`、Obsidian の vault、ほかの記憶サーバーなど、すでにほかの場所に記憶がある人のためのものです。エージェントにたとえば *「私の記憶を CPersona に取り込んで。」* のように頼むと、記憶を見つけて計画を見せ、元の記憶には手を触れずに CPersona へ移すか索引にします。3 つ目は、エージェントが忘れがちな時点で知らせる 3 つのフックで、詳しくはこの節の下の表にまとめています。なお、サーバー本体はこのプラグインには入っておらず、いつもどおり手順 3 でつなぐため、どの方法で入れてもツールの名前は同じです。
+このリポジトリは Claude Code と Codex のプラグインの配布元 (marketplace) も兼ねており、`cpersona` というプラグインを 1 つ配布しています。このプラグインには 3 つのものが含まれており、1 つ目の skill [`cpersona-memory`](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory) は、エージェントにインストール手順を案内し、その後いつ store / recall / archive すべきかを教えます。2 つ目の skill [`cpersona-onboarding`](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-onboarding) は、チャットの AI の記憶機能、`MEMORY.md`、Obsidian の vault、ほかの記憶サーバーなど、すでにほかの場所に記憶がある人のためのものです。エージェントにたとえば *「私の記憶を CPersona に取り込んで。」* のように頼むと、記憶を見つけて計画を見せ、元の記憶を変更せずに CPersona へ移すか索引にします。3 つ目は、エージェントが操作を省略しやすい時点で通知する 3 つのフックで、詳しくはこの節の下の表にまとめています。なお、サーバー本体はこのプラグインには含まれておらず、通常どおり手順 3 で接続するため、どの方法でインストールしてもツールの名前は同じです。
 
-Claude Code (2.1.275 以降) では、次の 1 行で入ります。
+Claude Code (2.1.275 以降) では、次の 1 行でインストールできます。
 
 ```text
 /plugin install cpersona --marketplace Cloto-dev/cpersona
@@ -50,28 +50,28 @@ codex plugin marketplace add Cloto-dev/cpersona
 codex plugin add cpersona@cpersona
 ```
 
-Codex はプラグインのフックを信頼するまで動かしません。入れた後に Codex の画面で `/hooks` を
+Codex はプラグインのフックを信頼するまで動かしません。インストール後に Codex の画面で `/hooks` を
 開いて信頼してください。フックが変わる更新の後にも、もう一度必要です。`codex exec` は確認なしで動かします。
 
-あとはエージェントに *「CPersona をセットアップして。永続記憶がほしい」* と言うだけです。
+その後、エージェントに *「CPersona をセットアップして。永続記憶がほしい」* と指示するだけです。
 
-どのフックもエージェントの文脈に知らせを 1 つ足すだけです。エージェントを止めることも、
+どのフックもエージェントの文脈に通知を 1 件追加するだけです。エージェントを止めることも、
 サーバーと通信することもありません。入力を読めない時は何も足しません。
 
-| いつ | 知らせの中身 | 知らせの長さ |
+| タイミング | 通知内容 | 通知の長さ |
 | --- | --- | --- |
-| セッションの開始 (新規、または `/clear` の後) | 知らせが名指す agent_id を使うこと。最初の作業の前に `reconstruct` を呼ぶこと。残す価値のあるものは、終わりにまとめずその場で `store` すること | 約 530 字、1 回 |
+| セッションの開始 (新規、または `/clear` の後) | 通知で指定された agent_id を使うこと。最初の作業の前に `reconstruct` を呼ぶこと。残す価値のあるものは、終わりにまとめずその場で `store` すること | 約 530 字、1 回 |
 | 発言のたび | この依頼について `reconstruct` を呼ぶこと (発言を問いの候補として添えます)。「その記録はありません」は完全一致の検索で確かめること | 約 310 字と発言の先頭 200 字まで (agent_id を設定していればその名前も)、発言ごと |
-| 会話が圧縮された後 | 知らせが名指す agent_id を使うこと。進行中の作業について `reconstruct` を呼ぶこと。要約に書かれたことは、事実として保存する前に確かめること | 約 530 字、圧縮ごと |
+| 会話が圧縮された後 | 通知で指定された agent_id を使うこと。進行中の作業について `reconstruct` を呼ぶこと。要約に書かれたことは、事実として保存する前に確かめること | 約 530 字、圧縮ごと |
 
 CPersona は、記録を保存した時と同じ `agent_id` で呼んだ時にだけ、その記録を返します。そのため、知らせは
-agent_id を名指します。使われるのはプラグインの `agent_id` の設定です (Claude Code はプラグインを有効に
+agent_id の指定を含みます。使われるのはプラグインの `agent_id` の設定です (Claude Code はプラグインを有効に
 する時に尋ね、後から `/config` で変えられます)。設定が無ければエージェントが動く環境の `CPERSONA_AGENT_ID`
 (Codex にはプラグインの設定がありません)、それも無ければ `default` です。`default` の時は、`CLAUDE.md`
-や `AGENTS.md` がすでに agent_id を決めていればそちらを使うよう、知らせが添えます。両方のクライアントで
+や `AGENTS.md` がすでに agent_id を決めていればそちらを使うよう通知に付記されます。両方のクライアントで
 設定しなければ、1 つの記憶を共有します。分けたい時は、クライアントごとに別の名前を設定してください。
-知らせが名前を名指す前は、エージェントがセッションごとに名前を推測していました (`claude`、`default`、
-プロジェクトの名前など)。そのころ保存した記録は、いくつかの名前に分かれていることがあります。`agent_id`
+通知に名前が指定されるようになる前は、エージェントがセッションごとに名前を推測していました (`claude`、`default`、
+プロジェクトの名前など)。その時期に保存した記録は、いくつかの名前に分かれていることがあります。`agent_id`
 を空にした `list_memories` で各行の名前が分かるので、`merge_memories` で今使う名前へ移してください。
 
 圧縮の直前に動くフックはありません。どちらの製品でも、そのフックはエージェントに文を渡せないためです。
@@ -79,16 +79,16 @@ agent_id を名指します。使われるのはプラグインの `agent_id` �
 環境で `CPERSONA_HOOKS_DISABLE` に `session-start`、`prompt`、`compact` をカンマ区切りで並べるか、
 `all` を指定します。
 
-自分で登録したフック (たとえば以前の `examples/claude-code-hooks/prompt_hook.py` の写し)、自作のプラグイン、
-写した skill で CPersona を促している場合、このプラグインはそれを置き換えません。両方が動くので、
+自分で登録したフック (たとえば以前の `examples/claude-code-hooks/prompt_hook.py` のコピー)、自作のプラグイン、
+コピーした skill で CPersona を促している場合、このプラグインはそれを置き換えません。両方が動くので、
 エージェントは同じ知らせを 2 回読み、skill も 2 つ見えます (Claude Code ではプラグインの方が
 `cpersona:cpersona-memory` という名前になります)。どちらか 1 つにしてください。プラグインに移るなら、
-`.claude/settings.json` または Codex のフックの設定から自分のフックの登録を外し、写した skill のフォルダー
-(`~/.claude/skills/cpersona-memory` または `~/.codex/skills/cpersona-memory`) を消します。自分のものを
+`.claude/settings.json` または Codex のフックの設定から自分のフックの登録を外し、コピーした skill のフォルダー
+(`~/.claude/skills/cpersona-memory` または `~/.codex/skills/cpersona-memory`) を削除します。自分のものを
 残すなら、重なるプラグインのフックを `CPERSONA_HOOKS_DISABLE` で止めます。ツールの名前 (`mcp__cpersona__*`)
 を使うフックや設定は、どちらでもそのまま動きます。プラグインはサーバーを含まないので、ツールの名前は変わりません。
 
-2 つの skill は、フックなしでも配っています。ほかのクライアントで使う時や、手で写す時に使ってください。
+2 つの skill は、フックなしでも配布しています。ほかのクライアントで使う時や、手動でコピーする時に使ってください。
 
 ```bash
 # PyPI からインストール済みなら、skill は wheel の中にあります (clone 不要):
@@ -100,7 +100,7 @@ git clone --depth 1 https://github.com/Cloto-dev/cpersona.git "$d/cpersona" &&
   mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-onboarding" ~/.claude/skills/
 ```
 
-以下の手動手順は、それ以外のクライアント向け、および手で設定したい人向けです。
+以下の手動手順は、それ以外のクライアント向け、および手動で設定したい人向けです。
 手順 5 は、本来は skill が代行する部分です。記憶のトリガーを、頼まれなくても発火させる
 ための設定にあたります。
 
@@ -149,10 +149,10 @@ docker run -d --name cpersona -p 127.0.0.1:8402:8402 \
   cpersona-data:/data cpersona`。
 - **`CPERSONA_AUTH_TOKEN` が無いと起動しません**。公開したコンテナポートは、
   プロセスがバインドした先へそのまま転送します。コンテナ内でバインドしていても、
-  コンテナ外から届かないことにはなりません。
+  コンテナ外からのアクセスを遮断できません。
 - **ポートは 127.0.0.1 にだけ公開します。通信は暗号化されない HTTP です**。
   リクエストごとの bearer トークンも、リクエストと応答に含まれる記憶も、そのまま
-  ネットワークを流れます。ほかの機械からつなぐ時は、TLS を終端するリバースプロキシを
+  ネットワークを流れます。ほかのマシンから接続する時は、TLS を終端するリバースプロキシを
   ポートの前に置き、クライアントにはプロキシの `https://` のアドレスを指定してください。
 - **記憶はコンテナではなくボリュームに保存されます**。データベースの置き場所は `/data` です。
   ここに何もマウントしないと、コンテナを置き換えた時点で記憶はすべて失われます。
@@ -242,11 +242,11 @@ CPersona が読むのは **`embeddings`** だけです。`dimensions` はリフ�
   (CEmbedding 0.9.0 以降) はフィンガープリントでモデルを示し、2.6.3 からは保存するベクトルに
   そのフィンガープリントのラベルが付くので、別のモデルが書いたベクトルを `check_health` が
   数えます (`embedding_model_mismatch`)。その報告が無いバックエンド (古いバージョンや別の
-  実装) では、CPersona が差し替えに気づけるのは埋め込みの*次元*が変わったときだけで、
+  実装) では、CPersona が差し替えを検出できるのは埋め込みの*次元*が変わったときだけで、
   同じ次元の別モデルへの差し替えは検出できません。2.6.3 より前に保存したベクトルには
   ラベルが無く、数えられません。
 
-  気づけても修復はされません。`check_health(fix=true)` が再埋め込みするのは
+  検出できても修復はされません。`check_health(fix=true)` が再埋め込みするのは
   blob が NULL の行で、次元チェックは*長さ*の違う blob だけを NULL 化します。
   同一次元での差し替え後は全 blob が期待どおりの大きさなので、何も NULL 化されず、
   何も再埋め込みされません。既に blob を持つ行を強制的に再埋め込みするツールは
@@ -287,7 +287,7 @@ fp16 で動かし、こちらのほうが速く動きます。ただしベクト
 
 いずれの場合も
 `HTTP embedding endpoint started on http://127.0.0.1:8401/embed`
-と表示されるはずです。CPersona をつなぐ前に確認してください。
+と表示されるはずです。CPersona を接続する前に確認してください。
 
 ```bash
 curl -s http://127.0.0.1:8401/embed \
@@ -298,7 +298,7 @@ curl -s http://127.0.0.1:8401/embed \
 CPersona が必要とするのは URL だけです。ただし、**参照サーバーをどう監視下で動かすか
 は重要**で、そのまま起動するやり方では動きません。
 
-これはただの HTTP プロセスではなく MCP サーバーです。既定のトランスポートでは
+これは単なる HTTP プロセスではなく MCP サーバーです。既定のトランスポートでは
 フォアグラウンドで stdio の MCP セッションを動かし、REST `/embed` エンドポイントはバックグラウンド
 タスクとして提供します。つまり、**プロセスがいつまで動くかは stdin で決まります**。EOF で
 セッションが終わり、`finally` 節が HTTP タスクを cancel します。
@@ -306,7 +306,7 @@ CPersona が必要とするのは URL だけです。ただし、**参照サー�
 サービスマネージャは stdin を `/dev/null` にしてプロセスを起動します。その形で
 立ち上げると、サーバーはポートを bind し `HTTP embedding endpoint started` を
 ログに出したうえで、**同じ秒のうちに終了コード 0 で終了します**。監視する側は正常終了と
-判断し、CPersona は誰も応答しない URL を向いたまま残ります。
+判断し、CPersona は応答のない URL を参照したままになります。
 
 stdin を開いたままにしてください。サービスマネージャの下では、パイプを開いたままにするものを
 間に挟みます (`ExecStart=/bin/sh -c 'sleep infinity | cembedding'`)。ターミナルでは端末が
@@ -324,10 +324,10 @@ stdin を開いたままにしてください。サービスマネージャの�
 は商用での利用を認めていません。推奨を替えた理由はライセンスで、2 つのモデルの精度の差は
 主張しません。
 
-小さな機械なら、all-MiniLM-L6-v2 (`--model miniml`、`EMBEDDING_PROVIDER=onnx_miniml`。
-Apache 2.0、384 次元) がずっと小さく済みます。ただし英語専用のモデルです。
+リソースの限られたマシンでは、all-MiniLM-L6-v2 (`--model miniml`、`EMBEDDING_PROVIDER=onnx_miniml`。
+Apache 2.0、384 次元) のほうが大幅に軽量です。ただし英語専用のモデルです。
 
-CPersona は想起のしきい値をストアごとに、つないだモデルに合わせて較正します。保存済みの
+CPersona は想起のしきい値をストアごとに、接続したモデルに合わせて較正します。保存済みの
 ベクトルの次元が変わったときは、起動時に較正し直します。契約を満たす他のサーバーでも
 動きます。実測値が公開されているモデルは
 [`benchmarks/`](https://github.com/Cloto-dev/cpersona/blob/master/benchmarks/README.md)
@@ -341,7 +341,7 @@ jina-v5-nano のベクトル (768 次元) は、bge-m3 のベクトル (1024 次
 1. 上の手順で bge-m3 のサーバーを起動し、`CPERSONA_EMBEDDING_URL` をそこに向けて
    CPersona を再起動します。
 2. `check_health(fix=true)` を実行します。`embedding_dimension_mismatch` を報告し、
-   768 次元のベクトルを消して、その行を bge-m3 で埋め込み直します。1 回の実行で
+   768 次元のベクトルを削除して、その行を bge-m3 で埋め込み直します。1 回の実行で
    埋め込み直すのは、テーブルごとに `CPERSONA_REEMBED_ROW_CAP` (5,000) 行までです。
    埋め込みのない行が無くなるまで、繰り返し実行してください。
 3. `calibrate_threshold` を実行します。
@@ -369,7 +369,7 @@ jina-v5-nano のベクトル (768 次元) は、bge-m3 のベクトル (1024 次
 
 「済」は、このページを書いた時点で、メンテナのマシン上でそのクライアント自身のツールを使ってエントリを書き、
 読み戻して確認したことを示します。「ベンダーdocs」はクライアントのドキュメントから形を転記したもので、
-ここでは実行していません。あなたのクライアントが受け付けるものと食い違ったら、正しいのはクライアントのほうです。
+ここでは実行していません。使用しているクライアントが受け付けるものと食い違う場合は、正しいのはクライアント側です。
 報告してください。
 
 **Claude Desktop**: `claude_desktop_config.json` に次を追加します。
@@ -480,7 +480,7 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 ## 4. 動作を確認する { #4-verify-it-works }
 
 エージェントに何かを保存させ、*新しい*セッションでそれを想起させてください。
-セッションの境界を越えることこそが目的です。
+記憶はセッションの境界を越えて残る必要があります。
 
 > 「これを保存して: デプロイ手順は ops/deploy.md にある」
 >
@@ -493,7 +493,7 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 一覧をすべてそのまま保ちます。どちらにするかは
 [`CPERSONA_TOOL_SURFACE`](configuration.md#core-settings) で選びます。
 
-コーパスが実運用に入ったら、一度は走らせておきたい確認が 2 つあります。
+ストアに実データが入ったら、実行する確認が 2 つあります。
 
 - `check_health`: 登録された検査の一覧 (レジストリ) に沿ったヘルスチェック。判定は `status`、検出項目は
   重大度つき (`critical` / `warn` / `info`) で、`check_health(fix=true)` が機械的な

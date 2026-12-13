@@ -1,15 +1,13 @@
 # Sponsorship
 
 CPersona is MIT-licensed. You can run it, read it, change it and redistribute
-it without paying anyone, and nothing on this page changes that. If you close
-this tab now, everything else on this site still applies to you in full.
+it without paying anyone, and nothing on this page changes that. Everything else on this site applies whether or not you sponsor.
 
 Sponsorship exists because the work has costs the licence does not cover: the
 hours, the machines the test suite runs on, and the time it takes to write the
 pages you are reading.
 
-If CPersona has earned a place in your workflow and you would like that to
-continue, you can
+If CPersona is useful in your work and you want its development to continue, you can
 [sponsor Cloto-dev on GitHub](https://github.com/sponsors/Cloto-dev). One-time
 and monthly are equally welcome, and neither is expected.
 
@@ -29,8 +27,7 @@ that people reasonably assume it.
 One sponsorship page covers CPersona,
 [ClotoCore](https://github.com/Cloto-dev/ClotoCore) and the other projects
 published under the same account, so sponsoring cannot be earmarked for one of
-them. That is a limit of the mechanism, said plainly rather than papered
-over.
+them. That is a limit of the mechanism.
 
 ## Where it goes
 
@@ -40,11 +37,9 @@ and answering questions.
 
 ## Ways to help that cost nothing
 
-For a project this size these are worth more than money. They are listed
-second only because they take longer to explain.
+For a project of this size, these help more than money. They are listed second because they take longer to explain.
 
-- **Star the repository.** It is the cheapest signal that decides whether the
-  next person who needs this finds it.
+- **Star the repository.** It is the simplest way to help the next person who needs this find it.
 - **Say which part of the setup was confusing.** A configuration problem
   mistaken for a bug means the documentation was unclear, which is a defect of
   its own. That report is welcome even when nothing is broken.

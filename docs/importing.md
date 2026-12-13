@@ -14,8 +14,7 @@ upsert** ([contract §5](behavior-contracts.md#5-dedup-semantics-skip-not-upsert
 first).**
 
 1. Give the index a **dedicated `agent_id`** (for example `md-index`). Do not
-   mix index chunks into a conversational agent's memory. A separate agent
-   also keeps the episode boundary machinery out of the picture.
+   mix index chunks into a conversational agent's memory. A separate agent also keeps the episode boundary from affecting the index.
 2. When the source documents change: `delete_agent_data(agent_id="md-index")`,
    then re-`store` every chunk.
 3. **Re-run `calibrate_threshold` after each rebuild**, and re-apply
@@ -23,8 +22,7 @@ first).**
    agent's calibration state along with its rows. If the rebuild is a nightly
    batch, make the recalibration part of the batch.
 4. Cost: re-embedding a few thousand chunks on CPU takes minutes to tens of
-   minutes, depending on the environment. What you buy is no diff logic, and
-   an index that matches the source once the rebuild finishes.
+   minutes, depending on the environment. In exchange, no diff logic is needed, and the index matches the source once the rebuild finishes.
 
     It does **not** match during one. `delete_agent_data` commits before the
     re-`store` begins, so a recall issued inside that window sees a partial
@@ -41,11 +39,10 @@ first).**
 2. Keep a caller-side ledger of `key → content hash`, and process only chunks
    whose hash changed.
 3. **Changed chunks must go through `update_memory`**, or `delete_memory` plus
-   `store`. Re-storing changed content under the same `msg_id` is skipped
-   without a word. Unchanged chunks may be re-submitted blindly, because
+   `store`. Re-storing changed content under the same `msg_id` is skipped without a warning. Unchanged chunks may be re-submitted blindly, because
    exact-match dedup guarantees that is harmless.
 
-Prefer A until the corpus is large enough that rebuild time actually hurts. It
+Prefer A until the corpus is large enough for rebuild time to become a problem. It
 has no ledger to corrupt and no drift mode.
 
 # Bringing in memories another tool keeps as files
@@ -80,8 +77,7 @@ later run may change:
   deletes the rows of records that are gone. This is Pattern B with the command
   keeping the ledger.
 - **`import`**: the store's copy becomes the original. A later run only adds.
-  What changed or went missing in the source is counted and left alone. A later
-  run knows what was imported from the earlier run's file: without it, a file
+  What changed or went missing in the source is counted and left alone. A later run reads what was imported from the earlier run's file: without it, a file
   that was renamed or edited since is imported again.
 
 In both modes a row belongs to a name. A record's id is made from where the
@@ -152,8 +148,7 @@ folder with a file of the same name. So:
 - A file renamed, without a change, to a name the store does not take (an id
   under which an agent stored a memory by hand, a name longer than the route
   allows) keeps its old row, so that its text stays in the store. The report
-  lists both. The text is compared as a whole, so this does not cover a file
-  that was edited on the way.
+  lists both. The text is compared as a whole, so this does not cover a file that was edited in between.
 - The shipped profile passes over the `._name` companion files that macOS writes
   on volumes of other file systems.
 - A locked row is not deleted. After a rename the text is then in the store
@@ -179,7 +174,7 @@ run finds their rows; `--remove`, and a run that deletes, ask the store about
 such a line before dropping it. The file of a run that only read names no rows,
 and `--remove` deletes nothing for it.
 
-The command exits 0 when everything it set out to do was done, 1 when the store
+The command exits 0 when every step succeeded, 1 when the store
 refused something, a file could not be brought in or the run stopped (the report
 lists what), and 2 when it was not given what it needs: that includes a records
 file (`--out`) that could not be written, which is found before anything is

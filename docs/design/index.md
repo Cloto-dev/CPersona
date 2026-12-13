@@ -44,7 +44,7 @@ policy block must look like. Other projects can adopt them.
 
 **Design notes** record how one behaviour was decided, including the routes
 that were rejected. They are point-in-time records. Where a note and the
-guides disagree, the guides win.
+guides disagree, the guides take precedence.
 
 - [Per-client capabilities (ACL)](../ACL_DESIGN.md) — named bearer tokens,
   per-agent read/write grants, deny-by-default.
@@ -105,7 +105,7 @@ guides disagree, the guides win.
   entities, aliases and relations that reconstructive recall follows as cues,
   bundling keys, evidence and roles; nothing declared, nothing changed.
 - [Embedding degradation advisory](../DEGRADED_ADVISORY_DESIGN.md) — how recall
-  reports a dead embedding layer instead of quietly getting worse.
+  reports a dead embedding layer instead of degrading without an error.
 
 ## Research notes
 
