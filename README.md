@@ -50,7 +50,7 @@ Then say *"Set up CPersona."* The plugin carries the setup skill and the hooks t
 agent to recall before it acts and to store as it goes. (Claude Code 2.1.275 or later. In Codex:
 `codex plugin marketplace add Cloto-dev/cpersona`, then `codex plugin add cpersona@cpersona`.)
 
-**By hand**, in three steps:
+**By hand**, in four steps:
 
 ```bash
 # 1. Run an embedding server (recommended; it powers vector search)
@@ -63,7 +63,7 @@ claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"
 # 3. In a new session, ask the agent to store something, then recall it in another new session
 
 # 4. See what it remembers, in the browser
-cpersona dashboard
+uvx cpersona dashboard
 ```
 
 [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) covers the other clients,

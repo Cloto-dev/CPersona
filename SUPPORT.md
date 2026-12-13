@@ -243,4 +243,4 @@ diagnosis already exists and may already be fixed in a later release.
 **Security vulnerabilities are the exception.** Do not open a public issue for
 them; follow [SECURITY.md](SECURITY.md) instead.
 
-*Last updated: 2026-12-01*
+*Last updated: 2026-12-11*

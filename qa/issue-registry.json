@@ -12888,13 +12888,13 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "README.md",
-      "pattern": "^cpersona dashboard$",
+      "pattern": "^uvx cpersona dashboard$",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Write step 4 as `uvx cpersona dashboard`, or add an install step (uv tool install cpersona or pip install cpersona) before it. Also correct the 'in three steps' header.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
-      "routing": "2.7"
+      "fix_note": "Documentation only, after 2.6.19: the README's manual quick start runs step 4 as `uvx cpersona dashboard`, matching the uvx install of step 2, and its header counts four steps."
     },
     {
       "id": "bug-845",
@@ -13608,13 +13608,13 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "docs/behavior-contracts.md",
-      "pattern": "`\\{ok: false, error: \"permission_denied\", tool, client_id\\}` and no `result`\\.",
+      "pattern": "tell a denial from a handler's refusal by",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "State that denials of store and declare_associations also carry result rejected, and locked false for a store sent with lock true, and that callers should branch on error permission_denied to identify a denial. Mirror the change in behavior-contracts.ja.md.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced. The fix for bug-791 does not cover this path.",
-      "routing": "2.7"
+      "fix_note": "Documentation only, after 2.6.19: the behavior contract (English and Japanese) says a denied store or declare_associations carries result rejected, a denied store sent with lock true carries locked false, and that a denial is told apart by error permission_denied."
     },
     {
       "id": "bug-893",
@@ -13653,13 +13653,13 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "docs/configuration.md",
-      "pattern": "Run the HTTP transport with no authentication at all",
+      "pattern": "Only the word `true` \\(in any case\\) turns it on",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Add this switch to the exceptions in the opening on/off rule and say in its row that only the exact word true (any case) opts in, and that any other value keeps the server refusing to start without a token.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced. The fix for bug-198 does not cover this path.",
-      "routing": "2.7"
+      "fix_note": "Documentation only, after 2.6.19: the configuration page (English and Japanese) names the switch among the exceptions to the on/off rule, and its row says only the word true opts in and that any other value keeps the server refusing to start the HTTP transport without a token."
     },
     {
       "id": "bug-896",
@@ -13683,13 +13683,13 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "docs/llms.txt",
-      "pattern": "cpersona/tree/master/skills/cpersona-memory\\)",
+      "pattern": "cpersona/tree/master/plugin/skills/cpersona-memory\\)",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Point the link at tree/master/plugin/skills/cpersona-memory. Optionally extend the docs index check to verify the repository URLs in llms.txt against the tree.",
       "note": "Found by an independent second review during the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
-      "routing": "2.7"
+      "fix_note": "Documentation only, after 2.6.19: llms.txt links the bundled skill at plugin/skills/cpersona-memory."
     },
     {
       "id": "bug-898",
@@ -13713,13 +13713,13 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "docs/operations.md",
-      "pattern": "^- \\*\\*Which database\\*\\*: the one `--db` names, else `CPERSONA_DB_PATH`\\. There is",
+      "pattern": "one a CPersona server opened last, as `~/.cpersona/stores.json` records it\\.",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Add the third step: else the store a CPersona server opened last, as recorded in the known-stores file. Keep the note that the server's relative default is never used. Mirror the change in operations.ja.md.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
-      "routing": "2.7"
+      "fix_note": "Documentation only, after 2.6.19: the operations guide's 'Which database' item (English and Japanese) adds the third step, the store a server opened last as the known-stores file records it, and keeps the note that the relative default is never used."
     },
     {
       "id": "bug-900",
@@ -14167,6 +14167,84 @@
       "category": "performance",
       "fix_note": "The join names the primary key's index (`INDEXED BY sqlite_autoindex_record_blocks_1`), as the examined read in cpersona/blocks.py already does for the same table (bug-504), so the filter can no longer choose the access path. On the measured store the statement went from 146 s to 0.05 s for the global pool and returned the same 5,131 rows; for the other two filters the plan and the rows are unchanged. tests/test_block_index.py::test_the_changed_records_rows_are_looked_up_by_key_under_every_filter pins the plan for seven filters and fails for the two global-pool ones with the index name removed; the plan needs no rows to show, because without statistics it does not depend on what the tables hold. Rejected: a unary plus on the filter's columns, which would have to be written into the shared isolation helper or repeated at this call site in a second spelling of the filter; and dropping or reordering idx_record_blocks_axes, which other reads use.",
       "note": "The other statements a recall runs were checked for the same shape, a lookup by key or id that the filter moves onto an index leading with agent_id. The by-id hydrates take such an index for some id counts; there it costs one walk of the agent's rows per statement (0.1 to 8.8 ms on the measured store) rather than one per changed record, and they are left as they are. bug-417 records the same planner behaviour for the lost-embedding probe."
+    },
+    {
+      "id": "bug-1041",
+      "summary": "(LOW) Getting Started (prerequisites) and the FAQ said that with CPERSONA_FTS_ENABLED=false recall has no keyword channel. Keyword search over memories still runs through its LIKE fallback and stays in the fusion (cpersona/memory_handlers.py, the docstring of the episode and memory keyword search); only episodes lose their keyword search. A reader on an old SQLite was told to expect a weaker recall than they get.",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.6.19",
+      "file": "docs/getting-started.md",
+      "pattern": "then falls back to a `LIKE` scan, and episodes get no keyword search",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.6.19: Getting Started and the FAQ, in English and Japanese, say keyword search over memories falls back to a LIKE scan and episodes get no keyword search."
+    },
+    {
+      "id": "bug-1042",
+      "summary": "(LOW) The configuration page said CPERSONA_RECALL_PREVIEW_CHARS=0 disables the preview tier and both budgets, the second being get_contents' 40,000-char budget. get_contents enforces that budget regardless (cpersona/memory_handlers.py, GET_CONTENTS_MAX_CHARS); the value lifts only the budgets that degrade to the preview tier (full_content=true and the list tools'). A reader expecting unbounded get_contents batches found refs deferred.",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.6.19",
+      "file": "docs/configuration.md",
+      "pattern": "`get_contents` keeps its 40,000-char budget either way",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.6.19: The row, in English and Japanese, says 0 lifts the full_content=true and list budgets and that get_contents keeps its budget, deferring the refs it has not returned."
+    },
+    {
+      "id": "bug-1043",
+      "summary": "(LOW) The CPERSONA_DASHBOARD_REMOTE row did not say the remote dashboard also needs CPERSONA_DASHBOARD on. The server mounts it only when both are true (cpersona/server.py, remote_dashboard = config.DASHBOARD and config.DASHBOARD_REMOTE), so an operator who turned the dashboard off and the remote switch on got nothing and no hint why.",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.6.19",
+      "file": "docs/configuration.md",
+      "pattern": "Needs `CPERSONA_DASHBOARD` left on \\(its default\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.6.19: The row, in English and Japanese, says the remote dashboard needs CPERSONA_DASHBOARD left on."
+    },
+    {
+      "id": "bug-1044",
+      "summary": "(LOW) SECURITY.md listed the lines that receive security fixes as Stable, Current and the grace window, while SUPPORT.md defines a Candidate tier (2.5.x) to which critical, security and data-loss fixes are backported when feasible. A reporter on 2.5.x read that their line gets no security fixes.",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.6.19",
+      "file": "SECURITY.md",
+      "pattern": "\\| Candidate \\(a line whose certification has not concluded\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.6.19: SECURITY.md names the Candidate tier in its prose and its table, with the same 'when technically feasible' condition SUPPORT.md gives."
+    },
+    {
+      "id": "bug-1045",
+      "summary": "(LOW) The roadmap's 2.7 section ended with 'Nothing in this line is released yet, and work on it starts once 2.6 has closed', after 2.7.0a1 had been published (2026-12-01) while 2.6 kept receiving releases.",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.6.19",
+      "file": "docs/roadmap.md",
+      "pattern": "The line's first pre-release, 2\\.7\\.0a1, shipped the local service on",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.6.19: The section, in English and Japanese, says 2.7.0a1 shipped the local service on 2026-12-01 and that no Memory Intelligence item is released yet."
+    },
+    {
+      "id": "bug-1046",
+      "summary": "(LOW) The quality-assurance page cited RELEASE_LIFECYCLE_STANDARD as v1.0 while the standard itself is at v1.4.",
+      "severity": "LOW",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.6.19",
+      "file": "docs/quality-assurance.md",
+      "pattern": "RELEASE_LIFECYCLE_STANDARD\\.md\\), piloted here",
+      "expected": "present",
+      "status": "fixed",
+      "category": "doc-drift",
+      "fix_note": "Documentation only, after 2.6.19: The page, in English and Japanese, names the standard without a version, which only went stale."
     }
   ]
 }

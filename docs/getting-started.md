@@ -28,8 +28,8 @@ For doing the setup yourself:
   full-text index uses the FTS5 trigram tokenizer, which first shipped in
   SQLite 3.34. Check with `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`.
   On an older SQLite the first start stops with `no such tokenizer: trigram`;
-  `CPERSONA_FTS_ENABLED=false` skips that index, and recall then has no keyword
-  channel
+  `CPERSONA_FTS_ENABLED=false` skips that index: keyword search over memories
+  then falls back to a `LIKE` scan, and episodes get no keyword search
 - **[uv](https://docs.astral.sh/uv/)** for the one-command path (optional —
   `pip` works too)
 - An MCP client: Claude Desktop, Claude Code, Codex CLI, Cursor, VS Code, or

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/behavior-contracts.md@blob:1235514facc5c1de8b392fd24e7c338b7dd51c54 -->
+<!-- i18n-source: docs/behavior-contracts.md@blob:59636f9f42f5d16f07d8c3e826875c380df7d006 -->
 
 # 挙動契約 (Behavior Contracts)
 
@@ -224,10 +224,14 @@ recall が現在より `CPERSONA_VECTOR_REACH` − `CPERSONA_MAX_MEMORIES` 行�
 `skipped` (重複ヒット、または永続化が一時停止中。異常ではありません)、`rejected`
 (拒否、`reason` 付き) のいずれかです。
 
-その上位に 1 層あり、そこは汎用の形で答えます。ACL を設定している場合、
-クライアントに許可されていない呼び出しは
-`{ok: false, error: "permission_denied", tool, client_id}` を返し、`result` を
-持ちません。まず `ok is false` で分岐し、その後に `result` を見てください。
+その上位に 1 層あります。ACL を設定している場合、クライアントに許可されていない
+呼び出しは `{ok: false, error: "permission_denied", tool, client_id}` を返します。
+不許可になった `store` または `declare_associations` は `result: "rejected"` も
+持ち、`lock: true` 付きで送られて不許可になった `store` は `locked: false` を
+持ちます。これらのツールはすべての応答で `result` を返すことを約束しており、
+`store` は `lock: true` のときに `locked` を返すことを約束しているためです。
+まず `ok is false` で分岐し、不許可とハンドラの拒否は `result` が無いことではなく
+`error: "permission_denied"` で見分けてください。
 
 ## 6. autocut は類似度スケールのシグナルでしか発火しない { #6-autocut-fires-only-on-similarity-scale-signals }
 

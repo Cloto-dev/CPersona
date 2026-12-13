@@ -80,7 +80,7 @@ gate, not as a pass.
 ## Release lifecycle
 
 The release process itself is specified in
-[RELEASE_LIFECYCLE_STANDARD](RELEASE_LIFECYCLE_STANDARD.md) (v1.0), piloted here
+[RELEASE_LIFECYCLE_STANDARD](RELEASE_LIFECYCLE_STANDARD.md), piloted here
 as the reference implementation for Cloto-family projects. Which line to run,
 and how long a line keeps receiving fixes, is
 [SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md).

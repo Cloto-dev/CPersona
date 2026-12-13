@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:5b30784462d78af16b0b401a01ffd551e958cd46 -->
+<!-- i18n-source: docs/configuration.md@blob:317a342aba8436032e1ed5157eadb556dcd1c8f7 -->
 
 # 設定リファレンス
 
@@ -7,7 +7,8 @@
 > quick start に必要な部分だけを載せています。
 > on/off の設定は `true`・`1`・`yes`・`on` と `false`・`0`・`no`・`off` を大文字小文字を
 > 問わず受け付けます。空の値は未設定として扱い、それ以外の値は文書の既定値のまま警告を記録します
-> (`CPERSONA_UPDATE_CHECK` だけは、そのような値で off になります)。
+> (ただし `CPERSONA_UPDATE_CHECK` はそのような値で off になり、
+> `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP` は `true` という語だけで on になります)。
 >
 > **翻訳について**: 原文は英語版です。変数名・既定値・型は原文のまま保持して
 > います (訳すと設定できなくなるため)。
@@ -34,7 +35,7 @@
 | `CPERSONA_LOGICAL_DIRECTORY` | `false` | 2.6 系での試験。`true` にすると、`list_memories` が `path` を受け取り、記録を読み取り専用のフォルダの階層として 1 段ずつ返す。階層は エージェント、project、channel、記録の時刻の UTC の年と月の順で、各フォルダに記憶とエピソードの件数を、月のフォルダに ref を出す。保存も移動も絞り込みもせず、想起は変わらない。`false` ではツールの定義も応答も今までどおり |
 | `CPERSONA_DECLARED_FOLDERS` | `false` | `true` にすると、エージェントが project の下にフォルダを宣言し、各記憶とエピソードをそのどれか 1 つに入れられる。`store` が `folder` を受け取り、`organize_folders` ツールがフォルダの作成・名前の変更・移動・削除と、記録の出し入れをする。`list_memories` は `view: "folders"` で、`path` ([エージェント, project, フォルダ, ...]) のフォルダを開く。`recall` と `reconstruct` は `include_folders: true` で各記録のフォルダを返す。フォルダは答えを切り詰めた後で足し、mode の上限の外に置く (`folder_tokens`)。フォルダは分類するだけで絞り込まない。どの検索もフォルダを読まず、記録の行は書き換えないので、ロックした記録も入れられる。`check_health` に `folder_unfiled` (info) と `folder_integrity` が加わる。`false` ではどのツールの定義も応答も今までどおりで、2 つのテーブルはどちらでも作られ、空のまま |
 | `CPERSONA_DASHBOARD` | `true` | ツールとともに非推奨で、ツールは 2.7 で外す (`cpersona dashboard` なら、エージェントなしでダッシュボードを開ける)。`open_dashboard` ツールを登録する。エージェントはこのツールで、このサーバーが使っているデータベースの読み取り専用の[ダッシュボード](operations.md#the-dashboard)を開き、人にアドレスを渡す。既定では stdio のトランスポートの時だけ登録する。HTTP ではページがサーバー自身のループバックで開き、人の手が届かないので、`CPERSONA_DASHBOARD_REMOTE` が on の時だけ登録する。`false` でツールの定義を消す。`cpersona dashboard --db <path>` はどちらでも使える |
-| `CPERSONA_DASHBOARD_REMOTE` | `false` | `true` で、HTTP のトランスポートが `/dashboard/` の下で[ダッシュボード](operations.md#the-dashboard)を配る。ページは、`open_dashboard` が認証を通ったクライアントに返す 1 回限りのリンクで開き、そのクライアントが読めるエージェントの分だけを見せる。`CPERSONA_DASHBOARD_PUBLIC_URL` が要る。stdio では効かない |
+| `CPERSONA_DASHBOARD_REMOTE` | `false` | `true` で、HTTP のトランスポートが `/dashboard/` の下で[ダッシュボード](operations.md#the-dashboard)を配る。ページは、`open_dashboard` が認証を通ったクライアントに返す 1 回限りのリンクで開き、そのクライアントが読めるエージェントの分だけを見せる。`CPERSONA_DASHBOARD_PUBLIC_URL` が要る。`CPERSONA_DASHBOARD` を on (既定値) のままにしておく必要がある。stdio では効かない |
 | `CPERSONA_DASHBOARD_SESSION_KEY` | *(未設定)* | リモートのダッシュボードのセッションの Cookie に署名する秘密の値。未設定なら、初めて使う時に、サーバーがデータベースの横のファイル (`<名前>-dashboard.key`、所有者だけが読める) に作る。この値を変えるか、そのファイルを消すと、すべてのセッションが終わる |
 | `CPERSONA_DASHBOARD_PUBLIC_URL` | *(未設定)* | 人がこのサーバーに届くアドレス。リモートのダッシュボードのリンクはこのアドレスで始まる (例: `https://memory.example.com`)。ダッシュボードのセッションの Cookie は Secure なので、https か、localhost の http でなければならない |
 | `CPERSONA_DASHBOARD_STORES_PATH` | `~/.cpersona/` の `stores.json` | サーバーが起動した時に、開いたデータベースの場所を書き足す一覧。端末やショートカットから実行した `cpersona dashboard` は、ここから最後に使われたデータベースを開く。書くのはパスと時刻だけで、本人だけが読める。`~` は展開されます |
@@ -43,7 +44,7 @@
 | `CPERSONA_RECALL_LOG_SIZE` | `200` | 想起の記録に残す、新しい順の呼び出しの数 (1 以上)。新しい行を書くたびに、古い行を消す |
 | `CPERSONA_FOLDER_MAX_DEPTH` | `6` | project の下に置けるフォルダの段の数 (1〜16)。下げても、それより深いフォルダは読めるまま残る。上限より下への新しいフォルダと記録の出し入れは拒まれ、`folder_integrity` が上限を超えたフォルダを挙げる |
 | `CPERSONA_RECALL_MODE` | `rrf` | recall の融合戦略 (`rrf` / `rsf` / `cascade`)。後述 |
-| `CPERSONA_RECALL_PREVIEW_CHARS` | `500` | プレビュー階層: recall 系ツールが返す本文の最大文字数。`full_content=true` は 1 応答あたり 200,000 文字の予算内で全文を返します (bug-211)。超えた分の行はプレビュー階層に戻り (関連度の高い行から全文で残します、bug-214)、応答に `full_content_budget_chars` が付きます。残りは `get_contents` が自身の 40,000 文字予算で取得します。`0` はプレビュー階層**と両方の予算を**無効にします。無効な階層へ降格すると本文が知らないうちに落ちるため、切り詰めをやめる選択は、どこでも切り詰めないという選択になります。`CPERSONA_RECONSTRUCT_DEFAULT_BUDGET` と `CPERSONA_RECONSTRUCT_MAX_BUDGET` は、未設定ならこの大きさの抜粋 1 つ分まで引き上がります |
+| `CPERSONA_RECALL_PREVIEW_CHARS` | `500` | プレビュー階層: recall 系ツールが返す本文の最大文字数。`full_content=true` は 1 応答あたり 200,000 文字の予算内で全文を返します (bug-211)。超えた分の行はプレビュー階層に戻り (関連度の高い行から全文で残します、bug-214)、応答に `full_content_budget_chars` が付きます。残りは `get_contents` が自身の 40,000 文字予算で取得します。`0` はプレビュー階層と、そこへ降格する予算 (`full_content=true` と一覧系ツールの予算) を無効にします。無効な階層へ降格すると本文が知らないうちに落ちるため、切り詰めをやめる選択は、そこでも切り詰めないという選択になります。`get_contents` はどちらの場合も 40,000 文字の予算を保ちます。切り詰めは行わず、予算を超えると、返していない ref は `deferred` で返ります。`CPERSONA_RECONSTRUCT_DEFAULT_BUDGET` と `CPERSONA_RECONSTRUCT_MAX_BUDGET` は、未設定ならこの大きさの抜粋 1 つ分まで引き上がります |
 | `CPERSONA_RECALL_EXCERPT_CHARS` | `800` | プレビューが本文を切ったとき、recall の行がプレビューの傍らに持つクエリに関連する抜粋。一致したレコードの部分を、ランキング順にこの文字数まで詰め、本文中の順序で並べて示します ([設計](RECALL_PREVIEW_TIER_DESIGN.md#excerpt-26))。全文が示される行 (`full_content=true` で応答の予算内に収まる行を含む) には付きません。`full_content=true` の行のうち予算でプレビューへ切り戻された行には付きます。`0` で無効化され、プレビュー階層が無効なときは常に off です |
 | `CPERSONA_RRF_K` | `60` | RRF の平滑化パラメータ |
 | `CPERSONA_RECALL_LIBRARY_MAX_LIMIT` | `10000` | ライブラリ層での `limit` と想起深度の上限。recall ツールのスキーマは `limit` を 100 までに制限するので、これが縛るのは、全件順位付けのベンチマークのようにライブラリを直接呼ぶ側です。この上限で下げた `limit` は警告としてログに残ります |
@@ -221,7 +222,7 @@
 | `CPERSONA_HTTP_HOST` | `127.0.0.1` | バインドアドレス |
 | `CPERSONA_HTTP_PORT` | `8402` | バインドポート |
 | `CPERSONA_AUTH_TOKEN` | *(未設定)* | 全リクエストに要求する Bearer トークン |
-| `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP` | `false` | HTTP トランスポートを認証なしで動かす |
+| `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP` | `false` | HTTP トランスポートを認証なしで動かす。`true` という語 (大文字小文字を問わない) だけで on になり、真に見えるだけの値で認証が切れないようにしている。`1`・`yes`・`on` を指定しても、`CPERSONA_AUTH_TOKEN` が無ければサーバーは引き続き HTTP トランスポートの起動を拒否する |
 | `CPERSONA_ACL_FILE` | *(未設定)* | クライアント別ケーパビリティ: 名前つき Bearer トークンにエージェント別の read/write 権限を与え、既定は拒否 ([ACL 設計](ACL_DESIGN.md)) |
 | `CPERSONA_OAUTH_RESOURCE` | *(未設定)* | RFC 9728 metadata で公開し、クライアントから返されることを期待する正規のリソース識別子。空の間は discovery は無効のまま ([OAuth 設計](OAUTH_DESIGN.md)) |
 | `CPERSONA_OAUTH_AUTHORIZATION_SERVERS` | *(未設定)* | クライアントが認証しに行くべき issuer URL。空白またはカンマ区切り。1 つも列挙されていない間は discovery は無効のまま |

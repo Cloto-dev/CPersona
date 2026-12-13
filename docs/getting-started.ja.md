@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:ca412f1464822071a5a86831a50ddf0838e269de -->
+<!-- i18n-source: docs/getting-started.md@blob:c3cf862888fe5e435c408bd97b04d9308a0ee627 -->
 
 # はじめに
 
@@ -26,7 +26,9 @@ Claude Code か Codex に、[公式サイト](https://cpersona.cloto.dev/ja/#set
   全文索引は FTS5 の trigram トークナイザーを使い、これは SQLite 3.34 で入りました。
   `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"` で確かめられます。
   それより古い SQLite では、最初の起動が `no such tokenizer: trigram` で止まります。
-  `CPERSONA_FTS_ENABLED=false` にするとその索引を作らなくなり、recall はキーワードの経路を使えなくなります
+  `CPERSONA_FTS_ENABLED=false` にするとその索引を作らなくなります。
+  その場合、記憶のキーワード検索は `LIKE` スキャンにフォールバックし、
+  エピソードはキーワード検索できなくなります
 - ワンコマンド経路を使うなら **[uv](https://docs.astral.sh/uv/)** (任意。`pip` でも可)
 - MCP クライアント: Claude Desktop、Claude Code、Codex CLI、Cursor、VS Code、
   またはその他の MCP ホスト (手順 3 に各クライアントのエントリがあります)
