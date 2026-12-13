@@ -445,8 +445,9 @@ is right — please report it.
 
 Replace `/home/you` with your home directory (on Windows, `C:/Users/you`).
 The command expects the embedding server from
-[step 2](#2-set-up-an-embedding-server-recommended). To run without one, see
-[Running without an embedding server](#running-without-an-embedding-server).
+[step 2](#2-set-up-an-embedding-server-recommended). To run without one,
+change `"EMBEDDING_MODE":"http"` to `"EMBEDDING_MODE":"none"`
+([Running without an embedding server](#running-without-an-embedding-server)).
 
 ```bash
 claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"],"env":{"CPERSONA_DB_PATH":"/home/you/.claude/cpersona.db","EMBEDDING_MODE":"http","EMBEDDING_HTTP_URL":"http://127.0.0.1:8401/embed"}}' -s user
@@ -458,8 +459,9 @@ claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"
 
 Replace `/home/you` with your home directory (on Windows, `C:/Users/you`).
 The command expects the embedding server from
-[step 2](#2-set-up-an-embedding-server-recommended). To run without one, see
-[Running without an embedding server](#running-without-an-embedding-server).
+[step 2](#2-set-up-an-embedding-server-recommended). To run without one,
+change `EMBEDDING_MODE=http` to `EMBEDDING_MODE=none`
+([Running without an embedding server](#running-without-an-embedding-server)).
 
 ```bash
 codex mcp add cpersona --env CPERSONA_DB_PATH=/home/you/.claude/cpersona.db --env EMBEDDING_MODE=http --env EMBEDDING_HTTP_URL=http://127.0.0.1:8401/embed -- uvx cpersona
