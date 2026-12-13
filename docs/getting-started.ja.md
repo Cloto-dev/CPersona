@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:f116c62c3589b470fccf1f15bb75217bc4e4976d -->
+<!-- i18n-source: docs/getting-started.md@blob:04376df5fdf464535a18f61ac993f7dbb1c91536 -->
 
 # はじめに
 
@@ -127,6 +127,34 @@ pip install .
 </details>
 
 <details>
+<summary>embedding サーバーごとコンテナで動かす</summary>
+
+このリポジトリの `compose.yaml` は CPersona と CEmbedding を互いに繋いだ状態で
+起動します。ベクトル検索を使うのに 2 つ目のセットアップは要りません。
+
+```bash
+export CPERSONA_AUTH_TOKEN=$(openssl rand -hex 32)
+docker compose run --rm embedding cembedding-download-model --model bge-m3
+docker compose up -d
+```
+
+真ん中の行は飛ばさないでください。これが無いと、embedding サーバーは最初の
+リクエストで重み (このモデルで約 550 MB) を取りに行きます。その間ポートは接続を
+受け付けますが、応答はできません。先にボリュームへダウンロードしておけば、原因の分からない
+タイムアウトではなく、待っていればよい 1 つの手順になります。
+
+CPersona のポートは 127.0.0.1 にだけ公開します。サーバーが暗号化されない HTTP で
+通信するためです。ほかのマシンから接続する時は、ポートを広く公開するのではなく、TLS を
+終端するリバースプロキシを前に置いてください。
+embedding のポートは公開しません。CPersona は compose が作るネットワーク越しに
+接続し、それ以外からつなぐ必要はありません。イメージはどちらも手元でビルドし、
+embedding サーバーはリビジョンで固定してあるので、後日ビルドしても同じ組み合わせになります。
+
+記憶は `cpersona-data` ボリュームに、モデルは `embedding-model` に保存されます。
+`docker compose down` はどちらも残し、`down -v` は消します。
+</details>
+
+<details>
 <summary>コンテナで動かす</summary>
 
 ```bash
@@ -160,37 +188,11 @@ docker run -d --name cpersona -p 127.0.0.1:8402:8402 \
   する場合は所有権が引き継がれないので、uid `10001` が書ける状態にするか、
   `--user "$(id -u)"` を渡してください。
 
-embedding backend を用意するまで、recall は keyword/FTS だけで動きます。次の節を参照し、
-用意できたら `-e CPERSONA_EMBEDDING_MODE=http -e
+このコンテナ自体には embedding backend が無いため、接続するまで recall は
+keyword/FTS だけで動きます。上の compose ファイルは両方をまとめて起動します。
+既に動かしている embedding サーバーを使う場合は、`-e
+CPERSONA_EMBEDDING_MODE=http -e
 CPERSONA_EMBEDDING_URL=http://<host>:8401/embed` を渡してください。
-</details>
-
-<details>
-<summary>embedding サーバーごとコンテナで動かす</summary>
-
-このリポジトリの `compose.yaml` は CPersona と CEmbedding を互いに繋いだ状態で
-起動します。ベクトル検索を使うのに 2 つ目のセットアップは要りません。
-
-```bash
-export CPERSONA_AUTH_TOKEN=$(openssl rand -hex 32)
-docker compose run --rm embedding cembedding-download-model --model bge-m3
-docker compose up -d
-```
-
-真ん中の行は飛ばさないでください。これが無いと、embedding サーバーは最初の
-リクエストで重み (このモデルで約 550 MB) を取りに行きます。その間ポートは接続を
-受け付けますが、応答はできません。先にボリュームへダウンロードしておけば、原因の分からない
-タイムアウトではなく、待っていればよい 1 つの手順になります。
-
-CPersona のポートは 127.0.0.1 にだけ公開します。サーバーが暗号化されない HTTP で
-通信するためです。ほかのマシンから接続する時は、ポートを広く公開するのではなく、TLS を
-終端するリバースプロキシを前に置いてください。
-embedding のポートは公開しません。CPersona は compose が作るネットワーク越しに
-接続し、それ以外からつなぐ必要はありません。イメージはどちらも手元でビルドし、
-embedding サーバーはリビジョンで固定してあるので、後日ビルドしても同じ組み合わせになります。
-
-記憶は `cpersona-data` ボリュームに、モデルは `embedding-model` に保存されます。
-`docker compose down` はどちらも残し、`down -v` は消します。
 </details>
 
 サーバーは起動時に pypi.org へ新しいリリースの有無を問い合わせます。結果は `recall`
@@ -199,17 +201,18 @@ embedding サーバーはリビジョンで固定してあるので、後日ビ�
 更新が自動で行われることはありません。明示的な `check_update(apply=true)` と再起動が
 必要です。
 
-## 2. 埋め込みサーバーを立てる (推奨) { #2-set-up-an-embedding-server-recommended }
+## 2. 埋め込みサーバーを立てる { #2-set-up-an-embedding-server-recommended }
 
-契約を満たす埋め込みサーバーに接続してください。埋め込みバックエンド無しでの実行は
-fallback としてサポートされますが、通常の運用では推奨しません。
-
-ベクトル検索は 3 つの検索層の中で最も強く、外部プロセスを必要とする唯一の層です。
-無くても CPersona は FTS5 + キーワード検索で動き、
-[その旨を毎回の recall で伝えます](operations.md#detecting-a-dead-embedding-server)。
+CPersona を登録する前に、契約を満たす埋め込みサーバーに接続してください。これは通常の
+セットアップの一部です。ベクトル検索は 3 つの検索層の中で最も強く、外部プロセスを
+必要とする唯一の層です。
 
 CEmbedding は参照実装のバックエンドです。下記の契約を満たす他の埋め込みサーバーも
 同等にサポートされます。どれを選ぶかは利用者の自由です。
+
+意図して選ぶフォールバックとして、埋め込みサーバーなしで動かすこともできます。この手順の
+末尾にある[埋め込みサーバーなしで動かす](#running-without-an-embedding-server)を
+参照してください。
 
 ### 契約 { #the-contract }
 
@@ -348,6 +351,22 @@ jina-v5-nano のベクトル (768 次元) は、bge-m3 のベクトル (1024 次
 
 埋め込み直すまでの行は、キーワード検索でだけ想起されます。
 
+**埋め込みサーバーなしで動かす**
+{ #running-without-an-embedding-server }
+
+CPersona は埋め込みサーバーなしでも、FTS5 + キーワード検索で動きます。この場合、
+recall は共通する語句で一致を探すため、質問と異なる言い回しの記憶を見落とすことが
+あります。CPersona は[その旨を毎回の recall で伝えます](operations.md#detecting-a-dead-embedding-server)。
+これは埋め込みサーバーを動かせないマシン向けのフォールバックであり、最初に選ぶ方法では
+ありません。
+
+この構成を選ぶには、手順 3 で書くエントリに `EMBEDDING_MODE=none` を設定します。
+Claude Code と Codex の 1 コマンドのエントリでは `http` を `none` に変え、JSON の
+エントリでは `EMBEDDING_*` の 2 行を削除してください。後から埋め込みを追加するには、
+サーバーを立てて 2 つの設定を戻し、クライアントを再起動したうえで
+`check_health(fix=true)` を実行します。これにより、その間に保存された記憶が
+埋め込まれます。
+
 ## 3. MCP クライアントに登録する { #3-register-cpersona-with-your-mcp-client }
 
 どのクライアントも起動するプロセスは同じで、コマンド `uvx`、引数 `cpersona`、
@@ -393,7 +412,11 @@ jina-v5-nano のベクトル (768 次元) は、bge-m3 のベクトル (1024 次
 **Claude Code**: 1 コマンドで登録します。
 { #register-claude-code }
 
-`/home/you` は自分のホームディレクトリに書き換えてください (Windows では `C:/Users/you`)。埋め込みサーバーをまだ用意していない場合は ([手順 2](#2-set-up-an-embedding-server-recommended))、`"EMBEDDING_MODE":"http"` を `"EMBEDDING_MODE":"none"` に変えてください。
+`/home/you` は自分のホームディレクトリに書き換えてください (Windows では
+`C:/Users/you`)。このコマンドは[手順 2](#2-set-up-an-embedding-server-recommended)
+の埋め込みサーバーを前提としています。埋め込みサーバーなしで動かす場合は、
+`"EMBEDDING_MODE":"http"` を `"EMBEDDING_MODE":"none"` に変えてください
+([埋め込みサーバーなしで動かす](#running-without-an-embedding-server))。
 
 ```bash
 claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"],"env":{"CPERSONA_DB_PATH":"/home/you/.claude/cpersona.db","EMBEDDING_MODE":"http","EMBEDDING_HTTP_URL":"http://127.0.0.1:8401/embed"}}' -s user
@@ -402,7 +425,11 @@ claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"
 **Codex CLI**: 1 コマンドで登録します。このコマンドが、その後に示す TOML を `~/.codex/config.toml` に書き込みます。
 { #register-codex }
 
-`/home/you` は自分のホームディレクトリに書き換えてください (Windows では `C:/Users/you`)。埋め込みサーバーをまだ用意していない場合は ([手順 2](#2-set-up-an-embedding-server-recommended))、`EMBEDDING_MODE=http` を `EMBEDDING_MODE=none` に変えてください。
+`/home/you` は自分のホームディレクトリに書き換えてください (Windows では
+`C:/Users/you`)。このコマンドは[手順 2](#2-set-up-an-embedding-server-recommended)
+の埋め込みサーバーを前提としています。埋め込みサーバーなしで動かす場合は、
+`EMBEDDING_MODE=http` を `EMBEDDING_MODE=none` に変えてください
+([埋め込みサーバーなしで動かす](#running-without-an-embedding-server))。
 
 ```bash
 codex mcp add cpersona --env CPERSONA_DB_PATH=/home/you/.claude/cpersona.db --env EMBEDDING_MODE=http --env EMBEDDING_HTTP_URL=http://127.0.0.1:8401/embed -- uvx cpersona
@@ -469,9 +496,11 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
   *クライアントの*作業ディレクトリからの相対です。別の場所から起動された
   クライアントは、別の空のデータベースを開きます。Windows では
   `C:/Users/you/.claude/cpersona.db` の形で書きます。
-- **まだ埋め込みサーバーが無い?** `EMBEDDING_*` の 2 行を消す (または
-  `EMBEDDING_MODE=none` を設定する) だけです。CPersona は FTS5 + キーワードで
-  動作し、劣化している旨を報告します。
+- **store が `embedded: false` を返す、または recall に `advisory` が付く?**
+  エントリが応答しない埋め込みサーバーを指しています。手順 2 のサーバーを
+  起動してください。意図して埋め込みサーバーなしで動かす場合は、
+  [埋め込みサーバーなしで動かす](#running-without-an-embedding-server)を
+  参照してください。
 - `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` は `CPERSONA_EMBEDDING_MODE` /
   `CPERSONA_EMBEDDING_URL` の汎用エイリアスです。両方設定された場合は接頭辞つきが
   優先されます。[設定リファレンス](configuration.md) は、サーバーが読む変数を
