@@ -26,6 +26,7 @@ Claude Code, Codex or any other MCP client **memory that survives across session
 
     Where memories are stored, how the three retrievers search them, and what
     the fusion → gate → reverse pipeline does. With diagrams.
+    [Answering from memory](reconstruct.md) explains `reconstruct`.
 
     [:octicons-arrow-right-24: Architecture](architecture.md)
 

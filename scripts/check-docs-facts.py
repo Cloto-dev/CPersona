@@ -95,6 +95,7 @@ DOC_FILES = [
     ROOT / "docs" / "importing.md",
     ROOT / "docs" / "cli.md",
     ROOT / "docs" / "troubleshooting.md",
+    ROOT / "docs" / "reconstruct.md",
     ROOT / "docs" / "configuration.md",
     ROOT / "docs" / "faq.md",
     ROOT / "docs" / "quality-assurance.md",

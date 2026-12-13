@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:a63766efba1f0167033b5536a7c726be83adabdf -->
+<!-- i18n-source: docs/index.md@blob:ed4612fb0ac08e127870618db0af1211d06853d8 -->
 
 # CPersona ドキュメント
 
@@ -30,6 +30,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     記憶の保存先、3 つの検索器の探し方、融合 → ゲート → 反転のパイプラインの
     働きを、図で説明します。
+    [記憶からの回答](reconstruct.md)では `reconstruct` について説明します。
 
     [:octicons-arrow-right-24: アーキテクチャ](architecture.md)
 

@@ -3,3 +3,4 @@
 # translation lands, since the coverage check fails on a stale line.
 docs/cli.md
 docs/troubleshooting.md
+docs/reconstruct.md

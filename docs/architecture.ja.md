@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/architecture.md@blob:e5d93e6c8b42f74846fd3334d7674fea1d051616 -->
+<!-- i18n-source: docs/architecture.md@blob:a4254d37a64c82cd5010d2035074d632dd847ce5 -->
 
 # アーキテクチャ
 
@@ -152,6 +152,9 @@ flowchart LR
    これは意図的です。LLM は文脈の末尾に最も強く注意を向けるため、最良の記憶を
    注入点のいちばん近くに置いています。
 
+`reconstruct` は同じ検索を実行し、行ではなく記録を引用した項目を返します。
+[記憶からの回答](reconstruct.md) で説明しています。
+
 融合の前後に、結果を左右する境界が 2 つあります。`CPERSONA_MAX_MEMORIES` は
 ベクトル検索の
 [走査ウィンドウ](behavior-contracts.md#4-the-vector-scan-window-cpersona_max_memories)
@@ -159,6 +162,32 @@ flowchart LR
 [エピソード境界ペナルティ](behavior-contracts.md#3-episode-boundary-penalty)
 は、有効にした場合 (2.6.0a7 から既定で無効)、反対側で働き、直近の
 `archive_episode` より古い記憶の*融合済み*スコアに、ゲートの前で係数を掛けます。
+
+## 走査ウィンドウの外への到達 { #reaching-past-the-scan-window }
+
+ベクトル検索が順位付けするのは、新しい方から `CPERSONA_MAX_MEMORIES` 件の
+記録だけです。それより古い記録もストアに残り、キーワード検索で到達できます。
+また、意味や時刻で到達するための仕組みが 4 つあります。時間の手がかり以外は有効にするか
+必要な索引を構築するまで無効のままです。
+
+| 仕組み | 働き | 有効化の方法 |
+| --- | --- | --- |
+| Reach | ウィンドウと `CPERSONA_VECTOR_REACH` の間にある記録を 2 つ目のリストとして順位付けし、融合への投票を `CPERSONA_VECTOR_FAR_LIMIT` 行までに打ち切る | `CPERSONA_VECTOR_REACH` をウィンドウより大きく設定 |
+| 粗探索の索引 | ウィンドウより古い記録ごとに 1 ビットの符号を保持して先に検索し、上位 256 件の候補を正確に再順位付けする | `python -m cpersona.vector_index build` で構築 (自動では構築されない) |
+| Far seats | ウィンドウと Reach の両方の外で粗探索の索引が見つけた最良の記録のために、結果の中に 2 枠を確保する | `CPERSONA_FAR_SEATS_ENABLED=true`、かつ粗探索の索引があること |
+| 時間の手がかり | `recall` や `reconstruct` の `time_cue` は指定された期間も検索する。その期間の行は最大 3・2・1 順位だけ繰り上がり (それぞれ `sure`・`likely`・`vague` に対応)、その期間にはあって回答にはない記録のために同じ数だけの枠が確保される。ウィンドウの外では粗探索の索引があればそれを通して検索する | リクエストで時期を指定したときに使われる |
+
+時間の手がかりが行を取り除いたり、スコアを付け直したりすることはありません。
+指定期間に記録が何もないときは 1 度だけ期間を広げます。期間の開始が直近 24 時間以内の
+場合は、今日だけを指すことになるため無視します。ウィンドウの外にベクトルを持つ記録が
+1,000 件以上あり、粗探索の索引がないスコープで recall を実行すると、セッションごとに 1 回だけ
+その旨と構築コマンドを知らせます。
+
+設計記録は [ベクトル走査窓の「到達範囲」と「新しさの優遇」](SCAN_WINDOW_REACH_DESIGN.md)・
+[到達範囲・新しさ・far の票](REACH_AND_RECENCY_PLAN.md)・
+[1 ビット粗探索](BINARY_COARSE_SEARCH_DESIGN.md)・
+[想起のプロセス v0](RECALL_PROCESS_DESIGN.md) (時間の手がかり)・
+[連続配置埋め込み索引](CONTIGUOUS_INDEX_DESIGN.md) にあります。
 
 ## 3 つの記憶タイプ { #the-three-memory-types }
 
@@ -173,6 +202,27 @@ flowchart LR
   [スコアを持ちません](behavior-contracts.md#7-profile-rows-carry-no-score)。
   そのため既定構成では末尾に並び、`limit` で切られることがあります (問いが空の一覧では
   切られず、最後の 1 枠を保ちます)。
+
+## 宣言された連想 { #declared-associations }
+
+エージェントは `declare_associations` または `store` の `associations` 引数を
+使って、記憶が何についてのものかを宣言できます。宣言できるのは、それぞれに別名を持つ
+entity と、entity 間の関係 (`subject`・`predicate`・`object`) です。サーバーは
+宣言を保存するだけで、自分で推論することはありません。名前は正規化 (NFKC、大文字小文字の
+折り畳み、連続する空白の圧縮) だけを行います。そのため `CPersona` と `cpersona` は
+1 つの entity になり、それ以外の統合は起きません。宣言は記憶と同じ分離軸に従います。
+
+`recall` は宣言を読みません。`reconstruct` は次の 3 通りの方法で宣言を使います。
+entity の別名でキーワード検索を広げ、宣言された関係を共有する記録を 1 つの項目へまとめ、
+`mode: "full"` では entity 間の関係を最大 `max_hops` (上限 5) までたどって項目内の
+根拠を追加します。この探索は根拠を追加するだけで、項目を追加したり順序を入れ替えたりする
+ことはありません。`traverse` は 1 つの entity の周囲にある関係を返します。既定は
+1 ホップ・20 行で、上限は 5 ホップ・100 行です。どの探索も 256 個を超える entity や
+1,024 件を超える関係はたどりません。
+
+設計記録は [連想記憶](ASSOCIATIVE_MEMORY_DESIGN.md)、契約は
+[§11](behavior-contracts.md#11-declared-associations-are-read-by-reconstruct-and-traverse-only)
+にあります。
 
 ## 分離軸 { #isolation-axes }
 
