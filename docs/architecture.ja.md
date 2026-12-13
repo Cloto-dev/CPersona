@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/architecture.md@blob:3ad59c2958fc3c5b0e05e3efae750f10b311251c -->
+<!-- i18n-source: docs/architecture.md@blob:6ab2ce2c42d884b0da89943161ceb01477ffdd33 -->
 
 # アーキテクチャ
 
@@ -334,4 +334,5 @@ stdio ではクライアントがプロセスを所有し、サーバーは**待
 
 `CPERSONA_UPDATE_CHECK=false` で全体を無効にできます。取得もファイルも通知も
 ありません。明示的な [`check_update(apply=true)`](tools.md#server-version) なしに
-何かがインストールされることはありません。
+何かがインストールされることはありません。また、その呼び出しは
+`CPERSONA_UPDATE_CHECK=apply` で起動したサーバーでだけインストールを実行します。

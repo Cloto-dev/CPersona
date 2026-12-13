@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:04376df5fdf464535a18f61ac993f7dbb1c91536 -->
+<!-- i18n-source: docs/getting-started.md@blob:6ebe6cf8ff8cc8f50b735f766b66e1c37e0e65ae -->
 
 # はじめに
 
@@ -198,8 +198,10 @@ CPERSONA_EMBEDDING_URL=http://<host>:8401/embed` を渡してください。
 サーバーは起動時に pypi.org へ新しいリリースの有無を問い合わせます。結果は `recall`
 と `check_health` を通じて呼び出し側のエージェントに伝わり、`check_update` でも
 照会できます。確認自体を止めるには `CPERSONA_UPDATE_CHECK=false` を設定します。
-更新が自動で行われることはありません。明示的な `check_update(apply=true)` と再起動が
-必要です。
+更新が自動で行われることはありません。報告に示されたコマンドを自分で実行するか、
+`CPERSONA_UPDATE_CHECK=apply` を設定して起動したサーバーで、明示的な
+`check_update(apply=true)` により実行します。どちらの場合も、その後にサーバーを
+再起動する必要があります。
 
 ## 2. 埋め込みサーバーを立てる { #2-set-up-an-embedding-server-recommended }
 
