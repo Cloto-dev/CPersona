@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:329a60bb3037014d50c752592164b54efa69de59 -->
+<!-- i18n-source: docs/index.md@blob:e03bcf79989d59ad22b26bff0e37a5b67263691b -->
 
 # CPersona ドキュメント
 
@@ -33,6 +33,15 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
     `reconstruct` は[記憶からの回答](reconstruct.md)で説明しています。
 
     [:octicons-arrow-right-24: アーキテクチャ](architecture.md)
+
+-   :material-scale-balance:{ .lg .middle } **主張の確認**
+
+    ---
+
+    各主張の根拠、ベンチマークの数値を自分で再計算する方法、
+    その数値が示さないことを扱います。
+
+    [:octicons-arrow-right-24: 主張の確認](claims.md)
 
 -   :material-toolbox:{ .lg .middle } **ツール一覧**
 
