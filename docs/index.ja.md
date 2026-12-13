@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:c86ba69f1c15ce7dcaf8962efa0138826845ff00 -->
+<!-- i18n-source: docs/index.md@blob:94a5bf9f45107106cb414d52b64893788a2c53ca -->
 
 # CPersona ドキュメント
 
@@ -32,6 +32,15 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
     働きを、図で説明します。
 
     [:octicons-arrow-right-24: アーキテクチャ](architecture.md)
+
+-   :material-scale-balance:{ .lg .middle } **主張の確認**
+
+    ---
+
+    各主張の根拠、ベンチマークの数値を自分で再計算する方法、
+    その数値が示さないことを扱います。
+
+    [:octicons-arrow-right-24: 主張の確認](claims.md)
 
 -   :material-toolbox:{ .lg .middle } **ツール一覧**
 

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/faq.md@blob:7ad75ffd4da7ae6f1314ec49ac0c5aefbb9b7db2 -->
+<!-- i18n-source: docs/faq.md@blob:537911e871ba4c76d034a2bd2d723f642a3da32d -->
 
 # FAQ
 
@@ -144,6 +144,18 @@ FTS5 の trigram トークナイザーを使い、これは SQLite 3.34 で導�
 その索引を作らないようにしてください。その場合、記憶のキーワード検索は `LIKE`
 スキャンにフォールバックし、エピソードではキーワード検索が使えません。
 → [はじめに: 前提条件](getting-started.md#prerequisites)
+
+### 言語モデルを使わずに動くことで CPersona は弱くなりますか？ { #does-working-without-a-language-model-make-cpersona-weaker }
+
+計測した共通ベンチマークでは弱くなっていません。OmniMemEval の
+LongMemEval-S パイプラインでは、`pro` モードの CPersona 2.6.11 が 500 問中
+89.60% に正答しました。同じ表には言語モデルで記憶を構築するシステムも含まれて
+おり、首位のシステム (91.20%) も実行時に言語モデルを呼んでいませんでした。
+CPersona が行わないのは、記憶の書き換えや事実への統合など、保存されたテキストに
+対してモデルにしかできない処理です。その処理は呼び出し側エージェントが行います。
+各モードが LongMemEval-S 上で開発された点をはじめ、これらの数値の限界は数値と
+あわせて記載しています。
+→ [主張の確認](claims.md)
 
 ### 今後、CPersona が LLM で記憶を統合・要約することはありますか？ { #will-cpersona-ever-merge-or-summarize-memories-with-an-llm }
 
