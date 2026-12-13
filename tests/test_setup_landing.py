@@ -70,6 +70,12 @@ def _move_note_above(text: str, anchor: str) -> str:
     return text[:heading] + note + "\n\n" + text[heading:]
 
 
+def _replace_after(text: str, anchor: str, old: str, new: str) -> str:
+    """Replace the first `old` past the anchor: the same words earlier on the page are not the note."""
+    start = text.index("{ #" + anchor + " }")
+    return text[:start] + text[start:].replace(old, new, 1)
+
+
 @pytest.mark.parametrize(
     "break_it",
     [
@@ -78,7 +84,7 @@ def _move_note_above(text: str, anchor: str) -> str:
         # the command changed under the note
         lambda t: t.replace("--env EMBEDDING_MODE=http", "--env EMBEDDING_MODE=api", 1),
         # the no-server half of the note dropped
-        lambda t: t.replace("`EMBEDDING_MODE=none`", "`EMBEDDING_MODE`", 1),
+        lambda t: _replace_after(t, "register-codex", "`EMBEDDING_MODE=none`", "`EMBEDDING_MODE`"),
     ],
 )
 def test_the_check_fails_when_the_landing_point_breaks(break_it):
