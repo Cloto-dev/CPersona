@@ -111,8 +111,7 @@ instead.
 
 ## Detecting a dead embedding server
 
-Vector search is the strongest retrieval layer, and it degrades without
-announcing itself at the network boundary. Three detection surfaces exist, and
+Vector search is the strongest retrieval layer, and it degrades without an error at the network boundary. Three detection surfaces exist, and
 the calling agent should be instructed to watch the first.
 
 1. **`advisory` on recall responses** (v2.4.33+, the primary surface). A state
@@ -125,8 +124,7 @@ the calling agent should be instructed to watch the first.
     again). A shortened runbook means "you were already told", and
     `advisory_scope` says who "you" was: `session` when the process is yours
     alone, `process` on the HTTP transport, where the state is the whole
-    server's. On a shared server a fault repeats its full runbook rather than
-    assume your session saw it (bug-251).
+    server's. On a shared server a fault repeats its full runbook, because the server cannot tell whether your session saw it (bug-251).
 
     `CPERSONA_DEGRADED_ADVISORY=false` silences the advisory. Set it to record
     that the operator accepts running without an embedding backend, which is a
@@ -162,9 +160,9 @@ the calling agent should be instructed to watch the first.
 
 ## Tuning recall
 
-The knobs, in the order you should reach for them:
+The settings, in the order to change them:
 
-1. **`set_recall_precision(agent_id, precision)`** — the main policy knob, and
+1. **`set_recall_precision(agent_id, precision)`** — the main policy setting, and
    under the default fusion modes effectively the only one. It moves the
    operating point β of the fused quality gate: `strict=2.0` (fewer
    contaminants, more misses), `balanced=1.0` (default), `lenient=0.5` (fewer
@@ -182,11 +180,11 @@ The knobs, in the order you should reach for them:
    which is what `cascade` produces with confidence on or off. It is
    deliberately inert under `rsf` and `rrf`
    ([contract §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals)),
-   so under the default configuration this knob does nothing. Note that it is
+   so under the default configuration this setting has no effect. Note that it is
    the fusion mode that decides that, not the confidence flag.
 4. **`CPERSONA_FUSED_GATE_ENABLED=false`** — last resort. Without the gate,
    filtering falls back to the pool-size heuristic (`_adaptive_min_score`),
-   which still rejects weak matches: it is a coarser gate, not an open door.
+   which still rejects weak matches: it is a coarser gate, not a disabled one.
    What you give up is the operating point measured for *this* corpus.
 
 **Choosing a precision.** The trade is asymmetric per use case. For
@@ -198,7 +196,7 @@ window, prefer `balanced` or `strict`.
 
 ### When not to rely on recall
 
-Probabilistic retrieval can lose. Facts whose *absence from context causes
+Probabilistic retrieval can miss a record. Facts whose *absence from context causes
 harm* — the current top-priority decision, standing safety rules — belong in a
 **deterministically injected** surface: `CLAUDE.md`, a system prompt, or an
 index file your agent always loads. They do not belong primarily in memory.
@@ -208,9 +206,7 @@ injection; what should be findable when asked goes in memory.* Two corollaries
 follow.
 
 - **Update decisions by overwrite, not append.** When a decision changes,
-  `update_memory` the old row (it re-embeds automatically). The most reliable
-  way to stop a stale decision from winning recall is for it not to exist in
-  the search space.
+  `update_memory` the old row (it re-embeds automatically). The most reliable way to keep a stale decision from ranking first is to remove it from the search space.
 - `lock_memory` protects against loss, not against losing a ranking
   ([contract §9](behavior-contracts.md#9-lock_memory-protects-it-does-not-boost)).
 
@@ -254,8 +250,7 @@ written against both:
   proper-noun or identifier anchor overlaps** between query and memory;
   **weak on pure concept matches** with no shared vocabulary. They have not
   been measured again on bge-m3. Where a model behaves this way, phrasing
-  queries with a concrete anchor term ("keyword anchoring") is a correct
-  adaptation to it, not a workaround to feel bad about.
+  queries with a concrete anchor term ("keyword anchoring") is a correct adaptation to it, not a workaround.
 - The model slot is replaceable (`CEmbedding` provider). If you swap the
   embedding model, re-embed the corpus in full and then run
   `calibrate_threshold`. The server auto-recalibrates on a *dimension* change,
@@ -265,8 +260,7 @@ written against both:
 
 Growth needs no archival or thinning routine. The vector layer scans a recency
 window (`CPERSONA_MAX_MEMORIES`, default 10,000). The FTS and keyword channels
-reach the full history, and old rows sink through windows and decay rather than
-being deleted.
+reach the full history, and old rows drop out of the scan window and lose weight through decay rather than being deleted.
 
 To let the vector arm reach rows past the window, set `CPERSONA_VECTOR_REACH`
 above it or turn on the far seats (`CPERSONA_FAR_SEATS_ENABLED`). Widening the
@@ -279,7 +273,7 @@ NDCG@10 points on recent answers to gain 5 on old ones
 - **Monthly**: `check_health(agent_id, fix=true)` for deterministic integrity
   checks and auto-repair, `deep_check(agent_id, fix=true)` for the semantic
   pass, and a logical `export_memories` backup.
-- **After corpus upheaval** (bulk import, rebuild, model change):
+- **After a large change to the corpus** (bulk import, rebuild, model change):
   `calibrate_threshold(agent_id)`.
 - **On a timer, if the vector index is in use**:
   `python -m cpersona.vector_index build`, and the same with

@@ -44,7 +44,7 @@ Claude Code, Codex or any other MCP client **memory that survives across session
 
     ---
 
-    Behaviours you can rely on. We treat a change to any of them as a bug.
+    Behaviours you can rely on. A change to any of them is treated as a bug.
 
     [:octicons-arrow-right-24: Behavior Contracts](behavior-contracts.md)
 

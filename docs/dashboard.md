@@ -52,7 +52,7 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   on the desktop and in the Start menu (pin it to the taskbar from there), on
   macOS an app in `~/Applications` with a link on the desktop (drag it to the
   Dock), on Linux an entry among the applications and on the desktop.
-  `--remove-shortcut` takes it away. The shortcut runs the Python CPersona is
+  `--remove-shortcut` removes it. The shortcut runs the Python CPersona is
   installed in, so install CPersona with `uv tool install` or `pip` for it:
   `uvx` runs from a cache that can be cleared. The page can also be installed
   from the browser as an app (Chrome and Edge; Safari's Add to Dock); its service
@@ -176,7 +176,7 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   of a folder, a month, an entity or a group of similar memories when a link
   narrows it. Where there are more, it says how many of how many it draws.
 - **How it looks**: on a ground that follows the theme (graphite marks on light
-  grey, or light marks on a night ground), memories are small plain dots and each
+  grey, or light marks on a dark background), memories are small plain dots and each
   agent is a flat dot carrying a figure (stripes, a crescent, a ring, dots or
   quarters) chosen from its id, so the same agent looks the same on every load.
   Colour marks only the point pointed at and its lines, or every agent when

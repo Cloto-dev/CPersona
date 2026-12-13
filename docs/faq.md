@@ -20,7 +20,7 @@ different — it returns a chronological merge.
 
 In priority order:
 
-1. **Do not bet must-win facts on recall at all.** Put the current decision in
+1. **Do not rely on recall for facts that must not be missed.** Put the current decision in
    a deterministically injected surface (`CLAUDE.md` or a system prompt), and
    use memory for what is *asked for*, not for what must *always fire*.
 2. **Overwrite, do not append.** `update_memory` the superseded decision. A
@@ -64,10 +64,10 @@ anchor, and weaker on pure concept matches. Phrasing queries with a concrete
 anchor term is the right adaptation.
 → [Japanese / CJK corpora](operations.md#japanese-and-cjk-corpora)
 
-### Recall returns too few results. Which knob actually widens the gate?
+### Recall returns too few results. Which setting widens the gate? { #recall-returns-too-few-results-which-knob-actually-widens-the-gate }
 
 `set_recall_precision(agent_id, "lenient")`. Under the default fusion modes it
-is effectively the *only* policy knob. `CPERSONA_AUTOCUT_MIN_RESULTS` does
+is effectively the *only* policy setting. `CPERSONA_AUTOCUT_MIN_RESULTS` does
 nothing under `rsf` or `rrf`, because autocut is deliberately inert on
 rank-fusion scores, and disabling the fused gate entirely is a last resort.
 → [Tuning recall](operations.md#tuning-recall)
@@ -78,7 +78,7 @@ Nothing is deleted and nothing breaks. The constant is the *vector scan
 window*, not a storage cap. Rows older than the window stay reachable through
 the FTS and keyword channels, and no archival routine is needed. To reach
 them by meaning as well, set `CPERSONA_VECTOR_REACH` above the window or turn
-on the far seats (`CPERSONA_FAR_SEATS_ENABLED`). Raising the window itself is a knob with a price: measured,
+on the far seats (`CPERSONA_FAR_SEATS_ENABLED`). Raising the window itself is a setting with a cost: measured,
 it cost 20 NDCG@10 points on recent answers to gain 5 on old ones.
 → [Contract §4](behavior-contracts.md#4-the-vector-scan-window-cpersona_max_memories)
 
@@ -89,7 +89,7 @@ The intended cadence is one episode per session, at session end.
 Backfilling is harmless under the defaults. It matters only if you have
 turned on the episode boundary penalty (off by default from 2.6.0a7), which
 softly prefers current-session memories by halving older ones at the floor.
-Its boundary is simply the newest episode's timestamp, so with the penalty on,
+Its boundary is the newest episode's timestamp, so with the penalty on,
 **bulk-importing historical conversations moves the boundary to import time and
 penalizes everything older**. Either do not backfill episodes, or keep the
 penalty off (`CPERSONA_EPISODE_PENALTY_ENABLED=false`) while you do.
@@ -125,7 +125,7 @@ Not with a plain `cp` while the server runs, because of WAL. Use
 `export_memories` JSONL. Keep the live database out of cloud-sync folders.
 → [Backup & restore](operations.md#backup-and-restore)
 
-### How do I notice the embedding server died?
+### How do I notice that the embedding server has stopped? { #how-do-i-notice-the-embedding-server-died }
 
 You do not have to catch it yourself. Degraded recalls carry an `advisory`
 field (instruct your agent to surface it), a `store` that writes a row reports
@@ -134,7 +134,7 @@ during the outage.
 
 Do not poll `embedded` alone. A `skipped` or `rejected` store omits the key, so
 re-storing content the corpus already has tells you nothing about the encoder.
-And a green `check_health` on its own does not prove the endpoint is up.
+A green `check_health` on its own does not prove that the endpoint is up.
 → [Detecting a dead embedding server](operations.md#detecting-a-dead-embedding-server)
 
 ### Which SQLite does CPersona need?

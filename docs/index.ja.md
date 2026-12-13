@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:ed4612fb0ac08e127870618db0af1211d06853d8 -->
+<!-- i18n-source: docs/index.md@blob:329a60bb3037014d50c752592164b54efa69de59 -->
 
 # CPersona ドキュメント
 
@@ -28,9 +28,9 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    記憶の保存先、3 つの検索器の探し方、融合 → ゲート → 反転のパイプラインの
+    記憶の保存先、3 つの検索器の検索方法、融合 → ゲート → 反転のパイプラインの
     働きを、図で説明します。
-    [記憶からの回答](reconstruct.md)では `reconstruct` について説明します。
+    `reconstruct` は[記憶からの回答](reconstruct.md)で説明しています。
 
     [:octicons-arrow-right-24: アーキテクチャ](architecture.md)
 
@@ -40,7 +40,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     全ツールを目的別にまとめています。名前から想像できない挙動をするツールは、
     その理由を説明する挙動契約へリンクしています。
-    端末で使うコマンドは[コマンドライン](cli.md)にまとめています。
+    端末で実行するコマンドは[コマンドライン](cli.md)にまとめています。
 
     [:octicons-arrow-right-24: ツール一覧](tools.md)
 
@@ -48,7 +48,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    依存してよい挙動です。ここを変えることは、好みの変更ではなくバグとして扱います。
+    依存してよい挙動です。ここを変えることは、好みの変更ではなくバグとして扱われます。
 
     [:octicons-arrow-right-24: 挙動契約](behavior-contracts.md)
 
@@ -64,7 +64,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    バックアップ、劣化の検知、recall を調整する順序、日本語のコーパス、保守の周期を扱います。[ダッシュボード](dashboard.md)、[索引ファイル](index-files.md)、[ほかのツールの記憶の取り込み](importing.md)には、それぞれ独立したページがあります。
+    バックアップ、劣化の検知、recall を調整する順序、日本語のコーパス、保守の周期を扱います。[ダッシュボード](dashboard.md)、[索引ファイル](index-files.md)、[ファイルとほかのツールの記憶の取り込み](importing.md)は、それぞれ独立したページにあります。
 
     [:octicons-arrow-right-24: 運用 Runbook](operations.md)
 
@@ -81,8 +81,8 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    運用者からよく来る質問に短く答え、それぞれ詳しいページへリンクします。
-    [トラブルシューティング](troubleshooting.md)では、起きた症状から引けます。
+    運用者からのよくある質問に簡潔に回答し、それぞれ詳しいページへリンクします。
+    [トラブルシューティング](troubleshooting.md)では、症状ごとに原因と対処を確認できます。
 
     [:octicons-arrow-right-24: FAQ](faq.md)
 
@@ -141,5 +141,5 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 ## :material-gift-outline: 支援 { #sponsorship }
 
 CPersona は MIT ライセンスで、この先も変わりません。役に立って、この作業が
-続いてほしいと思っていただけたなら、[支援のページ](sponsorship.md)をご覧ください。
-支援で得られるもの・得られないものと、お金のかからない助け方を書いています。
+継続することを希望する場合は、[支援のページ](sponsorship.md)をご覧ください。
+支援で得られるもの・得られないものと、金銭を伴わない支援方法を記載しています。

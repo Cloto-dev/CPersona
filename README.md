@@ -24,7 +24,7 @@ or any other MCP client remember what you decided, why, and what happened last t
 Every new session with a coding agent starts from zero. CPersona gives the agent a memory it
 can write to as it works and read from before it acts.
 
-- **Yours, on your machine.** Everything lives in a single SQLite file. No account, no cloud,
+- **Stored on your machine.** Everything lives in a single SQLite file. No account, no cloud,
   no external database; `sqlite3 .backup` copies it.
 - **No language model inside.** CPersona never calls a generative model to store or recall.
   Your agent writes the summary; CPersona keeps it and finds it again.
@@ -35,12 +35,12 @@ can write to as it works and read from before it acts.
   scripts without spaces as well.
 - **See what it remembers.** `cpersona dashboard` opens a read-only page of the store: what was
   stored last, what is recalled most, every memory in full, and the network above.
-- **Honest when it degrades.** Without an embedding server it still runs on keyword search, and
+- **Reports when it degrades.** Without an embedding server it still runs on keyword search, and
   says so on every recall instead of quietly returning less.
 
 ## Quick start
 
-**With Claude Code or Codex**, install the agent plugin and let the agent do the rest:
+**With Claude Code or Codex**, install the agent plugin, and the agent completes the setup:
 
 ```text
 /plugin install cpersona --marketplace Cloto-dev/cpersona
@@ -49,8 +49,7 @@ can write to as it works and read from before it acts.
 Then say *"Set up CPersona."* The plugin carries the setup skill and the hooks that remind the
 agent to recall before it acts and to store as it goes. (Claude Code 2.1.275 or later. In Codex:
 `codex plugin marketplace add Cloto-dev/cpersona`, then `codex plugin add cpersona@cpersona`.)
-Already keeping memories elsewhere — ChatGPT, Gemini or Claude memory, a `MEMORY.md`, an Obsidian
-vault? Say *"Bring my memories into CPersona."* The plugin's onboarding skill finds them, shows a
+If you keep memories elsewhere (ChatGPT, Gemini or Claude memory, a `MEMORY.md`, an Obsidian vault), say *"Bring my memories into CPersona."* The plugin's onboarding skill finds them, shows a
 plan, and moves or indexes them without touching the originals.
 
 **By hand**, in four steps:
@@ -72,7 +71,7 @@ uvx cpersona dashboard
 [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) covers the other clients,
 Windows, containers, and the short policy block that makes every future session use the memory.
 
-Upgrading an existing install? Read the *When you upgrade* section of the
+To upgrade an existing install, read the *When you upgrade* section of the
 [release notes](https://github.com/Cloto-dev/cpersona/releases) and
 [SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md) first.
 
@@ -109,7 +108,7 @@ registered rules and every departure from a clean run are in the
 | --- | --- |
 | [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) | Install, embedding server, client registration, verification |
 | [Behavior Contracts](https://cloto-dev.github.io/CPersona/behavior-contracts/) | What you may rely on: recall ordering, dedup, scan window, response shapes |
-| [Tools](https://cloto-dev.github.io/CPersona/tools/) | Every tool, grouped by what you reach for it for |
+| [Tools](https://cloto-dev.github.io/CPersona/tools/) | Every tool, grouped by purpose |
 | [Architecture](https://cloto-dev.github.io/CPersona/architecture/) | Storage, the retrieval pipeline, isolation axes |
 | [Roadmap](https://cloto-dev.github.io/CPersona/roadmap/) | What each release line is for and may break; planned retrieval features and the scale ladder |
 | [Operations Runbook](https://cloto-dev.github.io/CPersona/operations/) | Backup, degradation detection, tuning, CJK guidance, corpus sync |

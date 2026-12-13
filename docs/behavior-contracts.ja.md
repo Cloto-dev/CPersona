@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/behavior-contracts.md@blob:9956dd71314bd8b7cf2b69891c696562748f3cb6 -->
+<!-- i18n-source: docs/behavior-contracts.md@blob:bb27ac93b3d37e1690f478394ef119c6d8add02f -->
 
 # 挙動契約 (Behavior Contracts)
 
@@ -48,7 +48,7 @@
 ## 2. confidence は各行の横に返され、順位は決めない { #2-confidence-scoring-overrides-the-fusion-mode }
 
 `CPERSONA_CONFIDENCE_ENABLED` (既定 `false`) は、返す各行に `confidence` の値を
-加えます。2.6.0a7 からはそれだけです。既定の `CPERSONA_CONFIDENCE_ORDERING=fusion`
+加えます。2.6.0a7 以降、この設定の効果は値の追加のみです。既定の `CPERSONA_CONFIDENCE_ORDERING=fusion`
 では、この値は結果の順序も品質ゲートも決めません。confidence を on にした recall は、
 off のときと同じ行を同じ順序で返し、`confidence` フィールドが増えるだけです。
 理由は [一本化した事前分布](PRIOR_FUNCTION_DESIGN.md#5-confidence) にあります。
@@ -97,7 +97,7 @@ resolved 状態・想起回数を混ぜ合わせた別の量です。完全一�
 factor = max(exp(-RATE × hours_before_boundary), FLOOR)
 ```
 
-| つまみ | 環境変数 | 既定値 |
+| 設定項目 | 環境変数 | 既定値 |
 |------|---------|--------|
 | 有効化 | `CPERSONA_EPISODE_PENALTY_ENABLED` | `false` |
 | レート | `CPERSONA_EPISODE_DECAY_RATE` | `0.01` |
@@ -105,18 +105,18 @@ factor = max(exp(-RATE × hours_before_boundary), FLOOR)
 
 - **境界は最新エピソードの `created_at`** で、クエリと同じ分離軸
   (agent / project / channel) にスコープされます。無関係なバケットの
-  エピソードが、あなたの境界を動かすことはありません。
+  エピソードがこの境界を変更することはありません。
 - 境界以降の記憶 (現在のセッション) は影響を受けません (係数 1.0)。
 - 既定値では係数は約 **69 時間** (`ln 2 / 0.01`) で下限に達します。つまり
   約 3 日より古いものは一律に半減します。この機構は*現在のセッションへの
   緩い優先*であって、細かい新しさランキングではありません。直近数日の
-  *中での*順序はこの仕組みでは区別できません。緩やかなカーブにしたければ、
+  *中での*順序はこの仕組みでは区別できません。緩やかなカーブにしたい場合は、
   `RATE=0.002` で下限に達するまでを約 2 週間に伸ばせます。
 
-**一括インポートの落とし穴 (ペナルティ有効時)**。境界は「最も新しい
-エピソードの行」にすぎません。過去の会話を `archive_episode` で後から流し込むと、
+**一括インポートの落とし穴 (ペナルティ有効時)**。境界は最も新しい
+エピソードの行です。過去の会話を `archive_episode` で後からインポートすると、
 *インポート時刻*が境界になり、既存の記憶がすべてペナルティの対象になります。
-エピソードを後から流し込まないか、インポート中はペナルティを無効のまま
+エピソードを後からインポートしないか、インポート中はペナルティを無効のまま
 (`CPERSONA_EPISODE_PENALTY_ENABLED=false`、既定値) にしてください。
 
 ## 4. ベクトル走査ウィンドウ (`CPERSONA_MAX_MEMORIES`) { #4-the-vector-scan-window-cpersona_max_memories }
@@ -169,7 +169,7 @@ factor = max(exp(-RATE × hours_before_boundary), FLOOR)
 
 **ウィンドウを大きくすると、到達範囲が伸びると同時に、新しさの優遇が消えます**。
 実測では、古い答えで 5 点を得る代わりに、最近の答えで NDCG@10 を 20 点失いました
-(`REACH_AND_RECENCY_PLAN.md`)。これは代償のあるつまみであって、大きなコーパスに
+(`REACH_AND_RECENCY_PLAN.md`)。これはコストを伴う設定であって、大きなコーパスに
 対するサポートされた解決策ではありません。既定値は、far の票の代償が測られるまで
 変えません。
 
@@ -214,7 +214,7 @@ recall が現在より `CPERSONA_VECTOR_REACH` − `CPERSONA_MAX_MEMORIES` 行�
 記憶を変更するには `update_memory` (自動で再埋め込み) か、`delete_memory` +
 `store` を使ってください。
 
-裏を返せば、依存してよい保証でもあります。**変更のない**内容の再投入は構造上
+逆も成り立ち、依存できる保証でもあります。**変更のない**内容の再投入は構造上
 無害なので、コーパスを単純に丸ごと再投入しても安全です。この意味論の上で
 文書の索引を運用する方法は
 [コーパス索引パターン](importing.md#corpus-indexing-and-sync-patterns)
@@ -249,7 +249,7 @@ autocut (スコア差が最大の箇所で切り落とす仕組み) は、スコ
 
 したがって既定構成 (confidence off、`rrf` または `rsf`) では、
 `CPERSONA_AUTOCUT_MIN_RESULTS` を変えても **recall 件数は変わりません**。
-融合モードでゲートを動かすつまみは `set_recall_precision` です。
+融合モードでゲートを調整する手段は `set_recall_precision` です。
 [recall のチューニング](operations.md#tuning-recall) を参照してください。
 
 ## 7. プロフィール行はスコアを持たない { #7-profile-rows-carry-no-score }
@@ -279,7 +279,7 @@ autocut (スコア差が最大の箇所で切り落とす仕組み) は、スコ
   記憶になります。
 
 プロフィールを「常に必ず注入されるチャネル」として扱わないでください。*常に必ず存在してほしい*事実に
-対する正しい機構は、確率的な recall ではなく決定的な注入 (あなたの `CLAUDE.md`
+対する正しい機構は、確率的な recall ではなく決定的な注入 (`CLAUDE.md`
 やシステムプロンプト) です。
 [recall に頼らないという選択](operations.md#when-not-to-rely-on-recall)
 を参照してください。
@@ -295,12 +295,12 @@ recall の応答が `gate_fallback: true` を伴う場合 (伴わないときは
 印を付けるのは、`CPERSONA_CONFIDENCE_ENABLED` が有効で、かつ
 `CPERSONA_CONFIDENCE_ORDERING=legacy` のときだけ走る backfill です。
 したがって既定の構成でも、confidence on で既定の `fusion` のときでも、
-`gate_fallback` は決して現れません。全候補がゲートを下回った recall は、単に空を返します。
+`gate_fallback` は決して現れません。全候補がゲートを下回った recall は、空を返します。
 
 ## 9. `lock_memory` は保護する、押し上げはしない { #9-lock_memory-protects-it-does-not-boost }
 
 `lock_memory` は、`delete_memory` と `update_memory` がその行を拒否するように
-します。ランキングには**影響しません**。ロックした記憶でも recall に負けることはあります。要件が「決して*失われて*は
+します。ランキングには**影響しません**。ロックした記憶でも recall で下位になることはあります。要件が「決して*失われて*は
 ならない」ならロックしてください。要件が「常に*文脈に載って*いてほしい」なら、
 決定的注入を使ってください (プロフィールに関する注意は §7 を参照)。
 
@@ -310,7 +310,7 @@ recall の応答が `gate_fallback: true` を伴う場合 (伴わないときは
 振り直し (`globalize_unrecoverable=true` では、channel 単位のすべての recall が一致する
 channel `''` へ)、`merge_memories` の `mode="move"` は移動先のエージェントへ運びます。
 取り残せば、失われてはならない行こそが、もう誰も読まない channel やエージェントに
-置き去りになるからです。`delete_agent_data` はエージェントを丸ごと削除し、ロックされた
+残るためです。`delete_agent_data` はエージェントを丸ごと削除し、ロックされた
 行も含みます。
 
 ## 10. 応答の形: 成功と失敗の見分け方 { #10-response-shapes-how-to-tell-success-from-failure }
@@ -348,7 +348,7 @@ channel `''` へ)、`merge_memories` の `mode="move"` は移動先のエージ�
 何も宣言されていなければ `reconstruct` の応答も変えません。どちらもテーブルの無いストアと
 byte-identical です。`reconstruct` がそれを読む場所は次のとおりです。
 
-- **別名が足すのはキーワードの票です。** 問いが宣言された entity を名指すと、
+- **別名が足すのはキーワードの票です。** 宣言された entity の名前が問いに含まれる場合、
   ほかの名前がキーワード検索にだけ追加されます。埋め込み検索は書かれたとおりの問いを見続けます。
   別名が見つけた記録はほかのキーワードの一致と同じく融合されゲートで判定されるので、別名を通じて
   だけ見つかった記録も、その一致がゲートを通れば返ります (融合点がその問いの候補どうしの相対値である
@@ -369,7 +369,7 @@ byte-identical です。`reconstruct` がそれを読む場所は次のとおり
 ## 12. スコアは 1 つの応答の中の順序であり、答えがあるかどうかは示さない { #12-scores-order-one-response-they-do-not-say-whether-an-answer-exists }
 
 `match_reason.score` はその行について品質ゲートが比べた値で、どの値かは `match_reason.signal`
-が示します (§2)。どういう数かは信号によって違います。
+が示します (§2)。値の性質は信号によって異なります。
 
 - **`rsf`** (`CPERSONA_RECALL_MODE=rsf` での信号): 検索経路ごとのスコアをその問いの中で
   min-max 正規化し、足し合わせ、何かを返した経路の数で割ります。経路が 2 本のとき、片方の
@@ -381,12 +381,12 @@ byte-identical です。`reconstruct` がそれを読む場所は次のとおり
 
 相対値のスコアが並べるのは 1 つの応答の中の行です。問いをまたいで比べることはできず、閾値を
 置いても、本当の答えと「何も無い中での最良」を分けられません。`rsf` では、記憶が持ちえない話題の
-問いでも、既知の当たりと同じ 0.5 が返ります。
+問いでも、既知の該当結果と同じ 0.5 が返ります。
 
 `match_reason.cosine` (ある場合) は、信号が何であってもそのコサインで、行に付く唯一の絶対値です。
 ただしエピソード境界ペナルティが有効な場合 (§3、2.6.0a7 から既定で無効) は、最新のエピソードより
 古い記憶について、コサインと `rsf` のスコアが最小で半分まで縮められます。
-答えのある問いと無い問いをどこまで分けられるかは測っていません。閾値を置く前に、ご自分の問いで
+答えのある問いと無い問いをどこまで分けられるかは測っていません。閾値を置く前に、実際の問いで
 分布を確かめてください。`confidence` (§2) も合成値であり、一致の強さではありません。
 
 「何も無い」を示すものは次のとおりです (ただし、実際に recall が空になるのは、主にどの経路も何も返さなかったときです)。
@@ -397,12 +397,12 @@ byte-identical です。`reconstruct` がそれを読む場所は次のとおり
 
 `rsf` では、ゲートが相対値の融合スコアを絶対値の閾値と比べるため、弱い候補ばかりでも通り、
 `rsf` の recall が空になることはほとんどありません。これは未解決の欠陥です (bug-247)。
-直し方の 1 つ (ゲートのスコアを固定の尺度にする) は試して取り下げました。サーバーが起動時に
+修正手法の 1 つ (ゲートのスコアを固定の尺度にする) は試行のうえ取り下げました。サーバーが起動時に
 行う較正の下で、実際の agent の記憶のパックの、答えのある 250 問のうち 52 問と、答えの無い
 50 問のうち 11 問を空にしました。複数の経路で見つかった行のスコアが足し合わさって 1.0 を超え、
 較正の閾値が、1 本の経路で見つかった行にはまず届かない位置に置かれたためです
 ([結果](https://github.com/Cloto-dev/CPersona/blob/master/benchmarks/measurements/results-rsf-gate-scale.md))。
-ほかの直し方は残っています。
+他の修正手法は残っています。
 
 「その記録はありません」と言う必要がある呼び出し側は、上位行のスコアではなく、その記録が
 必ず含むはずの語での完全一致の検索 (キーワード検索、または記憶の元になったソースファイルへの

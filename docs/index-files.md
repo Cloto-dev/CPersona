@@ -7,7 +7,7 @@
 The local vector scan reads every embedding in its window out of SQLite one
 row at a time, and that read — not the arithmetic — is where the scan's time
 goes. The contiguous index is a file beside the database holding the same
-embeddings in the layout the arithmetic wants, so the scan reads them in one
+embeddings in the layout the computation needs, so the scan reads them in one
 pass. Same rows, same scores, same order: only the latency changes. On the
 reference machine at 100,000 rows, the vector arm went from 604 ms to 77 ms.
 
@@ -57,7 +57,7 @@ python -m cpersona.vector_index --db "$CPERSONA_DB_PATH" --table episodes status
 atomically. Its one write is the change log's switch: it turns the log on before
 it reads, and afterwards drops the log rows every index file present already
 holds. The server picks the new file up on its next query, with no
-restart. It exits 0 when built, and 1 when it declined, printing why: a corpus
+restart. It exits 0 when it built the file, and 1 when it did not, printing the reason: a corpus
 with no embedded rows, one that carries two embedding widths at once (the
 transient state of a model change; build again when the re-embedding has
 finished), or a database no server has migrated yet (start the server once).
@@ -72,8 +72,7 @@ embedding yet (`unembedded`). A named row costs a read only once it has an
 embedding, and filling missing embeddings is what `check_health` with
 `fix=true` does. So after that repair, `rows_read_exactly` can grow while
 `rows_since_build` stays at 0. It exits 1 when there is no index, and 2 when
-the file exists but cannot be used, which includes a change log that can no
-longer vouch for it. Add `--json` to either for a
+the file exists but cannot be used, which includes a change log that can no longer confirm it is current. Add `--json` to either for a
 machine-readable line.
 
 **For memories, `build` also writes the coarse index**, a second derived file
@@ -99,8 +98,7 @@ or `coarse_index_log_refused` as warnings, and `coarse_index_tail_grown` as an
 observation, and says nothing while both settings are off or the store fits the
 window.
 
-With `CPERSONA_CUE_COARSE_ENABLED` unset, its default, a time cue asks the file
-only: without a usable one the part of a period past the window is not
+With `CPERSONA_CUE_COARSE_ENABLED` unset, its default, a time cue reads only the file: without a usable one the part of a period past the window is not
 searched, and the recall says so in `time_cue.remainder`. While the far seats
 are off, no recall then pays for a missing file, so the same four states are
 reported as observations (info), not warnings. A recall that searches vectors locally, whose scope holds 1,000 or more
@@ -108,12 +106,10 @@ records with a stored vector past the window and no file, also carries a
 `suggestion`, once per session, for the agent to relay to the user. Building the file is never automatic. `check_health(checks=["coarse_index"], fix=true)` builds the file again, from
 the first record past the window;
 it holds every agent's records, so the repair asks for write access to every
-agent. The findings reach `get_session_findings` like every other check's, so a
-monitor can hear of the cost before anyone notices it as latency. Whether a
+agent. The findings reach `get_session_findings` like every other check's, so monitoring can report the cost before it shows as latency. Whether a
 finding leads to the repair is the monitor's decision, not the server's.
 
-**What happens between builds.** The index knows the highest row id that
-existed when it was built. Rows written after that are not in it, and are not
+**What happens between builds.** The index records the highest row id that existed when it was built. Rows written after that are not in it, and are not
 lost: every query reads them from the database exactly as the scan always did,
 and merges them with the indexed rows. Rows it holds that changed since are read
 the same way, through the change log.
@@ -127,15 +123,13 @@ Nightly is a reasonable default, hourly for a corpus that grows fast, and
 **When the index is not used.** The scan the index replaces is still there,
 and is the fallback. Recall falls back to it — slower, and still correct — when
 the file is missing, when it fails its own integrity check, when the query
-vector's width does not match the index, and when the change log cannot vouch
-for the file: the log was turned off or restarted since the build, a later build
+vector's width does not match the index, and when the change log cannot confirm that the file is current: the log was turned off or restarted since the build, a later build
 dropped changes this file needs, or the schema changed since.
 
 Each of these is reported where an operator reads health. `check_health` raises
 `vector_index_absent` (with the count of rows it would cover) when there is no
 index, `vector_index_unusable` when the file cannot be trusted, and
-`vector_index_log_refused` (with the `reason`) when the change log cannot vouch
-for it — one line per table, each naming its `table` — and the server logs a
+`vector_index_log_refused` (with the `reason`) when the change log cannot confirm it is current — one line per table, each naming its `table` — and the server logs a
 warning on every query it had to hand back to the scan.
 
 An index that had been unusable for a week without anyone noticing would
@@ -158,7 +152,7 @@ delete, and removed by a purge under the same rule.
 The file takes 28 bytes per block row plus one bit per dimension of the model:
 124 bytes with a 768-dimension model, 156 with a 1,024-dimension one. On Linux
 and macOS it is mapped, so the operating system pages in what a recall reads; on
-Windows it is read into memory whole. To go without it, set
+Windows it is read into memory whole. To run without it, set
 `CPERSONA_BLOCK_INDEX=false` and restart: the server stops the log at startup,
 recalls read SQLite, and the file can be deleted.
 
