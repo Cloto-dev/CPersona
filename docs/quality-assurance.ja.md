@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/quality-assurance.md@blob:8117dae1b81aac69204f975f8be6579e6d41b6c0 -->
+<!-- i18n-source: docs/quality-assurance.md@blob:a16335b5995764178b9f875b8ad3ea5d9e8b53e9 -->
 
 # 品質保証 { #quality-assurance }
 
@@ -53,7 +53,7 @@
 ## リリースライフサイクル { #release-lifecycle }
 
 リリースプロセス自体は
-[RELEASE_LIFECYCLE_STANDARD](RELEASE_LIFECYCLE_STANDARD.md) (v1.0) で規定されており、Cloto 系プロジェクトのリファレンス実装としてここで試行されています。どの系列を運用すべきか、その系列がいつまで修正を受けるかは
+[RELEASE_LIFECYCLE_STANDARD](RELEASE_LIFECYCLE_STANDARD.md) で規定されており、Cloto 系プロジェクトのリファレンス実装としてここで試行されています。どの系列を運用すべきか、その系列がいつまで修正を受けるかは
 [SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md)
 にあります。
 

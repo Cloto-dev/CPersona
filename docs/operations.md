@@ -739,7 +739,7 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   The address must be https, or plain http on localhost; a browser drops a Secure
   cookie from any other http address, so the tool refuses one. Over HTTP the
   deprecated `open_dashboard` is, for now, the only way to sign in; a way that
-  does not need it comes before 2.7, which removes the tool.
+  does not need it comes before 2.7.0, which removes the tool.
   - **Who sees what**: only the agents the client's grants let it read. Memories,
     episodes, entities and blocks of any other agent are left out, and so is a
     mention, relation, alias or node that names one of them, so no id of a hidden
@@ -769,8 +769,9 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   - **Memory**: pictures computed for the page are cached per set of grants, so a
     server whose clients hold many different grants holds a cache for each.
 
-- **Which database**: the one `--db` names, else `CPERSONA_DB_PATH`. There is
-  no fallback to the server's relative default, which would resolve against the
+- **Which database**: the one `--db` names, else `CPERSONA_DB_PATH`, else the
+  one a CPersona server opened last, as `~/.cpersona/stores.json` records it.
+  There is no fallback to the server's relative default, which would resolve against the
   terminal's directory. If CPersona runs from an MCP client, the path is the
   `CPERSONA_DB_PATH` in that client's server configuration.
 - **It writes nothing.** The file is opened with SQLite's `mode=ro`, so a write

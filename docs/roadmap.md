@@ -207,8 +207,8 @@ process can follow. The canonical account — the five items, the design
 question in each, and what "done" means — is
 [Memory Intelligence — the 2.7 line](MEMORY_INTELLIGENCE_2_7.md).
 
-Nothing in this line is released yet, and work on it starts once 2.6 has
-closed.
+The line's first pre-release, 2.7.0a1, shipped the local service on
+2026-12-01. None of the Memory Intelligence items is released yet.
 
 ### 2.8 — a candidate, not a line
 

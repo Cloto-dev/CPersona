@@ -4,13 +4,15 @@
 
 Support follows the release-tier policy in [SUPPORT.md](SUPPORT.md).
 Security fixes are provided for the Stable line, the Current line, and any
-line inside its 30-day grace window.
+line inside its 30-day grace window, and are backported to a Candidate line when
+technically feasible.
 
 | Line | Security fixes |
 | --- | --- |
 | Stable (2.4.x) | ✅ |
 | Current / Experimental (next-line releases and pre-releases) | ✅ shipped in the next release / pre-release |
 | Lines in the 30-day grace window | ✅ |
+| Candidate (a line whose certification has not concluded) | ✅ backported when technically feasible |
 | EOL lines | ❌ maintainer discretion only |
 
 ## Reporting a Vulnerability
