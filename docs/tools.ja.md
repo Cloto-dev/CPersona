@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/tools.md@blob:9d46037bafeef6fd21a51b8f864296e6efa945db -->
+<!-- i18n-source: docs/tools.md@blob:22e94b66d141371a59c92624ff2351aae2e57b74 -->
 
 # ツール一覧
 
@@ -43,7 +43,7 @@
 | `list_memories` | 直近の記憶を新しい順に返します。検索もスコアリングもしません |
 | `list_episodes` | アーカイブ済みのエピソードを新しい順に返します |
 | `get_queue_status` | バックグラウンドのタスクキューの深さと再試行の状態を返します |
-| `open_dashboard` | stdio のトランスポートで `CPERSONA_DASHBOARD` が on (既定) の時に登録されます。HTTP では、さらに `CPERSONA_DASHBOARD_REMOTE` が on の時だけ登録されます。stdio では、この記録先の読み取り専用の[ダッシュボード](operations.md#the-dashboard)を 127.0.0.1 で開き、人に渡すアドレスを返します。ページには、このサーバー自身の検査によるデータベースの状態も出ます。HTTP では、このサーバーのページへの新しい 1 回限りのリンクを返し、呼んだクライアントが読めるエージェントの分だけを見せます |
+| `open_dashboard` | stdio のトランスポートで `CPERSONA_DASHBOARD` が on (既定) の時に登録されます。HTTP では、さらに `CPERSONA_DASHBOARD_REMOTE` が on の時だけ登録されます。stdio では、この記録先の読み取り専用の[ダッシュボード](dashboard.md)を 127.0.0.1 で開き、人に渡すアドレスを返します。ページには、このサーバー自身の検査によるデータベースの状態も出ます。HTTP では、このサーバーのページへの新しい 1 回限りのリンクを返し、呼んだクライアントが読めるエージェントの分だけを見せます |
 
 ## 保護と削除 { #protection-and-deletion }
 

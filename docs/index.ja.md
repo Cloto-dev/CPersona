@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:79bde279274914b723a7efa3754bc657942f05fa -->
+<!-- i18n-source: docs/index.md@blob:bb2c694f750ab6a26f83aa7a4a57f315be9ee336 -->
 
 # CPersona ドキュメント
 
@@ -62,7 +62,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    バックアップ、劣化の検知、recall を調整する順序、日本語のコーパス、保守の周期を扱います。
+    バックアップ、劣化の検知、recall を調整する順序、日本語のコーパス、保守の周期を扱います。[ダッシュボード](dashboard.md)、[索引ファイル](index-files.md)、[ほかのツールの記憶の取り込み](importing.md)には、それぞれ独立したページがあります。
 
     [:octicons-arrow-right-24: 運用 Runbook](operations.md)
 

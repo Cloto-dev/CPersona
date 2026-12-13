@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/faq.md@blob:17405141f1141ec5a5695c3816c328cafab69c2b -->
+<!-- i18n-source: docs/faq.md@blob:f49ae14aba977071b6895b967b145cdc42c403cf -->
 
 # FAQ
 
@@ -53,7 +53,7 @@ hit@k を評価するときは**末尾から**数えてください。先頭か�
 の一覧を持ち、変わったチャンクを `update_memory` で更新する方法。唯一の落とし穴は、*変更
 した*内容を同じ `msg_id` でもう一度 store しても、**何も知らされずに skip** され、
 更新されないことです。
-→ [コーパス索引パターン](operations.md#corpus-indexing-and-sync-patterns)
+→ [コーパス索引パターン](importing.md#corpus-indexing-and-sync-patterns)
 
 ### 日本語 (CJK) コーパスでは何を設定すべきですか？ { #what-should-i-tune-for-a-japanese-or-other-cjk-corpus }
 

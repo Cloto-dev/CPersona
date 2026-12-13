@@ -229,7 +229,7 @@ automatically), or `delete_memory` followed by `store`.
 That cuts the other way, and gives you a guarantee to lean on: re-submitting
 **unchanged** content is harmless by construction, which makes naive full
 re-submission of a corpus safe. The
-[corpus indexing patterns](operations.md#corpus-indexing-and-sync-patterns)
+[corpus indexing patterns](importing.md#corpus-indexing-and-sync-patterns)
 show how to run a document index on top of these semantics.
 
 A `store` that reaches the handler carries `result`: `stored` (row written),

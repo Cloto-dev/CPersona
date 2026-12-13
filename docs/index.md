@@ -60,7 +60,9 @@ Claude Code, Codex or any other MCP client **memory that survives across session
     ---
 
     Backup, degradation detection, the order to tune recall in, Japanese
-    corpora, maintenance cadence.
+    corpora, maintenance cadence. [The dashboard](dashboard.md),
+    [the index files](index-files.md) and
+    [bringing in other tools' memories](importing.md) have pages of their own.
 
     [:octicons-arrow-right-24: Operations Runbook](operations.md)
 

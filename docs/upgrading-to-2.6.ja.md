@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.6.md@blob:0b171a8762f5c65c788bd03b47902d5380e85676 -->
+<!-- i18n-source: docs/upgrading-to-2.6.md@blob:622d2a94289e7f6007ef3069160ac3c1e4d516ea -->
 
 # 2.5 から 2.6 への移行 { #upgrading-from-25-to-26 }
 
@@ -104,7 +104,7 @@ check_health(agent_id="<id>", fix=true, checks=["missing_nodes"])
 ### Block の索引ファイルは既定で on です { #the-block-index-file-is-on-by-default }
 
 2.6.7 から、Block のアームは調べる行を SQLite でなくデータベースの横のファイルから読みます。答えは同じです
-([運用](operations.md#the-block-index-file))。
+([運用](index-files.md#the-block-index-file))。
 
 - **最初の起動でファイルを作ります**。キューで、収める Block ができた時点で作ります。10 万件の記憶と
   3,480,069 個の Block のストアでは 431,528,748 バイトで、Intel N150 で作るのに 11〜14 秒かかりました。
@@ -130,7 +130,7 @@ python -m cpersona.vector_index --db "$CPERSONA_DB_PATH" --table episodes build
 ```
 
 ファイルは作った時点の変更ログの位置を持つようになり、クエリはそれ以降に変わった行を
-すべてデータベースから読みます ([運用](operations.md#the-contiguous-vector-index))。スキーマ 20 より
+すべてデータベースから読みます ([運用](index-files.md#the-contiguous-vector-index))。スキーマ 20 より
 前に書かれたファイルは、どの行が変わったかを示せないので拒否されます。作り直すまで `status` は
 exit 2 を返し、想起は走査を使います (答えは同じで、速くならないだけです)。
 
@@ -262,7 +262,7 @@ exit 2 を返し、想起は走査を使います (答えは同じで、速く�
 
 - **`open_dashboard` は非推奨です** (2.6.16a2)。2.7 で外します。説明文にそう書き、応答に `deprecated` の項目が付きます。
   `cpersona dashboard` なら、エージェントなしでダッシュボードを開けます。ポート 48700 で `--stop` まで動き、Cookie でログインし、
-  `--install-shortcut` でデスクトップのショートカットを作れます ([運用](operations.md#the-dashboard))。2.6.16a3 からは、
+  `--install-shortcut` でデスクトップのショートカットを作れます ([運用](dashboard.md))。2.6.16a3 からは、
   ダッシュボードが止まるとセッションが終わるので、2.6.16a2 でログインしたブラウザは、ショートカットかコマンドからもう一度開いてください。
   HTTP では、このツールが今のところリモートのダッシュボードの唯一のログインの手段です。ツールを使わない手段は 2.7 より前に用意します。
 

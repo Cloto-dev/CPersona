@@ -84,7 +84,7 @@ def test_the_empty_state_headings_have_no_full_stop():
 
 
 def test_the_japanese_dashboard_docs_use_the_same_words():
-    text = (DOCS / "operations.ja.md").read_text(encoding="utf-8")
-    section = text[text.index("## ダッシュボード") :]
+    # The dashboard has a page of its own; the operations page only points to it.
+    section = (DOCS / "dashboard.ja.md").read_text(encoding="utf-8")
     found = [w for w in ("関門", "決着", "ベクトルで探す経路") if w in section]
     assert not found, found

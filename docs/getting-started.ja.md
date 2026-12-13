@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:c2d1566615b4d4c393a4f996ede0d4f71a4302fa -->
+<!-- i18n-source: docs/getting-started.md@blob:ac3972d4d508b635466f7c0dcf0b5e589ad58e61 -->
 
 # はじめに
 
@@ -255,7 +255,7 @@ CPersona が読むのは **`embeddings`** だけです。`dimensions` はリフ�
   見つかります。
 
   復旧手段はコーパスの再構築です。`delete_agent_data` の後、
-  [再構築パターン](operations.md#corpus-indexing-and-sync-patterns) のとおりに再
+  [再構築パターン](importing.md#corpus-indexing-and-sync-patterns) のとおりに再
   `store` し、最後に `calibrate_threshold` を実行してください。
 
 ### リファレンス実装 { #the-reference-server }

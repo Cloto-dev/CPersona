@@ -27,7 +27,10 @@ CPERSONA_MAX_MEMORIES is the vector scan window, not a storage cap.
 - [Configuration](https://cloto-dev.github.io/CPersona/configuration/): every environment variable with defaults; HTTP transport and its authentication requirements
 - [Behavior Contracts](https://cloto-dev.github.io/CPersona/behavior-contracts/): the behaviors callers may rely on — recall ordering, confidence×fusion interaction, episode boundary penalty, scan window, dedup, autocut, profile scoring, gate_fallback, lock semantics
 - [FAQ](https://cloto-dev.github.io/CPersona/faq/): question-shaped index into the pages above
-- [Operations Runbook](https://cloto-dev.github.io/CPersona/operations/): WAL-safe backup, degradation detection, recall tuning order, Japanese/CJK guidance, corpus indexing patterns, maintenance cadence
+- [Operations Runbook](https://cloto-dev.github.io/CPersona/operations/): WAL-safe backup, degradation detection, recall tuning order, Japanese/CJK guidance, maintenance cadence
+- [The dashboard (2.7)](https://cloto-dev.github.io/CPersona/2.7/dashboard/): the read-only page over a store, opened from a terminal, a shortcut or an HTTP server
+- [Index files (2.7)](https://cloto-dev.github.io/CPersona/2.7/index-files/): building, checking and repairing the contiguous vector index and the block index file
+- [Bringing in files and other tools' memories (2.7)](https://cloto-dev.github.io/CPersona/2.7/importing/): keeping a Markdown corpus in sync, and `cpersona import` for another tool's memory folder
 - [Upgrading to 2.6](https://cloto-dev.github.io/CPersona/2.6/upgrading-to-2.6/): one-pass upgrade from a 2.5.x store to the 2.6 line: backup, what the first start migrates, the node backfill, recalibration, behaviour changes, and how to go back
 - [Quality Assurance](https://cloto-dev.github.io/CPersona/quality-assurance/): how a release is gated — audit rounds, the bug ledger, structural CI gates, mutation proof, and the gates that check the docs themselves
 
