@@ -27,6 +27,8 @@ CPERSONA_MAX_MEMORIES is the vector scan window, not a storage cap.
 - [Configuration](https://cloto-dev.github.io/CPersona/configuration/): every environment variable with defaults; HTTP transport and its authentication requirements
 - [Behavior Contracts](https://cloto-dev.github.io/CPersona/behavior-contracts/): the behaviors callers may rely on — recall ordering, confidence×fusion interaction, episode boundary penalty, scan window, dedup, autocut, profile scoring, gate_fallback, lock semantics
 - [FAQ](https://cloto-dev.github.io/CPersona/faq/): question-shaped index into the pages above
+- [Troubleshooting (2.7)](https://cloto-dev.github.io/CPersona/2.7/troubleshooting/): symptom, cause and fix, from a trigram error on the first start to a refused client of the local service
+- [Command line (2.7)](https://cloto-dev.github.io/CPersona/2.7/cli/): every `cpersona` command and the index tools, one line each, linking to the page that describes it
 - [Operations Runbook](https://cloto-dev.github.io/CPersona/operations/): WAL-safe backup, degradation detection, recall tuning order, Japanese/CJK guidance, maintenance cadence
 - [The dashboard (2.7)](https://cloto-dev.github.io/CPersona/2.7/dashboard/): the read-only page over a store, opened from a terminal, a shortcut or an HTTP server
 - [Index files (2.7)](https://cloto-dev.github.io/CPersona/2.7/index-files/): building, checking and repairing the contiguous vector index and the block index file

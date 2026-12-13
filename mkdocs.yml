@@ -117,6 +117,8 @@ plugins:
             Behavior Contracts: 挙動契約
             Tools: ツール一覧
             Operations Runbook: 運用 Runbook
+            Command line: コマンドライン
+            Troubleshooting: トラブルシューティング
             The dashboard: ダッシュボード
             Index files: 索引ファイル
             "Bringing in files and other tools' memories": ファイルと記憶の取り込み
@@ -290,10 +292,12 @@ nav:
       - Architecture: architecture.md
       - Upgrading to 2.6: upgrading-to-2.6.md
       - FAQ: faq.md
+      - Troubleshooting: troubleshooting.md
   # What it does, looked up while using it.
   - Reference:
       - Tools: tools.md
       - Configuration: configuration.md
+      - Command line: cli.md
       - Behavior Contracts: behavior-contracts.md
   # Keeping a running install healthy, and how a release is gated.
   - Operations:

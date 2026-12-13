@@ -35,6 +35,7 @@ Claude Code, Codex or any other MCP client **memory that survives across session
 
     Every tool, grouped by purpose. Tools that do not behave the way their
     name suggests link to the contract that explains them.
+    [The command line](cli.md) lists the commands you run in a terminal.
 
     [:octicons-arrow-right-24: Tools](tools.md)
 
@@ -81,6 +82,7 @@ Claude Code, Codex or any other MCP client **memory that survives across session
 
     Short answers to the questions operators ask most, each linking to the
     page with the full detail.
+    [Troubleshooting](troubleshooting.md) starts from the symptom instead.
 
     [:octicons-arrow-right-24: FAQ](faq.md)
 

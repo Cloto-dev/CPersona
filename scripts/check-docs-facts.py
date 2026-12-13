@@ -93,6 +93,8 @@ DOC_FILES = [
     ROOT / "docs" / "dashboard.md",
     ROOT / "docs" / "index-files.md",
     ROOT / "docs" / "importing.md",
+    ROOT / "docs" / "cli.md",
+    ROOT / "docs" / "troubleshooting.md",
     ROOT / "docs" / "configuration.md",
     ROOT / "docs" / "faq.md",
     ROOT / "docs" / "quality-assurance.md",
