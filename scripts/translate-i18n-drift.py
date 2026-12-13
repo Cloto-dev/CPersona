@@ -118,6 +118,9 @@ the English diff did not touch must not appear in your edits at all.
 * Match the surrounding register: this documentation uses だ/である-adjacent \
 technical prose with English technical terms left in English where the existing \
 page leaves them in English.
+* Write as a technical guide: no colloquial or conversational phrasing. Where an \
+established technical verb exists, use it (症状ごとに原因と対処を確認できます, not \
+症状から引けます).
 * Keep the page's line width. These files hard-wrap prose at roughly the width \
 already in use, so re-wrap the whole paragraph you touch rather than leaving one \
 long line: a paragraph that reflows into one line makes the reviewer's diff show \
