@@ -22,7 +22,7 @@
     "apart from having forgotten a line that does have documentation."
   ],
   "site_url": "https://cloto-dev.github.io/CPersona/",
-  "current": "2.5",
+  "current": "2.6",
   "lines_without_docs": [
     {
       "line": "2.4.x",
@@ -38,6 +38,11 @@
     {
       "id": "2.6",
       "title": "2.6.x",
+      "branch": "2.6.x"
+    },
+    {
+      "id": "2.7",
+      "title": "2.7.x",
       "branch": "master"
     }
   ]
