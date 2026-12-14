@@ -4412,6 +4412,11 @@ async def do_get_contents(agent_id: str, refs: list) -> dict:
 _CJK_CLASS = r"぀-ヿ㐀-䶿一-鿿ｦ-ﾟ"
 _CJK_RE = re.compile(f"[{_CJK_CLASS}]")
 _TOKEN_RE = re.compile(f"[{_CJK_CLASS}]+|[^\\s{_CJK_CLASS}]+")
+# bug-1047: Japanese and full-width punctuation -- U+3000-U+303F (ideographic comma
+# and full stop, corner brackets, ...) and the full-width symbols of U+FF01-U+FF65,
+# not the full-width letters and digits. None of it is in _CJK_CLASS, so a mark next
+# to an ASCII run joined that run's token. Recall reads these marks as spaces.
+_CJK_PUNCT_RE = re.compile("[\\u3000-\\u303f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]")
 
 
 def _build_fts_query(query: str) -> str:
@@ -4465,6 +4470,14 @@ def _build_fts_recall_query(query: str, extra_terms: list[str] | None = None) ->
     joins the tokens back with spaces, so '(bug-183),' and 'CVE-2024-3094.'
     compile to the identifier alone. Nothing inside a token is stripped.
 
+    bug-1047: before it splits the query, ``_fts_recall_phrases`` turns the
+    marks ``_CJK_PUNCT_RE`` matches -- Japanese punctuation and the full-width
+    symbols -- into spaces. They are not in ``_CJK_CLASS``, so a mark next to an
+    ASCII run used to join that run's token: 'SQLite、Python' compiled to the
+    single phrase 'SQLite、Python' and '「bge-m3」' kept its brackets, and
+    neither matched a row that wrote the words without those marks. No ASCII
+    identifier holds one of these marks, so bug-215's identifiers are unchanged.
+
     bug-215: hyphens inside a token are kept. The trigram tokenizer indexes
     punctuation as an ordinary character, so 'CVE-2024-3094' and 'bug-183' only
     match with their hyphens intact -- mangling them to 'CVE20243094' made the
@@ -4490,6 +4503,7 @@ def _fts_recall_phrases(query: str, extra_terms: list[str] | None = None) -> lis
     """The quoted phrases ``_build_fts_recall_query`` ORs together, in its order."""
     # bug-969: the query's length is the caller's; the expression's is bounded.
     query = query[:FTS_QUERY_MAX_CHARS]
+    query = _CJK_PUNCT_RE.sub(" ", query)
     normalized = " ".join(token.strip("\"'`.,;:!?()[]{}") for token in query.split())
     phrases = ['"' + t.replace('"', '""') + '"' for t in dict.fromkeys(extra_terms or ()) if len(t) >= 3]
     return _fts_phrases(normalized)[:FTS_MAX_PHRASES] + phrases
