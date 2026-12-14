@@ -1567,7 +1567,7 @@ def test_background_queue_gate_has_teeth():
 # --------------------------------------------------------------------------------------
 # Gate 15 (doc-claim class, 2.5.6): the embed response's `dimensions` field is never read.
 #
-# docs/getting-started.md publishes the contract a third-party embedding backend has to
+# docs/embedding-server.md publishes the contract a third-party embedding backend has to
 # satisfy, and tells its author "CPersona reads **`embeddings`** and nothing else —
 # `dimensions` is part of the reference server's response and is ignored by the client, so
 # a backend that omits it still works." Someone acts on that sentence by shipping a server
@@ -1590,7 +1590,7 @@ def test_background_queue_gate_has_teeth():
 # a proof that the field is unreachable.
 # --------------------------------------------------------------------------------------
 
-_EMBED_CONTRACT_DOC = "docs/getting-started.md ('Bring your own embedding server')"
+_EMBED_CONTRACT_DOC = "docs/embedding-server.md ('The contract')"
 _VENDORED = PKG / "_vendored_mcp_common"
 
 

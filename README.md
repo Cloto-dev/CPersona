@@ -15,7 +15,7 @@ or any other MCP client remember what you decided, why, and what happened last t
 
 <img src="https://raw.githubusercontent.com/Cloto-dev/cpersona/51261bf/docs/assets/dashboard/network.png" alt="The CPersona dashboard's memory network: each point is a memory, lines join the most similar ones, grouped by agent" width="860">
 
-<sub>The built-in dashboard, showing a made-up store of 72 memories.</sub>
+<sub>The built-in dashboard, showing a sample store of 72 fictional memories.</sub>
 
 </div>
 
@@ -142,7 +142,7 @@ A sentence in the docs that confused you is worth reporting too: it is a defect 
 - **Which version to run**: [SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md).
 - **In Japanese**: the docs have a language selector, and a [book on Zenn](https://zenn.dev/cloto/books/claude-memory-mcp-server) covers the design and setup of the 2.4 line.
 
-If CPersona has earned a place in your workflow, you can
+If you use CPersona regularly, you can
 [sponsor the work on GitHub](https://github.com/sponsors/Cloto-dev). It buys no feature and no place
 in the issue queue; starring the repository, filing a clear issue or fixing a sentence in the docs helps too.
 

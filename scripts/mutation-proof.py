@@ -11305,8 +11305,8 @@ MUTATIONS += [
     Mutation(
         id='M1222',
         tests=('tests/test_270a2_shipped_docs.py',),
-        target='bug-978: configuration: remote use goes through TLS',
-        file='docs/configuration.md',
+        target='bug-978: the HTTP guide: remote use goes through TLS',
+        file='docs/http.md',
         find='TLS-terminating reverse proxy in front of the port and point clients at the\n',
         replace='reverse proxy in front of the port and point clients at the\n',
         breaks='the HTTP transport page no longer tells operators to put TLS in front before another machine connects',

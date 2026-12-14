@@ -67,7 +67,7 @@ cpersona import <folder> --profile <name> --write --agent <agent_id> --dry-run
 cpersona import <folder> --profile <name> --write --agent <agent_id> --out run.jsonl
 ```
 
-`--write` はストアの手元のサービス
+`--write` はストアのローカルサービス
 ([書き込みルート](LOCAL_SERVICE_DESIGN.md#the-write-route)) を通して
 レコードをストアへ送ります。そのため、レコードはストア自身の設定で埋め込まれます。
 対象のストアは `--db` で指定したもの、なければ `CPERSONA_DB_PATH`、それも

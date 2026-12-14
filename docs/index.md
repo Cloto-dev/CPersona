@@ -17,8 +17,19 @@ Claude Code, Codex or any other MCP client **memory that survives across session
     ---
 
     Install it, register it with an MCP client, and verify the connection.
+    [The embedding server](embedding-server.md) has a page of its own.
 
     [:octicons-arrow-right-24: Getting Started](getting-started.md)
+
+-   :material-server-network:{ .lg .middle } **Running it for several clients**
+
+    ---
+
+    The local service that every client of a store on one machine shares, and
+    the HTTP transport for clients on other machines.
+
+    [:octicons-arrow-right-24: The local service](local-service.md) ·
+    [Using CPersona over HTTP](http.md)
 
 -   :material-sitemap:{ .lg .middle } **Architecture**
 
@@ -61,8 +72,7 @@ Claude Code, Codex or any other MCP client **memory that survives across session
 
     ---
 
-    Every environment variable and its default, and what the HTTP transport
-    requires before it will answer.
+    Every environment variable and its default.
 
     [:octicons-arrow-right-24: Configuration](configuration.md)
 
@@ -77,12 +87,13 @@ Claude Code, Codex or any other MCP client **memory that survives across session
 
     [:octicons-arrow-right-24: Operations Runbook](operations.md)
 
--   :material-database-arrow-up:{ .lg .middle } **Upgrading to 2.6**
+-   :material-database-arrow-up:{ .lg .middle } **Upgrading**
 
     ---
 
     Taking a 2.5.x store to 2.6.0 in one pass: backup,
     what the first start migrates, what to build afterwards, how to go back.
+    [Upgrading to 2.7](upgrading-to-2.7.md) covers the 2.7 pre-releases.
 
     [:octicons-arrow-right-24: Upgrading to 2.6](upgrading-to-2.6.md)
 

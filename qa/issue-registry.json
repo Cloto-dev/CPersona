@@ -13596,13 +13596,14 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "docs/architecture.md",
-      "pattern": "port\\*\\*, so nothing can connect to it\\. It is not entirely offline",
+      "pattern": "The deprecated `open_dashboard` tool, still present in",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Qualify the sentence: no port is opened unless the agent calls open_dashboard. That call starts a token-gated loopback listener that lives until the server exits, and CPERSONA_DASHBOARD=false removes the tool. Mirror the change in architecture.ja.md.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
-      "routing": "2.7"
+      "routing": "2.7",
+      "fix_note": "Documentation only, on the 2.7 line: The architecture page, in English and Japanese, says the only listening port under stdio is the local service's on 127.0.0.1, and that the deprecated open_dashboard tool adds a token-gated dashboard listener on another free loopback port until the service stops, which CPERSONA_DASHBOARD=false removes."
     },
     {
       "id": "bug-892",
@@ -13670,14 +13671,15 @@
       "severity": "LOW",
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
-      "file": "docs/faq.md",
-      "pattern": "Do not poll `embedded` alone\\. A `skipped` or `rejected` store omits the key",
+      "file": "docs/operations.md",
+      "pattern": "writes no row \\(`skipped` as a duplicate, or `rejected`\\) carries no",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Say that a deduplicated or rejected store omits embedded, while a store skipped by a persistence pause carries embedded false together with persisted false, which is the field to branch on. Mirror the change in faq.ja.md.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
-      "routing": "2.7"
+      "routing": "2.7",
+      "fix_note": "Documentation only, on the 2.7 line: The FAQ no longer states the rule; the runbook says that a store which writes no row, skipped as a duplicate or rejected, carries no embedded key, in English and Japanese. A store skipped by a persistence pause is not covered by that sentence."
     },
     {
       "id": "bug-897",

@@ -185,10 +185,10 @@ smaller answer. Raise these deliberately rather than waiting for a symptom.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CPERSONA_VECTOR_INDEX_MAX_EXCLUDED_IDS` | `10000` | Rows the vector index may name as *holes* — rows it could not place in the file (a non-standard `created_at`) plus rows that carried no embedding when the build ran. They are read by id from the live table on every query. Past this many the index declines to build at all, which leaves recall on the (correct, slower) full scan — the state a bulk import produces while its embedding backlog drains. The default covers 6.7% of a 150,000-row corpus; the worst case, every named hole having since gained an embedding, costs roughly 65 ms per query until the next rebuild absorbs them |
+| `CPERSONA_VECTOR_INDEX_MAX_EXCLUDED_IDS` | `10000` | Rows the vector index may name as *holes* — rows it could not place in the file (a non-standard `created_at`) plus rows that carried no embedding when the build ran. They are read by id from the live table on every query. Past this many the index is not built at all, which leaves recall on the (correct, slower) full scan — the state a bulk import produces while its embedding backlog drains. The default covers 6.7% of a 150,000-row corpus; the worst case, every named hole having since gained an embedding, costs roughly 65 ms per query until the next rebuild absorbs them |
 | `CPERSONA_REEMBED_ROW_CAP` | `5000` | Rows without an embedding that one `check_health(fix=true)` run re-embeds, and the ceiling on the `repairable` count it reports. Embedding happens before the write lock is taken, so this bounds prefetch wall time and the number of locked `UPDATE`s. Raise it to drain a large backlog in fewer runs: at the previous default of 500, a 50,000-row backlog took 100 runs, and while a backlog exceeds `CPERSONA_VECTOR_INDEX_MAX_EXCLUDED_IDS` the index cannot be built either |
 | `CPERSONA_NEAR_DUPLICATE_ROW_CAP` | `5000` | Embedded rows `deep_near_duplicate` compares. The comparison is O(n²) in memory: measured on 1024-dimension vectors, 5,000 rows peak at 266 MB for about 100 ms, and 10,000 rows at 982 MB — which is why the default samples rather than covering a large corpus |
-| `CPERSONA_INVALID_SOURCE_CLASSIFY_CAP` | `10000` | Offending `source` rows one `check_invalid_source_type` run classifies. The cost is JSON parsing per row (microseconds), so this can afford to be larger than the caps above. Past the cap the sample is incomplete and the check declines to downgrade its own severity — the cap costs a verdict, not correctness |
+| `CPERSONA_INVALID_SOURCE_CLASSIFY_CAP` | `10000` | Offending `source` rows one `check_invalid_source_type` run classifies. The cost is JSON parsing per row (microseconds), so this can afford to be larger than the caps above. Past the cap the sample is incomplete and the check does not lower its own severity — the cap costs a verdict, not correctness |
 | `CPERSONA_NORMALIZATION_SCAN_CAP` | `10000` | Rows `deep_unnormalized_content` reads per run. Unicode normalisation cannot be a SQL predicate — SQLite has no NFC function — so this is the check that must read the text to answer at all, and the cap is what keeps that from meaning "read the corpus". Past it the result says `complete: false` rather than letting a floor be read as a total |
 | `CPERSONA_CALIBRATE_MAX_SAMPLE` | `5000` | Hard ceiling on `calibrate_threshold`'s `sample_size`, whatever the caller asks for. It feeds the same O(n²) matrix as the near-duplicate cap and exists to stop an unbounded value from exhausting memory for every agent on the connection, so raise it only as far as the machine can hold (see the measurements above) |
 
@@ -235,12 +235,10 @@ The default transport is stdio, where the MCP client owns the process and no
 network is involved. Set `CPERSONA_TRANSPORT=streamable-http` to serve over
 HTTP instead: one server, several clients, reachable over a network.
 
-**The server speaks plain HTTP.** It has no TLS of its own, so the bearer
-token on every request, and every memory in the requests and answers, cross
-the network as they are. Before a client on another machine connects, put a
-TLS-terminating reverse proxy in front of the port and point clients at the
-proxy's `https://` address. The shipped `compose.yaml` publishes the port on
-127.0.0.1 only for this reason.
+The server has no TLS of its own, and the HTTP transport needs an
+authentication setting. [Using CPersona over HTTP](http.md) covers starting the
+server, the TLS proxy to put in front of it, authentication, connecting clients
+and OAuth sign-in. This section lists the variables.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -361,75 +359,6 @@ For rows already stored, `check_health` reports `future_timestamp`, and
 `fix=true` restores each one from its own `created_at` — the insertion time the row still records correctly — leaving locked rows untouched. Episodes are
 `future_episode_timestamp`'s: `fix=true` restores a start or end that is ahead
 from the episode's own `created_at` the same way.
-
-**Discovery is off until you turn it on.** A client that supports OAuth looks
-for RFC 9728 metadata. Finding none, it falls through to asking a human to type
-in a client id. That is correct behaviour for a client given nothing to
-discover, and it is easily misread as a broken credential.
-
-Setting `CPERSONA_OAUTH_RESOURCE` **and** at least one entry in
-`CPERSONA_OAUTH_AUTHORIZATION_SERVERS` publishes the metadata and puts
-`resource_metadata` and `scope` on the 401. With either unset, the responses
-are byte-identical to a build without the feature, so enabling it is a
-deliberate act rather than an upgrade side effect.
-
-**The same two settings accept tokens, and that needs `CPERSONA_ACL_FILE`.** A
-token signed by a listed issuer and minted for exactly the configured resource
-resolves to the client identifier `oauth:<issuer>:<client_id>`, which is what
-you write grants against. A token for any other resource is refused, which is
-the check the MCP SDK leaves to the resource server.
-
-Verification requires ACL mode, because a verified identity with no grant table
-behind it would reach every tool. With no ACL file the server logs that
-verification is staying off and keeps serving discovery, so clients still find
-the issuer and are then refused.
-
-Grants are per client. Until someone adds the row, a newly connected client
-authenticates and every scoped tool refuses it, saying in `detail` that the
-grant table has no entry for it.
-
-**A loopback bind is not a security boundary.** Tunnels (cloudflared, ngrok),
-reverse proxies, `kubectl port-forward` and published container ports all
-forward to `127.0.0.1`, so binding there says nothing about who can reach the
-port. Every tool is exposed to whoever can, including `delete_agent_data` and
-the file-reading and file-writing `export_memories` / `import_memories`. Set
-`CPERSONA_AUTH_TOKEN` whenever anyone other than you can reach the process.
-
-Since v2.5.3 the server enforces that. With
-`CPERSONA_TRANSPORT=streamable-http` and no `CPERSONA_AUTH_TOKEN`, it refuses
-to start.
-
-**If you are upgrading from 2.5.2 or earlier and run the HTTP transport without
-a token, it will not start.** Set `CPERSONA_AUTH_TOKEN`, or set
-`CPERSONA_ALLOW_UNAUTHENTICATED_HTTP=true` to state explicitly that you want no authentication (local development only). Earlier versions allowed an
-unauthenticated loopback bind and logged that it was "bound to loopback only",
-which read as safe and was not.
-
-**Without authentication, only local names are answered.** In that mode the
-server refuses a request whose `Host` header names anything other than
-`localhost` or a loopback address (421), and a browser request whose `Origin`
-is neither of those nor the claude.ai origins the CORS policy admits (403). A
-web page therefore cannot reach the server by pointing its own host name at
-`127.0.0.1` (DNS rebinding). A client that addresses the server by any other
-name, such as a container's service name, needs `CPERSONA_AUTH_TOKEN` or an
-ACL file.
-
-**With authentication, a request from a web page on another site is refused
-too.** With `CPERSONA_AUTH_TOKEN` or an ACL file the `Host` header is not
-checked, so a deployment behind a proxy or a tunnel keeps its public name. A
-request whose `Origin` is none of the claude.ai origins the CORS policy admits,
-a loopback address, or the host the request was sent to is refused with 403,
-even with a valid token, as the MCP transport requires of every connection. A
-client that is not a browser sends no `Origin` and is not affected.
-
-Setting `CPERSONA_ACL_FILE` satisfies the same requirement a different way.
-Every request must then resolve to a named client, so the single-token check
-does not apply.
-
-In that mode `CPERSONA_AUTH_TOKEN` is **ignored**, with a startup warning.
-Credentials come from the ACL file only, and a client that should keep using
-the old token must be listed there explicitly. For the grant model, file format
-and per-tool classification, see [ACL design](ACL_DESIGN.md).
 
 ### The stdio proxy
 

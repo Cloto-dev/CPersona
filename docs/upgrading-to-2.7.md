@@ -1,0 +1,119 @@
+# Upgrading from 2.6 to 2.7
+
+> **Applies to: CPersona {{ version_line }}.**
+
+2.7 is in pre-release. 2.7.0a1 is published, and the changes after it are on the
+development line, listed here with 2.7.0a2, the release planned to bring them.
+This page lists what changes for an existing 2.6 install and what to do about it.
+The [support policy](https://github.com/Cloto-dev/CPersona/blob/master/SUPPORT.md)
+lists 2.7 as Experimental: its releases are opt-in pre-releases, installed by
+exact version.
+
+## Before you start
+
+1. **Back up the database and its calibration file**, as in
+   [Backup and restore](operations.md#backup-and-restore). 2.7 does not change
+   the schema, so the backup is a precaution rather than the only way back.
+2. **Install a 2.7 pre-release by its exact version.** A plain upgrade does not
+   choose a pre-release:
+
+   ```sh
+   pip install 'cpersona==2.7.0a1'
+   pip show cpersona | grep Version
+   ```
+
+3. **Update the agent plugin with the server.** Its version moves with the
+   package.
+
+## What the first start does
+
+- **No schema change.** 2.7 uses a 2.6 database (schema 21) as it is.
+- **A stdio launch starts the store's local service.** Every client of a store
+  on this machine is then relayed to one server process for it, which keeps
+  running after the client that started it exits. The client's MCP entry does
+  not change. [The local service](local-service.md) covers what that means:
+  clients of one store must share its settings, how to list and stop services,
+  and the files they keep in `~/.cpersona/services/`.
+- **From 2.7.0a2, one new dependency**: `jsonschema`, which the tool gateways use
+  to check an operation's arguments.
+
+## Behaviour that changed
+
+**A store this version creates shows fewer tools (2.7.0a2).** With
+`CPERSONA_TOOL_SURFACE` unset, a new store's `tools/list` shows six tools
+(`store`, `reconstruct`, `get_contents`, `archive_episode`, `update_memory`,
+`delete_memory`) and three gateways (`read_ops`, `write_ops`,
+`destructive_ops`) that run every other tool as an operation of the same name. A
+store that was already in use keeps every tool, because the instructions written
+against it call tools by name, and a recall says once a day that it can switch.
+Set `CPERSONA_TOOL_SURFACE=full` to keep every tool and stop the notice, or
+`default` to switch ([Tools](tools.md), [Configuration](configuration.md)).
+
+**`reconstruct` without a `mode` answers as `lite` (2.7.0a2).** Until now such a
+call received the largest response. `mode: "full"` names that response, so a
+caller that needs every field, the walk of declared relations or the configured
+sequence sets it ([Answering from memory](reconstruct.md)).
+
+**`check_update(apply=true)` installs only under `CPERSONA_UPDATE_CHECK=apply`
+(2.7.0a2).** Under the default `true`, the call starts nothing and names the
+command for a person to run. Set `apply` if you used the call to update the
+server.
+
+**With an ACL file, the export directory cannot be the database's directory
+(2.7.0a2).** A server with `CPERSONA_ACL_FILE` does not start while
+`CPERSONA_EXPORT_DIR` is the database's directory or a directory that holds it.
+Move the export directory to a folder of its own, such as one inside the
+database's directory, before you start 2.7.
+
+**An HTTP request body past the budget is refused (2.7.0a2).**
+`CPERSONA_HTTP_BODY_LIMIT_MODE` now defaults to `reject`: a body past
+`CPERSONA_HTTP_MAX_BODY_BYTES` (4 MiB) is answered 413. Raise the budget if your
+traffic needs more; `warn` no longer lets such a body through either.
+
+**`compose.yaml` publishes the port on 127.0.0.1 only (2.7.0a2).** Put a
+TLS-terminating proxy in front of it to reach it from another machine
+([Using CPersona over HTTP](http.md#put-tls-in-front)).
+
+**A trace leaves out store-wide counts for a narrowed caller (2.7.0a2).** A
+recall or `reconstruct` trace for a caller that cannot read every agent no longer
+carries bm25's raw scores, the keyword ranking report or the block source, which
+are counted over every agent.
+
+**The dashboard's network draws the newest 5,000 memories (2.7.0a2).**
+
+**A store on a non-default recall setting recalibrates once (2.7.0a2).** A
+deployment on a non-default `CPERSONA_RECALL_MODE`, or with confidence ordering
+recall, recalibrates at its first start of this version, because the
+calibration now records both.
+
+**A client of another version replaces or joins the service (2.7.0a2).** One
+service runs per store whatever the versions of its clients: a newer client
+stops an older version's service and starts its own, and an older client uses
+the newer service. A client still on 2.7.0a1 is refused while a later version's
+service runs, so update every client of a store past 2.7.0a1.
+
+**`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
+started with the repository's `server.py` relays to the local service under
+stdio, as the `cpersona` command does.
+
+## New commands
+
+| Command | What it does | From |
+| --- | --- | --- |
+| `cpersona service list` / `stop [KEY]` | Lists or stops the local services on this machine | 2.7.0a1 |
+| `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service | 2.7.0a2 |
+| `cpersona hook <event>` | Runs the agent plugin's hook with the package's own Python, for a host with no other Python | 2.7.0a2 |
+
+The [Command line](cli.md) page lists every command.
+
+## Going back to 2.6
+
+1. Run `cpersona service stop`, so that no 2.7 service is left writing the store
+   beside the 2.6 servers.
+2. Install the newest 2.6 release:
+
+   ```sh
+   pip install --upgrade 'cpersona>=2.6,<2.7'
+   ```
+
+The database needs nothing: 2.7 does not change the schema.
