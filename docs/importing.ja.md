@@ -1,6 +1,6 @@
 <!-- i18n-source: docs/importing.md@blob:6ed7e0307f0a99a971736d58f944a79a8c76b7e6 -->
 
-# ファイルと他ツールの記憶のインポート { #bringing-in-files-and-other-tools-memories }
+# ファイルとほかのツールの記憶の取り込み { #bringing-in-files-and-other-tools-memories }
 
 > **対象: CPersona {{ version_line }}**。
 >

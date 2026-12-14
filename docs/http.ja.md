@@ -1,6 +1,6 @@
 <!-- i18n-source: docs/http.md@blob:35c731c3debf0fbc10285dd5ef2fdcbe1ee229f0 -->
 
-# HTTP 経由での CPersona の使用 { #using-cpersona-over-http }
+# HTTP 経由での利用 { #using-cpersona-over-http }
 
 > **対象: CPersona {{ version_line }}**。
 >

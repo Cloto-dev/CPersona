@@ -1,6 +1,6 @@
 <!-- i18n-source: docs/operations.md@blob:5e313c21a3d8c6d9a3e5fb9cd88bb5b69289a108 -->
 
-# 運用ランブック { #operations-runbook }
+# 運用 Runbook { #operations-runbook }
 
 > **対象: CPersona {{ version_line }}**。このページは正規の運用リファレンスであり、
 > バックアップ、縮退の検出、recall の調整、および CJK に関する指針を扱います。

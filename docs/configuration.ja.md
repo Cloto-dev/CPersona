@@ -1,6 +1,6 @@
 <!-- i18n-source: docs/configuration.md@blob:2938f00404b7c7d841417891f4c83d40a6f20144 -->
 
-# 設定 { #configuration }
+# 設定リファレンス { #configuration }
 
 > **対象: CPersona {{ version_line }}**。すべての設定は適切な既定値を持つ環境変数です。
 > このページは正規のリファレンスであり、サーバーが読み込むすべての `CPERSONA_*` 変数を記載しています。

@@ -1,6 +1,6 @@
 <!-- i18n-source: docs/behavior-contracts.md@blob:bb27ac93b3d37e1690f478394ef119c6d8add02f -->
 
-# 動作契約 { #behavior-contracts }
+# 挙動契約 (Behavior Contracts) { #behavior-contracts }
 
 > **対象: CPersona {{ version_line }}**。ここに記載する内容は、現在の系のソースに対して検証済みです。このページに記載する動作は **契約** です。呼び出し元はこれらに依存してよく、変更はすべてプレリリースの段階とリリースノートを経ます ([リリースライフサイクル標準](RELEASE_LIFECYCLE_STANDARD.md) を参照)。ここに記載した内容が暗黙に変更されることはありません。
 >
