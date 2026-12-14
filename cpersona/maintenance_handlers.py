@@ -865,7 +865,9 @@ async def do_check_update(refresh: bool = False, apply: bool = False) -> dict:
     - ``refresh=true`` — performs the fetch now, bounded by
       ``update_check.TIMEOUT_SECONDS``, and updates both the cache and the
       in-memory verdict.
-    - ``apply=true`` — runs the detected update command as an argv list. Never
+    - ``apply=true`` — runs the detected update command as an argv list, and
+      only where the operator allowed it (``CPERSONA_UPDATE_CHECK=apply``;
+      ``update_check.apply`` refuses otherwise and starts nothing). Never
       implicit, never a shell string, and never enough on its own: the process
       that answered this call keeps running the old code until it is restarted.
 

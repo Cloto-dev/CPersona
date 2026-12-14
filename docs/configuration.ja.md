@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:eeda556c4120d59e4441938b1f2bd3b8fa060602 -->
+<!-- i18n-source: docs/configuration.md@blob:f3581444babaf9a9c5e39a12060e21da947a7a11 -->
 
 # 設定リファレンス
 
@@ -7,8 +7,9 @@
 > quick start に必要な部分だけを載せています。
 > on/off の設定は `true`・`1`・`yes`・`on` と `false`・`0`・`no`・`off` を大文字小文字を
 > 問わず受け付けます。空の値は未設定として扱い、それ以外の値は文書の既定値のまま警告を記録します
-> (ただし `CPERSONA_UPDATE_CHECK` はそのような値で off になり、
-> `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP` は `true` という語だけで on になります)。
+> (ただし `CPERSONA_UPDATE_CHECK` はそのような値で off になるほか、もう 1 つの値
+> `apply` も受け付け、`CPERSONA_ALLOW_UNAUTHENTICATED_HTTP` は `true` という語だけで
+> on になります)。
 >
 > **翻訳について**: 原文は英語版です。変数名・既定値・型は原文のまま保持して
 > います (訳すと設定できなくなるため)。
@@ -79,7 +80,7 @@
 | `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | この件数未満の結果集合は autocut されません。autocut が発火するのは類似度スケールのシグナル、つまり confidence による並べ替えの下 (`CPERSONA_CONFIDENCE_ORDERING=legacy`) か、`cascade` が作る生 cosine だけの均質なリストに対してで、`rsf`/`rrf` では意図して働かせていません ([契約 §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals))。したがってこの設定が機能するかどうかを決めるのは融合モードです |
 | `CPERSONA_FUSED_GATE_ENABLED` | `true` | 融合後の品質ゲート。無効にするのは最終手段です。フィルタはプール規模のヒューリスティックにフォールバックし、粗くはなりますが弱い一致は依然として弾かれます。失うのは、このコーパスに対して測定された動作点です |
 | `CPERSONA_DEGRADED_ADVISORY` | `true` | 埋め込みが利用不能な間、recall 応答に `advisory` を付ける ([runbook](operations.md#detecting-a-dead-embedding-server)) |
-| `CPERSONA_UPDATE_CHECK` | `true` | プロセス起動ごとに 1 回 pypi.org を参照し、このサーバーの新しいリリース、または撤回されたリリースを検出して `recall` / `check_health` / `check_update` で報告します ([何を送るか](architecture.md#transports))。`false` で機能全体を無効にします。リクエストもキャッシュファイルも通知もありません。on とも off とも読めない値も、他の on/off の設定のように既定値を取らず、警告を記録して無効化します。どちらの設定でも更新が自動で行われることはありません |
+| `CPERSONA_UPDATE_CHECK` | `true` | プロセス起動ごとに 1 回 pypi.org を参照し、このサーバーの新しいリリース、または撤回されたリリースを検出して `recall` / `check_health` / `check_update` で報告します ([何を送るか](architecture.md#transports))。`false` で機能全体を無効にします。リクエストもキャッシュファイルも通知もありません。`apply` は on であり、[`check_update(apply=true)`](tools.md#server-version) がインストールを実行する唯一の値です。`true` ではその呼び出しは何も開始せず、人が実行するコマンドを示します。この 3 つのいずれでもない値は、他の on/off の設定のように既定値を取らず、警告を記録して機能を無効化します。どの値でも更新が自動で行われることはありません |
 | `CPERSONA_UPDATE_CHECK_INTERVAL_SECONDS` | `86400` | その判定が有効な期間。データベースの隣の `update-check.json` にキャッシュされ、この時間内の再起動ではリクエストが発生しません |
 | `CPERSONA_EPISODE_PENALTY_ENABLED` | `false` | エピソード境界ペナルティ ([契約 §3](behavior-contracts.md#3-episode-boundary-penalty)) |
 | `CPERSONA_EPISODE_DECAY_RATE` | `0.01` | 境界より前の記憶に対する 1 時間あたりの減衰率 |
@@ -196,7 +197,7 @@
 
 | 変数 | 既定値 | 説明 |
 |----------|---------|-------------|
-| `CPERSONA_EXPORT_DIR` | *(未設定)* | 両ツールのパスが収まらなければならないディレクトリ。設定すると、パスはシンボリックリンクをたどって解決した先がこのディレクトリ自身かその配下のときだけ受け付けられます。名前の先頭がたまたま同じ文字で始まるだけの隣のディレクトリは外側です。未設定のときに拒否されるのは `..` の区切りを含むパスだけで、ACL ファイルがあると両ツールはすべてのエージェントへの権限を求めます ([ACL 設計](ACL_DESIGN.md)) |
+| `CPERSONA_EXPORT_DIR` | *(未設定)* | 両ツールのパスが収まらなければならないディレクトリ。設定すると、パスはシンボリックリンクをたどって解決した先がこのディレクトリ自身かその配下のときだけ受け付けられます。名前の先頭がたまたま同じ文字で始まるだけの隣のディレクトリは外側です。未設定のときに拒否されるのは `..` の区切りを含むパスだけで、ACL ファイルがあると両ツールはすべてのエージェントへの権限を求めます ([ACL 設計](ACL_DESIGN.md))。ACL ファイルがある場合、この設定がデータベースのあるディレクトリ自身かそれを含むディレクトリを指している間は、どのような名前で指定してもサーバーは起動しません。サーバーはデータベースの隣に自身のファイルを置いており、1 つのエージェントに限られたクライアントがサーバーより先にそうしたファイルを作成できてしまうためです。データベースのあるディレクトリ内にあるディレクトリは受け付けられます |
 | `CPERSONA_MAX_IMPORT_BYTES` | `104857600` | `import_memories` が読むファイルの最大サイズ (バイト、100 MiB)。これより大きいファイルは 1 行も取り込まれる前に拒否され、エラーはこの変数の名前を示します。`export_memories` にはこの上限が無いので、大きなコーパスのエクスポートや `include_embeddings=true` で書いたエクスポートは、インポートが受け付けるより大きくなりえます。そのファイルを復元する前にこの値を引き上げてください |
 
 ## 運用コンテキスト { #operating-context }

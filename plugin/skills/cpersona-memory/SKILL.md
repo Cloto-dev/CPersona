@@ -453,7 +453,9 @@ afterwards.
   by hand (for example installing or replacing the agent plugin): the running
   server was released before those notes and cannot say it. Never call
   `check_update(apply=true)` without the user's explicit go-ahead — it installs
-  software, and the server must be restarted afterwards.
+  software, and the server must be restarted afterwards. It installs only on a
+  server started with `CPERSONA_UPDATE_CHECK=apply`; on any other it answers
+  `applied: false`, and the user runs `install.command` themselves.
 - A `suggestion` key on a `recall` response (once per session) says the memory
   has grown past what a time cue's search reads, with no coarse index to search
   the rest. Relay its `message` to the user and propose the build. Run its `fix`
@@ -600,7 +602,7 @@ and the backfill for rows written while the backend was down.
 
 ## Key facts
 
-- Schema v21 (auto-migrating) · ~50,270 LOC Python across focused modules · MIT.
+- Schema v21 (auto-migrating) · ~50,359 LOC Python across focused modules · MIT.
 - Zero LLM dependency at the storage layer → deterministic, no API cost.
 - Single SQLite file → the user owns their memory; back it up with the
   owner-only `.backup` recipe under Operating knowledge (WAL-safe — a plain
