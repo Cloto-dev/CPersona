@@ -628,7 +628,7 @@ _AXIS_COUNT_CLAIMS = (
     # (axis, English pattern, Japanese pattern). Both spellings for the reason the
     # tool-count check carries both: a detector that only knows the English phrase
     # passes the translation vacuously, and vacuous is indistinguishable from correct.
-    ("agent_id", r"`agent_id` is accepted by\s+most tools \((\d+)\)", r"`agent_id` はほとんどのツール\s*\((\d+) 個\) が受け取り"),
+    ("agent_id", r"`agent_id` is accepted by\s+most tools \((\d+)\)", r"`agent_id` はほとんどのツール\s*\((\d+) 個\) (?:が受け取り|で受け付け)"),
     ("project_id", r"`project_id` by (\w+)", r"`project_id` は (\d+) 個"),
     ("channel", r"`channel` by exactly (\w+)", r"`channel` はちょうど (\d+) 個"),
 )
@@ -722,7 +722,7 @@ def check_calibrate_default(method: str) -> None:
     for doc in DOC_FILES:
         text = doc.read_text()
         rel = doc.relative_to(ROOT)
-        for m in re.finditer(r"by default \(`(\w+)`\)|既定 \(`(\w+)`\)", text):
+        for m in re.finditer(r"by default \(`(\w+)`\)|既定(?:の手法)? \(`(\w+)`\)", text):
             seen += 1
             claimed = m.group(1) or m.group(2)
             if claimed != method:
@@ -733,7 +733,7 @@ def check_calibrate_default(method: str) -> None:
     if not seen:
         fail(
             "no document states the calibrate_threshold default any more: the "
-            "pattern this gate reads (\"by default (`method`)\" / \"既定 (`method`)\") "
+            "pattern this gate reads (\"by default (`method`)\" / \"既定 (`method`)\" / \"既定の手法 (`method`)\") "
             "matched nothing across DOC_FILES. Restore the sentence or update the "
             "pattern — a gate that cannot find its subject must not pass."
         )
