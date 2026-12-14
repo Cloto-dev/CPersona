@@ -742,7 +742,7 @@ def check_calibrate_default(method: str) -> None:
 def check_embed_batch(batch: int) -> None:
     if batch < 0:
         return  # already reported by the measurement
-    seen = {r"at most \*\*(\d+) texts per request\*\*": 0, r"送るのは最大 \*\*(\d+) 件\*\*": 0}
+    seen = {r"at most \*\*(\d+) texts per request\*\*": 0, r"\*\*1 リクエストあたり最大 (\d+) 件のテキスト\*\*": 0}
     for doc in DOC_FILES:
         text = doc.read_text()
         rel = doc.relative_to(ROOT)

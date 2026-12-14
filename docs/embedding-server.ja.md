@@ -1,96 +1,53 @@
 <!-- i18n-source: docs/embedding-server.md@blob:7d26af63a7b0e7457a8c5aac61c19ebd29676d9d -->
 
-# 埋め込みサーバー
+# 埋め込みサーバー { #embedding-server }
 
 > **対象: CPersona {{ version_line }}**。
 >
 > **翻訳について**: 原文は英語版です。記述が食い違う場合は英語版が優先です
 > (右上の言語切替から参照できます)。
 
-CPersona のベクトル検索は各記録と各クエリのテキストを HTTP で埋め込みサーバーに
-送り、返されたベクトルを比較します。このページはそのサーバーのリファレンスです。
-満たすべき契約、リファレンス実装の起動と監視の方法、どのモデルを使うか、
-ストアを別のモデルに移す方法を説明します。セットアップの手順は
-[はじめにのステップ 2](getting-started.md#2-set-up-an-embedding-server-recommended)
-にあります。
+CPersona のベクトル検索は、各レコードと各クエリのテキストを HTTP 経由で埋め込みサーバーに送信し、返されたベクトルを比較します。このページはそのサーバーのリファレンスであり、満たすべき契約、リファレンスサーバーの実行と監視の方法、使用するモデル、およびストアを別のモデルへ移行する方法について説明します。セットアップは[「はじめに」の「2. 埋め込みサーバーをセットアップする」](getting-started.md#2-set-up-an-embedding-server-recommended)で行います。
 
 ## 契約 { #the-contract }
 
-CPersona は埋め込みサーバーを選びません。`CPERSONA_EMBEDDING_URL` を、次を実装する
-任意の HTTP エンドポイントに向けてください。
+CPersona は特定の埋め込みサーバーに依存しません。次を実装する任意の HTTP エンドポイントに `CPERSONA_EMBEDDING_URL` を指定します:
 
 ```
 POST /embed
-リクエスト: { "texts": ["string", ...] }        # 空でない配列
-レスポンス: { "embeddings": [[float, ...], ...], "dimensions": <int> }
+Request:  { "texts": ["string", ...] }        # non-empty array
+Response: { "embeddings": [[float, ...], ...], "dimensions": <int> }
 ```
 
-CPersona が読むのは **`embeddings`** だけです。`dimensions` はリファレンス
-サーバーの応答に含まれますが、クライアントは無視します。返さないバックエンドでも
-動きます。CPersona が 1 リクエストで送るのは最大 **64 件** (記録の文の区切りを作る時。
-それ以外は 32 件) で、リファレンス実装が受け付ける上限は 100 件です。この範囲のバッチ上限は考慮する必要がありません。
+CPersona は **`embeddings`** のみを読み取り、それ以外は読み取りません。`dimensions` はリファレンスサーバーが返す値でありクライアントは無視するため、これを省略するバックエンドでも動作します。CPersona が送信するのは **1 リクエストあたり最大 64 件のテキスト** (レコードの文の Block を構築するとき。それ以外では 32 件) であり、リファレンスサーバーは最大 100 件まで受け付けます。この範囲のバッチ上限について、事前に考慮する必要はありません。
 
-見落としやすく、いずれも**気づかないうちにランキングを劣化させる**要件が 3 つあります。
+見落としやすい要件が 3 つあります。いずれも気づかれないままランキングを低下させます:
 
-- **埋め込みは L2 正規化されていなければなりません**。CPersona は類似度をそのままの
-  内積で計算するため、正規化されていないベクトルを返すバックエンドは、ベクトルの
-  大きさでランキングを歪めます。サポート対象のバックエンド (クライアントの `api`
-  モードと全 CEmbedding プロバイダ) はすべて正規化済みです。
-- **契約はロールを持ちません**。クエリと文書は同じ呼び出しを通り、指示
-  プレフィックスは付きません。プレフィックス前提のモデル (e5 系、prompted bge) は
-  この契約の下では性能が出ません。対称型または retrieval 統合型のモデル
-  (jina-v5-nano、bge-m3、MiniLM) が、この契約に合うと想定しているモデルです。
-- **同じ URL の裏でモデルを差し替えるとコーパスが無効になります**。`/embed` の
-  契約は、モデルが同じかどうかの情報を含みません。`GET /capabilities` にも答えるバックエンド
-  (CEmbedding 0.9.0 以降) はフィンガープリントでモデルを示し、2.6.3 からは保存するベクトルに
-  そのフィンガープリントのラベルが付くので、別のモデルが書いたベクトルを `check_health` が
-  数えます (`embedding_model_mismatch`)。その報告が無いバックエンド (古いバージョンや別の
-  実装) では、CPersona が差し替えを検出できるのは埋め込みの*次元*が変わったときだけで、
-  同じ次元の別モデルへの差し替えは検出できません。2.6.3 より前に保存したベクトルには
-  ラベルが無く、数えられません。
+- **埋め込みは必ず L2 正規化されている必要があります。** CPersona は類似度をそのままの内積として計算するため、正規化されていないベクトルを返すバックエンドでは、ベクトルの大きさによってランキングに偏りが生じます。サポート対象のすべてのバックエンド (クライアントの `api` モードおよびすべての CEmbedding プロバイダ) は、すでに正規化を行っています。
+- **契約にロールの区別はありません。** クエリとドキュメントは、指示プレフィックスなしで同じ呼び出しを通ります。プロンプトプレフィックスを使うモデル (e5 型、プロンプト付き bge) は、ここでは性能が低下します。対称型または検索統合型のモデル (jina-v5-nano、bge-m3、MiniLM) が想定された用途に適しています。
+- **同じ URL の背後でモデルを入れ替えると、コーパスが無効になります。** `/embed` の契約にはモデルの識別情報が含まれません。`GET /capabilities` にも応答するバックエンド (CEmbedding 0.9.0 以上) はフィンガープリントで自身を識別し、2.6.3 以降では保存されるすべてのベクトルにそのラベルが付与されるため、`check_health` は別のモデルが書き込んだベクトル数をカウントします (`embedding_model_mismatch`)。古いバックエンドや別のバックエンドでその報告が得られない場合、CPersona が入れ替えを判別できるのは埋め込みの*次元数*による場合のみであり、同じ次元数の別モデルへの入れ替えは検出できません。2.6.3 より前に保存されたベクトルにはラベルがなく、一切カウントされません。
 
-  検出できても修復はされません。`check_health(fix=true)` が再埋め込みするのは
-  blob が NULL の行で、次元チェックは*長さ*の違う blob だけを NULL 化します。
-  同一次元での差し替え後は全 blob が期待どおりの大きさなので、何も NULL 化されず、
-  何も再埋め込みされません。既に blob を持つ行を強制的に再埋め込みするツールは
-  ありません。コーパスを再構築するまでの間は、`CPERSONA_EMBEDDING_MODEL_MODE=reject`
-  で古いベクトルを問いと比べないようにできます。そのとき該当する行はキーワードでだけ
-  見つかります。
+  入れ替えを検出しても、修復は行われません。`check_health(fix=true)` は blob が NULL の行を再埋め込みしますが、次元数チェックが NULL にするのは*長さ*が誤っている blob のみです。同じ次元数のモデルへ入れ替えた後はすべての blob が想定どおりのサイズになるため、NULL になるものはなく、再埋め込みも行われません。すでに blob を持つ行を強制的に再埋め込みするツールはありません。コーパスが再構築されるまでの間、`CPERSONA_EMBEDDING_MODEL_MODE=reject` を設定すると古いベクトルとクエリの比較が停止され、それらの行はキーワードのみで検索されるようになります。
 
-  復旧手段はコーパスの再構築です。`delete_agent_data` の後、
-  [再構築パターン](importing.md#corpus-indexing-and-sync-patterns) のとおりに再
-  `store` し、最後に `calibrate_threshold` を実行してください。
+  復旧するには、コーパスを再構築します。`delete_agent_data` を実行し、[「ファイルとほかのツールの記憶の取り込み」の「コーパス索引と同期のパターン」](importing.md#corpus-indexing-and-sync-patterns)にある再構築パターンに従って再度 `store` を行い、その後 `calibrate_threshold` を実行します。
 
-## リファレンス実装 { #the-reference-server }
+## リファレンスサーバー { #the-reference-server }
 
-[CEmbedding](https://github.com/Cloto-dev/CEmbedding) (MIT) は bge-m3 を
-オンデバイス (CPU) で動かし、このとおりのエンドポイントを公開します。
+[CEmbedding](https://github.com/Cloto-dev/CEmbedding) (MIT) は bge-m3 をオンデバイス (CPU) で実行し、まさにこのエンドポイントを公開します:
 
 ```bash
-# モデルを ./data/models にダウンロード
+# Download the model into ./data/models
 uvx --from "cembedding[onnx]" cembedding-download-model --model bge-m3
 
-# サーバーを起動 (カレントディレクトリの ./data/models を読みます)
+# Run the server (it reads ./data/models from the current directory)
 EMBEDDING_PROVIDER=onnx_bge_m3 uvx --from "cembedding[onnx]" cembedding
 ```
 
-`pip install "cembedding[onnx]"` で PATH に入れて
-`cembedding-download-model --model bge-m3` →
-`EMBEDDING_PROVIDER=onnx_bge_m3 cembedding` としても同じです。
-ソースチェックアウトからなら、同じ 2 手順は
-`python -m cembedding.download_model --model bge-m3` と
-`EMBEDDING_PROVIDER=onnx_bge_m3 python -m cembedding` です。プロバイダは毎回指定してください。
-指定せずに起動したサーバーは、いまダウンロードしたものとは別のモデルを返します。
+または、`pip install "cembedding[onnx]"` で PATH に配置し、`cembedding-download-model --model bge-m3` を実行してから `EMBEDDING_PROVIDER=onnx_bge_m3 cembedding` を実行します。ソースをチェックアウトした場合は、同じ 2 つの手順が `python -m cembedding.download_model --model bge-m3` と `EMBEDDING_PROVIDER=onnx_bge_m3 python -m cembedding` になります。毎回プロバイダを指定してください。指定せずに起動したサーバーは、直前にダウンロードしたモデルとは別のモデルを提供します。
 
-`onnx_bge_m3` は bge-m3 の int8 の ONNX 変換
-([Xenova/bge-m3](https://huggingface.co/Xenova/bge-m3)、約 550 MB、1024 次元) を
-読み込みます。Apple Silicon では `mlx_bge_m3` と `auto_bge_m3` が bge-m3 を MLX の
-fp16 で動かし、こちらのほうが速く動きます。ただしベクトルは ONNX のものと違うので、
-1 つのストアではどちらか一方だけを使ってください。
+`onnx_bge_m3` は、bge-m3 の int8 ONNX 変換版 ([Xenova/bge-m3](https://huggingface.co/Xenova/bge-m3)、約 550 MB、1024 次元) を読み込みます。Apple Silicon では、`mlx_bge_m3` と `auto_bge_m3` が MLX 経由で bge-m3 を fp16 で実行するため高速ですが、出力されるベクトルは ONNX のものと異なるため、1 つのストアではどちらか一方を使い続けてください。
 
-いずれの場合も
-`HTTP embedding endpoint started on http://127.0.0.1:8401/embed`
-と表示されるはずです。CPersona を接続する前に確認してください。
+いずれの場合も、`HTTP embedding endpoint started on http://127.0.0.1:8401/embed` と表示されるはずです。CPersona を接続する前に動作を確認してください:
 
 ```bash
 curl -s http://127.0.0.1:8401/embed \
@@ -98,55 +55,30 @@ curl -s http://127.0.0.1:8401/embed \
   -d '{"texts":["hello world"]}' | head -c 200
 ```
 
-CPersona が必要とするのは URL だけです。ただし、**参照サーバーをどう監視下で動かすか
-は重要**で、そのまま起動するやり方では動きません。
+CPersona に必要なのは URL のみです。ただし、**リファレンスサーバーの監視方法は重要**であり、一見自然な方法では動作しません。
 
-これは単なる HTTP プロセスではなく MCP サーバーです。既定のトランスポートでは
-フォアグラウンドで stdio の MCP セッションを動かし、REST `/embed` エンドポイントはバックグラウンド
-タスクとして提供します。つまり、**プロセスがいつまで動くかは stdin で決まります**。EOF で
-セッションが終わり、`finally` 節が HTTP タスクを cancel します。
+これは単なる HTTP プロセスではなく、MCP サーバーです。既定のトランスポートでは、フォアグラウンドの stdio 上で MCP セッションを実行し、バックグラウンドタスクから REST の `/embed` エンドポイントを提供します。**そのため、サーバーの生存期間は stdin に紐づいています**。EOF に達するとセッションが終了し、`finally` 節が HTTP タスクをキャンセルします。
 
-サービスマネージャは stdin を `/dev/null` にしてプロセスを起動します。その形で
-立ち上げると、サーバーはポートを bind し `HTTP embedding endpoint started` を
-ログに出したうえで、**同じ秒のうちに終了コード 0 で終了します**。監視する側は正常終了と
-判断し、CPersona は応答のない URL を参照したままになります。
+サービスマネージャは stdin を `/dev/null` に接続してプロセスを起動します。その状態で起動すると、サーバーはポートをバインドし、`HTTP embedding endpoint started` をログ出力したあと、**同じ秒内にステータス 0 で終了します**。スーパーバイザは正常終了と判断し、CPersona は何も応答しない URL を向いたままになります。
 
-stdin を開いたままにしてください。サービスマネージャの下では、パイプを開いたままにするものを
-間に挟みます (`ExecStart=/bin/sh -c 'sleep infinity | cembedding'`)。ターミナルでは端末が
-既にその役割を果たしています。
+開いたままの stdin を与えてください。サービスマネージャ配下では、パイプを保持する仕組みを通して実行します: `ExecStart=/bin/sh -c 'sleep infinity | cembedding'`。ターミナル上では、ターミナル自体がすでにこれを行っています。
 
-`EMBEDDING_TRANSPORT=streamable-http` は stdin を読まないので、監視下でもそのまま
-動きます。ただし REST `/embed` の**代わりに** MCP エンドポイントを提供するため、
-`/embed` に POST する CPersona の `http` モードでは選択肢になりません。
+`EMBEDDING_TRANSPORT=streamable-http` は stdin を読み取らないため、問題なく監視できます。しかし、REST の `/embed` の**代わりに** MCP エンドポイントを提供するため、`/embed` に POST する CPersona の `http` モードでは選択肢になりません。
 
-## どのモデルを使うか { #which-model }
+## 使用するモデル { #which-model }
 
-推奨するモデルは bge-m3 です。MIT ライセンスで、多言語に対応しています。2.6.16 までの
-このページは jina-v5-nano を推奨していましたが、そのライセンス
-([CC BY-NC 4.0](https://huggingface.co/jinaai/jina-embeddings-v5-text-nano-retrieval))
-は商用での利用を認めていません。推奨を替えた理由はライセンスで、2 つのモデルの精度の差は
-主張しません。
+推奨モデルは bge-m3 です。MIT ライセンスで多言語に対応しています。2.6.16 までは、これらのページで jina-v5-nano を推奨していましたが、そのライセンス ([CC BY-NC 4.0](https://huggingface.co/jinaai/jina-embeddings-v5-text-nano-retrieval)) は商用利用を許可していません。この変更はライセンスに関するものであり、両者の精度差を主張するものではありません。
 
-リソースの限られたマシンでは、all-MiniLM-L6-v2 (`--model miniml`、`EMBEDDING_PROVIDER=onnx_miniml`。
-Apache 2.0、384 次元) のほうが大幅に軽量です。ただし英語専用のモデルです。
+小規模なマシンでは、all-MiniLM-L6-v2 (`--model miniml`、`EMBEDDING_PROVIDER=onnx_miniml`; Apache 2.0、384 次元) のほうがはるかに小型ですが、英語専用のモデルです。
 
-CPersona は想起のしきい値をストアごとに、接続したモデルに合わせて較正します。保存済みの
-ベクトルの次元が変わったときは、起動時に較正し直します。契約を満たす他のサーバーでも
-動きます。実測値が公開されているモデルは
-[`benchmarks/`](https://github.com/Cloto-dev/cpersona/blob/master/benchmarks/README.md)
-にあります。
+CPersona はストアごとに接続先のモデルに対して recall のしきい値を較正し、保存済みベクトルの次元数が変化したときは起動時に再較正します。契約を満たすほかのサーバーであれば、いずれでも動作します。測定結果が公開されているモデルは [`benchmarks/`](https://github.com/Cloto-dev/cpersona/blob/master/benchmarks/README.md) に一覧があります。
 
-## jina-v5-nano のストアを移す { #moving-from-jina }
+## jina-v5-nano からのストア移行 { #moving-from-jina }
 
-jina-v5-nano のベクトル (768 次元) は、bge-m3 のベクトル (1024 次元) と比べられません。
-自動では切り替わりません。ストアは、URL が指すサーバーを使い続けます。移す手順は次のとおりです。
+jina-v5-nano のベクトル (768 次元) と bge-m3 のベクトル (1024 次元) は比較できません。自動的に切り替わることはありません。ストアは URL に指定されたサーバーを使い続けます。ストアを移行する手順は次のとおりです:
 
-1. 上の手順で bge-m3 のサーバーを起動し、`CPERSONA_EMBEDDING_URL` をそこに向けて
-   CPersona を再起動します。
-2. `check_health(fix=true)` を実行します。`embedding_dimension_mismatch` を報告し、
-   768 次元のベクトルを削除して、その行を bge-m3 で埋め込み直します。1 回の実行で
-   埋め込み直すのは、テーブルごとに `CPERSONA_REEMBED_ROW_CAP` (5,000) 行までです。
-   埋め込みのない行が無くなるまで、繰り返し実行してください。
+1. 上記の手順で bge-m3 サーバーを起動し、`CPERSONA_EMBEDDING_URL` にその URL を指定して、CPersona を再起動します。
+2. `check_health(fix=true)` を実行します。`embedding_dimension_mismatch` が報告され、768 次元のベクトルを消去したうえで、1 回の実行につき 1 テーブルあたり最大 `CPERSONA_REEMBED_ROW_CAP` (5,000) 行まで bge-m3 で再埋め込みされます。埋め込みのない行が報告されなくなるまで再度実行してください。
 3. `calibrate_threshold` を実行します。
 
-埋め込み直すまでの行は、キーワード検索でだけ想起されます。
+行が再埋め込みされるまで、recall はキーワード検索のみでその行に到達します。
