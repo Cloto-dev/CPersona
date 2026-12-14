@@ -15701,6 +15701,21 @@
       "fix_sketch": "Decide at startup, where the other transport checks are: either refuse to start the remote dashboard without a usable public address, or do not mount it and say so in the log.",
       "note": "Found by an attack surface analysis of 2.7.0a1 on 2026-12-08. Confirmed by reading the code that the mount and the bearer check's passthrough do not consult the public address and that open_dashboard refuses without one; what the routes that need no session answer in that state was not measured.",
       "routing": "a startup refusal changes what an existing deployment does, so whether to refuse or to warn is decided first"
+    },
+    {
+      "id": "bug-1047",
+      "summary": "(MEDIUM) Recall's full-text expression kept Japanese and full-width punctuation attached to a neighbouring ASCII word. The marks of U+3000-U+303F (ideographic comma and full stop, corner brackets) and the full-width symbols are outside _CJK_CLASS, so _TOKEN_RE put a mark next to an ASCII run into that run's token: 'SQLite、Python の比較' compiled to the phrase \"SQLite、Python\", '「bge-m3」の設定' to \"「bge-m3」\", and 'CVE-2024-3094。' to \"CVE-2024-3094。\". The edge strip of bug-215 removes ASCII marks only. A row that wrote the words without the same marks was not found by the keyword arms of recall or of episode search, and the LIKE fallback did not help: it matches the whole query, and runs only when the expression finds no row.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-14T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/memory_handlers.py",
+      "pattern": "^    query = _CJK_PUNCT_RE\\.sub\\(\" \", query\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "retrieval-membership",
+      "fixed_in": "2.7.0a2",
+      "fix_note": "_fts_recall_phrases turns the marks _CJK_PUNCT_RE matches (U+3000-U+303F, and the full-width symbols of U+FF01-U+FF65 but not the full-width letters and digits) into spaces before it splits the query, after the query is cut to FTS_QUERY_MAX_CHARS. No ASCII identifier holds one of these marks, so bug-215's identifiers compile as before. _build_fts_query, kept unchanged so earlier measurements reproduce, still keeps the marks. tests/test_bug1047_fts_cjk_punctuation.py pins the expression and, for both readers, that a word written next to the marks is found through FTS rather than the LIKE fallback.",
+      "note": "Present since at least 2.4.34 (the definition of _CJK_CLASS has not changed since), and in 2.6.19. Found while measuring a lexical arm on a private Japanese evaluation set of 874 questions that a language model wrote from stored records: the expression changed for 42% of the questions, and with the marks read as spaces the share of evidence in the top 15 of a dense plus full-text fusion rose by 1.7 points (95% bootstrap interval 0.9 to 2.5), and by 4.0 points on the questions whose expression changed. The dense arm of that measurement read only the first 512 tokens of a record, so the size of the gain on the shipped recall path is not measured."
     }
   ]
 }
