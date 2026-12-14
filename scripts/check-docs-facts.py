@@ -860,12 +860,15 @@ VOLATILE_CLAIMS = {
     r"~([\d,]+) cases": "collected cases",
     r"\(~([\d,]+) LOC, more test code": "test LOC",
     r"~([\d,]+) LOC Python across": "server LOC",
-    # The Japanese QA page states the same three LOC figures in its own word
-    # order. Without these the translation is the one page whose numbers are
-    # never read, and it keeps the old figure after the English one is fixed.
-    r"~([\d,]+) LOC\*\* の Python": "server LOC",
-    r"([\d,]+) 行の vendored": "vendored LOC",
-    r"\(~([\d,]+) LOC、サーバーコードより": "test LOC",
+    # The Japanese QA page states the same LOC figures and the module and case
+    # counts in its own word order. Without these the translation is the one
+    # page whose numbers are never read, and it keeps the old figure after the
+    # English one is fixed.
+    r"約 ([\d,]+) LOC\*\* の Python": "server LOC",
+    r"([\d,]+) 行の MCP 共通スナップショット": "vendored LOC",
+    r"\(約 ([\d,]+) LOC、サーバーコードより": "test LOC",
+    r"約 ([\d,]+) 個のテストモジュール": "test modules",
+    r"約 ([\d,]+) ケース": "collected cases",
 }
 
 
