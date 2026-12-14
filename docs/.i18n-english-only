@@ -1,8 +1,4 @@
-# New pages of the documentation rebuild, published in English first. The Japanese
-# pages are written with the rest of the rebuilt pages; delete each line when its
-# translation lands, since the coverage check fails on a stale line.
-docs/cli.md
-docs/troubleshooting.md
-docs/reconstruct.md
-docs/local-service.md
-docs/upgrading-to-2.7.md
+# Pages that stay English for now. One path per line; a page listed here
+# passes scripts/check-i18n-coverage.py without a .ja.md twin, and fails it
+# the day a twin appears (drop the line then). A new page may be listed while
+# its translation is written; say why above its line.
