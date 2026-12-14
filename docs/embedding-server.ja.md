@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/embedding-server.md@blob:8aae57c983702905f84eafe14467d14d12895ba2 -->
+<!-- i18n-source: docs/embedding-server.md@blob:7d26af63a7b0e7457a8c5aac61c19ebd29676d9d -->
 
 # 埋め込みサーバー
 
@@ -6,6 +6,13 @@
 >
 > **翻訳について**: 原文は英語版です。記述が食い違う場合は英語版が優先です
 > (右上の言語切替から参照できます)。
+
+CPersona のベクトル検索は各記録と各クエリのテキストを HTTP で埋め込みサーバーに
+送り、返されたベクトルを比較します。このページはそのサーバーのリファレンスです。
+満たすべき契約、リファレンス実装の起動と監視の方法、どのモデルを使うか、
+ストアを別のモデルに移す方法を説明します。セットアップの手順は
+[はじめにのステップ 2](getting-started.md#2-set-up-an-embedding-server-recommended)
+にあります。
 
 ## 契約 { #the-contract }
 

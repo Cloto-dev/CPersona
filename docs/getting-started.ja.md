@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:3211f3de78009264ba4ebe020212ad2784aee6a3 -->
+<!-- i18n-source: docs/getting-started.md@blob:5a4ea9dd8ee06446cbfab18620e2cbd91ab1af02 -->
 
 # はじめに
 
@@ -138,16 +138,16 @@ docker compose run --rm embedding cembedding-download-model --model bge-m3
 docker compose up -d
 ```
 
-真ん中の行は飛ばさないでください。これが無いと、embedding サーバーは最初の
-リクエストで重み (このモデルで約 550 MB) を取りに行きます。その間ポートは接続を
-受け付けますが、応答はできません。先にボリュームへダウンロードしておけば、原因の分からない
-タイムアウトではなく、待っていればよい 1 つの手順になります。
+2 行目は省略しないでください。これが無いと、embedding サーバーは最初の
+リクエストで重み (このモデルで約 550 MB) をダウンロードします。その間ポートは
+接続を受け付けますが、応答はできません。先にボリュームへダウンロードしておけば、
+原因の分からないタイムアウトではなく、進捗を確認できる手順になります。
 
 CPersona のポートは 127.0.0.1 にだけ公開します。サーバーが暗号化されない HTTP で
 通信するためです。ほかのマシンから接続する時は、ポートを広く公開するのではなく、TLS を
 終端するリバースプロキシを前に置いてください。
 embedding のポートは公開しません。CPersona は compose が作るネットワーク越しに
-接続し、それ以外からつなぐ必要はありません。イメージはどちらも手元でビルドし、
+接続し、それ以外から接続する必要はありません。イメージはどちらも手元でビルドし、
 embedding サーバーはリビジョンで固定してあるので、後日ビルドしても同じ組み合わせになります。
 
 記憶は `cpersona-data` ボリュームに、モデルは `embedding-model` に保存されます。
@@ -209,8 +209,26 @@ CPersona を登録する前に、契約を満たす埋め込みサーバーに�
 セットアップの一部です。ベクトル検索は 3 つの検索層の中で最も強く、外部プロセスを
 必要とする唯一の層です。
 
-CEmbedding は参照実装のバックエンドです。下記の契約を満たす他の埋め込みサーバーも
-同等にサポートされます。どれを選ぶかは利用者の自由です。
+CEmbedding は参照実装のバックエンドです。[契約](embedding-server.md#the-contract)を
+満たす他の埋め込みサーバーも同等にサポートされます。
+
+このマシンで bge-m3 を使って CEmbedding を動かすには、モデルを一度ダウンロードしてから
+サーバーを起動します。
+
+```bash
+uvx --from "cembedding[onnx]" cembedding-download-model --model bge-m3
+EMBEDDING_PROVIDER=onnx_bge_m3 uvx --from "cembedding[onnx]" cembedding
+```
+
+サーバーは専用のターミナルで起動したままにしてください。準備ができると
+`HTTP embedding endpoint started on http://127.0.0.1:8401/embed` と出力されます。
+これは手順 3 のエントリで使う URL です。サービスマネージャー配下で実行する前に
+[リファレンス実装](embedding-server.md#the-reference-server)を読んでください。
+入力が閉じられた状態で起動すると、サーバーはステータス 0 で直ちに終了します。
+
+[埋め込みサーバー](embedding-server.md)では契約、参照サーバーの他の
+インストール・実行方法、モデルの選び方、jina-v5-nano からのストアの移行方法を
+説明しています。
 
 意図して選ぶフォールバックとして、埋め込みサーバーなしで動かすこともできます。この手順の
 末尾にある[埋め込みサーバーなしで動かす](#running-without-an-embedding-server)を
@@ -355,7 +373,7 @@ Codex はサーバーごとにツールを拒否リストにできます (同じ
 }
 ```
 
-セットアップでつまずく原因は、たいてい次の 3 点です。
+セットアップで発生する問題の多くは、次の 3 点が原因です。
 
 - **`CPERSONA_DB_PATH` は絶対パスにしてください**。既定値 `data/cpersona.db` は
   *クライアントの*作業ディレクトリからの相対です。別の場所から起動された
@@ -481,4 +499,5 @@ Details, setup, and troubleshooting: the `cpersona-memory` skill.
 | 検索の仕組みを理解する | [アーキテクチャ](architecture.md) |
 | 稼働中のインスタンスをバックアップ・調整・診断する | [運用 Runbook](operations.md) |
 | 設定を調べる | [設定リファレンス](configuration.md) |
-| 複数クライアントにネットワーク越しで提供する | [リモート HTTP トランスポート](configuration.md#remote-http-transport) |
+| このマシンのクライアント間で 1 つのストアを共有する | [手元のサービス](local-service.md) |
+| ほかのマシンのクライアントに提供する | [HTTP 経由での利用](http.md) |

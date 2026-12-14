@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:e03bcf79989d59ad22b26bff0e37a5b67263691b -->
+<!-- i18n-source: docs/index.md@blob:f5d720df15f78d58d48918de03b4d9138e9996a1 -->
 
 # CPersona ドキュメント
 
@@ -21,8 +21,19 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
     ---
 
     インストールし、MCP クライアントに登録し、接続を検証します。
+    [埋め込みサーバー](embedding-server.md)は独立したページにあります。
 
     [:octicons-arrow-right-24: はじめに](getting-started.md)
+
+-   :material-server-network:{ .lg .middle } **複数クライアントでの運用**
+
+    ---
+
+    1 台のマシン上で 1 つのストアを使うすべてのクライアントが共有する手元のサービスと、
+    ほかのマシン上のクライアント向けの HTTP トランスポートを扱います。
+
+    [:octicons-arrow-right-24: 手元のサービス](local-service.md) ·
+    [HTTP 経由での CPersona の利用](http.md)
 
 -   :material-sitemap:{ .lg .middle } **アーキテクチャ**
 
@@ -65,7 +76,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    全環境変数と既定値、HTTP トランスポートが応答するための要件をまとめています。
+    全環境変数と既定値をまとめています。
 
     [:octicons-arrow-right-24: 設定リファレンス](configuration.md)
 
@@ -77,12 +88,13 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     [:octicons-arrow-right-24: 運用 Runbook](operations.md)
 
--   :material-database-arrow-up:{ .lg .middle } **2.6 への移行**
+-   :material-database-arrow-up:{ .lg .middle } **移行**
 
     ---
 
     2.5.x のストアを 2.6.0 へ一度に移行する手順です。バックアップ、最初の起動で
     移行されるもの、後で作るもの、戻し方を扱います。
+    [2.7 への移行](upgrading-to-2.7.md)は 2.7 の pre-release を対象としています。
 
     [:octicons-arrow-right-24: 2.6 への移行](upgrading-to-2.6.md)
 

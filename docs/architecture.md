@@ -356,7 +356,11 @@ covered in [Using CPersona over HTTP](http.md).
 Under stdio the only **listening port** is the local service's. It binds
 `127.0.0.1`, and it answers only a request that carries its token, which only
 the owner can read, and names the loopback address in its `Host` header, so a
-web page cannot reach it. The server is not entirely offline, though. By
+web page cannot reach it. The deprecated `open_dashboard` tool, still present in
+the 2.7 pre-releases, adds one more: called, it starts the read-only dashboard
+on another free `127.0.0.1` port, behind a token made at each start, and the
+listener runs until the service stops. `CPERSONA_DASHBOARD=false` removes the
+tool. The server is not entirely offline, though. By
 default it makes one *outbound* connection per process start, to `pypi.org`,
 asking for this project's public package index and reading the answer. That is
 how it can tell you a newer release exists, or that the release you are

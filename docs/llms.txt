@@ -34,7 +34,7 @@ CPERSONA_MAX_MEMORIES is the vector scan window, not a storage cap.
 - [Architecture](https://cloto-dev.github.io/CPersona/architecture/): component layout, SQLite/FTS5 storage, the three retrieval channels and the fusion → gate → reverse pipeline, isolation axes, zero-LLM rationale
 - [Answering from memory (2.7)](https://cloto-dev.github.io/CPersona/2.7/reconstruct/): what `reconstruct` returns, how count, top_k and budget bound it, the lite / pro / full modes, reading further with get_contents, and how long records are divided and quoted
 - [Tools](https://cloto-dev.github.io/CPersona/tools/): every tool grouped by purpose, each linked to the contract it can surprise you with
-- [Configuration](https://cloto-dev.github.io/CPersona/configuration/): every environment variable with defaults, including the HTTP transport's
+- [Configuration](https://cloto-dev.github.io/CPersona/configuration/): every environment variable and its default, including those of the HTTP transport
 - [Behavior Contracts](https://cloto-dev.github.io/CPersona/behavior-contracts/): the behaviors callers may rely on — recall ordering, confidence×fusion interaction, episode boundary penalty, scan window, dedup, autocut, profile scoring, gate_fallback, lock semantics
 - [FAQ](https://cloto-dev.github.io/CPersona/faq/): question-shaped index into the pages above
 - [Troubleshooting (2.7)](https://cloto-dev.github.io/CPersona/2.7/troubleshooting/): symptom, cause and fix, from a trigram error on the first start to a refused client of the local service

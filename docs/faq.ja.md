@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/faq.md@blob:68f6211878d8bf6aacdfa5b7cf7186c79eb492cb -->
+<!-- i18n-source: docs/faq.md@blob:74a89eab6d49e83e57f0f8b6ca1c071e5059a17f -->
 
 # FAQ
 
@@ -97,14 +97,10 @@ fused gate 全体を無効にするのは最後の手段です。
 
 いいえ。lock は削除・編集からの保護です。ランキングには影響せず、locked でも
 recall で下位になることはあります。「失われては困る」なら lock、「常にコンテキストに
-あってほしい」なら決定的な注入です。
-
-プロフィール (`update_profile`) は、いつも上位に出る経路ではありません。確実に上位に
-出るのは、confidence scoring を on にして `CPERSONA_CONFIDENCE_ORDERING=legacy` に
-した時だけです。既定の並べ方ではスコアを持たずに最後に並び、コーパスが埋まっていると
-`limit` で切られます。行が 50 件未満のプールでは、プロフィール行はそもそも返りません。
-→ [契約 §7](behavior-contracts.md#7-profile-rows-carry-no-score) /
-[§9](behavior-contracts.md#9-lock_memory-protects-it-does-not-boost)
+あってほしい」なら決定的な注入です。プロフィール (`update_profile`) も
+そのような経路ではありません。
+→ [契約 §9](behavior-contracts.md#9-lock_memory-protects-it-does-not-boost) /
+[§7](behavior-contracts.md#7-profile-rows-carry-no-score)
 
 ### operating context は設定が必要ですか？ { #do-i-need-to-configure-the-operating-context }
 
@@ -127,11 +123,6 @@ recall で下位になることはあります。「失われては困る」な�
 独自に監視する必要はありません。劣化中の recall には `advisory` フィールドが付き
 (エージェントに表示させてください)、行を書いた `store` は `embedded: true|false`
 を報告し、`check_health(fix=true)` が停止中に書かれた行を修復します。
-
-ただし `embedded` だけを監視しないでください。`skipped` や `rejected` の store は
-このキーを持たないため、コーパスに既にある内容を再 store しても、encoder に
-ついては何も分かりません。また、`check_health` が正常なだけでは、エンドポイントが
-動いている証明になりません。
 → [埋め込みサーバー停止の検知](operations.md#detecting-a-dead-embedding-server)
 
 ### CPersona にはどの SQLite が要りますか？ { #which-sqlite-does-cpersona-need }

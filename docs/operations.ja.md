@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/operations.md@blob:7d48cc12b8b1881e716a6519f881f6c8acbda723 -->
+<!-- i18n-source: docs/operations.md@blob:5e313c21a3d8c6d9a3e5fb9cd88bb5b69289a108 -->
 
 # 運用 Runbook
 
@@ -136,7 +136,9 @@
     設計: [DEGRADED_ADVISORY_DESIGN](DEGRADED_ADVISORY_DESIGN.md)。
 2. **store 応答の `embedded`**。すべての書き込みが、自分の埋め込みが永続化された
    かどうかを報告します。サーバー停止中に行われた書き込みは `embedded: false`
-   で返り、それらの行は修復可能です (次項)。
+   で返り、それらの行は修復可能です (次項)。行を書き込まない store (重複による
+   `skipped`、または `rejected`) には `embedded` が付きません。そのため、すでに
+   保存されている内容を store しても、埋め込みサーバーについては何も分かりません。
 3. **`check_health(agent_id, fix=true)`** は、埋め込みが NULL のまま保存された
    行を検出し、サーバー復帰後に再埋め込みします。エンドポイントに到達できない
    場合、次元チェックは今も*失敗ではなくスキップ*されますが、エンドポイント自体は監視されるようになりました。構成済みのバックエンドが応答しない時、

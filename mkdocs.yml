@@ -109,6 +109,13 @@ plugins:
           nav_translations:
             Home: ホーム
             Getting Started: はじめに
+            Get started: 導入
+            Embedding server: 埋め込みサーバー
+            Upgrading to 2.7: 2.7 への移行
+            Guides: 手引き
+            Using CPersona over HTTP: HTTP 経由での利用
+            How it works: 動作の仕組み
+            Project: プロジェクト
             Architecture: アーキテクチャ
             Answering from memory: 記憶からの回答
             Checking the claims: 主張の確認
@@ -128,9 +135,7 @@ plugins:
             Configuration: 設定リファレンス
             FAQ: FAQ
             Quality Assurance: 品質保証
-            Guide: 手引き
             Reference: リファレンス
-            Operations: 運用
             Design and research: 設計と研究
             Project standards: プロジェクト標準
             Sponsorship: 支援について
@@ -164,6 +169,7 @@ plugins:
             Recall preview tier: recall プレビュー階層
             Declared session identity: 申告型セッション同一性
             The local service: 手元のサービス
+            The local service (design): 手元のサービスの設計
             Recorded access origin: アクセス元の記録
             Contiguous embedding index: 埋め込み索引の連続配置
             Reach and recency in the scan window: 走査窓の到達範囲と新しさの優遇

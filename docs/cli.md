@@ -8,7 +8,7 @@ the page that describes the command in full.
 
 | Command | What it does |
 | --- | --- |
-| `cpersona` | Starts the server. Under stdio, the default transport, it relays the client's messages to the store's [local service](configuration.md#the-local-service), and starts that service when none is running; `CPERSONA_LOCAL_SERVICE=off` serves the client from this process instead. Under the [HTTP transport](configuration.md#remote-http-transport) it serves HTTP. |
+| `cpersona` | Starts the server. Under stdio, the default transport, it relays the client's messages to the store's [local service](local-service.md), and starts that service when none is running; `CPERSONA_LOCAL_SERVICE=off` serves the client from this process instead. Under the [HTTP transport](http.md) it serves HTTP. |
 | `cpersona service list` | Lists the local services recorded on this machine, without their tokens. |
 | `cpersona service stop [KEY]` | Asks every recorded local service, or the one with `KEY`, to stop. A service also stops by itself once it has been idle. |
 | `cpersona dashboard` | Opens the read-only [dashboard](dashboard.md) of a store in the browser. |

@@ -1,11 +1,39 @@
-<!-- i18n-source: docs/http.md@blob:374abc3e1e1fb8eed3620104ddf4770d38d34a67 -->
+<!-- i18n-source: docs/http.md@blob:35c731c3debf0fbc10285dd5ef2fdcbe1ee229f0 -->
 
-# HTTP で使う
+# HTTP 経由での利用
 
 > **対象: CPersona {{ version_line }}**。
 >
 > **翻訳について**: 原文は英語版です。記述が食い違う場合は英語版が優先です
 > (右上の言語切替から参照できます)。
+
+デフォルトのトランスポートである stdio では、各クライアントが `cpersona` を
+自身で起動します。2.7 以降では、1 台のマシン上で同じストアを使うクライアントが
+その[手元のサービス](local-service.md)を共有します。クライアントが別のマシンや
+コンテナで動く場合は、HTTP 経由で提供してください。1 台のサーバーがストアを
+保持し、すべてのクライアントがトークンを使ってネットワーク経由でアクセスします。
+
+## サーバーを起動する { #start-the-server }
+
+トークンを作成して自分だけが読めるファイルに保存し、HTTP トランスポートで
+サーバーを起動します。
+
+```sh
+(umask 077; python3 -c 'import secrets; print(secrets.token_hex(32))' > ~/.cpersona-token)
+CPERSONA_TRANSPORT=streamable-http \
+CPERSONA_AUTH_TOKEN="$(cat ~/.cpersona-token)" \
+CPERSONA_DB_PATH=/srv/cpersona/cpersona.db \
+CPERSONA_EMBEDDING_MODE=http \
+CPERSONA_EMBEDDING_URL=http://127.0.0.1:8401/embed \
+uvx cpersona
+```
+
+MCP エンドポイントは `http://127.0.0.1:8402/mcp` です。アドレスとポートは
+`CPERSONA_HTTP_HOST` と `CPERSONA_HTTP_PORT` で変更できます。トークンのない
+リクエストには 401 が返ります。[はじめに](getting-started.md#1-install-cpersona) の
+コンテナ手順でも同じトランスポートを使います。
+
+## 前段に TLS を置く { #put-tls-in-front }
 
 **サーバーは暗号化されない HTTP で通信します**。サーバー自身は TLS を持たないので、
 リクエストごとの bearer トークンも、リクエストと応答に含まれる記憶も、そのまま
@@ -13,6 +41,8 @@
 リバースプロキシをポートの前に置き、クライアントにはプロキシの `https://` の
 アドレスを指定してください。同梱の `compose.yaml` がポートを 127.0.0.1 にだけ
 公開するのは、このためです。
+
+## 認証 { #authentication }
 
 **ループバックへの bind はセキュリティ境界ではありません**。 トンネル
 (cloudflared / ngrok)、リバースプロキシ、`kubectl port-forward`、公開された
@@ -42,6 +72,48 @@ v2.5.3 以降、サーバーはこれを強制します。`CPERSONA_TRANSPORT=st
 
 **`CPERSONA_AUTH_TOKEN` か ACL ファイルを設定すると、`Host` ヘッダーは検査されなくなります**。そのため、プロキシやトンネルの後ろの配備でも、公開のホスト名のまま使えます。一方で、認証ありでも Web ページからのリクエストでは、トークンが正しくても、`Origin` が CORS ポリシーの許可する claude.ai のオリジン、ループバックアドレス、またはリクエストの送り先のホストのどれでもないものは 403 で拒否されます。これは、MCP のトランスポートの仕様がすべての接続で `Origin` の検査を求めているためです。なお、ブラウザーでないクライアントは `Origin` を送らないため影響を受けません。
 
+## クライアントを接続する { #connect-clients }
+
+各クライアントはトークンを bearer トークンとして送信します。接続先には
+サーバー自身のポートではなく、プロキシの `https://` アドレスを指定して
+ください。
+
+**Claude Code** は登録エントリーと一緒にヘッダーを保存します。
+
+```sh
+claude mcp add --transport http -s user cpersona https://memory.example.com/mcp \
+  --header "Authorization: Bearer $(cat ~/.cpersona-token)"
+```
+
+**Codex** は指定した環境変数からトークンを読み込みます。Codex を起動する
+環境に `MEMORY_SERVER_TOKEN` を設定してください。
+
+```sh
+codex mcp add cpersona --url https://memory.example.com/mcp \
+  --bearer-token-env-var MEMORY_SERVER_TOKEN
+```
+
+**stdio のみに対応するクライアント**は、サーバーコマンドとして stdio プロキシを
+実行します。プロキシは `CPERSONA_AUTH_TOKEN` を bearer トークンとして各
+メッセージをサーバーに転送します。
+
+```json
+{
+  "command": "uvx",
+  "args": ["--from", "cpersona", "python", "-m", "cpersona.proxy_stdio"],
+  "env": {
+    "CPERSONA_REMOTE_URL": "https://memory.example.com/mcp",
+    "CPERSONA_AUTH_TOKEN": "<the token>"
+  }
+}
+```
+
+プロキシの設定は [設定](configuration.md#the-stdio-proxy) に一覧を記載して
+います。`cpersona` コマンドはリモートサーバーへは中継しません。stdio では
+同じマシン上の手元のサービスに中継します。
+
+## クライアントごとにトークンを分ける { #one-token-per-client }
+
 `CPERSONA_ACL_FILE` の設定は、同じ要件を別の方法で満たします。全リクエストが
 名前つきクライアントに解決されなければならないため、単一トークンの検査は適用
 されません。
@@ -50,6 +122,8 @@ v2.5.3 以降、サーバーはこれを強制します。`CPERSONA_TRANSPORT=st
 トークンを使い続けるべきクライアントは、ACL ファイルに明示的に列挙する必要が
 あります。権限モデル・ファイル形式・ツール分類は [ACL 設計](ACL_DESIGN.md) を
 参照してください。
+
+## OAuth サインイン { #oauth-sign-in }
 
 **discovery は明示的に有効にするまで無効です**。OAuth に対応したクライアントは
 RFC 9728 の metadata を探し、見つからなければ人間に client id を手で入力させる段階に

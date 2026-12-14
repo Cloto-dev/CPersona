@@ -41,7 +41,7 @@ does not start without credentials. Set `CPERSONA_AUTH_TOKEN`, or run it with a
 grant table in `CPERSONA_ACL_FILE`. For local development only,
 `CPERSONA_ALLOW_UNAUTHENTICATED_HTTP=true` starts it with no authentication;
 only the word `true` turns that on.
-→ [Configuration: remote (HTTP) transport](configuration.md#remote-http-transport)
+→ [Using CPersona over HTTP: authentication](http.md#authentication)
 
 ## A client is refused because the service "is running with other settings"
 
@@ -52,7 +52,7 @@ refused, and the error names the settings that differ. Settings here are the
 connection. Give the client the same settings as the others that use the store,
 or close those clients and let the service stop once it is idle;
 `cpersona service stop` stops it at once.
-→ [Configuration: the local service](configuration.md#the-local-service)
+→ [The local service: clients of one store share its settings](local-service.md#clients-of-one-store-share-its-settings)
 
 ## `store` answers `skipped`
 
@@ -68,7 +68,7 @@ a stored memory.
 The server runs with a grant table (`CPERSONA_ACL_FILE`), and the client has no
 grant for that agent, or has `read` where the call writes. Add the grant to the
 table.
-→ [Configuration: remote (HTTP) transport](configuration.md#remote-http-transport)
+→ [Using CPersona over HTTP: one token per client](http.md#one-token-per-client)
 
 ## Recall returns fewer rows than `limit`
 

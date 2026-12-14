@@ -524,4 +524,5 @@ Details, setup, and troubleshooting: the `cpersona-memory` skill.
 | Understand how retrieval works | [Architecture](architecture.md) |
 | Back up, tune, or diagnose a live instance | [Operations Runbook](operations.md) |
 | Look up a setting | [Configuration](configuration.md) |
-| Serve several clients over the network | [Remote HTTP transport](configuration.md#remote-http-transport) |
+| Share one store between the clients on this machine | [The local service](local-service.md) |
+| Serve clients on other machines | [Using CPersona over HTTP](http.md) |
