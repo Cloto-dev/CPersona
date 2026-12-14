@@ -229,7 +229,7 @@ def test_bug_978_shipped_pages_publish_on_loopback_and_put_tls_in_front():
     # Each place that publishes the port says so where it is given, in English and in
     # Japanese: getting-started's docker run and compose sections, and the TLS section
     # of the HTTP guide (the paragraph moved there from the configuration page).
-    proxy = {".md": r"TLS-terminating reverse proxy", ".ja.md": r"TLS ?を ?終端する ?リバースプロキシ"}
+    proxy = {".md": r"TLS-terminating reverse proxy", ".ja.md": r"TLS ?(?:を ?終端する|終端を行う) ?リバースプロキシ"}
     sections = {
         ".md": (
             ("getting-started", "<summary>In a container</summary>", "</details>"),
@@ -237,8 +237,8 @@ def test_bug_978_shipped_pages_publish_on_loopback_and_put_tls_in_front():
             ("http", "## Put TLS in front", "\n## "),
         ),
         ".ja.md": (
-            ("getting-started", "<summary>コンテナで動かす</summary>", "</details>"),
-            ("getting-started", "<summary>embedding サーバーごとコンテナで動かす</summary>", "</details>"),
+            ("getting-started", "<summary>コンテナで実行</summary>", "</details>"),
+            ("getting-started", "<summary>コンテナで実行 (埋め込みサーバー付き)</summary>", "</details>"),
             ("http", "{ #put-tls-in-front }", "\n## "),
         ),
     }
