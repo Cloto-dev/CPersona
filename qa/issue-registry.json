@@ -11502,7 +11502,7 @@
       "discovered": "2026-10-13T10:00:00Z",
       "version": "2.6.10",
       "file": "scripts/check-docs-facts.py",
-      "pattern": "r\"\\(\\[\\\\d,\\]\\+\\) 行の vendored\": \"vendored LOC\",",
+      "pattern": "r\"\\(\\[\\\\d,\\]\\+\\) 行の MCP 共通スナップショット\": \"vendored LOC\",",
       "expected": "present",
       "status": "fixed",
       "category": "gate-reach",
