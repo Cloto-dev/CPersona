@@ -419,7 +419,7 @@ TOOL_COUNT_CLAIMS = (
 
 SCHEMA_VERSION_CLAIMS = re.compile(
     r"(?<!from )\b[Ss]chema version (\d+)\b"
-    r"|スキーマのバージョン\s*(\d+)(?!\d)(?!\s*から)"
+    r"|スキーマの?バージョン\s*(\d+)(?!\d)(?!\s*(?:\([^)]*\)\s*)?から)"
 )
 
 
@@ -444,7 +444,8 @@ def check_tool_and_schema_claims(tool_count: int, schema_version: int) -> None:
                 fail(f"{rel}: claims '{m.group(0)}' but SCHEMA_VERSION is {schema_version}")
         # bug-838: the spelled-out forms too. A table row and a migration's
         # starting point ("from schema version 13", and the Japanese form ending
-        # in "kara") are history, not a claim about the current schema.
+        # in "kara", with or without a parenthetical before it) are history, not
+        # a claim about the current schema.
         for line in text.splitlines():
             if line.lstrip().startswith("|"):
                 continue
