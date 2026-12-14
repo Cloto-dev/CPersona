@@ -168,8 +168,8 @@ plugins:
             Server-served operating context: サーバー供給の運用コンテキスト
             Recall preview tier: recall プレビュー階層
             Declared session identity: 申告型セッション同一性
-            The local service: 手元のサービス
-            The local service (design): 手元のサービスの設計
+            The local service: ローカルサービス
+            The local service (design): ローカルサービスの設計
             Recorded access origin: アクセス元の記録
             Contiguous embedding index: 埋め込み索引の連続配置
             Reach and recency in the scan window: 走査窓の到達範囲と新しさの優遇

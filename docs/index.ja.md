@@ -29,10 +29,10 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
     ---
 
-    1 台のマシン上で 1 つのストアを使うすべてのクライアントが共有する手元のサービスと、
+    1 台のマシン上で 1 つのストアを使うすべてのクライアントが共有するローカルサービスと、
     ほかのマシン上のクライアント向けの HTTP トランスポートを扱います。
 
-    [:octicons-arrow-right-24: 手元のサービス](local-service.md) ·
+    [:octicons-arrow-right-24: ローカルサービス](local-service.md) ·
     [HTTP 経由での CPersona の利用](http.md)
 
 -   :material-sitemap:{ .lg .middle } **アーキテクチャ**
