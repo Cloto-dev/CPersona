@@ -1,8 +1,9 @@
 # Per-Client Capability / ACL Design
 
-**Status**: APPROVED — maintainer ruling 2026-08-22 resolved every §9 decision
-point as proposed (D4 in its amended read-write form). This document is the
-implementation contract; deviations found during implementation go back to §9.
+**Status**: Implemented in 2.5.6, behind `CPERSONA_ACL_FILE`. A maintainer
+ruling on 2026-08-22 approved it, resolving every §9 decision point as proposed
+(D4 in its amended read-write form). This document is the implementation
+contract; deviations found during implementation go back to §9.
 **Scope**: server-side hard enforcement of per-client, per-agent read/write
 capability. OAuth-based identity is a separate line that plugs into the seam
 defined here (§3.1) and is deliberately out of scope.

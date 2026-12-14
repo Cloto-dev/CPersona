@@ -294,15 +294,15 @@ def test_embed_batch_pattern_with_no_subject_fails(cdf, tmp_path):
     cdf.check_embed_batch(64)
     assert not any("matched nothing" in f for f in cdf.failures), cdf.failures
     cdf.failures.clear()
-    text = (ROOT / "docs" / "getting-started.md").read_text(encoding="utf-8")
+    text = (ROOT / "docs" / "embedding-server.md").read_text(encoding="utf-8")
     assert "texts per request**" in text
     cdf.ROOT = tmp_path
     cdf.DOC_FILES = _fake_tree(
         tmp_path,
         {},
         {
-            "docs/getting-started.md": text.replace("texts per request**", "texts** per request"),
-            "docs/getting-started.ja.md": (ROOT / "docs" / "getting-started.ja.md").read_text(encoding="utf-8"),
+            "docs/embedding-server.md": text.replace("texts per request**", "texts** per request"),
+            "docs/embedding-server.ja.md": (ROOT / "docs" / "embedding-server.ja.md").read_text(encoding="utf-8"),
         },
     )
     cdf.check_embed_batch(64)

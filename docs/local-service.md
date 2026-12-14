@@ -1,0 +1,103 @@
+# The local service
+
+> **Applies to: CPersona {{ version_line }}.**
+
+From 2.7, every MCP client on a machine that launches `cpersona` over stdio is
+served by one server per store: the store's local service. The first client to
+start starts the service, and the clients after it join the same process, so a
+store has one writer however many clients are open. The client's configuration
+does not change: the entry that launched `cpersona` before launches it now.
+
+This page covers what that means when you run CPersona. Why it is built this way,
+and the rules it keeps, are in the [design record](LOCAL_SERVICE_DESIGN.md).
+
+## What a client start does
+
+1. The `cpersona` command works out the store: the absolute path of
+   `CPERSONA_DB_PATH`.
+2. If a service runs for that store, the command relays the client's messages to
+   it over loopback HTTP. If none runs, it starts one in the background and then
+   relays.
+3. The service keeps running when the client that started it exits, so closing
+   one editor does not stop the memory of another.
+
+A store that is not named by a path (`:memory:`, or a `file:` name) is served in
+the client's own process, as before 2.7.
+
+## Clients of one store share its settings
+
+A service runs with the settings of the client that started it. A client whose
+settings for the store differ is refused, and every request it sends is answered
+with an error that names the differing settings, never their values. Give every
+client of a store the same `CPERSONA_*` and `EMBEDDING_*` values, or stop the
+running service so that the next client starts one with its own
+([Troubleshooting](troubleshooting.md#a-client-is-refused-because-the-service-is-running-with-other-settings)).
+
+The settings that describe one connection may differ between clients:
+`CPERSONA_TRANSPORT`, `CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`,
+`CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT`,
+`CPERSONA_LOCAL_SERVICE` and `CPERSONA_SERVICE_DIR`.
+
+## Listing and stopping services
+
+```sh
+cpersona service list          # the services recorded on this machine, without their tokens
+cpersona service stop          # ask every recorded service to stop
+cpersona service stop KEY      # ask one service to stop
+```
+
+A service also stops by itself when nothing has used it for
+`CPERSONA_SERVICE_IDLE_MINUTES` (30 by default). A connected client counts as
+use: each relay tells its service at least every five minutes that it is still
+there. Set
+the variable to `0` to keep the service running until you stop it.
+
+A stopped service is started again by the next request of any client of its
+store. The relay sends that request again only when nothing had run, so nothing
+runs twice. State held in memory, such as a no-persist pause, does not survive
+the restart, and the client is told when it was lost.
+
+## Updating CPersona
+
+One service runs per store, whatever the versions of its clients. A client of a
+newer version asks an older version's service to stop, waits up to 60 seconds
+for it to finish the requests it is running, and starts its own. A client of an
+older version uses the newer service. Clients therefore pick up an update one at a
+time, and the store keeps one writer throughout.
+
+2.7.0a1 is the one release that keyed its service by version as well. A client
+still on 2.7.0a1 is refused while a later version's service runs: update every
+client of a store past 2.7.0a1.
+
+To go back to 2.6, run `cpersona service stop` first, so that no 2.7 service is
+left writing the store beside the 2.6 servers.
+
+## Files
+
+The services are recorded in `~/.cpersona/services/` (`CPERSONA_SERVICE_DIR`
+moves it), which only the owner can read:
+
+| File | What it holds |
+|---|---|
+| `<key>.json` | the service's port, process id, version, store, token and hash key |
+| `<key>.lock` | held while a client finds or starts the service |
+| `<key>.alive` | held by the service for as long as it runs |
+| `<key>.log` | the service's output, started afresh when it passes 5 MiB at a start |
+
+The key is a hash of the store path. When a service fails to start, or a client
+cannot reach it, the error names the log to read.
+
+## Things that differ from 2.6
+
+- **Relative paths given to tools.** The service runs in the service directory,
+  not in the client's working directory. A relative `output_path` or
+  `input_path` given to `export_memories` or `import_memories` is resolved
+  there, so give those tools an absolute path.
+- **A caller that declares no `session_key`** gets a bucket of its own per
+  connection, as it had its own process before. One client's keyless
+  `pause_persistence` does not skip another client's writes.
+- **`CPERSONA_LOCAL_SERVICE=off`** serves the client in its own process, as
+  before 2.7. It exists for reporting problems with the service during the
+  pre-releases, and 2.7.0b1 removes it.
+- **A server on another machine** is not a local service. To share one store
+  across machines, run the [HTTP transport](http.md).

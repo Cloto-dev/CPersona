@@ -132,7 +132,10 @@ the calling agent should be instructed to watch the first.
     [DEGRADED_ADVISORY_DESIGN](DEGRADED_ADVISORY_DESIGN.md).
 2. **`embedded` on store responses.** Every write reports whether its
    embedding was persisted. Writes made while the server is down come back
-   `embedded: false`, and those rows are repairable (next item).
+   `embedded: false`, and those rows are repairable (next item). A store that
+   writes no row (`skipped` as a duplicate, or `rejected`) carries no
+   `embedded`, so storing content the store already holds says nothing about
+   the embedding server.
 3. **`check_health(agent_id, fix=true)`** detects rows stored with NULL
    embeddings and re-embeds them once the server is back. The dimension check
    still *skips* rather than fails when the endpoint is unreachable, but the

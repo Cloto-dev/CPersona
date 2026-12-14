@@ -99,15 +99,10 @@ penalty off (`CPERSONA_EPISODE_PENALTY_ENABLED=false`) while you do.
 
 No. Lock protects against deletion and editing. Ranking is unaffected, and a
 locked memory can still lose a recall. "Must never be lost" → lock. "Must
-always be in context" → deterministic injection.
-
-The profile (`update_profile`) is not a channel that always surfaces. It
-reliably surfaces near the top only with confidence scoring on under
-`CPERSONA_CONFIDENCE_ORDERING=legacy`. Under the default ordering it carries no
-score, sorts last and is cut by `limit` on a full corpus, and a pool of fewer
-than 50 rows returns no profile row at all.
-→ [Contract §7](behavior-contracts.md#7-profile-rows-carry-no-score) /
-[§9](behavior-contracts.md#9-lock_memory-protects-it-does-not-boost)
+always be in context" → deterministic injection. The profile
+(`update_profile`) is not such a channel either.
+→ [Contract §9](behavior-contracts.md#9-lock_memory-protects-it-does-not-boost) /
+[§7](behavior-contracts.md#7-profile-rows-carry-no-score)
 
 ### Do I need to configure the operating context?
 
@@ -131,10 +126,6 @@ You do not have to catch it yourself. Degraded recalls carry an `advisory`
 field (instruct your agent to surface it), a `store` that writes a row reports
 `embedded: true|false`, and `check_health(fix=true)` repairs rows written
 during the outage.
-
-Do not poll `embedded` alone. A `skipped` or `rejected` store omits the key, so
-re-storing content the corpus already has tells you nothing about the encoder.
-A green `check_health` on its own does not prove that the endpoint is up.
 → [Detecting a dead embedding server](operations.md#detecting-a-dead-embedding-server)
 
 ### Which SQLite does CPersona need?

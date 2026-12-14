@@ -234,153 +234,29 @@ of a normal setup: vector search is the strongest of the three retrieval
 layers, and the only one that needs an external process.
 
 CEmbedding is the reference backend. Any other embedding server that satisfies
-the contract below is supported just as well. The choice is yours.
+[the contract](embedding-server.md#the-contract) is supported just as well.
+
+To run CEmbedding with bge-m3 on this machine, download the model once and
+start the server:
+
+```bash
+uvx --from "cembedding[onnx]" cembedding-download-model --model bge-m3
+EMBEDDING_PROVIDER=onnx_bge_m3 uvx --from "cembedding[onnx]" cembedding
+```
+
+Keep it running in its own terminal. When it is ready it prints
+`HTTP embedding endpoint started on http://127.0.0.1:8401/embed`, the URL the
+entries in step 3 use. Before you run it under a service manager, read
+[The reference server](embedding-server.md#the-reference-server): started with
+its input closed, the server exits at once with status 0.
+
+[Embedding server](embedding-server.md) covers the contract, other ways to
+install and run the reference server, which model to choose, and how to move a
+store from jina-v5-nano.
 
 CPersona can also run without one, as a fallback you choose on purpose:
 [Running without an embedding server](#running-without-an-embedding-server),
 at the end of this step.
-
-### The contract
-
-CPersona is embedding-server-agnostic. Point `CPERSONA_EMBEDDING_URL` at any
-HTTP endpoint that implements this:
-
-```
-POST /embed
-Request:  { "texts": ["string", ...] }        # non-empty array
-Response: { "embeddings": [[float, ...], ...], "dimensions": <int> }
-```
-
-CPersona reads **`embeddings`** and nothing else. `dimensions` comes from the
-reference server and is ignored by the client, so a backend that omits it
-still works. CPersona sends at most **64 texts per request** (when it
-builds a record's sentence blocks; 32 elsewhere), and the reference server
-accepts up to 100. Batch limits in that range are nothing you
-need to plan around.
-
-Three requirements are easy to miss. Each one degrades ranking silently:
-
-- **Embeddings MUST be L2-normalized.** CPersona computes similarity as a raw
-  dot product, so a backend returning unnormalized vectors biases ranking by
-  vector magnitude. Every supported backend (the client's `api` mode and all
-  CEmbedding providers) already normalizes.
-- **The contract is role-less.** Queries and documents go through the same
-  call, with no instruction prefix. Prompt-prefix models (e5-style, prompted
-  bge) underperform here. Symmetric or retrieval-merged models (jina-v5-nano,
-  bge-m3, MiniLM) are the intended fit.
-- **Swapping models behind one URL invalidates the corpus.** The `/embed`
-  contract carries no model identity. A backend that also answers
-  `GET /capabilities` (CEmbedding 0.9.0 and later) names itself with a
-  fingerprint, and from 2.6.3 every stored vector is labelled with it, so
-  `check_health` counts the vectors a different model wrote
-  (`embedding_model_mismatch`). Without that report, from an older or another
-  backend, CPersona can tell a swap only by embedding *dimension*, and a swap
-  to a different model of the same dimension is undetectable. Vectors stored
-  before 2.6.3 carry no label and are never counted.
-
-  Detecting a swap does not repair it. `check_health(fix=true)` re-embeds rows
-  whose blob is NULL, and the dimension check only NULLs blobs of the wrong
-  *length*. After a same-dimension swap every blob is the expected size, so
-  nothing is NULLed and nothing is re-embedded. No tool force-re-embeds a row
-  that already has a blob. Until the corpus is rebuilt,
-  `CPERSONA_EMBEDDING_MODEL_MODE=reject` stops comparing the old vectors with
-  queries; those rows are then found only by keyword.
-
-  To recover, rebuild the corpus: `delete_agent_data`, then re-`store` as in
-  the [rebuild pattern](importing.md#corpus-indexing-and-sync-patterns), then
-  run `calibrate_threshold`.
-
-### The reference server
-
-[CEmbedding](https://github.com/Cloto-dev/CEmbedding) (MIT) runs bge-m3
-on-device (CPU) and exposes exactly this endpoint:
-
-```bash
-# Download the model into ./data/models
-uvx --from "cembedding[onnx]" cembedding-download-model --model bge-m3
-
-# Run the server (it reads ./data/models from the current directory)
-EMBEDDING_PROVIDER=onnx_bge_m3 uvx --from "cembedding[onnx]" cembedding
-```
-
-Or put it on your PATH with `pip install "cembedding[onnx]"` and run
-`cembedding-download-model --model bge-m3`, then
-`EMBEDDING_PROVIDER=onnx_bge_m3 cembedding`. From a source checkout the same two
-steps are `python -m cembedding.download_model --model bge-m3` and
-`EMBEDDING_PROVIDER=onnx_bge_m3 python -m cembedding`. Name the provider every
-time: a server started without it serves a different model from the one just
-downloaded.
-
-`onnx_bge_m3` loads the int8 ONNX conversion of bge-m3
-([Xenova/bge-m3](https://huggingface.co/Xenova/bge-m3), about 550 MB, 1024
-dimensions). On Apple Silicon, `mlx_bge_m3` and `auto_bge_m3` run bge-m3 through
-MLX at fp16, which is faster; their vectors differ from the ONNX ones, so keep
-one store on one of the two.
-
-Either way you should see
-`HTTP embedding endpoint started on http://127.0.0.1:8401/embed`. Verify it
-before wiring CPersona to it:
-
-```bash
-curl -s http://127.0.0.1:8401/embed \
-  -H 'content-type: application/json' \
-  -d '{"texts":["hello world"]}' | head -c 200
-```
-
-CPersona only needs the URL. But **how you supervise the reference server
-matters**, and the obvious way does not work.
-
-It is an MCP server, not a plain HTTP process. On its default transport it
-runs an MCP session on stdio in the foreground and serves the REST `/embed`
-endpoint from a background task. **Its lifetime is therefore bound to stdin**:
-at EOF the session ends and the `finally` clause cancels the HTTP task.
-
-A service manager starts things with stdin on `/dev/null`. Started that way,
-the server binds the port, logs `HTTP embedding endpoint started`, and exits
-**in the same second with status 0**. The supervisor sees a clean exit, and
-CPersona is left pointed at a URL nothing answers.
-
-Give it a stdin that stays open. Under a service manager, run it through
-something that holds the pipe: `ExecStart=/bin/sh -c 'sleep infinity |
-cembedding'`. In a terminal, the terminal already does this.
-
-`EMBEDDING_TRANSPORT=streamable-http` does not read stdin, so it supervises
-cleanly. But it serves the MCP endpoint **instead of** REST `/embed`, so it is
-not an option for CPersona's `http` mode, which posts to `/embed`.
-
-### Which model { #which-model }
-
-bge-m3 is the recommended model: it is MIT-licensed and multilingual. Up to
-2.6.16 these pages recommended jina-v5-nano, whose license
-([CC BY-NC 4.0](https://huggingface.co/jinaai/jina-embeddings-v5-text-nano-retrieval))
-does not allow commercial use. The change is about the license; no accuracy
-difference between the two is claimed.
-
-On a small machine, all-MiniLM-L6-v2 (`--model miniml`,
-`EMBEDDING_PROVIDER=onnx_miniml`; Apache 2.0, 384 dimensions) is much smaller,
-but it is an English-only model.
-
-CPersona calibrates its recall thresholds per store, against the model you
-connect, and recalibrates at startup when the stored vectors' dimension changes.
-Any other server satisfying the contract works. Models with published
-measurements are listed in
-[`benchmarks/`](https://github.com/Cloto-dev/cpersona/blob/master/benchmarks/README.md).
-
-### Moving a store from jina-v5-nano { #moving-from-jina }
-
-jina-v5-nano's vectors (768 dimensions) cannot be compared with bge-m3's (1024).
-Nothing switches on its own: a store keeps using whatever server its URL names.
-To move one:
-
-1. Start the bge-m3 server as above, point `CPERSONA_EMBEDDING_URL` at it, and
-   restart CPersona.
-2. Run `check_health(fix=true)`. It reports `embedding_dimension_mismatch`,
-   clears the 768-dimension vectors, and re-embeds those rows with bge-m3, up to
-   `CPERSONA_REEMBED_ROW_CAP` (5,000) rows per table per run. Run it again until
-   it reports no row without an embedding.
-3. Run `calibrate_threshold`.
-
-Until a row is re-embedded, recall reaches it by keyword search only.
 
 **Running without an embedding server**
 { #running-without-an-embedding-server }

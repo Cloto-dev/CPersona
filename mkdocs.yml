@@ -288,28 +288,32 @@ markdown_extensions:
 # Grouping is free of all of that: it is a nav-only change.
 nav:
   - Home: index.md
-  # Installing it, and what it is.
-  - Guide:
+  # Installing it, and moving an install to a new line.
+  - Get started:
       - Getting Started: getting-started.md
-      - Architecture: architecture.md
-      - Answering from memory: reconstruct.md
-      - Checking the claims: claims.md
+      - Embedding server: embedding-server.md
       - Upgrading to 2.6: upgrading-to-2.6.md
-      - FAQ: faq.md
+      - Upgrading to 2.7: upgrading-to-2.7.md
+  # Tasks of a running install, by what the reader is doing.
+  - Guides:
+      - The local service: local-service.md
+      - Using CPersona over HTTP: http.md
+      - Operations Runbook: operations.md
+      - The dashboard: dashboard.md
+      - Index files: index-files.md
+      - "Bringing in files and other tools' memories": importing.md
       - Troubleshooting: troubleshooting.md
+      - FAQ: faq.md
   # What it does, looked up while using it.
   - Reference:
       - Tools: tools.md
       - Configuration: configuration.md
       - Command line: cli.md
       - Behavior Contracts: behavior-contracts.md
-  # Keeping a running install healthy, and how a release is gated.
-  - Operations:
-      - Operations Runbook: operations.md
-      - The dashboard: dashboard.md
-      - Index files: index-files.md
-      - "Bringing in files and other tools' memories": importing.md
-      - Quality Assurance: quality-assurance.md
+  # How the server finds and answers; the design records say how it got there.
+  - How it works:
+      - Architecture: architecture.md
+      - Answering from memory: reconstruct.md
   # How the server arrived at its behaviour and where it is going. Nobody
   # needs these pages to install or use it, so they are one tab, opened by
   # their own overview, instead of the half of the sidebar they used to be.
@@ -334,7 +338,7 @@ nav:
               - OAuth support: OAUTH_DESIGN.md
               - Server-served operating context: OPERATING_CONTEXT_DESIGN.md
               - Declared session identity: SESSION_IDENTITY_DESIGN.md
-              - The local service: LOCAL_SERVICE_DESIGN.md
+              - The local service (design): LOCAL_SERVICE_DESIGN.md
               - Recorded access origin: MEMORY_ORIGIN_DESIGN.md
           - Retrieval and storage:
               - Recall preview tier: RECALL_PREVIEW_TIER_DESIGN.md
@@ -360,10 +364,13 @@ nav:
           - Calibration and the admission floor: research/calibration-admission-floor-2026-09.md
           - Where the loss is, a frozen-stage replay: research/frozen-stage-replay-2026-09.md
           - Two arms, one decision: research/adaptive-fusion-identifiability.md
-  # Last on purpose: it asks for something, and every page above answers
-  # something. A reader looking for how the software works never has to
-  # scroll past it.
-  - Sponsorship: sponsorship.md
+  # Why the claims can be trusted, and how to support the work. Sponsorship is
+  # last on purpose: it asks for something, and every page above answers
+  # something.
+  - Project:
+      - Checking the claims: claims.md
+      - Quality Assurance: quality-assurance.md
+      - Sponsorship: sponsorship.md
   # The website: what CPersona is, the measured results and the one-prompt
   # setup. A reader who came here from PyPI or a search result had no way to it.
   - Website: https://cpersona.cloto.dev/

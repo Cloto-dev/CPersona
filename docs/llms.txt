@@ -23,6 +23,9 @@ CPERSONA_MAX_MEMORIES is the vector scan window, not a storage cap.
 ## Docs
 
 - [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/): install, the embedding-server contract and its reference implementation, MCP client registration, verification
+- [Embedding server (2.7)](https://cloto-dev.github.io/CPersona/2.7/embedding-server/): the contract an embedding server must satisfy, running and supervising the reference server, which model to use, and moving a store from jina-v5-nano
+- [The local service (2.7)](https://cloto-dev.github.io/CPersona/2.7/local-service/): the one server per store that every stdio client on a machine shares from 2.7: settings clients must agree on, listing and stopping services, updates and the files it keeps
+- [Using CPersona over HTTP (2.7)](https://cloto-dev.github.io/CPersona/2.7/http/): serving a store to clients on other machines: starting the server, TLS in front, authentication, connecting Claude Code, Codex and stdio-only clients, per-client tokens and OAuth sign-in
 - [Design and research](https://cloto-dev.github.io/CPersona/design/): the overview of the pages below that explain how each behaviour was decided and where the project is going — roadmap, line pages, project standards, design notes and research notes; none is needed to install or use CPersona
 - [Roadmap](https://cloto-dev.github.io/CPersona/roadmap/): what each release line is for and may break, the planned 2.6 retrieval features and the measured problem each answers, what remains of the earlier 3.0 graph plan, and the runtime/scale ladder towards a Go index service — descriptive, not a commitment
 - [Reliable Recall (2.6)](https://cloto-dev.github.io/CPersona/2.6/RELIABLE_RECALL_2_6/): the canonical account of the 2.6 line. In plain terms, recall puts together the evidence an answer needs, as items that quote the stored records behind them, rather than handing back a ranked list of rows. In the line's own terms: Deliberative Recall (a bounded deterministic loop inside one call that spends none of the agent's tokens), Cued Recall (cues as priors, never filters), one prior function, depth separated from count, adaptive fusion, associations and overflow chains as cues, Reconstructive Recall and its Reconstruction Window, the recall trace and failure taxonomy, how the line is measured, and what "done" means
@@ -31,7 +34,7 @@ CPERSONA_MAX_MEMORIES is the vector scan window, not a storage cap.
 - [Architecture](https://cloto-dev.github.io/CPersona/architecture/): component layout, SQLite/FTS5 storage, the three retrieval channels and the fusion → gate → reverse pipeline, isolation axes, zero-LLM rationale
 - [Answering from memory (2.7)](https://cloto-dev.github.io/CPersona/2.7/reconstruct/): what `reconstruct` returns, how count, top_k and budget bound it, the lite / pro / full modes, reading further with get_contents, and how long records are divided and quoted
 - [Tools](https://cloto-dev.github.io/CPersona/tools/): every tool grouped by purpose, each linked to the contract it can surprise you with
-- [Configuration](https://cloto-dev.github.io/CPersona/configuration/): every environment variable with defaults; HTTP transport and its authentication requirements
+- [Configuration](https://cloto-dev.github.io/CPersona/configuration/): every environment variable with defaults, including the HTTP transport's
 - [Behavior Contracts](https://cloto-dev.github.io/CPersona/behavior-contracts/): the behaviors callers may rely on — recall ordering, confidence×fusion interaction, episode boundary penalty, scan window, dedup, autocut, profile scoring, gate_fallback, lock semantics
 - [FAQ](https://cloto-dev.github.io/CPersona/faq/): question-shaped index into the pages above
 - [Troubleshooting (2.7)](https://cloto-dev.github.io/CPersona/2.7/troubleshooting/): symptom, cause and fix, from a trigram error on the first start to a refused client of the local service
@@ -41,6 +44,7 @@ CPERSONA_MAX_MEMORIES is the vector scan window, not a storage cap.
 - [Index files (2.7)](https://cloto-dev.github.io/CPersona/2.7/index-files/): building, checking and repairing the contiguous vector index and the block index file
 - [Bringing in files and other tools' memories (2.7)](https://cloto-dev.github.io/CPersona/2.7/importing/): keeping a Markdown corpus in sync, and `cpersona import` for another tool's memory folder
 - [Upgrading to 2.6](https://cloto-dev.github.io/CPersona/2.6/upgrading-to-2.6/): one-pass upgrade from a 2.5.x store to the 2.6 line: backup, what the first start migrates, the node backfill, recalibration, behaviour changes, and how to go back
+- [Upgrading to 2.7](https://cloto-dev.github.io/CPersona/2.7/upgrading-to-2.7/): what changes for a 2.6 install in the 2.7 pre-releases: the local service, the defaults that changed, the new commands, and how to go back
 - [Quality Assurance](https://cloto-dev.github.io/CPersona/quality-assurance/): how a release is gated — audit rounds, the bug ledger, structural CI gates, mutation proof, and the gates that check the docs themselves
 
 ## Project standards

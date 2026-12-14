@@ -227,19 +227,19 @@ def test_bug_978_shipped_pages_publish_on_loopback_and_put_tls_in_front():
         published = re.findall(r"-p\s+(\S+:8402)\b", text)
         assert published and all(p.startswith("127.0.0.1:") for p in published), (page, published)
     # Each place that publishes the port says so where it is given, in English and in
-    # Japanese: getting-started's docker run and compose sections, and the HTTP
-    # transport section of the configuration page.
+    # Japanese: getting-started's docker run and compose sections, and the TLS section
+    # of the HTTP guide (the paragraph moved there from the configuration page).
     proxy = {".md": r"TLS-terminating reverse proxy", ".ja.md": r"TLS ?を ?終端する ?リバースプロキシ"}
     sections = {
         ".md": (
             ("getting-started", "<summary>In a container</summary>", "</details>"),
             ("getting-started", "<summary>In containers, with an embedding server</summary>", "</details>"),
-            ("configuration", "## Remote (HTTP) transport", "\n## "),
+            ("http", "## Put TLS in front", "\n## "),
         ),
         ".ja.md": (
             ("getting-started", "<summary>コンテナで動かす</summary>", "</details>"),
             ("getting-started", "<summary>embedding サーバーごとコンテナで動かす</summary>", "</details>"),
-            ("configuration", "## リモート (HTTP) トランスポート", "\n## "),
+            ("http", "{ #put-tls-in-front }", "\n## "),
         ),
     }
     for suffix, places in sections.items():
