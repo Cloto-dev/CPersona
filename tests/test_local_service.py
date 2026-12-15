@@ -1615,7 +1615,9 @@ def stand_in(monkeypatch):
 # (STAND_IN_VERSION, else this package's), stops when asked unless STAND_IN_STOPS
 # is "0", and removes its record as it ends. With STAND_IN_PROVES "0" it is a
 # service of a version before services proved themselves (2.7.0a1): it answers the
-# proof route 404 and its record does not carry the mark.
+# proof route 404, its record does not carry the mark, and it leaves the record
+# behind, as such a service did (its relay wrote it). STAND_IN_ANSWERS_SETTINGS
+# makes it answer with other settings than it was started with.
 _STAND_IN = r"""
 import http.server, json, os, sys, threading
 from cpersona import service, service_proof
@@ -1627,7 +1629,7 @@ settings = json.loads(os.environ["CPERSONA_SERVICE_SETTINGS"])
 answer = {
     "service": "cpersona",
     "key": key,
-    "settings": settings,
+    "settings": json.loads(os.environ.get("STAND_IN_ANSWERS_SETTINGS", "null")) or settings,
     "idle_minutes": 1,
     "version": os.environ.get("STAND_IN_VERSION", service.__version__),
 }
@@ -1663,7 +1665,8 @@ if not proves:
     del record["proof"]
     service._write_info(key, record)
 httpd.serve_forever()
-service.withdraw(key, token)
+if proves:
+    service.withdraw(key, token)
 """
 _VERSIONED_STAND_IN = _STAND_IN
 
@@ -1695,6 +1698,18 @@ def test_a_service_that_exits_at_once_is_reported_promptly(isolated, stand_in, m
         service.ensure(isolated)
     assert time.monotonic() - began < 5
     assert "the stand-in could not open its store" in str(caught.value)
+
+
+def test_a_started_service_answering_with_other_settings_is_not_used(isolated, stand_in, monkeypatch):
+    # A service that runs with other settings than the relay started it with (lost
+    # on the way to it, say) would serve this client with them: it is ended and
+    # reported, not used.
+    use, children = stand_in
+    use(_STAND_IN)
+    monkeypatch.setattr(service, "START_TIMEOUT_SECS", 1.5)
+    with pytest.raises(service.ServiceError, match="did not start"):
+        service.ensure(isolated | {"STAND_IN_ANSWERS_SETTINGS": json.dumps({"CPERSONA_MAX_MEMORIES": "other"})})
+    assert len(children) == 1 and _has_ended(children[0])
 
 
 def _has_ended(child, within: float = 5.0) -> bool:

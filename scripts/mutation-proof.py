@@ -10201,8 +10201,8 @@ MUTATIONS += [
         file='cpersona/service.py',
         find='            if state == ANSWERED and seen is not None and seen.get("key") == key and seen.get("settings") == digest:\n',
         replace='            if state == ANSWERED and seen is not None and seen.get("key") == key:\n',
-        breaks="a program that took the chosen port before the service bound it is recorded as the store's service and is sent the client's messages",
-        expect='test_local_service.py::test_a_start_does_not_take_what_answers_on_the_port_before_its_service_does',
+        breaks="a started service that runs with other settings than it was given serves the client with them",
+        expect='test_local_service.py::test_a_started_service_answering_with_other_settings_is_not_used',
     ),
     Mutation(
         id='M1103',
