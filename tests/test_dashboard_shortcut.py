@@ -1,9 +1,9 @@
 """The desktop shortcut that opens one store's dashboard (2.6.16).
 
 Each check is against the shortcut that would open the wrong thing or nothing: a
-store path cut at a space or eaten by a shell, the default port written in (so a
-later change of default is ignored), a token in the command, a second store's
-shortcut replacing the first's, a Windows console left open.
+store path cut at a space or eaten by a shell, a port written in (the store's
+service serves the dashboard on a port of its own), a token in the command, a
+second store's shortcut replacing the first's, a Windows console left open.
 """
 
 import os
@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 
 from cpersona import database
-from cpersona.dashboard import local, shortcut
+from cpersona.dashboard import shortcut
 from cpersona.dashboard.__main__ import main as dashboard_main
 
 ODD = "My Store $HOME 100% `x`.db"  # a space, a shell variable, a percent, a backtick
@@ -30,11 +30,9 @@ def py(monkeypatch):
     monkeypatch.setattr(shortcut, "interpreter", lambda windowless=False: "/opt/py/bin/python3" if not windowless else r"C:\Py\pythonw.exe")
 
 
-def test_the_command_names_the_store_and_only_a_port_other_than_the_default(tmp_path):
+def test_the_command_names_the_store_and_no_port(tmp_path):
     db = str(tmp_path / "a.db")
     assert shortcut.arguments(db) == ["-P", "-m", "cpersona", "dashboard", "--db", db]
-    assert shortcut.arguments(db, 48800)[-2:] == ["--port", "48800"]
-    assert shortcut.arguments(db, local.DEFAULT_PORT) == shortcut.arguments(db)
 
 
 def test_two_stores_get_two_shortcuts_and_the_usual_one_a_plain_name(tmp_path):
@@ -73,7 +71,7 @@ def test_the_linux_entry_keeps_an_odd_path_as_one_argument(tmp_path, py, monkeyp
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setattr(shortcut, "_linux_desktop_dir", lambda h: os.path.join(h, "Desktop"))
     db = str(tmp_path / ODD)
-    made = shortcut.install(db, 48800, home=str(home), system="linux")
+    made = shortcut.install(db, home=str(home), system="linux")
     assert made == [str(tmp_path / "data" / "applications" / "cpersona-dashboard-my-store--home-100---x-.desktop"),
                     str(home / "Desktop" / "cpersona-dashboard-my-store--home-100---x-.desktop")]
     entry = open(made[0]).read()
@@ -82,7 +80,7 @@ def test_the_linux_entry_keeps_an_odd_path_as_one_argument(tmp_path, py, monkeyp
     # the string escapes, which a reader removes first, write that backslash twice.
     assert exec_line == (
         '/opt/py/bin/python3 -P -m cpersona dashboard --db '
-        + '"' + db.replace("$", "\\\\$").replace("`", "\\\\`").replace("%", "%%") + '" --port 48800'
+        + '"' + db.replace("$", "\\\\$").replace("`", "\\\\`").replace("%", "%%") + '"'
     )
     assert "Terminal=false" in entry and "Type=Application" in entry
     assert oct(os.stat(made[1]).st_mode & 0o777) == "0o700"
@@ -139,8 +137,8 @@ def test_the_command_line_makes_the_shortcut_and_starts_no_dashboard(tmp_path, m
     dst.close()
     monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / "stores.json"))
     seen = {}
-    monkeypatch.setattr(shortcut, "install", lambda path, port: seen.setdefault("args", (path, port)) and ["/somewhere/x"])
+    monkeypatch.setattr(shortcut, "install", lambda path: seen.setdefault("args", path) and ["/somewhere/x"])
     monkeypatch.setattr(web, "make_server", lambda *a, **k: pytest.fail("a dashboard started"))
     assert dashboard_main(["--db", db, "--install-shortcut"]) == 0
-    assert seen["args"] == (db, local.DEFAULT_PORT)
+    assert seen["args"] == db
     assert "/somewhere/x" in capsys.readouterr().out

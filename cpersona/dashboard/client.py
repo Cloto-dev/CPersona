@@ -1,43 +1,37 @@
-"""The command line's dashboard reads its store through the local service.
+"""The store's local service, as the command line's dashboard and importer reach it.
 
 From 2.7 one process serves a store on this machine: its local service
-(``cpersona/service.py``). The dashboard a terminal starts (``cpersona
-dashboard``) asks that service's read API (``/api/v1``, ``api.py``) for every
-answer instead of opening the database file itself, so the page shows what the
-service holds and can show the service's own health check.
+(``cpersona/service.py``), which from 2.7.0a2 also serves the dashboard's page
+(``cpersona/dashboard/loopback.py``). ``cpersona dashboard`` asks it for a link to
+the page, and ``cpersona import --write`` sends it what it brings in.
 
-Which service: the one running for the store, whatever its settings, since a read
-does not depend on them. It is asked again for every read, so a page left open
-past the service's idle stop never sends a read to whatever took the port since.
-When none runs, the dashboard starts it with the settings the store's last service
-ran with (``known_stores.settings_of``): a terminal has none of the settings an MCP
-client gives its server, and a service started without them would refuse every
-client that comes after it. When the list that would hold them cannot be trusted,
-the dashboard stops and says so rather than guess.
+Which service: the one running for the store, whatever its settings, since what
+these commands ask does not depend on them. When none runs, it is started with the
+settings the store's last service ran with (``known_stores.settings_of``): a
+terminal has none of the settings an MCP client gives its server, and a service
+started without them would refuse every client that comes after it. When the list
+that would hold them cannot be trusted, the command stops and says so rather than
+guess.
 
-The dashboard reads the file itself, read-only as up to 2.6, in two cases. With
-none noted (no client has used the store through a service yet, as right after an
-upgrade), a service it started would have only the terminal's settings: the
-clients that come after it would be refused, and the service would run its
-start-up work on those settings. And with ``CPERSONA_LOCAL_SERVICE=off``, as the
-clients then serve themselves (until 2.7.0b1 removes the setting).
+No service is used in two cases, and the dashboard then serves the page itself,
+reading the file read-only. With no settings noted (no client has used the store
+through a service yet, as right after an upgrade), a service started here would
+have only the terminal's settings: the clients that come after it would be
+refused, and the service would run its start-up work on those settings. And with
+``CPERSONA_LOCAL_SERVICE=off``, as the clients then serve themselves (until
+2.7.0b1 removes the setting).
 """
 
 import os
 import threading
 
-import httpx
-
-from cpersona import known_stores, service, service_proof
-from cpersona.dashboard import api
-
-#: How long one read may take: the pictures and groups of a large store are slow.
-READ_TIMEOUT_SECS = 120.0
+from cpersona import known_stores, service
 
 
 def reader_for(db_path: str, environ: dict[str, str] | None = None) -> "ServiceReader | None":
-    """The reader of ``db_path``'s service, or None when the dashboard reads the file
-    itself: the service is turned off, or no settings are noted for the store.
+    """The reader of ``db_path``'s service, or None when no service is used (the
+    dashboard then serves the file itself): the service is turned off, or no
+    settings are noted for the store.
 
     Raises ``known_stores.UnusableNote`` when the list that would note them cannot
     be trusted.
@@ -73,11 +67,7 @@ def environ_for(db_path: str, noted: dict[str, str], environ: dict[str, str] | N
 
 
 class ServiceReader:
-    """Answers the dashboard's data requests from the store's local service.
-
-    ``answer`` and ``health`` take the places of ``web.answer`` and the health
-    report the dashboard's handler is given.
-    """
+    """The store's local service, found or started with the store's settings."""
 
     def __init__(self, environ: dict[str, str], renote=None):
         self.environ = environ
@@ -100,50 +90,3 @@ class ServiceReader:
                     self.environ = fresh
             self._service = service.ensure(self.environ, any_settings=True)
             return self._service
-
-    def _send(self, svc: service.Service, route: str, query: dict) -> httpx.Response:
-        base = svc.url.rsplit("/mcp/", 1)[0]
-        # On a proven connection, never through a proxy (cpersona/service_proof.py).
-        return service_proof.request("GET", f"{base}/api/v1/{route}", svc.token, params=query, timeout=READ_TIMEOUT_SECS)
-
-    def _get(self, route: str, query: dict) -> httpx.Response:
-        # Found again for every read: the service may have stopped and the port
-        # been taken by another program, which the service's liveness lock and the
-        # proof of each connection tell apart.
-        svc = self.connect()
-        try:
-            response = self._send(svc, route, query)
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError):
-            response = None
-        if response is not None and response.status_code != 503:
-            return response
-        # The service stopped (it stops once idle), is stopping, or was replaced.
-        # A read can be sent again whatever happened to the first one, so find or
-        # start the service again and send it once more.
-        return self._send(self.connect(), route, query)
-
-    def answer(self, db_path: str, route: str, q: dict, name: str) -> tuple[int, object]:
-        """One data request, ``route`` as the dashboard names it (``/api/<route>``)."""
-        name = route.removeprefix("/api/")
-        # Only a route of the read API; anything else (the service's own instance or
-        # stop, a dot segment, a slash) would reach another path of the service with
-        # the service's token.
-        if name != "health" and name not in api.ROUTES:
-            return 404, {"ok": False, "error": "not found"}
-        try:
-            response = self._get(name, q)
-        except service.ServiceError as e:
-            return 503, {"ok": False, "error": f"The CPersona service for this store could not be used: {e}"}
-        except httpx.HTTPError as e:
-            return 502, {"ok": False, "error": f"The CPersona service did not answer: {e or type(e).__name__}"}
-        try:
-            return response.status_code, response.json()
-        except ValueError:
-            return 502, {"ok": False, "error": "The CPersona service's answer was not JSON."}
-
-    def health(self) -> dict:
-        """The service's health check, as the page shows it. Raises when there is none."""
-        status, out = self.answer("", "/api/health", {}, "")
-        if status != 200 or not isinstance(out, dict):
-            raise RuntimeError(out.get("error", status) if isinstance(out, dict) else status)
-        return out

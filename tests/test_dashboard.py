@@ -2,7 +2,8 @@
 
 These tests pin the read-only contract (``mode=ro`` refuses a write, a schema
 outside the supported range is refused before anything is read, a missing file is
-not created), who can read it (127.0.0.1 only, the token, the Host check, GET only),
+not created), who can read it (127.0.0.1 only, the token, the Host check, the page
+only at the host name made for each start, GET only),
 what the views compute (the logical-directory tree and its short labels, the list's
 folder / month / search filters and previews, the detail without the vector) and how
 it starts (``cpersona dashboard`` and ``python -m cpersona.dashboard``).
@@ -10,9 +11,12 @@ it starts (``cpersona dashboard`` and ``python -m cpersona.dashboard``).
 
 import http.client
 import json
+import re
+import socket
 import sqlite3
 import sys
 import threading
+from urllib.parse import urlsplit
 
 import pytest
 import pytest_asyncio
@@ -21,6 +25,7 @@ from cpersona import config, database
 from cpersona.dashboard import store, web
 from cpersona.dashboard.__main__ import main as dashboard_main
 from cpersona.database import get_db
+from tests.conftest import page_proof
 
 
 @pytest_asyncio.fixture
@@ -238,7 +243,9 @@ async def test_the_detail_lists_the_split_and_never_the_vector(db):
 
 @pytest.fixture
 def served():
-    server, url = web.make_server(_path(), 0, token="tok")
+    server, url = web.make_server(_path(), token="tok")
+    # The host name the page is served at, made for this start.
+    server.page_host = urlsplit(url).netloc
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server
@@ -260,14 +267,120 @@ def _get(server, path, token="tok", host=None, method="GET"):
     return out
 
 
+
+def test_the_page_can_tell_this_dashboard_by_a_key_made_for_this_start(served):
+    # The key needs the token; a proof needs none, so the page sends nothing
+    # before it has one.
+    assert _get(served, "/api/key", token=None)[0] == 401
+    given = json.loads(_get(served, "/api/key")[2])
+    key = given["key"]
+    status, _, body = _get(served, f"/api/proof?k={given['kid']}&n=a-nonce", token=None)
+    assert status == 200 and json.loads(body)["proof"] == page_proof(key, "a-nonce")
+    assert _get(served, f"/api/proof?k={given['kid']}&n=", token=None)[0] == 400
+    server, _ = web.make_server(_path(), token="tok")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert json.loads(_get(server, "/api/key")[2])["key"] != key
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_it_listens_on_loopback_only(served):
     assert served.server_address[0] == "127.0.0.1"
 
 
 def test_the_address_carries_the_token_after_the_hash():
-    server, url = web.make_server(_path(), 0, token="tok")
+    server, url = web.make_server(_path(), token="tok")
+    port = server.server_address[1]
     server.server_close()
-    assert url.endswith("/#t=tok") and url.startswith("http://127.0.0.1:")
+    assert re.fullmatch(rf"http://[0-9a-f]{{32}}\.localhost:{port}/#t=tok", url), url
+
+
+def test_each_start_gets_a_host_name_of_its_own():
+    # bug-967: what a program left in the browser at one start's address (a service
+    # worker, say) is kept per origin, so it does not reach the next start's page.
+    names = set()
+    for _ in range(3):
+        server, url = web.make_server(_path())
+        server.server_close()
+        names.add(urlsplit(url).hostname)
+    assert len(names) == 3
+
+
+def test_the_page_is_served_only_at_its_host_name(served):
+    port = served.server_address[1]
+    for path in ("/", "/app.js"):
+        assert _get(served, path, token=None, host=served.page_host)[0] == 200
+        # At the loopback address a service worker left by whatever held the port
+        # before would run the page, and read the token after the "#".
+        assert _get(served, path, token=None)[0] == 421
+        assert _get(served, path, token=None, host=f"localhost:{port}")[0] == 421
+        # Another start's name, or one a page made up, is not this one.
+        assert _get(served, path, token=None, host=f"{'0' * 32}.localhost:{port}")[0] == 421
+    # Scripts may read the data at the loopback address with the token, ::1's too.
+    assert _get(served, "/api/overview")[0] == 200
+    assert _get(served, "/api/overview", host=f"[::1]:{port}")[0] == 200
+    assert _get(served, "/api/overview", host=served.page_host)[0] == 200
+
+
+def _has_v6_loopback() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not _has_v6_loopback(), reason="this machine has no ::1")
+def test_the_page_name_reaches_this_dashboard_on_v6_too(served):
+    # A browser looks the page's name up on ::1 first. What listens there at this
+    # port is this dashboard, and no other program can take it while it runs.
+    port = served.server_address[1]
+    other = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    try:
+        with pytest.raises(OSError):
+            other.bind(("::1", port))
+    finally:
+        other.close()
+    conn = http.client.HTTPConnection("::1", port, timeout=5)
+    try:
+        conn.request("GET", "/", headers={"Host": served.page_host})
+        assert conn.getresponse().status == 200
+    finally:
+        conn.close()
+
+
+def test_the_dashboard_does_not_start_where_it_cannot_hold_its_port_on_v6(monkeypatch):
+    # Its page's name would reach whatever another program put on ::1 at that port.
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    held.bind(("127.0.0.1", 0))
+    monkeypatch.setattr(web.listen, "loopback", lambda: ([held], False))
+    try:
+        with pytest.raises(OSError):
+            web.make_server(_path())
+        assert held.fileno() == -1
+    finally:
+        held.close()
+
+
+def test_the_page_cannot_be_installed_or_left_with_a_worker(served):
+    # bug-967, bug-986: no manifest and no service worker at a loopback address.
+    for path in ("/manifest.webmanifest", "/sw.js"):
+        assert _get(served, path, token=None, host=served.page_host)[0] == 404
+    status, _, body = _get(served, "/", token=None, host=served.page_host)
+    assert status == 200 and b'rel="manifest"' not in body and b'<script src="app.js">' in body
+    # The page registers a worker only when it links a manifest.
+    script = web._static("app.js").decode()
+    assert "document.querySelector('link[rel=\"manifest\"]') && \"serviceWorker\" in navigator" in script
+
+
+def test_an_https_dashboard_is_still_installable():
+    files = web.static_files(installable=True)
+    assert "/manifest.webmanifest" in files and "/sw.js" in files
+    assert b'rel="manifest"' in web.static_body("index.html", installable=True)
 
 
 @pytest.mark.asyncio
@@ -295,7 +408,7 @@ def test_only_get_is_answered(served):
 
 
 def test_the_page_loads_nothing_from_elsewhere(served):
-    status, headers, body = _get(served, "/", token=None)
+    status, headers, body = _get(served, "/", token=None, host=served.page_host)
     assert status == 200 and b'<script src="app.js">' in body
     assert "default-src 'none'" in headers["Content-Security-Policy"]
     assert "script-src 'self'" in headers["Content-Security-Policy"]
@@ -412,7 +525,8 @@ async def test_the_tool_opens_the_servers_own_database_once(
     first = await server.do_open_dashboard()
     again = await server.do_open_dashboard()
     assert first["ok"] and first["read_only"] and first["opened"] is False
-    assert first["url"] == again["url"] and first["url"].startswith("http://127.0.0.1:")
+    assert first["url"] == again["url"]
+    assert re.fullmatch(r"http://[0-9a-f]{32}\.localhost:[0-9]+/#t=.+", first["url"])
     port = int(first["url"].split(":")[2].split("/")[0])
     token = first["url"].split("#t=")[1]
 

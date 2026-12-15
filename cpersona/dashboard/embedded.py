@@ -27,7 +27,7 @@ def open_for(db_path: str, health: Callable[[], dict] | None = None) -> str:
             return _running[path][1]
         # Refuse a store it cannot read before binding a port.
         store.open_store(path).close()
-        server, url = web.make_server(path, 0, health=health)
+        server, url = web.make_server(path, health=health)
         threading.Thread(
             target=server.serve_forever, name="cpersona-dashboard", daemon=True
         ).start()

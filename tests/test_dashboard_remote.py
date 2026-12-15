@@ -8,6 +8,7 @@ records name each other, so a view that leaked one row, or one id in a line, fai
 
 import contextlib
 import json
+import time
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ from cpersona import acl, config, database, server
 from cpersona.dashboard import graph, overall, remote, store, web
 from cpersona.dashboard.scope import Scope
 from cpersona.database import get_db
+from tests.conftest import page_proof
 
 TOKEN = "bearer-for-tests"
 
@@ -268,7 +270,7 @@ async def _get(app, path, query=b"", headers=(), method="GET"):
 async def _login(app, owner=""):
     """The cookie header a link for ``owner`` opens, through the app."""
     code = remote.issue_link(owner)
-    status, headers, _ = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)])
+    status, headers, _ = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST")
     assert status == 204
     return headers["set-cookie"].split(";")[0]
 
@@ -279,7 +281,7 @@ async def test_a_link_becomes_a_session_cookie_that_reads_the_viewers_agents(db,
     app, reached = _app(monkeypatch)
     _clients(v={"a": acl.PERM_READ})
     code = remote.issue_link("v")
-    status, headers, _ = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)])
+    status, headers, _ = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST")
     assert status == 204
     cookie = headers["set-cookie"]
     for flag in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/dashboard/", f"Max-Age={remote.SESSION_SECONDS}"):
@@ -288,8 +290,8 @@ async def test_a_link_becomes_a_session_cookie_that_reads_the_viewers_agents(db,
     status, _, body = await _get(app, "/dashboard/api/overview", headers=[("cookie", sid)])
     assert status == 200 and json.loads(body)["counts"]["memories"] == 1
     # The same code again is refused, and so is none at all.
-    assert (await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)]))[0] == 410
-    assert (await _get(app, "/dashboard/api/session"))[0] == 410
+    assert (await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST"))[0] == 410
+    assert (await _get(app, "/dashboard/api/session", method="POST"))[0] == 410
     assert reached == []
 
 
@@ -510,7 +512,10 @@ async def test_two_session_cookies_are_not_guessed_between(db, monkeypatch):
 async def test_a_head_request_neither_uses_a_code_up_nor_carries_a_body(db, monkeypatch):
     app, _ = _app(monkeypatch)
     code = remote.issue_link()
-    assert (await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="HEAD"))[0] == 405
+    # Only a POST opens a session: neither a HEAD nor a GET (a link or an image on
+    # another page) uses a code up.
+    for method in ("HEAD", "GET"):
+        assert (await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method=method))[0] == 405
     assert remote.redeem(code, database.DB_PATH, TOKEN) is not None
     status, headers, body = await _get(app, "/dashboard/", method="HEAD")
     assert status == 200 and body == b"" and int(headers["content-length"]) > 0
@@ -522,8 +527,56 @@ async def test_the_tool_refuses_a_public_address_a_browser_would_drop_the_cookie
     monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://memory.example.com")
     out = await server.do_open_dashboard()
     assert not out.get("ok") and "https://" in json.dumps(out)
-    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://localhost:8402")
+    # Plain http only at a loopback address written as one: a browser looks the
+    # name localhost up on ::1 first, where a program of another account can listen
+    # when this server holds 127.0.0.1 alone, and be sent the link.
+    for name in ("http://localhost:8402", "http://LOCALHOST:8402", "http://x.localhost:8402"):
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", name)
+        out = await server.do_open_dashboard()
+        assert not out.get("ok") and "localhost" in json.dumps(out), name
+    # Nor the loopback address the server does not listen on, for the same reason:
+    # a program there could relay to the server and read what passes.
+    for bind, accepted, refused in (
+        (None, "http://127.0.0.1:8402", "http://[::1]:8402"),
+        ("0.0.0.0", "http://127.0.0.1:8402", "http://[::1]:8402"),
+        ("::1", "http://[::1]:8402", "http://127.0.0.1:8402"),
+        ("::", "http://[::1]:8402", "http://127.0.0.1:8402"),
+    ):
+        if bind is None:
+            monkeypatch.delenv("CPERSONA_HTTP_HOST", raising=False)
+        else:
+            monkeypatch.setenv("CPERSONA_HTTP_HOST", bind)
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", accepted)
+        assert (await server.do_open_dashboard())["ok"], (bind, accepted)
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", refused)
+        out = await server.do_open_dashboard()
+        assert not out.get("ok") and "CPERSONA_HTTP_HOST" in json.dumps(out), (bind, refused)
+    monkeypatch.delenv("CPERSONA_HTTP_HOST", raising=False)
+    # Nor at another port than the server's (80 when the address names none): a
+    # program of another account may hold any other and relay.
+    monkeypatch.delenv("CPERSONA_HTTP_PORT", raising=False)
+    for address in ("http://127.0.0.1", "http://127.0.0.1:80", "http://127.0.0.1:8080", "http://127.0.0.1:8402x", "http://127.0.0.1:0"):
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", address)
+        out = await server.do_open_dashboard()
+        assert not out.get("ok") and "CPERSONA_HTTP_PORT" in json.dumps(out), address
+    monkeypatch.setenv("CPERSONA_HTTP_PORT", "9000")
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:9000")
     assert (await server.do_open_dashboard())["ok"]
+    # A port of 0 is a port named, not none: it is not taken as 80.
+    monkeypatch.setenv("CPERSONA_HTTP_PORT", "80")
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:0")
+    assert not (await server.do_open_dashboard()).get("ok")
+    monkeypatch.delenv("CPERSONA_HTTP_PORT", raising=False)
+    # An address a browser reads as another host than the server does: a browser
+    # takes a backslash as a slash, so the last one opens evil.example.
+    for misread in (
+        "http://evil.example\\@127.0.0.1:8402",
+        "https://evil.example@memory.example.com",
+        "https://evil.example\\memory.example.com",
+    ):
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", misread)
+        out = await server.do_open_dashboard()
+        assert not out.get("ok") and "backslash" in json.dumps(out), misread
 
 
 def test_a_remote_viewer_is_not_told_where_the_store_is(tmp_path):
@@ -605,3 +658,172 @@ def test_a_client_without_a_static_token_is_held_to_its_name_and_its_row(db):
     assert remote.session(".".join((version, remote._b64(b"w"), until, mac)), database.DB_PATH) is None
     acl.activate(acl.AclConfig(grants_by_client={"w": {"*": acl.PERM_READ}}, token_entries=()))
     assert remote.session(value, database.DB_PATH) is None
+
+
+@pytest.mark.asyncio
+async def test_a_session_opens_only_from_the_dashboards_own_page(db, monkeypatch):
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "https://memory.example.com")
+    app, _ = _app(monkeypatch)
+    for refused in (
+        [("sec-fetch-site", "cross-site")],
+        [("sec-fetch-site", "same-site")],
+        [("origin", "https://attacker.example")],
+    ):
+        code = remote.issue_link()
+        status, _, _ = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code), *refused], method="POST")
+        assert status == 403, refused
+        # Refused before the code is looked at, so it still opens a session.
+        assert remote.redeem(code, database.DB_PATH, TOKEN) is not None
+    # From the page itself, behind a proxy that names another Host, or from no page.
+    for allowed in (
+        [("sec-fetch-site", "same-origin"), ("origin", "https://memory.example.com"), ("host", "127.0.0.1:8402")],
+        [("origin", "https://memory.example.com")],
+        [],
+    ):
+        code = remote.issue_link()
+        status, _, _ = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code), *allowed], method="POST")
+        assert status == 204, allowed
+
+
+@pytest.mark.asyncio
+async def test_on_a_plain_http_address_the_session_is_a_token_the_tab_holds(db, monkeypatch):
+    # bug-994: a cookie for http://127.0.0.1 is sent to every program on the
+    # machine, so there the page gets a token for its tab instead.
+    ids, _ = await _two_agents(db)
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:8402")
+    app, _ = _app(monkeypatch)
+    code = remote.issue_link()
+    status, headers, body = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST")
+    assert status == 200 and "set-cookie" not in headers
+    answer = json.loads(body)
+    assert answer["expires_in_seconds"] == remote.HEADER_SESSION_SECONDS
+    assert headers["clear-site-data"] == '"cache", "storage"'
+    token = answer["token"]
+    ok = await _get(app, "/dashboard/api/overview", headers=[("authorization", f"Bearer {token}")])
+    assert ok[0] == 200 and json.loads(ok[2])["counts"]["memories"] == 2
+    # As a cookie it opens nothing, nor does a token signed with the store's key.
+    assert (await _get(app, "/dashboard/api/overview", headers=[("cookie", f"{remote.COOKIE}={token}")]))[0] == 401
+    stored = remote.redeem(remote.issue_link(), database.DB_PATH, TOKEN)
+    assert (await _get(app, "/dashboard/api/overview", headers=[("authorization", f"Bearer {stored}")]))[0] == 401
+    # Not installable: another program may hold this address between two visits.
+    assert (await _get(app, "/dashboard/sw.js"))[0] == 404
+    assert b'rel="manifest"' not in (await _get(app, "/dashboard/"))[2]
+    # Signing out sets no cookie to drop.
+    status, headers, _ = await _get(app, "/dashboard/api/logout")
+    assert status == 204 and "set-cookie" not in headers
+
+
+
+@pytest.mark.asyncio
+async def test_only_a_session_held_in_the_tab_is_given_a_key_to_prove_its_server(db, monkeypatch):
+    # On https the address proves the server, so a cookie session has no key.
+    await _two_agents(db)
+    app, _ = _app(monkeypatch)
+    cookie = await _login(app)
+    assert (await _get(app, "/dashboard/api/overview", headers=[("cookie", cookie)]))[0] == 200
+    assert (await _get(app, "/dashboard/api/key", headers=[("cookie", cookie)]))[0] == 404
+    assert (await _get(app, "/dashboard/api/proof", query=b"n=abc", headers=[("cookie", cookie)]))[0] == 404
+    # On a plain-http address the page holds its session, and proves its server.
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:8402")
+    app, _ = _app(monkeypatch)
+    code = remote.issue_link()
+    token = json.loads((await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST"))[2])["token"]
+    auth = [("authorization", f"Bearer {token}")]
+    assert (await _get(app, "/dashboard/api/key"))[0] == 401
+    given = json.loads((await _get(app, "/dashboard/api/key", headers=auth))[2])
+    status, _, body = await _get(app, "/dashboard/api/proof", query=f"k={given['kid']}&n=a-nonce".encode())
+    assert status == 200 and json.loads(body)["proof"] == page_proof(given["key"], "a-nonce")
+
+
+@pytest.mark.asyncio
+async def test_each_client_has_a_page_key_of_its_own(db, monkeypatch):
+    # Clients of one server share its address: one that took the port after a
+    # restart must not answer another's open tab with proofs, nor open the tabs it
+    # sealed, so each client's pages prove the server with a key of their own.
+    await _two_agents(db)
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:8402")
+    app, _ = _app(monkeypatch)
+    _clients(v={"a": acl.PERM_READ}, w={"b": acl.PERM_READ})
+
+    async def given(owner):
+        code = remote.issue_link(owner)
+        token = json.loads((await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST"))[2])["token"]
+        return json.loads((await _get(app, "/dashboard/api/key", headers=[("authorization", f"Bearer {token}")]))[2])
+
+    v1, v2, w = await given("v"), await given("v"), await given("w")
+    # A client's pages get the same key again, so a reload opens what they sealed.
+    assert v1 == v2
+    assert v1["kid"] != w["kid"] and v1["key"] != w["key"]
+    # And the server proves each key under its own id only.
+    status, _, body = await _get(app, "/dashboard/api/proof", query=f"k={w['kid']}&n=a-nonce".encode())
+    assert json.loads(body)["proof"] == page_proof(w["key"], "a-nonce") != page_proof(v1["key"], "a-nonce")
+
+
+@pytest.mark.asyncio
+async def test_a_header_token_is_renewed_in_a_header_once_half_has_passed(db, monkeypatch):
+    await _two_agents(db)
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:8402")
+    app, _ = _app(monkeypatch)
+    code = remote.issue_link()
+    token = json.loads((await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST"))[2])["token"]
+    fresh = await _get(app, "/dashboard/api/overview", headers=[("authorization", f"Bearer {token}")])
+    assert remote.RENEWED_HEADER not in fresh[1]
+    later = time.time() + remote.HEADER_SESSION_SECONDS * 0.6
+    monkeypatch.setattr(remote.time, "time", lambda: later)
+    status, headers, _ = await _get(app, "/dashboard/api/overview", headers=[("authorization", f"Bearer {token}")])
+    assert status == 200 and headers[remote.RENEWED_HEADER] != token
+    monkeypatch.setattr(remote.time, "time", lambda: later + remote.HEADER_SESSION_SECONDS)
+    assert (await _get(app, "/dashboard/api/overview", headers=[("authorization", f"Bearer {token}")]))[0] == 401
+
+
+@pytest.mark.asyncio
+async def test_a_plain_http_address_in_upper_case_still_gets_a_token_not_a_cookie(db, monkeypatch):
+    # bug-994: a browser reads the scheme in any case, and so does the server.
+    await _two_agents(db)
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "HTTP://127.0.0.1:8402")
+    app, _ = _app(monkeypatch)
+    code = remote.issue_link()
+    status, headers, body = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST")
+    assert status == 200 and "set-cookie" not in headers and json.loads(body)["token"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("public", "origin"),
+    [
+        ("https://memory.example.com/cp", "https://memory.example.com"),
+        ("https://memory.example.com:443", "https://memory.example.com"),
+        ("https://Memory.Example.com:8443/", "https://memory.example.com:8443"),
+    ],
+    ids=["path", "default-port", "case-and-port"],
+)
+async def test_the_page_at_the_public_address_opens_a_session_behind_a_proxy(db, monkeypatch, public, origin):
+    # A proxy may hand the server another Host. The page's origin is still the
+    # public address's, without its path or the scheme's own port.
+    await _two_agents(db)
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", public)
+    app, _ = _app(monkeypatch)
+    page = [("origin", origin), ("sec-fetch-site", "same-origin"), ("host", "internal:8402")]
+    status, headers, _ = await _get(
+        app, "/dashboard/api/session", headers=[("x-dashboard-code", remote.issue_link()), *page], method="POST"
+    )
+    assert status == 204 and headers["set-cookie"]
+    # A page on another site is still refused.
+    other = [("origin", "https://other.example.com"), ("host", "internal:8402")]
+    status, *_ = await _get(
+        app, "/dashboard/api/session", headers=[("x-dashboard-code", remote.issue_link()), *other], method="POST"
+    )
+    assert status == 403
+
+
+def test_a_remote_session_has_one_spelling(db):
+    # The expiry is signed as a number, so int() would take a sign, spaces, "_" or
+    # leading zeros as the same session; only the spelling the server wrote opens.
+    value = remote.redeem(remote.issue_link(), database.DB_PATH)
+    assert remote.session(value, database.DB_PATH) is not None
+    version, owner, until, mac = value.split(".")
+    for spelled in (f"+{until}", f" {until}", f"{until} ", f"{until[:3]}_{until[3:]}", f"0{until}", "9" * 5000):
+        assert remote.session(".".join((version, owner, spelled, mac)), database.DB_PATH) is None, spelled[:20]
+    # The owner too: the decoder would drop padding and characters outside its alphabet.
+    for spelled in (f"{owner}=", f"{owner}==", f"{owner}!", f"{owner}~", f" {owner}"):
+        assert remote.session(".".join((version, spelled, until, mac)), database.DB_PATH) is None, spelled

@@ -1,36 +1,31 @@
-"""Regression tests for the dashboard's owner proofs and sign-in secrets (2.6.18a2).
+"""Regression tests for the dashboard's sign-in secrets (2.6.18a2).
 
 The dashboard promises that another user of the same machine can reach its port
-but not the data. Two ways round that are pinned here:
+but not the data. One way round that is pinned here (bug-914, a proof relayed by
+a program on the fixed dashboard port, went with that dashboard in 2.7.0a2: the
+command line now proves the store's service on each connection, see
+tests/test_service_proof.py):
 
-  bug-914  The proof the command line sends with "code" and "stop" covered only the
-           action and a time. Any dashboard of the store took it for a minute, so a
-           program that answered the instance check on the port the command line
-           asked could pass the proof on to the real dashboard (on another port,
-           or on the same port once it had let it go) and get a sign-in code.
   bug-918  The browser was started with the secret-bearing address as an argument
            (on Linux, xdg-open and the browser itself), and other accounts can read
            a process's arguments: the bearer token of open_dashboard, the one-time
            code of the command line.
 """
 
-import http.client
-import json
 import os
 import sqlite3
 import stat
 import sys
-import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import pytest
 import pytest_asyncio
 
 from cpersona import config, database
-from cpersona.dashboard import local, remote, web
+from cpersona.dashboard import remote, web
 from cpersona.dashboard.__main__ import main as dashboard_main
 
 SECRET = "TOP SECRET u12 note"
@@ -63,128 +58,6 @@ def _db(tmp_path):
     dst.commit()
     dst.close()
     return str(path)
-
-
-def _get(port, path, headers=None):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
-    r = conn.getresponse()
-    body = r.read()
-    out = (r.status, body, r.getheader("Set-Cookie"))
-    conn.close()
-    return out
-
-
-def _serve(db, port=0):
-    server, _url = web.make_server(db, port, local=local.Sessions(db))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
-
-
-def _stop(server):
-    server.shutdown()
-    server.server_close()
-
-
-def _squatter(db, captured, port=0):
-    """A program that answers the instance check as ``db``'s dashboard (the store's
-    digest needs no key file) and keeps the proof it is sent."""
-
-    class Squatter(BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
-
-        def _json(self, code, value):
-            body = json.dumps(value).encode()
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self):  # noqa: N802 - the stdlib's name
-            if self.path.startswith("/api/instance"):
-                return self._json(200, {"app": local.APP, "store": local.store_id(db), "version": "x"})
-            if self.path.startswith("/api/code"):
-                captured["proof"] = self.headers.get("X-Dashboard-Proof", "")
-                return self._json(200, {"code": "decoy"})
-            return self._json(404, {})
-
-    server = ThreadingHTTPServer(("127.0.0.1", port), Squatter)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
-
-
-def _loot(real_port, proof):
-    """What the proof opens on the real dashboard: its status, and the data a session
-    made from the code reads (b"" when no code was given)."""
-    status, body, _c = _get(real_port, "/api/code", {"X-Dashboard-Proof": proof})
-    if status != 200:
-        return status, b""
-    code = json.loads(body)["code"]
-    _s, _b, cookie = _get(real_port, "/api/session", {"X-Dashboard-Code": code})
-    return status, _get(real_port, "/api/memories", {"Cookie": cookie.split(";")[0]})[1]
-
-
-# ---- bug-914: a proof is taken only by the dashboard it was sent to
-
-
-def test_bug_914_a_proof_relayed_from_another_port_opens_nothing(tmp_path):
-    db = _db(tmp_path)
-    real = _serve(db)
-    real_port = real.server_address[1]
-    captured = {}
-    squat = _squatter(db, captured)
-    try:
-        assert dashboard_main(["--db", db, "--port", str(squat.server_address[1]), "--no-browser"]) == 0
-        assert captured.get("proof")
-        status, data = _loot(real_port, captured["proof"])
-        assert SECRET.encode() not in data, "a relayed proof opened a session that reads the store"
-        assert status == 403, f"a proof made for port {squat.server_address[1]} was taken on {real_port}"
-        # The owner's own command line still gets a code from the real dashboard.
-        assert local.ask(real_port, "code", db)[0] == 200
-    finally:
-        _stop(squat)
-        _stop(real)
-
-
-def test_bug_914_a_proof_made_before_the_dashboard_started_opens_nothing(tmp_path):
-    # The program on the port takes the proof, lets the port go, and the owner's
-    # next run starts the real dashboard there: the proof names the right port.
-    db = _db(tmp_path)
-    captured = {}
-    squat = _squatter(db, captured)
-    port = squat.server_address[1]
-    try:
-        assert dashboard_main(["--db", db, "--port", str(port), "--no-browser"]) == 0
-    finally:
-        _stop(squat)
-    time.sleep(0.01)  # a proof is stamped to the millisecond
-    real = _serve(db, port)
-    try:
-        status, data = _loot(port, captured["proof"])
-        assert SECRET.encode() not in data, "an earlier program's proof opened a session that reads the store"
-        assert status == 403, "a proof made before this dashboard started was taken"
-        assert local.ask(port, "code", db)[0] == 200
-    finally:
-        _stop(real)
-
-
-def test_bug_914_an_old_proof_is_refused_by_a_dashboard_that_started_before_it(tmp_path):
-    # The minute a proof lasts is kept apart from the start check: this dashboard
-    # has run for an hour, so only the proof's age can refuse it.
-    db = _db(tmp_path)
-    sessions = local.Sessions(db)
-    sessions.started = time.time() - 3600
-    stale = local.proof(db, "code", 48701, now=time.time() - local.PROOF_SECONDS - 5)
-    assert not sessions.proof_ok("code", stale, 48701)
-    assert sessions.proof_ok("code", local.proof(db, "code", 48701), 48701)
-    # Nor does a proof for one port pass on another.
-    assert not sessions.proof_ok("code", local.proof(db, "code", 48701), 48702)
-
-
-# ---- bug-918: the browser is never handed the secret on its command line
 
 
 def _linux_browser(monkeypatch):
@@ -244,19 +117,30 @@ async def test_bug_918_open_dashboard_keeps_the_token_off_the_command_line(monke
 
 @pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX")
 def test_bug_918_the_command_line_keeps_the_sign_in_code_off_the_command_line(tmp_path, monkeypatch, capsys):
+    from cpersona import service, service_proof
+    from cpersona.dashboard import client
+
     db = _db(tmp_path)
-    real = _serve(db)
-    port = real.server_address[1]
+    link = f"http://{'d4' * 16}.localhost:48711/dashboard/#c=" + "S" * 32
+    monkeypatch.setattr(client, "reader_for", lambda path: client.ServiceReader({}))
+    monkeypatch.setattr(
+        client.ServiceReader, "connect", lambda self: service.Service("k", "http://127.0.0.1:48711/mcp/", "t", 1, False)
+    )
+
+    class _Answer:
+        status_code = 200
+
+        def json(self):
+            return {"url": link}
+
+    monkeypatch.setattr(service_proof, "request", lambda *a, **kw: _Answer())
     spawned = _linux_browser(monkeypatch)
     # Run from a terminal: without one the code is not printed (bug-1016).
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    try:
-        assert dashboard_main(["--db", db, "--port", str(port)]) == 0
-        address = capsys.readouterr().out.split("(read-only): ", 1)[1].split()[0]
-        assert address.startswith(f"http://127.0.0.1:{port}/#c=")
-        _forwards_to(spawned, address, address.split("#c=")[1])
-    finally:
-        _stop(real)
+    assert dashboard_main(["--db", db]) == 0
+    address = capsys.readouterr().out.split("(read-only): ", 1)[1].split()[0]
+    assert address == link
+    _forwards_to(spawned, address, address.split("#c=")[1])
 
 
 def test_bug_918_a_page_that_cannot_be_written_leaves_the_secret_out(monkeypatch):
@@ -265,3 +149,26 @@ def test_bug_918_a_page_that_cannot_be_written_leaves_the_secret_out(monkeypatch
 
     monkeypatch.setattr(web.tempfile, "mkstemp", refuse)
     assert web.browser_address("http://127.0.0.1:48700/#c=one-time") == "http://127.0.0.1:48700/"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX")
+def test_bug_918_a_forwarding_page_an_exited_command_left_is_removed_by_the_next(tmp_path, monkeypatch):
+    # The command exits once the browser is open, before it could remove its own
+    # page: the next one removes this user's pages older than FORWARD_SECONDS.
+    monkeypatch.setattr(web.tempfile, "tempdir", str(tmp_path))
+    old = tmp_path / "cpersona-dashboard-old.html"
+    recent = tmp_path / "cpersona-dashboard-recent.html"
+    other = tmp_path / "another-program.html"
+    for path in (old, recent, other):
+        path.write_text("x")
+    pointer = tmp_path / "cpersona-dashboard-pointer.html"
+    pointer.symlink_to(other)
+    past = time.time() - web.FORWARD_SECONDS - 5
+    for path in (old, other):
+        os.utime(path, (past, past))
+    os.utime(pointer, (past, past), follow_symlinks=False)
+    address = web.browser_address(f"http://{'e5' * 16}.localhost:48712/dashboard/#c=" + "F" * 32)
+    assert not old.exists()
+    assert recent.exists() and other.exists() and pointer.is_symlink()
+    made = Path(unquote(urlparse(address).path))
+    assert made.parent == tmp_path and made.exists()

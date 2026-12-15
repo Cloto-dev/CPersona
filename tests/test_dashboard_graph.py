@@ -415,7 +415,7 @@ async def test_declared_lines_join_only_points_that_are_shown(db):
 
 @pytest.fixture
 def served():
-    server, _ = web.make_server(database.DB_PATH, 0, token="tok")
+    server, _ = web.make_server(database.DB_PATH, token="tok")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
     server.shutdown()

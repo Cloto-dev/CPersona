@@ -104,6 +104,8 @@ const T = {
     linkUsed: "This link has been used or has expired. Ask your agent to open the dashboard again.",
     noTokenLocal: "Not signed in. Run cpersona dashboard, or open it from its desktop shortcut.",
     linkUsedLocal: "This link has been used or has expired. Run cpersona dashboard again.",
+    notProven: "The dashboard's server could not be confirmed, so this page sends nothing more. Ask your agent for a new link.",
+    notProvenLocal: "The dashboard's service could not be confirmed, so this page sends nothing more. The service stops after a while unused. Run cpersona dashboard to open the dashboard again.",
     graph: "Network",
     graphLead: "The memories of this folder, joined by what they have in common.",
     nGraph: (shown, total) => shown < total ? `The newest ${shown.toLocaleString()} of ${total.toLocaleString()} memories` : `${total.toLocaleString()} memories`,
@@ -232,6 +234,8 @@ const T = {
     linkUsed: "このリンクは使用済みか、期限が切れています。エージェントに、ダッシュボードを開き直すよう頼んでください。",
     noTokenLocal: "ログインしていません。cpersona dashboard を実行するか、デスクトップのショートカットから開いてください。",
     linkUsedLocal: "このリンクは使用済みか、期限が切れています。cpersona dashboard をもう一度実行してください。",
+    notProven: "サーバーへの接続を確認できませんでした。これ以降、何も送信されません。ダッシュボードをもう一度開くには、エージェントに新しいリンクを依頼してください。",
+    notProvenLocal: "サービスへの接続を確認できなかったため、このページからはこれ以降、何も送信されません。サービスはしばらく使用されないと自動で停止します。ダッシュボードをもう一度開くにはcpersona dashboard を実行してください。",
     graph: "記憶ネットワーク",
     graphLead: "このフォルダの記憶を、共通点の線で結んで表示します。",
     nGraph: (shown, total) => shown < total ? `${total.toLocaleString()} 件のうち、新しい ${shown.toLocaleString()} 件を表示しています` : `${total.toLocaleString()} 件の記憶`,
@@ -265,16 +269,100 @@ const $ = id => document.getElementById(id);
 
 // The token arrives after "#t=" and is never sent to the server in a URL. Keep it
 // for this tab, then take it out of the address bar so it is not shared by accident.
+// A session a link opens (below) is kept the same way when the server answers it
+// with a token rather than a cookie.
 const H0 = new URLSearchParams(location.hash.slice(1));
-// The remote page signs in only from an agent's link; the local one (127.0.0.1)
-// also from `cpersona dashboard`, so its sign-in messages say so.
-const LOCAL = !location.pathname.startsWith("/dashboard/");
+// The remote page signs in from an agent's link; the local one, served at a name
+// under "localhost" made for each start, from `cpersona dashboard`, so its sign-in
+// messages say so.
+const LOCAL = location.hostname.endsWith(".localhost");
 const signin = key => t(LOCAL ? key + "Local" : key);
 let token = H0.get("t") || "";
 try {
   if (token) sessionStorage.setItem("cp.token", token);
   else token = sessionStorage.getItem("cp.token") || "";
 } catch {}
+// The headers that carry the token, and the renewed one a server sends back once
+// half of a session has passed.
+const authed = () => token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+function renewed(r) {
+  const next = r.headers.get("X-Dashboard-Session");
+  if (next) { token = next; try { sessionStorage.setItem("cp.token", token); } catch {} }
+  return r;
+}
+// A session held in the tab is the one kind a program that takes this address
+// can be sent: it has no https to prove the server, and when the server stops
+// (the local service stops when it has not been used for a while) another
+// program may listen at its port. So before each request the page asks the
+// server to prove it holds the key it gave the page at sign-in, which the page
+// keeps in memory only. A page that cannot prove it sends nothing more, and
+// drops what it kept in the tab. What it keeps there is sealed with a key made
+// from the same one, so a page that program serves at this address reads none
+// of it after a reload. A cookie session needs neither: its https address
+// proves the server.
+const subtle = globalThis.crypto?.subtle;
+const utf8 = new TextEncoder();
+const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+let pageKey = null, sealKey = null, kid = "", proving = null, locked = "";
+// The page stops sending, and drops the session and the tabs it kept. It asks for
+// its key only once a load: a page that did not get it never asks again, so it
+// never takes a key from a program that took the address since.
+function lock(message = signin("notProven")) {
+  locked = message;
+  pageKey = sealKey = null;
+  try { sessionStorage.removeItem("cp.token"); sessionStorage.removeItem("cp.tabs"); } catch {}
+  return new Error(locked);
+}
+// The key, asked for once per page load with the session alone; the request
+// carries nothing a program at this address could use.
+async function keyed() {
+  if (!subtle) throw lock();
+  let r;
+  try { r = renewed(await fetch("api/key", authed())); } catch { throw lock(); }
+  if (r.status === 401) throw lock(signin("noToken"));
+  const body = r.ok ? await r.json().catch(() => ({})) : {};
+  if (typeof body.key !== "string" || typeof body.kid !== "string") throw lock();
+  try {
+    const key = await subtle.importKey("raw", unb64(body.key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const seal = await subtle.sign("HMAC", key, utf8.encode("cpersona-dashboard-seal-v1"));
+    sealKey = await subtle.importKey("raw", seal, "AES-GCM", false, ["encrypt", "decrypt"]);
+    [kid, pageKey] = [body.kid, key];
+  } catch { throw lock(); }
+}
+// The proof is asked for without the session: nothing is sent before it.
+async function prove() {
+  const nonce = b64(crypto.getRandomValues(new Uint8Array(24)));
+  let r;
+  try { r = await fetch("api/proof?" + new URLSearchParams({ k: kid, n: nonce })); } catch { throw lock(); }
+  const body = r.ok ? await r.json().catch(() => ({})) : {};
+  const want = b64(new Uint8Array(await subtle.sign("HMAC", pageKey, utf8.encode("cpersona-dashboard-proof-v1\0" + nonce))));
+  if (body.proof !== want) throw lock();
+}
+// Requests started while a proof is under way wait for it; each later one makes its own.
+function proven() {
+  if (locked) return Promise.reject(new Error(locked));
+  if (!token) return Promise.resolve();
+  if (!proving) proving = (pageKey ? prove() : keyed().then(prove)).finally(() => { proving = null; });
+  return proving;
+}
+async function send(url) {
+  await proven();
+  return renewed(await fetch(url, authed()));
+}
+async function seal(text) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv }, sealKey, utf8.encode(text)));
+  return JSON.stringify({ iv: b64(iv), data: b64(data) });
+}
+async function unseal(text) {
+  const { iv, data } = JSON.parse(text);
+  return new TextDecoder().decode(await subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) }, sealKey, unb64(data)));
+}
+// A tab-held session keeps where it is in the sealed tabs, not in the address,
+// which a page served at this address by another program would read.
+if (token) history.replaceState(null, "", location.pathname);
+// End of the tab-held session's check of its server.
 
 const state = { view: "overview", path: [], q: "", id: 0, kind: "", month: "", around: 0, cluster: 0, entity: 0, lang: "en" };
 // The layout this browser chose in the settings; the classic one unless it chose tabs.
@@ -346,10 +434,10 @@ function levelLabel(level, key) {
   return key;
 }
 
-// Relative, so the same page works at the loopback root and under /dashboard/ on a
-// remote server; there the session cookie, not a token, carries the access.
+// Relative, so the same page works at the loopback root and under /dashboard/; on
+// an https server a session cookie, not a token, carries the access.
 async function api(path, params = {}) {
-  const r = await fetch(path.replace(/^\//, "") + "?" + new URLSearchParams(params), token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+  const r = await send(path.replace(/^\//, "") + "?" + new URLSearchParams(params));
   if (r.status === 401) throw new Error(signin("noToken"));
   const body = await r.json();
   if (!r.ok) throw new Error(body.error || r.statusText);
@@ -366,6 +454,7 @@ function sizes(root) {
 }
 
 function saveHash() {
+  if (token) return;
   const h = new URLSearchParams({ view: state.view });
   if (state.path.length) h.set("path", JSON.stringify(state.path));
   if (state.q) h.set("q", state.q);
@@ -608,7 +697,7 @@ async function renderRecall(id) {
 let health = null;
 async function renderHealth() {
   if (!health) {
-    const r = await fetch("api/health", token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+    const r = await send("api/health");
     health = { status: r.status, ok: r.ok, body: await r.json().catch(() => ({})) };
   }
   const block = $("healthBlock"), el = $("health");
@@ -1030,8 +1119,10 @@ async function setLayout(l) {
 }
 // Signing out reloads the page, so nothing read before stays on the screen.
 async function signOut() {
-  await fetch("api/logout").catch(() => {});
-  try { sessionStorage.removeItem("cp.tabs"); } catch {}
+  // A session held in the tab ends as the tab drops it; a cookie is dropped by the server.
+  if (!token && !locked) await fetch("api/logout").catch(() => {});
+  // bug-999: where the points of each picture were left goes too.
+  try { sessionStorage.removeItem("cp.tabs"); sessionStorage.removeItem("cp.token"); localStorage.removeItem(LAYOUT_KEY); } catch {}
   location.replace(location.pathname + "#signedout=1");
   location.reload();
 }
@@ -1067,19 +1158,31 @@ function hash01(s) {
 
 // Where each point of a picture was left, per store and picture, so a reload, or a
 // memory added since, does not move the points already seen. Kept in this browser
-// only, for the pictures opened most recently.
-const LAYOUT_KEY = "cp.layout", LAYOUT_KEEP = 20;
+// only, for the pictures opened most recently. bug-999: under digests of the
+// picture and of each point, not the store's name, its folders or its agents'
+// names, which another page at the same address could read. The key's name is new
+// with that; what was kept under the old one, in plain text, is dropped.
+const LAYOUT_KEY = "cp.points", LAYOUT_KEEP = 20;
+try { localStorage.removeItem("cp.layout"); } catch {}
+function opaque(s) {
+  let a = 0x811c9dc5, b = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    a = Math.imul(a ^ s.charCodeAt(i), 0x01000193);
+    b = Math.imul(b ^ s.charCodeAt(i), 0x85ebca6b) ^ (b >>> 13);
+  }
+  return (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
+}
 function layoutKey() {
   const where = state.around ? `a:${state.around}` : state.cluster ? `c:${state.cluster}`
     : state.entity ? `e:${state.entity}` : state.path.length || state.month ? `f:${JSON.stringify(state.path)}:${state.month}`
     : "map:memories"; // the key it had while other pictures existed, so saved places stay
-  return `${overviewData.db}|${where}`;
+  return opaque(`${overviewData.db}|${where}`);
 }
 function loadLayout(key) {
   try { return JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}")[key]?.pos || null; } catch { return null; }
 }
 function saveLayout(key, nodes) {
-  const entry = { t: Date.now(), pos: Object.fromEntries(nodes.map(n => [n.id, [Math.round(n.x * 10) / 10, Math.round(n.y * 10) / 10]])) };
+  const entry = { t: Date.now(), pos: Object.fromEntries(nodes.map(n => [opaque(n.id), [Math.round(n.x * 10) / 10, Math.round(n.y * 10) / 10]])) };
   try {
     const all = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}");
     all[key] = entry;
@@ -1116,7 +1219,7 @@ const startsHidden = (k, G) => k === "structure" && (G.nodes || []).length > 100
 const NET_KEEP = 6;
 const netKept = new Map(); // request parameters -> the answer's text
 async function apiText(path, params) {
-  const r = await fetch(path.replace(/^\//, "") + "?" + new URLSearchParams(params), token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+  const r = await send(path.replace(/^\//, "") + "?" + new URLSearchParams(params));
   if (r.status === 401) throw new Error(signin("noToken"));
   const text = await r.text();
   if (!r.ok) throw new Error(JSON.parse(text).error || r.statusText);
@@ -1239,7 +1342,8 @@ function startGraph(G, lens) {
   const rnd = (n, salt) => hash01(`${n.id}:${salt}`);
   for (const n of G.nodes) {
     n.vx = n.vy = 0;
-    if (saved[n.id]) { [n.x, n.y] = saved[n.id]; n.kept = true; continue; }
+    const at = saved[opaque(n.id)];
+    if (at) { [n.x, n.y] = at; n.kept = true; continue; }
     const i = Math.max(0, agents.indexOf(n.agent)), ang = (i / Math.max(1, agents.length)) * Math.PI * 2;
     const depth = n.kind === "group" ? n.path.length : 0;
     const r = state.around && n.kind === "memory" ? n.hop * 90 : hub(n) ? 220 : 220 + depth * 30 + (rnd(n, "r") - 0.5) * 160;
@@ -1693,8 +1797,13 @@ const memTitles = {};
 const recTitles = {};
 const cur = () => tabs[active];
 function keepPlace() { if (cur()) cur().hist[cur().pos] = place(); }
+// Sealed in order, so an earlier state never lands after a later one.
+let sealing = Promise.resolve();
 function saveTabs() {
-  try { sessionStorage.setItem("cp.tabs", JSON.stringify({ db: overviewData?.db, tabs, active })); } catch {}
+  const kept = JSON.stringify({ db: overviewData?.db, tabs, active });
+  if (!token) { try { sessionStorage.setItem("cp.tabs", kept); } catch {} return; }
+  if (!sealKey) return;
+  sealing = sealing.then(() => seal(kept)).then(v => { if (!locked) sessionStorage.setItem("cp.tabs", v); }).catch(() => {});
 }
 function tabTitle(c) {
   if (c.view === "memory") return memTitles[c.id] || `mem:${c.id}`;
@@ -1932,21 +2041,28 @@ function wire() {
   });
 }
 
-// Installable as an app; the worker passes every request through and keeps nothing.
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+// Installable as an app where the page links its manifest (an https server); the
+// worker passes every request through and keeps nothing. bug-967: a page at an
+// address another program may hold between two visits registers none.
+if (document.querySelector('link[rel="manifest"]') && "serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 (async () => {
   if (LOCAL) for (const el of document.querySelectorAll('[data-t="signOutDesc"]')) el.dataset.t = "signOutDescLocal";
   wire();
   applyLang();
   try {
-    // A remote link carries a one-time code after the "#": it is sent once, in a
-    // header (never in a URL a log or a Referer could keep), for a session cookie.
+    // A link carries a one-time code after the "#": it is sent once, in a header
+    // of a POST (never in a URL a log or a Referer could keep), for a session: a
+    // cookie on an https server, else a token this tab keeps.
     const code = H0.get("c");
     if (code) {
       history.replaceState(null, "", location.pathname);
-      const r = await fetch("api/session", { headers: { "X-Dashboard-Code": code } });
+      const r = await fetch("api/session", { method: "POST", headers: { "X-Dashboard-Code": code } });
       if (!r.ok) throw new Error(signin("linkUsed"));
+      if (r.status === 200) {
+        token = (await r.json()).token || "";
+        try { sessionStorage.setItem("cp.token", token); } catch {}
+      }
     }
     overviewData = await api("/api/overview");
     // Whether this store has a recall log, so a memory can offer the recalls that considered it.
@@ -1961,7 +2077,9 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
   // Tabs come back from this browser session for the same database; the place the
   // link names is shown in the active one.
   try {
-    const saved = JSON.parse(sessionStorage.getItem("cp.tabs") || "null");
+    let kept = sessionStorage.getItem("cp.tabs");
+    if (kept && token) kept = await unseal(kept);
+    const saved = JSON.parse(kept || "null");
     if (saved && saved.db === overviewData.db && saved.tabs?.length) { tabs = saved.tabs; active = Math.min(saved.active, tabs.length - 1); }
   } catch {}
   const named = place();

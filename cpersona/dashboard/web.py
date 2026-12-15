@@ -2,43 +2,59 @@
 
 Who can read it:
 
-- It listens on 127.0.0.1 only, so another machine cannot connect.
+- It listens on the loopback addresses only, 127.0.0.1 and ::1 at the same port
+  (``listen.loopback``), so another machine cannot connect, and no other program
+  takes the ::1 side, where a browser looks the page's name up first. On Windows
+  each socket takes the port for itself (bug-985): a socket that allows another
+  to share its address and port is shared there, even with another account.
 - The data is behind a token made for each start. The page is opened at
-  ``http://127.0.0.1:<port>/#t=<token>``: the part after ``#`` is never sent to a
-  server, so the token is not in a request line, a log or a Referer. The page keeps
-  it for the tab and sends it as ``Authorization: Bearer``; without it the JSON
-  endpoints answer 401. Another program or user on the same machine can reach the
-  port, but not the data. Nor is the address on a command line, which other
-  accounts can read: a browser started for it is given a page only its owner can
-  read, which sends it on (``browser_address``).
-- The Host header must name the loopback address and this port. A web page cannot
-  then read the data by pointing its own host name at 127.0.0.1 (DNS rebinding).
+  ``http://<label>.localhost:<port>/#t=<token>``: the part after ``#`` is never
+  sent to a server, so the token is not in a request line, a log or a Referer. The
+  page keeps it for the tab and sends it as ``Authorization: Bearer``; without it
+  the JSON endpoints answer 401. Another program or user on the same machine can
+  reach the port, but not the data. Nor is the address on a command line, which
+  other accounts can read: a browser started for it is given a page only its owner
+  can read, which sends it on (``browser_address``).
+- The page is served only at a host name made for each start (``<label>``, 128
+  random bits, under ``localhost``, which browsers send to the loopback address).
+  A browser keeps a page's storage and service workers per origin, so nothing a
+  program left at an address before this start (a service worker that reads the
+  token, say) reaches this page. Scripts may also send the token to
+  ``127.0.0.1:<port>``, which answers the data but not the page.
+- The Host header must name one of those and this port. A web page cannot then
+  read the data by pointing its own host name at 127.0.0.1 (DNS rebinding).
 - Only GET is answered, and the page loads nothing from anywhere else (the CSP).
-- Started from the command line (``local``), it also signs a browser in the way the
-  remote dashboard does: a one-time code after the "#", sent once in a header, for
-  a session cookie, so the page opens again from a bookmark or a shortcut while
-  the dashboard runs (the cookie ends when it stops, see ``local``). Asking
-  the running dashboard for a code, or to stop, takes a proof made with the store's
-  key file, which only its owner can read.
+  It cannot be installed as an app, and sets no cookie: cookies are not kept apart
+  by port (RFC 6265 section 8.5), so every program on the machine would be sent one.
+
+- Before each request the page asks this server to prove the key it gave the
+  page (``PageKey``), so a tab left open after it stops sends nothing to a
+  program that took the port since.
 
 The page, its script and its style carry no data, so they are served without the token.
 """
 
+import base64
 import contextlib
+import hashlib
 import hmac
 import html
 import json
 import os
 import secrets
+import socket
 import sqlite3
+import stat
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from cpersona import listen
 from cpersona.dashboard import graph, overall, store
 
 HOST = "127.0.0.1"
@@ -52,6 +68,7 @@ _STATIC = {
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     # What installing the page as an app needs: the manifest, a service worker that
     # keeps nothing, and the icons. They carry no data, so they need no token.
+    # Only an https address offers the first two (static_files).
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
     "/icons/icon.svg": ("icons/icon.svg", "image/svg+xml"),
@@ -74,8 +91,84 @@ _HEADERS = {
 }
 
 
+#: What only an installable page serves. bug-986: a page whose address another
+#: program may hold between two of its visits would leave that program's service
+#: worker in charge of it, and an installed page reopens that address.
+_INSTALLING = ("/manifest.webmanifest", "/sw.js")
+#: The page's link to its manifest, which also tells the script to register the worker.
+_MANIFEST_LINK = b'<link rel="manifest" href="manifest.webmanifest">\n'
+
+
 def _static(name: str) -> bytes:
     return resources.files("cpersona.dashboard").joinpath("static", name).read_bytes()
+
+
+def static_files(installable: bool) -> dict[str, tuple[str, str]]:
+    """The files a dashboard serves without a session: with what installing the page
+    needs only when ``installable`` (an https address)."""
+    return _STATIC if installable else {k: v for k, v in _STATIC.items() if k not in _INSTALLING}
+
+
+def static_body(name: str, installable: bool) -> bytes:
+    """A static file's bytes: the page without its manifest link unless ``installable``."""
+    body = _static(name)
+    if name == "index.html" and not installable:
+        body = body.replace(_MANIFEST_LINK, b"")
+    return body
+
+
+class PageKey:
+    """A key a server gives the pages it signs in with a session held in the tab,
+    made for each start, so a page can tell that server from a program that took
+    its address after it stopped.
+
+    The page asks for its key once per load, with its session (``/api/key``), and
+    keeps it in memory only. Each holder of sessions (a client of the server) has a
+    key of its own, named by an id that tells nothing about it (``kid``), so one
+    client cannot answer another's proofs. Before each request the page sends the
+    id and a nonce to ``/api/proof``, without the session, and sends nothing more
+    unless the answer is ``proof(kid, nonce)``; it also seals what it keeps in the
+    tab's storage with a key derived from its own, so a page another program serves
+    at the address cannot read it. A proof needs no session: it tells nothing about
+    the key, and only a page that has the key can check it.
+    """
+
+    #: Labels the proof's input, so no proof is the seal key the page derives.
+    DOMAIN = b"cpersona-dashboard-proof-v1"
+    #: The longest nonce, or key id, a page sends.
+    NONCE_MAX = 64
+
+    def __init__(self) -> None:
+        self._master = secrets.token_bytes(32)
+
+    def _mac(self, label: bytes, value: str) -> bytes:
+        return hmac.new(self._master, label + b"\0" + value.encode(), hashlib.sha256).digest()
+
+    def _key(self, kid: str) -> bytes:
+        return self._mac(b"cpersona-dashboard-page-v1", kid)
+
+    def given(self, holder: str = "") -> dict:
+        """``/api/key``: the key id and the key of ``holder``'s pages, the same for
+        each of its sessions while this server runs (a reload opens what it sealed)."""
+        kid = _b64(self._mac(b"cpersona-dashboard-kid-v1", holder))[:22]
+        return {"kid": kid, "key": _b64(self._key(kid))}
+
+    def proof(self, kid: str, nonce: str) -> str | None:
+        """The answer to a page's nonce, or None for an empty, long or non-ASCII one."""
+        if not all(v and len(v) <= self.NONCE_MAX and v.isascii() for v in (kid, nonce)):
+            return None
+        return _b64(hmac.new(self._key(kid), self.DOMAIN + b"\0" + nonce.encode(), hashlib.sha256).digest())
+
+    def answer(self, q: dict) -> tuple[int, dict]:
+        """``/api/proof``: the proof of the nonce in ``n`` under the key named ``k``, or 400."""
+        proof = self.proof(q.get("k", ""), q.get("n", ""))
+        if proof is None:
+            return _err(400, "Send a key id as k and a nonce as n, each of 1 to 64 ASCII characters.")
+        return 200, {"proof": proof}
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
 def _err(code: int, message: str) -> tuple[int, dict]:
@@ -186,29 +279,23 @@ def make_handler(
     token: str,
     port_ref: list[int],
     health: Callable[[], dict] | None = None,
-    local=None,
-    read: Callable[[str, str, dict, str], tuple[int, object]] | None = None,
+    label: str = "",
 ) -> type[BaseHTTPRequestHandler]:
     """A request handler bound to one database and one token.
 
     ``port_ref`` holds the listening port, filled in once the socket is bound
-    (the port may be chosen by the OS), so the Host check knows it.
+    (the port may be chosen by the OS), so the Host check knows it. ``label`` is the
+    host name made for this start (``<label>.localhost``), the only one the page is
+    served at; the data is also answered at the loopback address.
 
     ``health`` reports the store's health. Only the running server can judge it
     (whether a long record should have nodes depends on the embedding server's
     token counts, and whether a missing vector is wrong depends on its settings):
-    the command line's dashboard asks the local service for it, and a dashboard
-    with none says so on ``/api/health``.
-
-    ``read`` answers a data request in the place of :func:`answer`, which opens the
-    file: the command line's dashboard asks the local service's read API instead
-    (``client.ServiceReader``).
-
-    ``local`` (``local.Sessions``) is given when the command line started it: a
-    session cookie then stands in for the token, and the routes the command line
-    and the sign-in use are answered.
+    a dashboard with none says so on ``/api/health``.
     """
     name = Path(db_path).name
+    static = static_files(installable=False)
+    page = PageKey()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "cpersona-dashboard"
@@ -223,72 +310,28 @@ def make_handler(
             self.send_header("Content-Length", str(len(body)))
             for k, v in _HEADERS.items():
                 self.send_header(k, v)
-            for k, v in getattr(self, "_extra", ()):
-                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
         def _json(self, code: int, value) -> None:
             self._send(code, json.dumps(value).encode(), "application/json")
 
-        def _host_ok(self) -> bool:
+        def _host(self) -> str:
+            """Which of its names the request is sent to: "page" (the name made for
+            this start), "loopback", or "" for any other."""
             port = port_ref[0]
-            return self.headers.get("Host", "") in (
-                f"{HOST}:{port}",
-                f"localhost:{port}",
-            )
+            host = self.headers.get("Host", "").lower()
+            if label and host == f"{label}.localhost:{port}":
+                return "page"
+            return "loopback" if host in (f"{HOST}:{port}", f"localhost:{port}", f"[::1]:{port}") else ""
 
         def _token_ok(self) -> bool:
             given = self.headers.get("Authorization", "")
             return hmac.compare_digest(given.encode(), f"Bearer {token}".encode())
 
-        def _local(self, path: str) -> bool:
-            """Answer a route of the command line's dashboard; whether it was one."""
-            if path == "/api/instance":
-                # What a second command line needs to tell this dashboard from
-                # another program, and which store it shows: a digest, not the path.
-                # bug-1022: nothing more, since any local process can ask before sign-in.
-                self._json(200, {"app": local.app, "store": local.store})
-                return True
-            if path in ("/api/code", "/api/stop"):
-                action = path.rsplit("/", 1)[1]
-                if not local.proof_ok(action, self.headers.get("X-Dashboard-Proof", ""), port_ref[0]):
-                    self._json(403, {"error": "Only the command line of this store's owner can ask this."})
-                    return True
-                if action == "code":
-                    self._json(200, {"code": local.issue()})
-                else:
-                    self._json(202, {"stopping": True})
-                    # Shut down from another thread: serve_forever waits for this one.
-                    threading.Thread(target=self.server.shutdown, daemon=True).start()
-                return True
-            if path == "/api/session":
-                cookie = local.redeem(self.headers.get("X-Dashboard-Code", ""))
-                if cookie is None:
-                    self._json(410, {"error": "This link has been used or has expired."})
-                    return True
-                self._extra.append(("Set-Cookie", cookie))
-                self._send(204, b"", "text/plain")
-                return True
-            if path == "/api/logout":
-                self._extra.append(("Set-Cookie", local.logout()))
-                self._send(204, b"", "text/plain")
-                return True
-            return False
-
-        def _signed_in(self) -> bool:
-            if self._token_ok():
-                return True
-            if local is None:
-                return False
-            ok, renewed = local.check(self.headers.get("Cookie", ""))
-            if renewed:
-                self._extra.append(("Set-Cookie", renewed))
-            return ok
-
         def do_GET(self):  # noqa: N802 - the stdlib's name
-            self._extra = []
-            if not self._host_ok():
+            host = self._host()
+            if not host:
                 return self._json(
                     421,
                     {
@@ -296,14 +339,18 @@ def make_handler(
                     },
                 )
             url = urlparse(self.path)
-            if url.path in _STATIC:
-                file, ctype = _STATIC[url.path]
-                return self._send(200, _static(file), ctype)
+            if url.path in static:
+                if host != "page":
+                    # bug-967: at the loopback address, a service worker left by a
+                    # program that held the port before would run this page.
+                    return self._json(421, {"error": "Open the dashboard at the address it printed."})
+                file, ctype = static[url.path]
+                return self._send(200, static_body(file, installable=False), ctype)
             if not url.path.startswith("/api/"):
                 return self._json(404, {"error": "not found"})
-            if local is not None and self._local(url.path):
-                return
-            if not self._signed_in():
+            if url.path == "/api/proof":
+                return self._json(*page.answer({k: v[0] for k, v in parse_qs(url.query).items()}))
+            if not self._token_ok():
                 return self._json(
                     401, {"error": "Open the dashboard from the address it printed."}
                 )
@@ -322,7 +369,7 @@ def make_handler(
                         502, {"error": f"The health check did not finish: {e}"}
                     )
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
-            code, out = (read or answer)(db_path, url.path, q, name)
+            code, out = (200, page.given()) if url.path == "/api/key" else answer(db_path, url.path, q, name)
             return self._json(code, out)
 
         def _refuse(self):
@@ -333,9 +380,74 @@ def make_handler(
     return Handler
 
 
+def page_label() -> str:
+    """A host label made for one start of a dashboard: 128 random bits, in hex.
+    bug-967: the page's origin is new with each start, so a service worker or a
+    cached file another program left at an earlier address never runs the page."""
+    return secrets.token_hex(16)
+
+
+class _Server(ThreadingHTTPServer):
+    """The dashboard's server, on a socket ``cpersona.listen`` bound: on Windows
+    that socket takes its port for itself (bug-985). Its partner serves the same
+    port on ::1, which a browser tries first for the page's name."""
+
+    daemon_threads = True
+
+    def __init__(self, sock: socket.socket, handler, partner: "_Server | None" = None):
+        self.address_family = sock.family
+        super().__init__(sock.getsockname()[:2], handler, bind_and_activate=False)
+        self.socket.close()
+        self.socket = sock
+        self.server_address = sock.getsockname()
+        self.server_port = self.server_address[1]
+        self.partner = partner
+        self._partner_thread: threading.Thread | None = None
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        if self.partner is not None:
+            self._partner_thread = threading.Thread(
+                target=self.partner.serve_forever, args=(poll_interval,), name="cpersona-dashboard-v6", daemon=True
+            )
+            self._partner_thread.start()
+        super().serve_forever(poll_interval)
+
+    def shutdown(self) -> None:
+        # This server's loop first: once it has ended, it has started its partner's,
+        # whose own shutdown would otherwise wait for a loop that never runs.
+        super().shutdown()
+        if self._partner_thread is not None:
+            self.partner.shutdown()
+
+    def server_close(self) -> None:
+        if self.partner is not None:
+            self.partner.server_close()
+        super().server_close()
+
+
 def _remove(path: str) -> None:
     with contextlib.suppress(OSError):
         os.remove(path)
+
+
+_FORWARD_PREFIX = "cpersona-dashboard-"
+
+
+def _sweep(now: float | None = None) -> None:
+    """Remove the forwarding pages that earlier commands left. A command that exits
+    once the browser is open cannot wait FORWARD_SECONDS to remove its own; only
+    this user's own files, older than that, are removed."""
+    now = time.time() if now is None else now
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    with contextlib.suppress(OSError), os.scandir(tempfile.gettempdir()) as entries:
+        for entry in entries:
+            if not (entry.name.startswith(_FORWARD_PREFIX) and entry.name.endswith(".html")):
+                continue
+            with contextlib.suppress(OSError):
+                info = entry.stat(follow_symlinks=False)
+                mine = uid is None or info.st_uid == uid
+                if stat.S_ISREG(info.st_mode) and mine and now - info.st_mtime > FORWARD_SECONDS:
+                    os.remove(entry.path)
 
 
 def browser_address(url: str) -> str:
@@ -348,8 +460,9 @@ def browser_address(url: str) -> str:
     after FORWARD_SECONDS. When the page cannot be written, the browser gets the
     address without its secret, and the person opens the one printed or returned."""
     target = html.escape(url, quote=True)
+    _sweep()
     try:
-        fd, page = tempfile.mkstemp(prefix="cpersona-dashboard-", suffix=".html")  # owner-only
+        fd, page = tempfile.mkstemp(prefix=_FORWARD_PREFIX, suffix=".html")  # owner-only
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(
                 '<!doctype html><meta charset="utf-8">'
@@ -366,18 +479,23 @@ def browser_address(url: str) -> str:
 
 def make_server(
     db_path: str,
-    port: int = 0,
     token: str | None = None,
     health: Callable[[], dict] | None = None,
-    local=None,
-    read: Callable[[str, str, dict, str], tuple[int, object]] | None = None,
 ) -> tuple[ThreadingHTTPServer, str]:
-    """Bind the dashboard; returns the server and the address to open (with its token)."""
+    """Bind the dashboard; returns the server and the address to open (with its token).
+
+    It listens on a port the system picks, on 127.0.0.1 and on ::1 (cpersona/listen.py):
+    the page's name, ``<label>.localhost``, is looked up on ::1 first. Raises OSError
+    when that port cannot be held on ::1."""
     token = token or secrets.token_urlsafe(32)
-    port_ref = [port]
-    server = ThreadingHTTPServer(
-        (HOST, port), make_handler(db_path, token, port_ref, health, local, read)
-    )
-    server.daemon_threads = True
-    port_ref[0] = server.server_address[1]
-    return server, f"http://{HOST}:{port_ref[0]}/#t={token}"
+    label = page_label()
+    socks, serves_page = listen.loopback()
+    if not serves_page:
+        for sock in socks:
+            sock.close()
+        raise OSError("no port could be held on both 127.0.0.1 and ::1")
+    port_ref = [socks[0].getsockname()[1]]
+    handler = make_handler(db_path, token, port_ref, health, label)
+    partner = _Server(socks[1], handler) if len(socks) > 1 else None
+    server = _Server(socks[0], handler, partner)
+    return server, f"http://{label}.localhost:{port_ref[0]}/#t={token}"

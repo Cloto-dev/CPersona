@@ -8,22 +8,17 @@ middleware and answers it whole. The tests below build the production app and
 watch the endpoint, so "reached the tool surface" is observed, not inferred.
 
 bug-1022: the command-line dashboard's /api/instance, which any process on the
-machine can ask before signing in, carried the package version. Its readers use
-only the app name and the store digest.
+machine can ask before signing in, carried the package version. The route went
+with that dashboard; what the local service's dashboard answers before sign-in
+carries no version either.
 """
 
 import contextlib
-import http.client
-import json
-import sqlite3
-import threading
 
 import pytest
-import pytest_asyncio
 from transport_harness import run_with_real_transport, write_acl_config
 
 from cpersona import __version__, config, database, server
-from cpersona.dashboard import local, web
 
 TOKEN = "s3cret"
 
@@ -239,36 +234,45 @@ async def test_bug_1021_a_browser_preflight_is_still_answered_by_cors_without_cr
 # ---- bug-1022
 
 
-@pytest_asyncio.fixture
-async def _dashboard(tmp_path):
+async def _ask(app, path, method="GET"):
+    messages = []
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
+        "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"", "headers": [],
+        "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8402),
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(m):
+        messages.append(m)
+
+    await app(scope, receive, send)
+    start = next(m for m in messages if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
+    return start["status"], start.get("headers", []), body
+
+
+@pytest.mark.asyncio
+async def test_bug_1022_what_the_dashboard_answers_before_sign_in_does_not_carry_the_package_version():
+    # The command line's dashboard answered /api/instance to any process before
+    # sign-in; from 2.7.0a2 the local service serves the dashboard and that route
+    # is gone. What it still answers without a session carries no version either.
+    from cpersona.dashboard import loopback, remote
+    from cpersona.dashboard.scope import Scope
+
     await database.get_db()
-    db = str(tmp_path / "a.db")
-    src, dst = sqlite3.connect(database.DB_PATH), sqlite3.connect(db)
-    src.backup(dst)
-    src.close()
-    dst.close()
-    httpd, _url = web.make_server(db, 0, token="tok", local=local.Sessions(db))
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield db, httpd.server_address[1]
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
-def test_bug_1022_the_instance_check_does_not_carry_the_package_version(_dashboard):
-    db, port = _dashboard
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    conn.request("GET", "/api/instance", headers={"Host": f"127.0.0.1:{port}"})
-    r = conn.getresponse()
-    raw = r.read()
-    headers = r.getheaders()
-    conn.close()
-    body = json.loads(raw)
-    assert r.status == 200
-    assert "version" not in body and __version__.encode() not in raw, f"the instance check says {body}"
-    assert not any(__version__ in value for _name, value in headers), f"the instance check's headers say {headers}"
-    assert body == {"app": local.APP, "store": local.store_id(db)}
-    # A second command line still recognises the running dashboard from this answer.
-    assert local.probe(port) == body
+    app = remote.make_app(database.DB_PATH, door=loopback.Door(lambda: Scope(None)), again=loopback.AGAIN)
+    answers = [
+        await _ask(app, "/dashboard/"),
+        await _ask(app, "/dashboard/app.js"),
+        await _ask(app, "/dashboard/api/overview"),
+        await _ask(app, "/dashboard/api/instance"),
+        await _ask(app, "/dashboard/api/session"),
+        await _ask(app, "/dashboard/api/session", method="POST"),
+    ]
+    assert [status for status, _h, _b in answers] == [200, 200, 401, 401, 405, 410]
+    for status, headers, body in answers:
+        assert __version__.encode() not in body, (status, body[:200])
+        assert not any(__version__.encode() in value for _name, value in headers), headers

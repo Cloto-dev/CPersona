@@ -104,6 +104,29 @@ not name the service's loopback address and port is refused with 421, not 401. A
 script that sends the token from the record keeps working: the service does not
 ask for a proof ([how](LOCAL_SERVICE_DESIGN.md#telling-the-service-from-another-program-on-its-port)).
 
+**The store's local service serves the dashboard (2.7.0a2).** `cpersona dashboard`
+no longer runs a dashboard of its own on port 48700: it asks the store's local
+service for a one-time link and opens the browser on it. The page is at
+`http://<label>.localhost:<port>/dashboard/`, an address made at each start of the
+service, so a bookmark or an app installed from the browser stops working; open
+the dashboard with `cpersona dashboard` or its shortcut instead. The session is a
+token the tab keeps for 8 hours, renewed while the page is used, rather than a
+cookie, and the page cannot be installed as an app any more. A shortcut made by an
+earlier version keeps working: `--port` is accepted and does nothing. The dashboard
+process an earlier version ran keeps running until it is stopped, with its sessions
+in a cookie that every program on 127.0.0.1 is sent: stop it with
+`cpersona dashboard --stop`.
+On a server with the remote dashboard, a plain-http `CPERSONA_DASHBOARD_PUBLIC_URL`
+now has to name the loopback address and port the server listens on itself:
+`http://127.0.0.1:<port>` by default, `http://[::1]:<port>` when
+`CPERSONA_HTTP_HOST` is `::1`, with the port of `CPERSONA_HTTP_PORT`.
+`open_dashboard` refuses `http://localhost`, which a browser may reach on the
+address the server does not listen on, and the other loopback address or another
+port for the same reason. Behind a container's published port or a forward to
+another port, use https. Such an address gets the
+same tab-held session; an https address keeps its cookie
+([the dashboard](dashboard.md)).
+
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.

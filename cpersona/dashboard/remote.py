@@ -16,7 +16,17 @@ Off unless ``CPERSONA_DASHBOARD_REMOTE`` is set. Who can read it:
   them too.
 - Every request reads the client's grants as the ACL states them now, through a
   connection narrowed to the agents those grants let them read (``scope``).
-- Only GET and HEAD are answered, and the page loads nothing from anywhere else.
+- Only GET and HEAD are answered, except the POST that opens a session, and the
+  page loads nothing from anywhere else.
+- bug-994: a cookie is used only on an https address. Cookies are not kept apart
+  by port (RFC 6265 section 8.5), so on a plain-http one such as
+  ``http://127.0.0.1:<port>`` every program on the machine would be sent it. There
+  the session is a token the page holds for its tab and sends in a header
+  (:class:`HeaderDoor`), signed with a key made for this process, and lasting
+  ``HEADER_SESSION_SECONDS``.
+
+The same app serves the local service's dashboard (``loopback``), with that
+service's own door.
 
 The signing key is ``CPERSONA_DASHBOARD_SESSION_KEY`` when set, else a file beside
 the store made on first use (owner-only). Deleting that file ends every session.
@@ -44,6 +54,11 @@ logger = logging.getLogger(__name__)
 PREFIX = "/dashboard"
 LINK_SECONDS = 600
 SESSION_SECONDS = 30 * 86400
+#: How long a session held in a tab lasts (a header token, on a plain-http address
+#: or on the local service), renewed while it is used.
+HEADER_SESSION_SECONDS = 8 * 3600
+#: The response header that carries a renewed header token.
+RENEWED_HEADER = "x-dashboard-session"
 COOKIE = "cp_dash"
 #: Codes held at most for one client; past it that client's oldest goes first.
 #: Counted per client so that one client asking for links again and again pushes
@@ -188,19 +203,24 @@ def _sign(db_path: str, owner: str, until: int, bearer: str, key: bytes | None =
     return f"{_VERSION}.{_b64(owner.encode())}.{until}.{_mac(key, owner, until, credential)}"
 
 
-def redeem(code: str, db_path: str, bearer: str = "", key: bytes | None = None) -> str | None:
-    """The session cookie value a code opens, or None for a code unknown, used or
-    expired, or for a client that may no longer open one. ``key`` signs it instead
-    of the store's key (the local dashboard's sessions end with its process)."""
+def redeem(
+    code: str, db_path: str, bearer: str = "", key: bytes | None = None, seconds: int = SESSION_SECONDS
+) -> str | None:
+    """The session value a code opens, or None for a code unknown, used or expired,
+    or for a client that may no longer open one. ``key`` signs it instead of the
+    store's key (a header token's sessions end with the process), and the session
+    lasts ``seconds``."""
     now = time.time()
     with _lock:
         held = _links.pop(code, None)
     if held is None or held[0] <= now:
         return None
-    return _sign(db_path, held[1], int(now) + SESSION_SECONDS, bearer, key)
+    return _sign(db_path, held[1], int(now) + seconds, bearer, key)
 
 
-def session(value: str, db_path: str, bearer: str = "", key: bytes | None = None) -> tuple[Scope, str | None] | None:
+def session(
+    value: str, db_path: str, bearer: str = "", key: bytes | None = None, seconds: int = SESSION_SECONDS
+) -> tuple[Scope, str | None] | None:
     """The viewer a cookie stands for, and a renewed cookie value once half of it
     has passed (else None); None for a cookie that is forged, expired, or bound to a
     token or a client that is gone."""
@@ -209,6 +229,14 @@ def session(value: str, db_path: str, bearer: str = "", key: bytes | None = None
         if version != _VERSION:
             return None
         owner = _unb64(owner_b64).decode()
+        # The owner as the server wrote it: the decoder drops padding and
+        # characters outside its alphabet, giving one session several spellings.
+        if _b64(owner.encode()) != owner_b64:
+            return None
+        # Digits only, without a leading zero, and few: int() would also take a
+        # sign, "_", spaces and zeros, giving one session several spellings.
+        if not (until_text.isascii() and until_text.isdigit()) or until_text.startswith("0") or len(until_text) > 12:
+            return None
         until = int(until_text)
     except ValueError:
         return None
@@ -221,8 +249,8 @@ def session(value: str, db_path: str, bearer: str = "", key: bytes | None = None
     if until <= now:
         return None
     renewed = None
-    if until - now < SESSION_SECONDS / 2:
-        renewed = _sign(db_path, owner, int(now) + SESSION_SECONDS, bearer, key)
+    if until - now < seconds / 2:
+        renewed = _sign(db_path, owner, int(now) + seconds, bearer, key)
     return _viewer(owner), renewed
 
 
@@ -249,21 +277,94 @@ def _cookie(headers: list) -> str:
     return found[0] if len(found) == 1 else ""
 
 
+class HeaderDoor:
+    """Sessions held in the tab and sent in a header, for a plain-http address.
+
+    The code is redeemed as the cookie's is, so a session is bound to its client
+    the same way, but the value goes back to the page in the answer instead of a
+    cookie, and is signed with a key made for this process: it opens nothing once
+    the server stops, and lasts ``HEADER_SESSION_SECONDS``.
+    """
+
+    seconds = HEADER_SESSION_SECONDS
+
+    def __init__(self, db_path: str, bearer: str = ""):
+        self.db_path = db_path
+        self.bearer = bearer
+        self.key = secrets.token_bytes(32)
+        self.page = web.PageKey()
+
+    def redeem(self, code: str) -> str | None:
+        return redeem(code, self.db_path, self.bearer, key=self.key, seconds=self.seconds)
+
+    def session(self, value: str) -> tuple[Scope, str | None] | None:
+        return session(value, self.db_path, self.bearer, key=self.key, seconds=self.seconds)
+
+    def holder(self, value: str) -> str:
+        """Whose a valid session is: the client it was opened for. Each client's pages
+        get a page key of their own, so one client cannot answer another's proofs."""
+        return _unb64(value.split(".")[1]).decode()
+
+
+def _header(headers: list, name: bytes) -> str:
+    for k, v in headers:
+        if k == name:
+            return v.decode("latin-1")
+    return ""
+
+
+def _same_origin(headers: list, origins: frozenset[str]) -> bool:
+    """Whether a request to open a session comes from this dashboard's page, or
+    from no page.
+
+    A browser says where a request comes from in Sec-Fetch-Site, worked out from
+    the page's address and the request's (so a proxy that rewrites Host does not
+    change it), and in Origin on a POST. A request a page on another site makes is
+    refused. A client that is not a browser sends neither. ``origins`` are the
+    addresses the page is served at, besides the one the request names as its Host."""
+    site = _header(headers, b"sec-fetch-site")
+    if site and site != "same-origin":
+        return False
+    origin = _header(headers, b"origin").lower()
+    if not origin:
+        return True
+    host = _header(headers, b"host").lower()
+    return origin in origins or origin in (f"http://{host}", f"https://{host}")
+
+
+def _bearer(headers: list) -> str:
+    scheme, _, value = _header(headers, b"authorization").partition(" ")
+    return value.strip() if scheme.lower() == "bearer" else ""
+
+
 def make_app(
     db_path: str,
     health: Callable[[asyncio.AbstractEventLoop], Callable[[], dict]] | None = None,
     bearer: str = "",
+    door=None,
+    again: str = "Ask your agent to open the dashboard again.",
+    origins: frozenset[str] = frozenset(),
 ):
     """The ASGI app for ``PREFIX``; it checks its own session, not the bearer token.
 
     ``bearer`` is the server's token when it runs without an ACL: a session is bound
     to it as a client's is to the client's.
 
+    ``door`` holds the sessions in a header instead of a cookie (``HeaderDoor``, or
+    the local service's ``loopback.Door``): ``redeem(code)`` opens one and
+    ``session(value)`` reads one. Without it the session is a cookie, which an
+    https address keeps to itself; with it the page cannot be installed as an app,
+    since its origin may be held by another program between two of its visits.
+    ``again`` is what a request without a session is told. ``origins`` are the
+    addresses the page is served at (the public address), for the check of where a
+    request to open a session comes from.
+
     ``health`` makes the store's health report for the server's running loop; the
     report waits on that loop, so it is called from a worker thread.
     """
     name = api.store_name(db_path)  # bug-861: cut at either separator
     checking = api.OneCheck()  # bug-1032: one health check at a time
+    static = web.static_files(installable=door is None)
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
@@ -272,12 +373,13 @@ def make_app(
                 await send({"type": "websocket.close", "code": 1008})
             return
         head = scope.get("method") == "HEAD"
+        headers = scope.get("headers", [])
 
         async def respond(send, code: int, body: bytes, ctype: str, extra: list | None = None) -> None:
-            headers = [(b"content-type", ctype.encode()), (b"content-length", str(len(body)).encode())]
-            headers += [(k.lower().encode(), v.encode()) for k, v in web._HEADERS.items()]
-            headers += extra or []
-            await send({"type": "http.response.start", "status": code, "headers": headers})
+            out = [(b"content-type", ctype.encode()), (b"content-length", str(len(body)).encode())]
+            out += [(k.lower().encode(), v.encode()) for k, v in web._HEADERS.items()]
+            out += extra or []
+            await send({"type": "http.response.start", "status": code, "headers": out})
             # A HEAD answer states the length of the body it leaves out.
             await send({"type": "http.response.body", "body": b"" if head else body})
 
@@ -288,30 +390,61 @@ def make_app(
         # Whether the router strips the mount point or not, read the path below it.
         if path.startswith(PREFIX):
             path = path[len(PREFIX):]
-        if scope.get("method") not in ("GET", "HEAD"):
-            return await as_json(send, 405, {"error": "This dashboard only reads."})
         if path == "/api/session":
-            # Opening a session uses the code up, which a HEAD request must not do.
-            if head:
-                return await as_json(send, 405, {"error": "Open a session with GET."})
-            code = dict(scope.get("headers", [])).get(b"x-dashboard-code", b"").decode("latin-1")
-            value = redeem(code, db_path, bearer)
+            # Opening a session uses the code up, so only a POST does it: a link or
+            # an image elsewhere cannot, and a HEAD request does not.
+            if scope.get("method") != "POST":
+                return await as_json(send, 405, {"error": "Open a session with POST."}, [(b"allow", b"POST")])
+            if not _same_origin(headers, origins):
+                return await as_json(send, 403, {"error": "A session opens only from this dashboard's own page."})
+            code = _header(headers, b"x-dashboard-code")
+            value = redeem(code, db_path, bearer) if door is None else door.redeem(code)
             if value is None:
                 return await as_json(send, 410, {"error": "This link has been used or has expired."})
-            return await respond(send, 204, b"", "text/plain", [_set_cookie(value, SESSION_SECONDS)])
+            if door is None:
+                return await respond(send, 204, b"", "text/plain", [_set_cookie(value, SESSION_SECONDS)])
+            # bug-952: a token the page keeps for its tab, not a cookie, which a
+            # browser sends to every program on the same host whatever its port.
+            # What an earlier page at this address left in this browser's storage
+            # is cleared as it signs in (it is not a defence: a service worker can
+            # drop this header).
+            return await as_json(
+                send,
+                200,
+                {"token": value, "expires_in_seconds": door.seconds},
+                [(b"clear-site-data", b'"cache", "storage"')],
+            )
+        if scope.get("method") not in ("GET", "HEAD"):
+            return await as_json(send, 405, {"error": "This dashboard only reads."})
         if path == "/api/logout":
-            # The session lives in the cookie, so signing out is the browser dropping it.
-            return await respond(send, 204, b"", "text/plain", [_set_cookie("", 0)])
-        if path in web._STATIC:
-            file, ctype = web._STATIC[path]
-            return await respond(send, 200, web._static(file), ctype)
+            # The session lives in the cookie or the tab, so signing out is the
+            # browser dropping it.
+            return await respond(send, 204, b"", "text/plain", [_set_cookie("", 0)] if door is None else [])
+        if path in static:
+            file, ctype = static[path]
+            return await respond(send, 200, web.static_body(file, installable=door is None), ctype)
         if not path.startswith("/api/"):
             return await as_json(send, 404, {"error": "not found"})
-        held = session(_cookie(scope.get("headers", [])), db_path, bearer)
+        q = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
+        if path == "/api/proof" and door is not None:
+            # A page holding its session in the tab proves the server before it
+            # sends it anything, the session included (a cookie session's https
+            # address proves the server).
+            return await as_json(send, *door.page.answer(q))
+        if door is None:
+            held = session(_cookie(headers), db_path, bearer)
+        else:
+            value = _bearer(headers)
+            held = door.session(value) if value else None
         if held is None:
-            return await as_json(send, 401, {"error": "Ask your agent to open the dashboard again."})
+            return await as_json(send, 401, {"error": again})
         viewer, renewed = held
-        renew = [_set_cookie(renewed, SESSION_SECONDS)] if renewed else []
+        if not renewed:
+            renew = []
+        elif door is None:
+            renew = [_set_cookie(renewed, SESSION_SECONDS)]
+        else:
+            renew = [(RENEWED_HEADER.encode(), renewed.encode())]
         if path == "/api/health":
             # The store's health counts records of every agent; only a viewer who
             # reads every agent sees it.
@@ -326,7 +459,8 @@ def make_app(
                 logger.warning("the dashboard's health check did not finish: %s", e)
                 return await as_json(send, 502, {"error": "The health check did not finish."}, renew)
             return await as_json(send, 200, out, renew)
-        q = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
+        if path == "/api/key" and door is not None:
+            return await as_json(send, 200, door.page.given(door.holder(value)), renew)
         code, out = await asyncio.to_thread(web.answer, db_path, path, q, name, viewer)
         return await as_json(send, code, out, renew)
 

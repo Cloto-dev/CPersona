@@ -158,10 +158,10 @@ _LAZY = (
 @pytest.mark.parametrize(
     ("rel", "transform"),
     [
-        ("dashboard/local.py", lambda s: _MODULE_LEVEL + s),
+        ("dashboard/loopback.py", lambda s: _MODULE_LEVEL + s),
         ("dashboard/store.py", lambda s: s + _LAZY),
     ],
-    ids=["module-level-in-local", "lazy-in-store"],
+    ids=["module-level-in-loopback", "lazy-in-store"],
 )
 def test_bug_841_gate13_sees_dashboard_imports(tmp_path, rel, transform):
     gates = _gates_module()
@@ -174,5 +174,5 @@ def test_bug_841_gate13_unmodified_copy_is_green(tmp_path):
     # Control for the planted cases above: the copy alone passes, so their failure is the
     # planted import and not the copy.
     gates = _gates_module()
-    gates.PKG = _tree_with(tmp_path, "dashboard/local.py", lambda s: s)
+    gates.PKG = _tree_with(tmp_path, "dashboard/loopback.py", lambda s: s)
     gates.test_excluded_vendored_modules_are_unreachable()

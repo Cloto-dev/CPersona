@@ -1,12 +1,13 @@
 """The dashboard's entry points: the command line, the remote dashboard and the read API.
 
 bug-981: ``cpersona dashboard --db ~/...`` read the store at the path with "~"
-expanded, but took the key that signs its sign-in proofs from beside the path
-without the expansion, a folder named "~" under the working directory. The remote
-dashboard did the same with the server's path.
+expanded, but took the key that signed its sign-in proofs from beside the path
+without the expansion, a folder named "~" under the working directory (the proofs
+went with the fixed-port dashboard in 2.7.0a2; the command line still names the
+store by its expanded path). The remote dashboard did the same with the server's path.
 
 bug-1016: the command line printed the address that carries the dashboard's token,
-and the one carrying its sign-in code, whatever stdout was; a shortcut started
+or the one carrying its sign-in code, whatever stdout was; a shortcut started
 without a terminal sends stdout to a log.
 
 bug-1032: the remote dashboard's store-health route ran any number of checks at
@@ -32,7 +33,7 @@ import pytest_asyncio
 
 from cpersona import acl, config, database, server
 from cpersona import known_stores as stores
-from cpersona.dashboard import api, local, remote, web
+from cpersona.dashboard import api, remote, web
 from cpersona.dashboard.__main__ import main as dashboard_main
 from cpersona.dashboard.scope import Scope
 
@@ -89,38 +90,17 @@ def _tilde_layout(tmp_path, monkeypatch):
 # --- bug-981 -------------------------------------------------------------------------
 
 
-def test_bug_981_a_key_under_a_literal_tilde_does_not_sign_the_command_lines_proofs(tmp_path, monkeypatch):
-    real, literal = _tilde_layout(tmp_path, monkeypatch)
-    seen = {}
-
-    def make_server(path, port, **kw):
-        seen["db"], seen["sessions"] = path, kw["local"]
-        raise OSError("stop here")
-
-    monkeypatch.setattr(web, "make_server", make_server)
-    assert dashboard_main(["--db", "~/s.db", "--port", "0", "--no-browser"]) == 2
-    assert seen, "the dashboard did not open the store at ~/s.db"
-    sessions = seen["sessions"]
-    for action in ("code", "stop"):
-        forged = local.proof(literal, action, 48700)
-        assert not sessions.proof_ok(action, forged, 48700), f"a key under <cwd>/~ signs the {action} proof"
-    # The owner's own command line, naming the store as it is, still passes.
-    assert sessions.proof_ok("code", local.proof(real, "code", 48700), 48700)
-
-
 def test_bug_981_the_command_line_names_the_store_by_its_resolved_path(tmp_path, monkeypatch):
     real, _literal = _tilde_layout(tmp_path, monkeypatch)
     seen = {}
 
-    def make_server(path, port, **kw):
-        seen["db"], seen["sessions"] = path, kw["local"]
+    def make_server(path, *a, **kw):
+        seen["db"] = path
         raise OSError("stop here")
 
     monkeypatch.setattr(web, "make_server", make_server)
-    assert dashboard_main(["--db", "~/s.db", "--port", "0", "--no-browser"]) == 2
+    assert dashboard_main(["--db", "~/s.db", "--no-browser"]) == 2
     assert seen.get("db") == real
-    # A second run naming it by its full path (as the shortcut does) finds this one.
-    assert seen["sessions"].store == local.store_id(real)
     # Noted as it is, so `cpersona dashboard` with no --db opens it next time.
     assert stores.known()[0]["path"] == real
 
@@ -139,7 +119,7 @@ def test_bug_981_the_remote_dashboard_takes_its_key_from_beside_the_store_it_rea
 
 
 def _first_start(monkeypatch, db):
-    """Run the command line's first start without serving; return what it made."""
+    """Run the command line serving the file itself, without serving; return what it made."""
     seen = {"opened": []}
     real = web.make_server
 
@@ -155,60 +135,62 @@ def _first_start(monkeypatch, db):
     return seen
 
 
-def _secrets(seen) -> tuple[str, str]:
-    token = seen["url"].split("#t=", 1)[1]
-    code = seen["opened"][-1].split("#c=", 1)[1] if seen["opened"] else None
-    return token, code
-
-
-def test_bug_1016_started_without_a_terminal_it_prints_neither_secret(tmp_path, monkeypatch, capsys):
+def test_bug_1016_started_without_a_terminal_it_prints_no_secret(tmp_path, monkeypatch, capsys):
     db = _copy_store(tmp_path / "a.db")
     seen = _first_start(monkeypatch, db)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
-    assert dashboard_main(["--db", db, "--port", "0"]) == 0
+    assert dashboard_main(["--db", db]) == 0
     out = capsys.readouterr().out
-    token, code = _secrets(seen)
+    token = seen["url"].split("#t=", 1)[1]
     assert token not in out, "the token is printed to a stdout that is not a terminal"
-    assert code and code not in out, "the sign-in code is printed to a stdout that is not a terminal"
-    # The browser still got the code, and the output still says where the dashboard is.
-    port = seen["url"].split(":")[2].split("/")[0]
-    assert f"(read-only): http://127.0.0.1:{port}/\n" in out
+    # The browser still got the token, and the output still says where the dashboard is.
+    assert seen["opened"] == [seen["url"]]
+    assert f"(read-only): {seen['url'].partition('#')[0]}\n" in out
 
 
-def test_bug_1016_a_second_run_without_a_terminal_does_not_print_the_code(tmp_path, monkeypatch, capsys):
+def test_bug_1016_a_link_from_the_service_without_a_terminal_does_not_print_the_code(tmp_path, monkeypatch, capsys):
+    from cpersona import service, service_proof
+    from cpersona.dashboard import client
+
     db = _copy_store(tmp_path / "a.db")
+    link = f"http://{'c3' * 16}.localhost:48799/dashboard/#c=one-time-code-1016-xxxx"
+    monkeypatch.setattr(client, "reader_for", lambda path: client.ServiceReader({}))
+    monkeypatch.setattr(
+        client.ServiceReader, "connect", lambda self: service.Service("k", "http://127.0.0.1:48799/mcp/", "t", 1, False)
+    )
+
+    class _Answer:
+        status_code = 200
+
+        def json(self):
+            return {"url": link}
+
+    monkeypatch.setattr(service_proof, "request", lambda *a, **kw: _Answer())
     opened = []
-    monkeypatch.setattr(local, "probe", lambda port: {"app": local.APP, "store": local.store_id(db)})
-    monkeypatch.setattr(local, "ask", lambda port, action, path: (200, {"code": "one-time-code-1016"}))
     monkeypatch.setattr(web, "browser_address", lambda url: opened.append(url) or "about:blank")
     monkeypatch.setattr(webbrowser, "open", lambda url: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
-    assert dashboard_main(["--db", db, "--port", "48799"]) == 0
-    assert opened == ["http://127.0.0.1:48799/#c=one-time-code-1016"]
+    assert dashboard_main(["--db", db]) == 0
+    assert opened == [link]
     assert "one-time-code-1016" not in capsys.readouterr().out
 
 
-def test_bug_1016_with_no_browser_both_are_printed_for_scripts(tmp_path, monkeypatch, capsys):
+def test_bug_1016_with_no_browser_the_token_address_is_printed_for_scripts(tmp_path, monkeypatch, capsys):
     db = _copy_store(tmp_path / "a.db")
     seen = _first_start(monkeypatch, db)
-    printed = []
     monkeypatch.setattr(web, "browser_address", lambda url: pytest.fail("a browser was opened"))
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
-    monkeypatch.setattr(local.Sessions, "issue", lambda self: printed.append("code-for-scripts") or "code-for-scripts")
-    assert dashboard_main(["--db", db, "--port", "0", "--no-browser"]) == 0
-    out = capsys.readouterr().out
-    assert f"Token address (for scripts): {seen['url']}\n" in out
-    assert "/#c=code-for-scripts\n" in out and printed
+    assert dashboard_main(["--db", db, "--no-browser"]) == 0
+    assert f"(read-only): {seen['url']}\n" in capsys.readouterr().out
 
 
-def test_bug_1016_in_a_terminal_both_are_printed(tmp_path, monkeypatch, capsys):
+def test_bug_1016_in_a_terminal_the_token_address_is_printed(tmp_path, monkeypatch, capsys):
     db = _copy_store(tmp_path / "a.db")
     seen = _first_start(monkeypatch, db)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    assert dashboard_main(["--db", db, "--port", "0"]) == 0
-    out = capsys.readouterr().out
-    token, code = _secrets(seen)
-    assert f"#t={token}\n" in out and f"#c={code}\n" in out
+    assert dashboard_main(["--db", db]) == 0
+    token = seen["url"].split("#t=", 1)[1]
+    assert f"#t={token}\n" in capsys.readouterr().out
 
 
 def test_bug_1016_without_any_stdout_it_still_starts(tmp_path, monkeypatch):
@@ -216,7 +198,7 @@ def test_bug_1016_without_any_stdout_it_still_starts(tmp_path, monkeypatch):
     db = _copy_store(tmp_path / "a.db")
     seen = _first_start(monkeypatch, db)
     monkeypatch.setattr(sys, "stdout", None)
-    assert dashboard_main(["--db", db, "--port", "0"]) == 0
+    assert dashboard_main(["--db", db]) == 0
     assert seen["opened"]
 
 
@@ -243,10 +225,10 @@ def remote_app(monkeypatch):
     return build
 
 
-async def _get(app, path, headers=()):
+async def _get(app, path, headers=(), method="GET"):
     messages = []
     scope = {
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "https",
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "https",
         "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"",
         "headers": [(k.lower().encode(), v.encode()) for k, v in headers],
         "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8402),
@@ -266,7 +248,7 @@ async def _get(app, path, headers=()):
 
 async def _login(app) -> str:
     code = remote.issue_link("")
-    status, headers, _ = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)])
+    status, headers, _ = await _get(app, "/dashboard/api/session", headers=[("x-dashboard-code", code)], method="POST")
     assert status == 204
     return headers["set-cookie"].split(";")[0]
 

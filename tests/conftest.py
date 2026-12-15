@@ -18,7 +18,9 @@ flags, so it rarely ran at all).
    closes that gap. See ``test_embedding_path.py``.
 """
 import atexit
+import base64
 import hashlib
+import hmac
 import logging
 import os
 import shutil
@@ -106,6 +108,14 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
 _FAKE_DIM = 64
+
+
+def page_proof(key_text: str, nonce: str) -> str:
+    """A dashboard server's proof of a page's nonce, made here from the wire format
+    the page checks (an HMAC of the label, a NUL and the nonce, in base64url)."""
+    key = base64.urlsafe_b64decode(key_text + "=" * (-len(key_text) % 4))
+    mac = hmac.new(key, b"cpersona-dashboard-proof-v1\0" + nonce.encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(mac).decode().rstrip("=")
 
 
 def fake_embed_one(text: str) -> list[float]:
