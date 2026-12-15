@@ -24,8 +24,8 @@ the dashboard itself instead, reading the file read-only, until it is stopped
 ``--remote`` opens the dashboard of the remote server this machine's stdio proxy
 reaches instead: it asks the server, at ``CPERSONA_REMOTE_URL`` with
 ``CPERSONA_AUTH_TOKEN``, for a one-time link and opens the browser on it. It sends
-the token only to an https address. A connection an identity provider signs in has
-no token here; the server answers with its sign-in page, which the person opens.
+the token only to an https address. When the token is one an identity provider
+issued, the server answers with its page's sign-in instead, which the command opens.
 
 Exit codes: 0 when the dashboard was opened or ran, or a shortcut was made or
 removed; 2 when the database cannot be read, the store's service could not be
@@ -61,8 +61,13 @@ _EARLIER_DOMAIN = b"cpersona-dashboard-local"
 
 _LINK = re.compile(r"http://[0-9a-f]{32}\.localhost:[0-9]{1,5}/dashboard/#c=[A-Za-z0-9_-]{16,64}")
 #: What a remote server's link and sign-in page look like; anything else is not opened.
-_REMOTE_LINK = re.compile(r"https://[^\s#?\\@]+/dashboard/#c=[A-Za-z0-9_-]{16,64}")
-_REMOTE_SIGN_IN = re.compile(r"https://[^\s#?\\@]+/dashboard/login")
+#: A host name or a bracketed IPv6 address, a port, and plain path segments: nothing
+#: a terminal or a shell would read as more than an address.
+_REMOTE_BASE = (
+    r"https://(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~%-]+)*"
+)
+_REMOTE_LINK = re.compile(_REMOTE_BASE + r"/dashboard/#c=[A-Za-z0-9_-]{16,64}")
+_REMOTE_SIGN_IN = re.compile(_REMOTE_BASE + r"/dashboard/login")
 #: How long the command waits for a remote server's answer.
 REMOTE_SECONDS = 15.0
 

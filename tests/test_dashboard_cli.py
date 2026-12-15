@@ -389,9 +389,12 @@ async def test_open_dashboard_says_it_is_deprecated_and_what_replaces_it():
         embedded.stop_all()
     assert out["ok"] and "2.7" in out["deprecated"] and "cpersona dashboard" in out["deprecated"]
     # Over HTTP the plain `cpersona dashboard` (this machine's store) would not reach
-    # that server: the remote notice points at `--remote` and the page's sign-in.
+    # that server: the remote notice points at `--remote` and the page's sign-in. The
+    # tool's description names no command (bug-977, tests/test_270a2_shipped_docs.py),
+    # so the command is named only in the answer's note.
+    assert "`cpersona dashboard --remote`" in server._REMOTE_DEPRECATED
+    assert "without an agent" in server._OPEN_REMOTE_DASHBOARD_DESCRIPTION
     for text in (server._REMOTE_DEPRECATED, server._OPEN_REMOTE_DASHBOARD_DESCRIPTION):
-        assert "`cpersona dashboard --remote`" in text
         assert "sign in on the dashboard's page" in text or "signing in on the dashboard's page" in text
         assert "only way to sign in" not in text and "`cpersona dashboard`" not in text
 

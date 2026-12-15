@@ -73,6 +73,18 @@ _VERSION = "v1"
 _DOMAIN = b"cpersona-dashboard-session"
 
 _lock = threading.Lock()
+# When a failed sign-in was last logged at warning: anyone can send the requests
+# that fail, so the log is not theirs to fill.
+_sign_in_warned = [0.0]
+
+
+def _sign_in_failure(message: str, e: Exception) -> None:
+    now = time.monotonic()
+    if now - _sign_in_warned[0] >= 60:
+        _sign_in_warned[0] = now
+        logger.warning(message + " (further failures within a minute are logged at debug)", e)
+    else:
+        logger.debug(message, e)
 # code -> (expiry, owner)
 _links: dict[str, tuple[float, str]] = {}
 _key: bytes | None = None
@@ -525,7 +537,7 @@ async def _sign_in_route(signing_in, path, scope, headers, send, respond, as_jso
         try:
             url, state = await signing_in.begin()
         except sign_in.ProviderUnavailable as e:
-            logger.warning("a dashboard sign-in could not start: %s", e)
+            _sign_in_failure("a dashboard sign-in could not start: %s", e)
             return await respond(send, 303, b"", "text/plain", [(b"location", failed)])
         return await respond(
             send, 302, b"", "text/plain", [(b"location", url.encode()), _set_login_cookie(state, sign_in.LOGIN_SECONDS)]
@@ -535,7 +547,7 @@ async def _sign_in_route(signing_in, path, scope, headers, send, respond, as_jso
     try:
         value = await signing_in.finish(query, _cookie(headers, sign_in.LOGIN_COOKIE))
     except (sign_in.SignInFailed, sign_in.ProviderUnavailable) as e:
-        logger.warning("a dashboard sign-in did not finish: %s", e)
+        _sign_in_failure("a dashboard sign-in did not finish: %s", e)
         return await respond(send, 303, b"", "text/plain", [(b"location", failed), done])
     return await respond(
         send,

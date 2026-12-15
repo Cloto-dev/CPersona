@@ -299,6 +299,15 @@ def _sign_in_section(
             f"ACL {SIGN_IN_SECTION}: the client row {owner!r} is per_subject, and the dashboard "
             "does not open for a per-subject client yet"
         )
+    # The dashboard only reads, and the provider's tokens for this client also reach
+    # the MCP endpoint with the row's grants: more than read would be a way to write
+    # that nobody asked for.
+    above = sorted(agent for agent, level in grants_by_client[owner].items() if level > PERM_READ)
+    if above:
+        raise AclConfigError(
+            f"ACL {SIGN_IN_SECTION}: the client row {owner!r} grants more than read on {above}; "
+            "the dashboard's sign-in client may only read"
+        )
     return sign_in
 
 

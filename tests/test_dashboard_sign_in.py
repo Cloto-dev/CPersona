@@ -8,11 +8,13 @@ client's row goes, and when the person signs out; and a link may no longer open 
 session for a client an identity provider asserts.
 """
 
+import asyncio
 import base64
 import contextlib
 import hashlib
 import json
 import logging
+import os
 import secrets
 import sqlite3
 from types import SimpleNamespace
@@ -222,6 +224,7 @@ def test_the_section_names_the_client_and_takes_its_secret_from_the_environment(
         ({"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": SECRET, "extra": 1}, None, "exactly"),
         ({"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": ""}, None, "non-empty"),
         ({"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": SECRET + "\n"}, None, "whitespace"),
+        ({"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": SECRET}, [{"client_id": OWNER, "token": None, "grants": {"a": "read", "*": "read-write"}}], "more than read on ['*']"),
     ],
 )
 def test_a_section_that_cannot_sign_anyone_in_stops_the_start(tmp_path, section, rows, said):
@@ -268,6 +271,7 @@ async def test_a_sign_in_runs_the_code_flow_with_pkce_and_opens_a_session_for_th
     assert form["redirect_uri"] == f"{PUBLIC}/dashboard/callback" and form["resource"] == RESOURCE
     digest = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).decode().rstrip("=")
     assert digest == q["code_challenge"]
+    assert len(form["code_verifier"]) >= 43 and form["code_verifier"] not in login + where.geturl()
     assert auth["Authorization"] == "Basic " + base64.b64encode(f"{CLIENT_ID}:{SECRET}".encode()).decode()
 
     # The session reads what the client's row grants: agent a, not b.
@@ -394,6 +398,8 @@ async def test_a_renewal_that_names_another_person_or_client_ends_the_session(si
     signing.idp.answer = lambda form: signing.idp.grant(form, client_id=client_id, subject=subject)
     assert (await _overview(signing, cookie))[0] == 401
     assert signing.sign_in.sessions.count() == 0
+    # Neither the kept refresh token nor the one the renewal answered stays usable.
+    assert sorted(await _revoked(signing)) == ["ref-1", "ref-2"]
 
 
 @pytest.mark.asyncio
@@ -421,13 +427,21 @@ async def test_two_requests_at_once_renew_once(signing):
 # ---- The session's own limits
 
 
+async def _swept_just_before(t, when):
+    """Have the store sweep its ended sessions 30 seconds before ``when`` (another
+    person signs in), so at ``when`` only the session's own check can end it."""
+    t.clock[0] = when - 30
+    await _sign_in_as(t, "bob")
+    t.clock[0] = when
+
+
 @pytest.mark.asyncio
 async def test_a_session_unused_for_the_idle_time_ends(signing):
     signing.idp.lifetime = 30 * 86400  # no renewal in the way
     cookie = await _sign_in(signing)
     signing.clock[0] += sign_in.IDLE_SECONDS - 1
     assert (await _overview(signing, cookie))[0] == 200
-    signing.clock[0] += sign_in.IDLE_SECONDS
+    await _swept_just_before(signing, signing.clock[0] + sign_in.IDLE_SECONDS)
     assert (await _overview(signing, cookie))[0] == 401
 
 
@@ -439,7 +453,7 @@ async def test_a_session_used_all_along_still_ends_at_the_absolute_time(signing)
     while signing.clock[0] + 3600 < started + sign_in.ABSOLUTE_SECONDS:
         signing.clock[0] += 3600
         assert (await _overview(signing, cookie))[0] == 200
-    signing.clock[0] = started + sign_in.ABSOLUTE_SECONDS
+    await _swept_just_before(signing, started + sign_in.ABSOLUTE_SECONDS)
     assert (await _overview(signing, cookie))[0] == 401
 
 
@@ -482,13 +496,126 @@ async def _sign_in_as(t, subject):
 
 
 @pytest.mark.asyncio
-async def test_sign_ins_under_way_are_held_to_a_number(signing):
-    _, oldest, _ = await _begin(signing)
-    for _ in range(sign_in.MAX_PENDING):
+async def test_sign_ins_others_start_do_not_push_out_one_under_way(signing):
+    # Starting one needs no credential, so the server keeps nothing for it.
+    _, state, _ = await _begin(signing)
+    for _ in range(sign_in.MAX_SPENT * 2):
         await _begin(signing)
-    assert len(signing.sign_in._pending) == sign_in.MAX_PENDING
-    _, headers, _, _ = await _call(signing.app, "/dashboard/callback", query=f"code=c&state={oldest}".encode(), headers=[("cookie", f"{sign_in.LOGIN_COOKIE}={oldest}")])
+    _, headers, _, _ = await _call(signing.app, "/dashboard/callback", query=f"code=c&state={state}".encode(), headers=[("cookie", f"{sign_in.LOGIN_COOKIE}={state}")])
+    assert headers["location"] == f"{PUBLIC}/dashboard/"
+
+
+@pytest.mark.asyncio
+async def test_a_state_this_server_did_not_sign_opens_nothing(signing):
+    _, state, _ = await _begin(signing)
+    nonce, until, mac = state.split(".")
+    for bad in (
+        f"{nonce}.{int(until) + 3600}.{mac}",  # a later end under the first one's signature
+        f"{nonce}.{until}.{mac[:-1]}{'B' if mac[-1] == 'A' else 'A'}",
+        f"{secrets.token_urlsafe(32)}.{until}.{mac}",
+        nonce,
+    ):
+        _, headers, _, _ = await _call(signing.app, "/dashboard/callback", query=f"code=c&state={bad}".encode(), headers=[("cookie", f"{sign_in.LOGIN_COOKIE}={bad}")])
+        assert headers["location"].endswith("#signin=failed"), bad
+    assert signing.idp.token_posts() == []
+
+
+@pytest.mark.asyncio
+async def test_the_used_states_remembered_are_held_to_a_number(signing):
+    states = [(await signing.sign_in.begin())[1] for _ in range(sign_in.MAX_SPENT + 1)]
+    assert all(signing.sign_in._spend(state) for state in states)
+    assert len(signing.sign_in._spent) == sign_in.MAX_SPENT
+    assert not signing.sign_in._spend(states[-1])
+
+
+# ---- Whatever ends a session revokes its refresh token
+
+
+async def _revoked(t):
+    """The refresh tokens revoked at the provider, once the ones sent in the background are done."""
+    while t.sign_in._revoking:
+        await asyncio.gather(*list(t.sign_in._revoking))
+    return [p[1]["token"] for p in t.idp.posts if p[0] == METADATA["revocation_endpoint"]]
+
+
+def _kept(t):
+    return [r for (r,) in t.sign_in.sessions._db().execute("SELECT refresh FROM sessions ORDER BY started")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["idle", "row", "cap", "unvisited-on-sign-in", "unvisited-on-use"])
+async def test_a_session_the_server_ends_has_its_refresh_token_revoked(signing, how):
+    signing.idp.lifetime = 30 * 86400  # no renewal in the way
+    cookie = await _sign_in(signing)
+    [refresh] = _kept(signing)
+    if how == "idle":
+        signing.clock[0] += sign_in.IDLE_SECONDS
+        assert (await _overview(signing, cookie))[0] == 401
+    elif how == "row":
+        acl.activate(_table(static_token="tok-owner-0123456789"))
+        assert (await _overview(signing, cookie))[0] == 401
+    elif how == "cap":
+        for _ in range(sign_in.MAX_PER_SUBJECT):
+            signing.clock[0] += 1
+            await _sign_in(signing)
+    elif how == "unvisited-on-sign-in":  # no one comes back to it
+        signing.clock[0] += sign_in.IDLE_SECONDS
+        await _sign_in_as(signing, "bob")
+    else:
+        signing.clock[0] += sign_in.IDLE_SECONDS - 100
+        other = await _sign_in_as(signing, "bob")
+        signing.clock[0] += 100
+        assert (await _overview(signing, other))[0] == 200
+    assert refresh in await _revoked(signing)
+    assert refresh not in _kept(signing)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["row", "client"])
+async def test_a_sign_in_that_opens_no_session_revokes_the_refresh_token_it_got(signing, why):
+    if why == "row":
+        acl.activate(_table(static_token="tok-owner-0123456789"))
+    else:
+        signing.idp.answer = lambda form: signing.idp.grant(form, client_id="oauth:https://idp.example:another-client")
+    _, state, _ = await _begin(signing)
+    _, headers, _, _ = await _call(signing.app, "/dashboard/callback", query=f"code=c&state={state}".encode(), headers=[("cookie", f"{sign_in.LOGIN_COOKIE}={state}")])
     assert headers["location"].endswith("#signin=failed")
+    assert await _revoked(signing) == ["ref-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_sessions_refresh_token_does_not_stay_in_the_file(signing):
+    signing.idp.lifetime = 30 * 86400
+    unique = "refresh-" + secrets.token_hex(16)
+    signing.idp.answer = lambda form: (lambda r: (r[0], {**r[1], "refresh_token": unique}))(signing.idp.grant(form))
+    cookie = await _sign_in(signing)
+    signing.clock[0] += sign_in.IDLE_SECONDS
+    assert (await _overview(signing, cookie))[0] == 401
+    with open(sign_in.path_for(signing.path), "rb") as f:
+        assert unique.encode() not in f.read()
+
+
+@pytest.mark.asyncio
+async def test_an_access_token_without_an_end_opens_no_session(signing):
+    def no_end(form):
+        status, body = signing.idp.grant(form)
+        signing.verifier.tokens[body["access_token"]].expires_at = None
+        return status, body
+
+    signing.idp.answer = no_end
+    _, state, _ = await _begin(signing)
+    _, headers, _, _ = await _call(signing.app, "/dashboard/callback", query=f"code=c&state={state}".encode(), headers=[("cookie", f"{sign_in.LOGIN_COOKIE}={state}")])
+    assert headers["location"].endswith("#signin=failed") and signing.sign_in.sessions.count() == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_sign_ins_reach_the_log_at_warning_once_a_minute(signing, caplog, monkeypatch):
+    monkeypatch.setattr(remote, "_sign_in_warned", [float("-inf")])
+    with caplog.at_level(logging.DEBUG, logger="cpersona.dashboard.remote"):
+        for _ in range(5):
+            await _call(signing.app, "/dashboard/callback", query=b"code=c&state=x")
+    failures = [r for r in caplog.records if "did not finish" in r.getMessage()]
+    assert len(failures) == 5 and [r.levelno for r in failures].count(logging.WARNING) == 1
 
 
 @pytest.mark.asyncio
@@ -547,7 +674,26 @@ async def test_metadata_that_is_not_this_issuers_or_not_usable_starts_no_sign_in
     signing.idp.metadata.update(change)
     status, headers, _, cookies = await _call(signing.app, "/dashboard/login")
     assert status == 303 and headers["location"].endswith("#signin=failed")
-    assert signing.sign_in._pending == {}
+    assert not any(c.startswith(sign_in.LOGIN_COOKIE + "=") for c in cookies)
+
+
+@pytest.mark.asyncio
+async def test_metadata_that_could_not_be_read_is_not_asked_for_again_at_once(signing):
+    asked = []
+
+    async def down(url):
+        asked.append(url)
+        return 503, b""
+
+    signing.sign_in.provider._get = down
+    for _ in range(5):
+        assert (await _call(signing.app, "/dashboard/login"))[1]["location"].endswith("#signin=failed")
+    once = len(asked)
+    assert once >= 1 and len(asked) == once  # one reading for all five
+    signing.sign_in.provider._get = signing.idp.get
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 303  # still remembered
+    signing.clock[0] += sign_in.METADATA_RETRY_SECONDS
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 302
 
 
 @pytest.mark.asyncio
@@ -633,8 +779,13 @@ async def test_the_server_offers_the_sign_in_when_everything_it_needs_is_there(d
     acl.activate(_table())
     idp = Idp(Verifier(), clock)
     monkeypatch.setattr(sign_in, "_http_get", idp.get)
+    made = []
+    real = server._oauth_verifier
+    monkeypatch.setattr(server, "_oauth_verifier", lambda *a: made.append(real(*a)) or made[-1])
     app = build(_table())
     assert isinstance(server._dashboard_signing_in, sign_in.SignIn)
+    # The sign-in verifies its tokens with the verifier the bearer check uses.
+    assert len(made) == 1 and server._dashboard_signing_in.verifier is made[0] is not None
     # Through the bearer check, which lets the dashboard's prefix through.
     status, headers, _, _ = await _call(app, "/dashboard/login")
     assert status == 302 and headers["location"].startswith(METADATA["authorization_endpoint"] + "?")
@@ -727,6 +878,9 @@ def test_the_command_sends_its_token_only_to_an_https_server(monkeypatch, remote
         httpx.Response(200, json={"url": "https://memory.example.com/elsewhere#c=" + "a" * 32}),
         httpx.Response(200, json={"url": "http://memory.example.com/dashboard/#c=" + "a" * 32}),
         httpx.Response(200, json={"url": "https://memory.example.com/dashboard/login"}),  # a sign-in page not said to be one
+        # A host a terminal would read as a control sequence, not an address.
+        httpx.Response(200, json={"url": "https://a\x1b]0;pwned\x07b/dashboard/#c=" + "a" * 32}),
+        httpx.Response(200, json={"url": "https://a\"b/dashboard/#c=" + "a" * 32}),
         httpx.Response(409, json={"error": "This connection signs in through an identity provider."}),
     ],
 )
@@ -773,4 +927,13 @@ def test_a_session_file_another_account_could_write_is_not_used(tmp_path):
     sessions = sign_in.Sessions(str(tmp_path / "store.db"))
     with pytest.raises(PermissionError):
         sessions.create(OWNER, "alice", 1.0, "r", 0.0)
+
+
+def test_a_journal_another_account_could_write_is_not_played_back(tmp_path):
+    journal = sign_in.path_for(str(tmp_path / "store.db")) + "-journal"
+    with open(journal, "wb"):
+        pass
+    os.chmod(journal, 0o666)
+    with pytest.raises(PermissionError):
+        sign_in.Sessions(str(tmp_path / "store.db")).count()
 

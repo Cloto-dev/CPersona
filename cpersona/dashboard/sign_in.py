@@ -8,7 +8,10 @@ the provider, with a client id and secret of its own (the access table's
 
 - ``GET /dashboard/login`` sends the browser to the provider with a ``state`` the
   browser also holds in a short-lived cookie, so a sign-in finishes only in the
-  browser that started it.
+  browser that started it. The server signs the state and derives the PKCE
+  verifier from it with a key it makes at start, so it keeps nothing for a
+  sign-in under way: anyone may start one, and none of theirs can push out
+  another person's.
 - ``GET /dashboard/callback`` trades the code for tokens and verifies the access
   token as every bearer token of this server is verified (issuer, audience,
   signature). The token has to name the sign-in client, whose row in the access
@@ -21,8 +24,10 @@ the provider, with a client id and secret of its own (the access table's
   life of one access token.
 - A session also ends ``IDLE_SECONDS`` after it was last used and
   ``ABSOLUTE_SECONDS`` after it began, whatever the provider says, since a
-  provider's refresh tokens may never expire. Signing out deletes it here and
-  revokes its refresh token at the provider.
+  provider's refresh tokens may never expire. Whatever ends a session (signing
+  out, those limits, the row's change, a cap) deletes it here and revokes its
+  refresh token at the provider; the file is written with ``secure_delete`` on, so
+  a deleted token does not stay in it.
 
 The sessions are kept in a SQLite file beside the store
 (``<db>.dashboard-sessions.db``), owner-only. It holds a hash of each session id,
@@ -43,7 +48,7 @@ import sqlite3
 import stat
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote_plus, urlencode, urlsplit
 
 from cpersona import acl, fileperms
@@ -57,15 +62,18 @@ IDLE_SECONDS = 8 * 3600
 ABSOLUTE_SECONDS = 7 * 86400
 #: How long a sign-in may take at the provider.
 LOGIN_SECONDS = 600
-#: Sign-ins under way kept at most; past it the oldest goes first. Starting one needs
-#: no credential, so what is bounded is the number kept, not who sends them.
-MAX_PENDING = 256
+#: Finished sign-ins remembered, so the same ``state`` is not used twice; past it
+#: the oldest is forgotten, which only lets that state be tried once more (its code
+#: has been used at the provider). No one else's sign-in depends on it.
+MAX_SPENT = 256
 #: Sessions one person keeps at most; past it their oldest goes first.
 MAX_PER_SUBJECT = 20
 #: An access token is replaced this long before it ends.
 RENEW_MARGIN_SECONDS = 30
 #: How long the provider's metadata is used before it is read again.
 METADATA_SECONDS = 3600
+#: How long metadata that could not be read is not asked for again.
+METADATA_RETRY_SECONDS = 30
 #: How much of one answer from the provider is read.
 MAX_ANSWER_BYTES = 64 * 1024
 HTTP_TIMEOUT_SECONDS = 10.0
@@ -136,7 +144,7 @@ class Held:
     started: float
     used: float
     access_until: float
-    refresh: str
+    refresh: str = field(repr=False)
 
 
 class Sessions:
@@ -146,6 +154,9 @@ class Sessions:
         self.path = path_for(db_path)
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
+        # The refresh tokens of sessions this store removed, for the caller to revoke.
+        self._ended: list[str] = []
+        self._pruned_at = 0.0
 
     def _db(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -157,7 +168,13 @@ class Sessions:
                 # would let them add a session of their choosing.
                 fileperms.create_private(self.path)
                 _require_private(self.path)
+                # A journal left beside it is played back when SQLite opens the file,
+                # so it is held to the same rule.
+                if os.path.lexists(self.path + "-journal"):
+                    _require_private(self.path + "-journal")
                 conn = sqlite3.connect(self.path, timeout=5, check_same_thread=False, isolation_level=None)
+            # A deleted session's refresh token is overwritten, not left in the file.
+            conn.execute("PRAGMA secure_delete = ON")
             conn.execute(_SCHEMA)
             self._conn = conn
         return self._conn
@@ -179,11 +196,12 @@ class Sessions:
                 (_hash(sid), owner, subject, now, now, access_until, refresh),
             )
             # One person's oldest sessions go first past the cap, never another's.
-            db.execute(
-                "DELETE FROM sessions WHERE owner = ? AND subject = ? AND id_hash NOT IN ("
-                "SELECT id_hash FROM sessions WHERE owner = ? AND subject = ? ORDER BY started DESC, rowid DESC LIMIT ?)",
-                (owner, subject, owner, subject, MAX_PER_SUBJECT),
-            )
+            past_cap = db.execute(
+                "SELECT id_hash, refresh FROM sessions WHERE owner = ? AND subject = ? "
+                "ORDER BY started DESC, rowid DESC LIMIT -1 OFFSET ?",
+                (owner, subject, MAX_PER_SUBJECT),
+            ).fetchall()
+            self._drop(db, past_cap)
         return SESSION_PREFIX + sid
 
     def get(self, value: str, now: float) -> Held | None:
@@ -193,6 +211,9 @@ class Sessions:
             return None
         with self._lock:
             db = self._db()
+            # Sessions no one comes back to are ended too, not only the one asked for.
+            if now - self._pruned_at >= TOUCH_SECONDS:
+                self._prune(db, now)
             row = db.execute(
                 "SELECT id_hash, owner, subject, started, used, access_until, refresh FROM sessions WHERE id_hash = ?",
                 (_hash(sid),),
@@ -201,7 +222,7 @@ class Sessions:
                 return None
             held = Held(*row)
             if now >= held.started + ABSOLUTE_SECONDS or now >= held.used + IDLE_SECONDS:
-                db.execute("DELETE FROM sessions WHERE id_hash = ?", (held.id_hash,))
+                self._drop(db, [(held.id_hash, held.refresh)])
                 return None
         return held
 
@@ -217,6 +238,12 @@ class Sessions:
                 "UPDATE sessions SET access_until = ?, refresh = ? WHERE id_hash = ?", (access_until, refresh, held.id_hash)
             )
 
+    def take_ended(self) -> list[str]:
+        """The refresh tokens of the sessions this store removed since the last call."""
+        with self._lock:
+            ended, self._ended = self._ended, []
+        return ended
+
     def end(self, id_hash: str) -> str | None:
         """Delete a session; its refresh token, to revoke, or None when there was none."""
         with self._lock:
@@ -229,11 +256,18 @@ class Sessions:
         with self._lock:
             return self._db().execute("SELECT count(*) FROM sessions").fetchone()[0]
 
-    @staticmethod
-    def _prune(db: sqlite3.Connection, now: float) -> None:
-        db.execute(
-            "DELETE FROM sessions WHERE started <= ? OR used <= ?", (now - ABSOLUTE_SECONDS, now - IDLE_SECONDS)
-        )
+    def _prune(self, db: sqlite3.Connection, now: float) -> None:
+        over = db.execute(
+            "SELECT id_hash, refresh FROM sessions WHERE started <= ? OR used <= ?",
+            (now - ABSOLUTE_SECONDS, now - IDLE_SECONDS),
+        ).fetchall()
+        self._drop(db, over)
+        self._pruned_at = now
+
+    def _drop(self, db: sqlite3.Connection, rows: list[tuple[str, str]]) -> None:
+        """Delete these ``(id_hash, refresh)`` sessions, keeping their refresh tokens to revoke."""
+        db.executemany("DELETE FROM sessions WHERE id_hash = ?", [(h,) for h, _r in rows])
+        self._ended.extend(r for _h, r in rows if r)
 
 
 def _require_private(path: str) -> None:
@@ -292,8 +326,8 @@ async def _http_get(url: str) -> tuple[int, bytes]:
 
 @dataclass(frozen=True)
 class Tokens:
-    access: str
-    refresh: str
+    access: str = field(repr=False)
+    refresh: str = field(repr=False)
 
 
 class Provider:
@@ -312,6 +346,8 @@ class Provider:
         self._now = now
         self._endpoints: Endpoints | None = None
         self._read_at = 0.0
+        # When the metadata last could not be read, and why.
+        self._failed: tuple[float, str] | None = None
         self._lock = asyncio.Lock()
 
     async def endpoints(self) -> Endpoints:
@@ -320,7 +356,16 @@ class Provider:
         async with self._lock:
             if self._endpoints is not None and self._now() - self._read_at < METADATA_SECONDS:
                 return self._endpoints
-            found = await self._read_metadata()
+            # Starting a sign-in needs no credential: while the provider cannot be
+            # read, a request does not send the server to read it again.
+            if self._failed is not None and self._now() - self._failed[0] < METADATA_RETRY_SECONDS:
+                raise ProviderUnavailable(self._failed[1])
+            try:
+                found = await self._read_metadata()
+            except ProviderUnavailable as e:
+                self._failed = (self._now(), str(e))
+                raise
+            self._failed = None
             self._endpoints, self._read_at = found, self._now()
             return found
 
@@ -444,10 +489,15 @@ class SignIn:
         self.redirect_uri = f"{public_url}{prefix}/callback"
         self.home = f"{public_url}{prefix}/"
         self.sessions = Sessions(db_path)
-        self._pending: dict[str, tuple[float, str]] = {}
-        self._pending_lock = threading.Lock()
+        # Signs each sign-in's state; made at start, so a restart ends sign-ins under way.
+        self._key = secrets.token_bytes(32)
+        # state -> when it would have ended, for the sign-ins already finished
+        self._spent: dict[str, float] = {}
+        self._spent_lock = threading.Lock()
         # session id hash -> [its renewal lock, the requests holding or waiting for it]
         self._renewing: dict[str, list] = {}
+        # Revocations sent without holding up the request that ended the session.
+        self._revoking: set[asyncio.Task] = set()
 
     @property
     def owner(self) -> str:
@@ -455,20 +505,46 @@ class SignIn:
 
     # ---- starting and finishing a sign-in
 
+    def _mac(self, label: bytes, text: str) -> str:
+        digest = hmac.new(self._key, label + b"\0" + text.encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+    def _verifier(self, state: str) -> str:
+        # PKCE (RFC 7636 section 4.1): 43 characters, and never sent to the browser.
+        return self._mac(b"cpersona-dashboard-pkce", state)
+
     async def begin(self) -> tuple[str, str]:
-        """The provider's address to send the browser to, and the ``state`` it carries."""
-        state = secrets.token_urlsafe(32)
-        verifier = secrets.token_urlsafe(48)
+        """The provider's address to send the browser to, and the ``state`` it carries.
+
+        The state is ``<nonce>.<until>.<mac>``: the server can tell its own from
+        any other, and when it ends, without keeping it.
+        """
+        signed = f"{secrets.token_urlsafe(32)}.{int(time.time()) + LOGIN_SECONDS}"
+        state = f"{signed}.{self._mac(b'cpersona-dashboard-login', signed)}"
+        verifier = self._verifier(state)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
         url = await self.provider.authorize_url(state, challenge, self.redirect_uri)
-        now = time.time()
-        with self._pending_lock:
-            for k in [k for k, (until, _v) in self._pending.items() if until <= now]:
-                del self._pending[k]
-            while len(self._pending) >= MAX_PENDING:
-                del self._pending[next(iter(self._pending))]
-            self._pending[state] = (now + LOGIN_SECONDS, verifier)
         return url, state
+
+    def _spend(self, state: str) -> bool:
+        """Whether ``state`` is this server's, not yet ended and not used before; it is
+        used from here on."""
+        signed, _, mac = state.rpartition(".")
+        _nonce, _, until = signed.partition(".")
+        if not signed or not hmac.compare_digest(mac.encode(), self._mac(b"cpersona-dashboard-login", signed).encode()):
+            return False
+        now = time.time()
+        if not until.isdigit() or int(until) <= now:
+            return False
+        with self._spent_lock:
+            if state in self._spent:
+                return False
+            for k in [k for k, ends in self._spent.items() if ends <= now]:
+                del self._spent[k]
+            while len(self._spent) >= MAX_SPENT:
+                del self._spent[next(iter(self._spent))]
+            self._spent[state] = float(until)
+        return True
 
     async def finish(self, query: dict, held_state: str) -> str:
         """The value of the session a provider's answer opens.
@@ -480,10 +556,8 @@ class SignIn:
         # address and in its cookie are the same.
         if not state or not held_state or not hmac.compare_digest(state.encode(), held_state.encode()):
             raise SignInFailed("the sign-in's state is not this browser's")
-        with self._pending_lock:
-            pending = self._pending.pop(state, None)
-        if pending is None or pending[0] <= time.time():
-            raise SignInFailed("the sign-in is unknown or took too long")
+        if not self._spend(state):
+            raise SignInFailed("the sign-in is not this server's, took too long or was used before")
         if "error" in query:
             raise SignInFailed("the provider did not sign the person in")
         code = query.get("code", "")
@@ -495,19 +569,40 @@ class SignIn:
                     "grant_type": "authorization_code",
                     "code": code,
                     "redirect_uri": self.redirect_uri,
-                    "code_verifier": pending[1],
+                    "code_verifier": self._verifier(state),
                 }
             )
         except Refused as e:
             raise SignInFailed(f"the provider refused the code: {e}") from e
         principal = await self._verified(tokens.access)
-        if principal is None:
-            raise SignInFailed("the provider's access token was not accepted for the dashboard's sign-in client")
-        if not self._row_allows():
+        if principal is None or not self._row_allows():
+            # No session keeps the refresh token, so no one should hold it.
+            self._revoke_later([tokens.refresh])
+            if principal is None:
+                raise SignInFailed("the provider's access token was not accepted for the dashboard's sign-in client")
             raise SignInFailed("the access table gives the dashboard's sign-in client no row it may open")
-        return await asyncio.to_thread(
+        return await self._sessions(
             self.sessions.create, self.owner, principal.subject or "", float(principal.expires_at), tokens.refresh, time.time()
         )
+
+    def _revoke_later(self, refresh_tokens) -> None:
+        """Revoke refresh tokens at the provider without holding up the request."""
+        for refresh in refresh_tokens:
+            if refresh:
+                task = asyncio.get_running_loop().create_task(self.provider.revoke(refresh))
+                self._revoking.add(task)
+                task.add_done_callback(self._revoking.discard)
+
+    async def _sessions(self, method, *args):
+        """Call the session store off the event loop, and revoke what it removed."""
+        out = await asyncio.to_thread(method, *args)
+        self._revoke_later(self.sessions.take_ended())
+        return out
+
+    async def _end(self, id_hash: str, *also: str) -> None:
+        """End a session the server no longer serves, and revoke its refresh token."""
+        refresh = await self._sessions(self.sessions.end, id_hash)
+        self._revoke_later([refresh, *also])
 
     async def _verified(self, access: str):
         """The identity in an access token, when it is one this server accepts and it
@@ -536,17 +631,17 @@ class SignIn:
         session is kept for the next one.
         """
         now = time.time()
-        held = await asyncio.to_thread(self.sessions.get, value, now)
+        held = await self._sessions(self.sessions.get, value, now)
         if held is None:
             return None
         if held.owner != self.owner or not self._row_allows():
-            await asyncio.to_thread(self.sessions.end, held.id_hash)
+            await self._end(held.id_hash)
             return None
         if held.access_until - RENEW_MARGIN_SECONDS <= now:
             held = await self._renew(held, value)
             if held is None:
                 return None
-        await asyncio.to_thread(self.sessions.touch, held, now)
+        await self._sessions(self.sessions.touch, held, now)
         return Scope(acl.active_config().grants_by_client.get(self.owner, {})), None
 
     async def _renew(self, held: Held, value: str) -> Held | None:
@@ -559,27 +654,28 @@ class SignIn:
         try:
             async with entry[0]:
                 # Another request may have renewed it while this one waited.
-                again = await asyncio.to_thread(self.sessions.get, value, time.time())
+                again = await self._sessions(self.sessions.get, value, time.time())
                 if again is None:
                     return None
                 if again.access_until - RENEW_MARGIN_SECONDS > time.time():
                     return again
                 if not again.refresh:
-                    await asyncio.to_thread(self.sessions.end, again.id_hash)
+                    await self._end(again.id_hash)
                     return None
                 try:
                     tokens = await self.provider.token({"grant_type": "refresh_token", "refresh_token": again.refresh})
                 except Refused as e:
                     # bug-961: the provider no longer lets this person in.
                     logger.info("a dashboard session ended: the provider refused to renew it (%s)", e)
-                    await asyncio.to_thread(self.sessions.end, again.id_hash)
+                    # The provider refused the token already: nothing to revoke.
+                    await self._sessions(self.sessions.end, again.id_hash)
                     return None
                 principal = await self._verified(tokens.access)
                 if principal is None or (principal.subject or "") != again.subject:
-                    await asyncio.to_thread(self.sessions.end, again.id_hash)
+                    await self._end(again.id_hash, tokens.refresh)
                     return None
                 refresh = tokens.refresh or again.refresh
-                await asyncio.to_thread(self.sessions.renewed, again, float(principal.expires_at), refresh)
+                await self._sessions(self.sessions.renewed, again, float(principal.expires_at), refresh)
                 return Held(
                     again.id_hash, again.owner, again.subject, again.started, again.used, float(principal.expires_at), refresh
                 )

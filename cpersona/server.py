@@ -3246,8 +3246,9 @@ _REMOTE_DEPRECATED = (
 # bug-977: the link signs a browser in, so neither text has the agent put it in a
 # command's arguments.
 _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
-    "Deprecated, removed in CPersona 2.7: the person can run `cpersona dashboard --remote` "
-    "instead, or sign in on the dashboard's page where the server offers it. "
+    "Deprecated, removed in CPersona 2.7: the person can open the dashboard without an agent "
+    "(the answer's deprecated note says how), or sign in on the dashboard's page where the "
+    "server offers it. "
     "Make a link to the read-only dashboard of this memory store, for the person to "
     "open in a browser: what is stored and when, the logical directory, and each "
     "memory in full with how it is split. It shows only the agents this connection "
@@ -3448,7 +3449,8 @@ def _open_remote_dashboard() -> dict:
             return error_response(
                 "This connection signs in through an identity provider, so the dashboard opens "
                 "for it only by signing in on the dashboard's page, which this server does not "
-                "offer: its access table has no dashboard_sign_in section (docs/ACL_DESIGN.md)."
+                "offer: its access table has no dashboard_sign_in section, or the server's log says "
+                "why the section is not used (docs/ACL_DESIGN.md)."
             )
         return {
             "ok": True,
