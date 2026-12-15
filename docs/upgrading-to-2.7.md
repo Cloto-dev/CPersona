@@ -133,11 +133,12 @@ default, `http://localhost:8402/mcp`, was one. While a server on the same machin
 was stopped or restarting, another account could listen at its address and port
 and receive the token; on a network, anything on the path could read it. The
 proxy now has no default, and for a plain-http address (a loopback address and a
-forwarded port included) or none at all it sends nothing and answers each message
+forwarded port included) or none at all it sends nothing and answers each request
 with what to use instead. For a server on the same machine, use the `cpersona`
 command in place of the proxy, with the server's `CPERSONA_DB_PATH`: it relays to
 the local service, which proves itself before the token is sent. For a server on
-another machine, serve it over https and write its https address
+another machine, or in a container or virtual machine such as the bundled compose
+setup, serve it over https and write its https address
 ([HTTP transport](http.md)).
 
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone

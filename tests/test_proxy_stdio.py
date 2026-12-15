@@ -143,15 +143,64 @@ def test_an_unset_endpoint_is_refused_with_what_to_use_instead(url):
     assert "cpersona command" in refused
 
 
-def test_an_https_endpoint_that_cannot_be_read_is_refused():
-    refused = proxy_stdio._refused_remote_url("https://[::1/mcp")
+@pytest.mark.parametrize("url", ["https://[::1/mcp", "https://", "https:///mcp", "https:host/mcp", "https:"])
+def test_an_https_endpoint_that_cannot_be_read_is_refused(url):
+    # With no host, httpx would take the URL for a path and the request would fail
+    # without saying what to write.
+    refused = proxy_stdio._refused_remote_url(url)
     assert refused is not None and refused.startswith("CPERSONA_REMOTE_URL is not a URL this proxy can read")
+    assert "cpersona command" in refused
 
 
-def test_the_refusal_does_not_repeat_the_url():
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://alice:p4ss@localhost:1/mcp?key=q-secret",
+        "https://alice:p4ss@[::1/mcp?key=q-secret",
+        "alice:p4ss@memory.example.com/mcp?key=q-secret",
+    ],
+)
+def test_the_refusal_does_not_repeat_the_url(url):
     # It may carry a password or a key.
-    refused = proxy_stdio._refused_remote_url("http://alice:p4ss@localhost:1/mcp?key=q-secret")
+    refused = proxy_stdio._refused_remote_url(url)
+    assert refused is not None
     assert "q-secret" not in refused and "p4ss" not in refused and "alice" not in refused
+
+
+def test_the_endpoint_is_read_without_surrounding_spaces(monkeypatch):
+    # httpx would take " https://..." for a path; the target and the check read the same value.
+    monkeypatch.setattr(proxy_stdio, "REMOTE_URL", "  https://memory.example.com/mcp \n")
+    target = proxy_stdio._default_target()
+    assert target.url == "https://memory.example.com/mcp" and target.recover is None
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_is_not_followed_and_the_log_shows_no_secret(monkeypatch, caplog):
+    # bug-1050: an https server (or whatever ends its TLS) answering 307 to a
+    # plain-http address does not get the message sent there; and the start-up log
+    # leaves out the URL's user, password and query.
+    import httpx
+
+    real = httpx.AsyncClient
+    sent = []
+
+    def handler(request):
+        sent.append(str(request.url))
+        return httpx.Response(307, headers={"location": "http://memory.example.com/mcp"})
+
+    monkeypatch.setattr(proxy_stdio, "REMOTE_URL", "https://alice:p4ss@memory.example.com/mcp?key=q-secret")
+    monkeypatch.setattr(proxy_stdio, "AUTH_TOKEN", "a-test-token")
+    monkeypatch.setattr(proxy_stdio.httpx, "AsyncClient", lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(proxy_stdio.threading, "Thread", _FakeThread)
+    written = []
+    monkeypatch.setattr(proxy_stdio, "_write_stdout", written.append)
+    with caplog.at_level("INFO", logger="cpersona-proxy"):
+        await proxy_stdio.main()
+    assert len(sent) == 1 and sent[0].startswith("https://"), sent
+    assert "HTTP 307" in json.loads(written[0])["error"]["message"]
+    started = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Proxy starting")]
+    assert started and "memory.example.com/mcp" in started[0], started
+    assert "p4ss" not in started[0] and "q-secret" not in started[0] and "alice" not in started[0], started
 
 
 def test_a_refused_endpoint_is_given_no_address_and_no_token(monkeypatch, caplog):

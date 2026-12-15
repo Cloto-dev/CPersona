@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/http.md@blob:c30d776d6f2210f47200d6b49f208b6e35259a87 -->
+<!-- i18n-source: docs/http.md@blob:69a539c090a20cf2500fa12d948d14c1073b5e60 -->
 
 # HTTP 経由での利用 { #using-cpersona-over-http }
 
@@ -59,7 +59,7 @@ codex mcp add cpersona --url https://memory.example.com/mcp \
   --bearer-token-env-var MEMORY_SERVER_TOKEN
 ```
 
-**stdio のみに対応するクライアント**は、サーバーコマンドとして stdio プロキシを実行します。プロキシは、`CPERSONA_AUTH_TOKEN` をベアラートークンとして各メッセージをサーバーに転送します。サーバーが自身を証明する https アドレスにのみ送信します。同じマシン上のサーバーには、代わりに `cpersona` コマンドを使用してください。
+**stdio のみに対応するクライアント**は、サーバーコマンドとして stdio プロキシを実行します。プロキシは、`CPERSONA_AUTH_TOKEN` をベアラートークンとして各メッセージをサーバーに転送します。サーバーが自身を証明する https アドレスにのみ送信します。同じマシン上のサーバーで、コンテナまたは仮想マシンの外にある場合は、代わりに `cpersona` コマンドを使用してください。
 
 ```json
 {

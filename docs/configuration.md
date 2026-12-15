@@ -368,7 +368,7 @@ to that server, sending `CPERSONA_AUTH_TOKEN` as the bearer token.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CPERSONA_REMOTE_URL` | (none) | The server's https MCP endpoint. The proxy uses no other address: over plain http, to a name or an address on this machine or another, whatever listens there would receive the token, such as another account that took the port while the server was stopped. For any other value, and when it is unset, the proxy sends nothing and answers each message with what to use instead: the `cpersona` command with the server's `CPERSONA_DB_PATH` for a server on this machine, which relays to the local service, or the https address of a server on another machine |
+| `CPERSONA_REMOTE_URL` | (none) | The server's https MCP endpoint. The proxy uses no other address: over plain http, to a name or an address on this machine or another, whatever listens there would receive the token, such as another account that took the port while the server was stopped. For any other value, and when it is unset, the proxy sends nothing and answers each request with what to use instead: the `cpersona` command with the server's `CPERSONA_DB_PATH` for a server on this machine, which relays to the local service, or the https address of a server on another machine or in a container or virtual machine. It follows no redirect, and its log shows the URL without its user, password and query |
 | `CPERSONA_PROXY_MAX_INFLIGHT` | 8 | Messages read from stdin but not yet answered, which also caps concurrent requests. A value below 1 is taken as 1 |
 
 ## Recall fusion mode (`CPERSONA_RECALL_MODE`)

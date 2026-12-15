@@ -81,8 +81,9 @@ class Target:
 _INSTEAD = (
     "For a server on this machine, run the cpersona command in place of this proxy, with the "
     "server's CPERSONA_DB_PATH: it relays to the local service for that store, which proves "
-    "itself before the token is sent. For a server on another machine, serve it over https and "
-    "write its https address."
+    "itself before the token is sent. For a server on another machine, or in a container or a "
+    "virtual machine whose store this machine cannot open, serve it over https and write its "
+    "https address."
 )
 
 
@@ -100,22 +101,36 @@ def _refused_remote_url(url: str) -> str | None:
     if not url.strip():
         return f"CPERSONA_REMOTE_URL is not set, so this proxy has no server to send to. {_INSTEAD}"
     try:
-        scheme = httpx.URL(url).scheme
+        parts = httpx.URL(url)
+        readable = bool(parts.raw_host)  # as connected to: .host IDNA-decodes and may raise
     except (httpx.InvalidURL, TypeError, ValueError):
+        parts, readable = None, False
+    if parts is not None and parts.scheme != "https":
+        return (
+            "CPERSONA_REMOTE_URL is not an https address, so this proxy sends it nothing: over plain "
+            "http, whatever listens at that address, such as another account on this machine that "
+            f"took the port while the server was stopped, would receive the token. {_INSTEAD}"
+        )
+    if not readable:
+        # Unparsable, or https with no host, which the client would take for a path.
         return f"CPERSONA_REMOTE_URL is not a URL this proxy can read, so it sends nothing. {_INSTEAD}"
-    if scheme == "https":
-        return None
-    return (
-        "CPERSONA_REMOTE_URL is not an https address, so this proxy sends it nothing: over plain "
-        "http, whatever listens at that address, such as another account on this machine that "
-        f"took the port while the server was stopped, would receive the token. {_INSTEAD}"
-    )
+    return None
+
+
+def _shown(url: str) -> str:
+    """``url`` as it may be logged: without its user, password and query."""
+    try:
+        return str(httpx.URL(url).copy_with(username=None, password=None, query=None))
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return "(an unreadable URL)"
 
 
 def _default_target() -> Target:
     from cpersona import service
 
-    refused = _refused_remote_url(REMOTE_URL)
+    # Read as the request would use it: httpx takes " https://..." for a path.
+    url = REMOTE_URL.strip()
+    refused = _refused_remote_url(url)
     if refused is not None:
         logger.error("%s", refused)
 
@@ -124,7 +139,7 @@ def _default_target() -> Target:
 
         # No address: each message is answered with why, and nothing is sent.
         return Target(url="", token="", recover=refuse)
-    return Target(url=REMOTE_URL, token=AUTH_TOKEN, headers=service.tool_surface_headers())
+    return Target(url=url, token=AUTH_TOKEN, headers=service.tool_surface_headers())
 
 
 #: What the local service answers a message it did not read with: 401, a token
@@ -434,7 +449,9 @@ def http_client(target: Target) -> httpx.AsyncClient:
             timeout=timeout,
             trust_env=False,
         )
-    return httpx.AsyncClient(timeout=timeout, trust_env=target.trust_env)
+    # bug-1050: a redirect is not followed, so an https server (or whatever ends its TLS)
+    # cannot send the next message on to a plain-http address.
+    return httpx.AsyncClient(timeout=timeout, trust_env=target.trust_env, follow_redirects=False)
 
 
 async def main(target: Target | None = None):
@@ -442,7 +459,7 @@ async def main(target: Target | None = None):
     if target is None:
         target = _default_target()
     max_inflight = _max_inflight()
-    logger.info("Proxy starting: %s (max in-flight: %d)", target.url, max_inflight)
+    logger.info("Proxy starting: %s (max in-flight: %d)", _shown(target.url), max_inflight)
 
     session: dict = {"id": None}
     queue: asyncio.Queue = asyncio.Queue()
