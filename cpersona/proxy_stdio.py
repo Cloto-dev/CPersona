@@ -58,6 +58,11 @@ class Target:
     ``ALL_PROXY`` or the system settings. A remote server may well be reached
     through one; the local service is on this machine, and a proxy would receive
     its token and every message.
+
+    ``prove`` is whether each new connection is proven before a message is sent on
+    it (cpersona/service_proof.py), against the token current when it is opened:
+    for the local service, whose port another program may hold once it has stopped.
+    A proof that fails is a connection that failed, which ``recover`` handles.
     """
 
     url: str
@@ -65,6 +70,7 @@ class Target:
     headers: dict = field(default_factory=dict)
     recover: Callable[["Target", str], Awaitable[str | None]] | None = None
     trust_env: bool = True
+    prove: bool = False
 
 
 def _default_target() -> Target:
@@ -288,7 +294,9 @@ async def _forward(
             try:
                 response = await client.post(target.url, content=line, headers=headers_now())
                 unread = target.recover is not None and response.status_code in UNREAD_STATUSES
-            except httpx.ConnectError:
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # Nothing was sent: no connection, or one whose proof failed or
+                # was not answered in time (cpersona/service_proof.py).
                 if target.recover is None:
                     raise
                 unread = True
@@ -366,7 +374,19 @@ async def _forward(
 
 def http_client(target: Target) -> httpx.AsyncClient:
     """The client the bridge forwards ``target``'s messages with."""
-    return httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=300.0), trust_env=target.trust_env)
+    timeout = httpx.Timeout(30.0, read=300.0)
+    # bug-960: the local service is proven on each new connection, so a program
+    # that took its port after it stopped gets neither the token nor a message,
+    # and its answers are not passed on as the service's.
+    if target.prove:
+        from cpersona import service_proof
+
+        return httpx.AsyncClient(
+            transport=service_proof.AsyncProvingTransport(lambda: target.token),
+            timeout=timeout,
+            trust_env=False,
+        )
+    return httpx.AsyncClient(timeout=timeout, trust_env=target.trust_env)
 
 
 async def main(target: Target | None = None):

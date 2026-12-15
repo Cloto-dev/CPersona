@@ -174,18 +174,19 @@ def test_each_read_finds_the_service_again_and_goes_through_no_proxy(monkeypatch
     monkeypatch.setattr(service, "ensure", lambda env, **kw: found.append(kw) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
     calls = []
 
-    def get(url, **kw):
-        calls.append((url, kw))
+    def request(method, url, token, **kw):
+        calls.append((method, url, token))
         return httpx.Response(200, json={"ok": True})
 
-    monkeypatch.setattr(client.httpx, "get", get)
+    # Through the proving client (cpersona/service_proof.py), which proves each
+    # connection and never uses a proxy named in the environment: either would
+    # otherwise hand the service's token to another program.
+    monkeypatch.setattr(client.service_proof, "request", request)
     for _ in range(2):
         assert reader.answer("", "/api/overview", {}, "") == (200, {"ok": True})
     # Found again for each read: a port the service left may be another program's now.
     assert len(found) == 2
-    # A proxy named in the environment would otherwise receive the service's token.
-    assert all(kw["trust_env"] is False for _, kw in calls)
-    assert calls[0][0] == "http://127.0.0.1:1/api/v1/overview"
+    assert calls[0] == ("GET", "http://127.0.0.1:1/api/v1/overview", "t")
 
 
 def test_a_route_that_is_not_one_word_is_not_sent(monkeypatch, tmp_path):
@@ -205,7 +206,13 @@ def test_a_read_answered_by_a_stopping_service_is_sent_to_the_next_one(monkeypat
     assert answers == []
 
 
-def test_a_read_is_sent_again_once_after_the_service_went_away(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "failure",
+    # Nothing listens or what listens did not prove itself (a ConnectError), or the
+    # proof was not answered in time: in each, nothing but the proof was sent.
+    [httpx.ConnectError("refused"), httpx.ConnectTimeout("the proof was not answered in time")],
+)
+def test_a_read_is_sent_again_once_after_the_service_went_away(monkeypatch, tmp_path, failure):
     reader = client.ServiceReader({})
     found = []
     monkeypatch.setattr(service, "ensure", lambda env, **kw: found.append(kw) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
@@ -213,7 +220,7 @@ def test_a_read_is_sent_again_once_after_the_service_went_away(monkeypatch, tmp_
 
     def send(svc, route, query):
         sent.append(route)
-        raise httpx.ConnectError("refused")
+        raise failure
 
     monkeypatch.setattr(reader, "_send", send)
     status, out = reader.answer("", "/api/overview", {}, "")

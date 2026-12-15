@@ -14441,12 +14441,13 @@
       "discovered": "2026-12-01T00:00:00Z",
       "version": "2.7.0a1",
       "file": "cpersona/server.py",
-      "pattern": "info = service\\._read_info\\(key\\)",
+      "pattern": "^                service\\.advertise\\($",
       "expected": "present",
       "status": "open",
       "category": "robustness",
       "fix_sketch": "Not decided. A service that stops when its record is gone lets the next client start a fresh one, but every connected client then loses its in-memory state (a no-persist pause, for one) whenever the record cannot be read for a moment. A service that writes its record again would keep that state; whether a running service holds everything a record needs has not been checked.",
-      "routing": "the next pre-release of the local service"
+      "routing": "the next pre-release of the local service",
+      "note": "From 2.7.0a2 the service writes its record itself, once, as it starts listening (service.advertise), and removes it as it ends; the relay no longer writes it and _record_watch is gone. A record removed or replaced while the service runs is still not written again, so the state described above remains."
     },
     {
       "id": "bug-949",
@@ -15716,6 +15717,70 @@
       "fixed_in": "2.7.0a2",
       "fix_note": "_fts_recall_phrases turns the marks _CJK_PUNCT_RE matches (U+3000-U+303F, and the full-width symbols of U+FF01-U+FF65 but not the full-width letters and digits) into spaces before it splits the query, after the query is cut to FTS_QUERY_MAX_CHARS. No ASCII identifier holds one of these marks, so bug-215's identifiers compile as before. _build_fts_query, kept unchanged so earlier measurements reproduce, still keeps the marks. tests/test_bug1047_fts_cjk_punctuation.py pins the expression and, for both readers, that a word written next to the marks is found through FTS rather than the LIKE fallback.",
       "note": "Present since at least 2.4.34 (the definition of _CJK_CLASS has not changed since), and in 2.6.19. Found while measuring a lexical arm on a private Japanese evaluation set of 874 questions that a language model wrote from stored records: the expression changed for 42% of the questions, and with the marks read as spaces the share of evidence in the top 15 of a dense plus full-text fusion rose by 1.7 points (95% bootstrap interval 0.9 to 2.5), and by 4.0 points on the questions whose expression changed. The dense arm of that measurement read only the first 512 tokens of a record, so the size of the gain on the shipped recall path is not measured."
+    },
+    {
+      "id": "bug-960",
+      "summary": "(MEDIUM) The stdio relay trusted the local service's port as its identity. It sent each of its client's messages, with the service's bearer token, to the port the service's record names, and wrote any 2xx answer to the client as the service's (cpersona/proxy_stdio.py _forward). It recovered only when the connection failed or the answer was 401 or 503. A service stops while its relays stay open (an explicit stop, a crash, or the idle stop after the machine slept), and any local account can then bind the freed loopback port: a relay still open sent that program its next message and every later one, store content and recall questions included, and passed on whatever it answered, forged recall results included. The record was also left behind when the service ended.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/proxy_stdio.py",
+      "pattern": "^    # bug-960: the local service is proven on each new connection, so a program$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Prove the service on each new TCP connection before anything else is sent on it: the client sends a random nonce without the token, and the service answers with an HMAC that only a holder of the token can compute, covering the port it bound itself. Remove the record when the service ends.",
+      "note": "Found by a security scan of 2.7.0a1 on 2026-12-08, from the code; the attack was not run. A plain HTTP client sending to a port another program took after the service stopped delivered the token and the request to that program (measured on 2026-12-11 with a stand-in service and an impostor on the same port); a client proving each connection delivered the proof question only.",
+      "fix_note": "The relay's HTTP client for the local service (proxy_stdio.http_client with Target.prove) uses service_proof.AsyncProvingTransport: each new connection is proven with POST /api/v1/proof, against the token current when it opens, before the message and the token are sent on it, and a proof that fails is a failed connection, which the relay's recovery already handles. Requests that reuse a proven connection are not proven again; a service that stops takes its connections with it. The dashboard reader, the importer, the relay's look at the service and `cpersona service stop` go through the same proof (service_proof.request). The service removes its record as it ends (service.withdraw). The proof is per connection rather than per response, as a signature on response headers would cover neither the body nor what was already sent. A Unix socket or named pipe was the other way: it was not taken because on Windows it would need a pipe with an explicit security descriptor built under uvicorn, and the relay's path would differ between systems. Making http_client ignore Target.prove makes tests/test_service_proof.py::test_the_relay_sends_nothing_to_a_program_that_took_the_port_after_the_service_stopped fail, and skipping the comparison of the answer makes the 'wrong proof' case of test_a_port_that_does_not_prove_itself_is_sent_the_question_and_nothing_else fail.",
+      "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-964",
+      "summary": "(MEDIUM) The relay that started the local service sent the new service's token to a port before anything listening there had shown it was that service (cpersona/service.py _start). It picked a free loopback port by binding port 0 and closing the socket, gave the number to the service, and asked the port for the service's instance with the token as a bearer credential about every 50 ms until the service answered. The service binds only at the end of its startup, seconds later, so through that window the port was free for any local account to bind, read the token, answer 404 and close; the real service then bound it, and the stolen token reached the store as the local principal for the service's whole life.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/service.py",
+      "pattern": "^            # bug-964: nothing is sent to any port until the service has recorded$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Let the service bind its own port and write its own record once it listens there. The relay waits for a record carrying the token it gave and then proves the connection before it sends the token.",
+      "note": "Found by a security scan of 2.7.0a1 on 2026-12-08, from the code; the attack was not run.",
+      "fix_note": "The relay no longer picks a port: it starts the service with its token and salt, and talks to no port until a record carrying that token appears, written by the service once it listens on a port it bound itself (service.listen_socket, service.advertise); the first request is then sent on a proven connection. A record with another token, left by a service that ended, is not followed. The relay also no longer passes CPERSONA_HTTP_PORT or CPERSONA_HTTP_HOST to the service. Passing the record's port without comparing its token makes tests/test_local_service.py::test_a_start_sends_nothing_until_its_service_has_recorded_itself fail, as the relay then asks the stale record's port.",
+      "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1003",
+      "summary": "(LOW) A relay that found a record for its store took whatever answered on the recorded port with the store's key as the running service, without asking whether a service held the store's liveness lock (cpersona/service.py _running). The key is a hash of the store's path, which can be guessed. After the service stopped and left its record, another local account could bind the recorded port and answer with that key: every relay of the store then compared settings with it, was refused with a settings mismatch, and never started a service, so the store could not be used until the record was removed by hand. The probe also sent that program the stopped service's token.",
+      "severity": "LOW",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/service.py",
+      "pattern": "^        # bug-1003: no service runs for the store, so whatever its record names is$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Ask the liveness lock first: when no service holds it, the record names no running service, so nothing is sent to its port and a new service is started. Where a service does hold it, the answer counts only on a proven connection.",
+      "note": "Found by a security scan of 2.7.0a1 on 2026-12-08, from the code; the attack was not run.",
+      "fix_note": "_running asks _liveness_held before it reads the record, and returns None (start a service) when the lock is free; the probe that follows goes over a proven connection, so a program on the port that cannot prove the record's token gets the proof question only and is reported as not leading to the running service. Removing the first check makes tests/test_local_service.py::test_a_stranger_on_the_recorded_port_is_sent_nothing_after_the_service_stopped fail, as the stranger is then asked.",
+      "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1019",
+      "summary": "(LOW) The local service's port was chosen by one process and bound by another (cpersona/service.py _free_port and _start). The relay bound port 0, closed the socket and gave the number to the service, which bound it only at the end of its startup. A local account that bound the port in between and answered the instance request with the store's key, a hash of a guessable path, was recorded as the store's service: the relay sent it its client's messages, and the real service failed to bind and exited.",
+      "severity": "LOW",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/server.py",
+      "pattern": "^    # bug-1019: bound here, by the process that serves on it; never a port another$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "The service binds 127.0.0.1:0 itself, before it records itself, and serves on that socket; on Windows with SO_EXCLUSIVEADDRUSE, as uvicorn's own bind sets SO_REUSEADDR, which there lets another socket share the port.",
+      "note": "Found by a security scan of 2.7.0a1 on 2026-12-08, from the code; the attack was not run.",
+      "fix_note": "_run_local_service binds the socket itself (service.listen_socket: 127.0.0.1, port 0, SO_EXCLUSIVEADDRUSE on Windows and no option elsewhere) and hands it to uvicorn, then records the port it holds (service.advertise); the record carries the service's own process id, not the launcher's. _free_port is gone. The service records itself while it starts serving, so it also cannot run unrecorded if the relay that started it is killed, which _record_watch used to stop. Recording the parent's process id instead makes tests/test_local_service.py::test_clients_of_one_store_share_one_service fail.",
+      "fixed_in": "2.7.0a2"
     }
   ]
 }

@@ -32,15 +32,18 @@ before launches the relay now.
    default, `data/cpersona.db`, against the client's working directory).
 2. Under a lock for that store, ask whether a service runs for it: a running
    service holds the store's liveness lock (`<key>.alive`) for its whole life. If
-   one does, read its record; if the service answers on the recorded port as this
-   store's service, check its settings ([next section](#which-service-a-client-uses))
-   and use it.
+   none does, whatever the record names is not a service, and nothing is sent to
+   its port. If one does, read its record, have what listens on the recorded port
+   prove it holds the record's token ([how](#telling-the-service-from-another-program-on-its-port)),
+   and if it answers as this store's service, check its settings
+   ([next section](#which-service-a-client-uses)) and use it.
 3. If none runs, start one, detached from the client
-   ([how](#starting-a-service-that-outlives-its-client)), wait until it answers
-   as the service it started (with its settings digested under the salt it was
-   given, which nothing else on the machine knows), and record it. A service that runs but cannot be used (its record is missing,
+   ([how](#starting-a-service-that-outlives-its-client)), and wait for it to record
+   itself: the service opens a port of its own and writes its record once it
+   listens there. Nothing is sent to any port until a record carrying the token the
+   relay gave the service appears. A service that runs but cannot be used (its record is missing,
    is not the owner's own file or lacks a usable key, port, process id or token, or it
-   does not answer as this store's service) is
+   does not prove itself or answer as this store's service) is
    reported, and no second one is started: two services would both write the store.
 4. Forward the client's messages to it over loopback HTTP, with the existing stdio
    proxy (`cpersona/proxy_stdio.py`), adding the service's token and a name for
@@ -107,16 +110,21 @@ including secrets such as an embedding API key.
 The service runs the HTTP transport with the name `local-service`, which the
 relay sets. It differs from a deployment of the HTTP transport in what it lets in:
 
-- It binds `127.0.0.1` only.
-- Every request carries the service's **token**. The relay reads it from the
-  service record, which only the owner can read. The token is new for every
-  service started.
-- The **Host** header must name the loopback address and the service's port. A
-  web page that points a name of its own at `127.0.0.1` sends that name, and is
-  refused.
+- It listens on `127.0.0.1` only, on a socket it opens itself, at a port the
+  system picks. On Windows the socket is opened with `SO_EXCLUSIVEADDRUSE`, which
+  refuses another socket its address and port: one opened with `SO_REUSEADDR`,
+  as uvicorn opens its own, was shared there by another that asked for it.
+- The **Host** header must name a loopback address (`127.0.0.1`, `localhost` or
+  `[::1]`) with the service's port. Any other request is refused with 421 before
+  anything else is looked at: a web page that points a name of its own at
+  `127.0.0.1` sends that name.
+- Every request except the [proof](#telling-the-service-from-another-program-on-its-port)
+  carries the service's **token**. The relay reads it from the service record,
+  which only the owner can read. The token is new for every service started.
 - No CORS, no OAuth discovery, and no catch-all route: `/mcp/`,
-  `/api/v1/instance`, `/api/v1/stop`, the [read API](#the-read-api) and the
-  [write route](#the-write-route) are all there is, and any other path is 404.
+  `/api/v1/instance`, `/api/v1/stop`, `/api/v1/proof`, the
+  [read API](#the-read-api) and the [write route](#the-write-route) are all there
+  is, and any other path is 404.
 - With an ACL file, every request is the reserved `local` principal, as the
   stdio process was ([ACL design §5.4](ACL_DESIGN.md)).
 - It serves the person on its own machine, so it behaves as the stdio server did
@@ -127,6 +135,52 @@ store, process id, the settings hashes and the idle period), and `503` once it i
 stopping, so a relay does not hand a client to a service that is about to close.
 `/api/v1/stop` asks it to stop. A request to either with another method is
 answered 405.
+
+## Telling the service from another program on its port
+
+A port is not an identity. After the service stops, any program on the machine,
+another user's included, can take the port it had, and a client that sends first
+would hand that program the token and the message, and take its answer as the
+service's. So every client of the service (the relay, `cpersona dashboard`,
+`cpersona import --write` and `cpersona service`) proves each new TCP connection
+before it sends anything else on it (`cpersona/service_proof.py`):
+
+1. The client sends `POST /api/v1/proof` with a 32-byte random nonce as the body,
+   and no token.
+2. The service answers with an HMAC-SHA256 under a key derived from its token,
+   over a label of its own, the nonce and the port it bound, each part preceded
+   by its length. The key is not the token itself, and no other value the service
+   computes uses the same key and label, so the answer means nothing elsewhere.
+   The port binds the answer to the connection: a program that took the recorded
+   port cannot pass the question on to the service on another port and return its
+   answer.
+3. Only if the answer matches does the client send its request, with the token, on
+   that connection. A request that reuses the connection is not proven again; a
+   service that stops takes its connections with it, so the next request opens a
+   new one and proves it.
+
+A connection that does not prove itself (a wrong answer, a reset, or no answer
+in time) is a connection that failed, on which nothing but the question was sent,
+and the relay, `cpersona dashboard` and `cpersona import --write` find or start
+the store's service and send their request there once. The answer must be an
+HTTP/1.1 response with a length and nothing after it, so that the connection can
+carry the request.
+
+The service answers the proof without the token, after the Host check, and
+refuses it with 403 to a page on another site, with 400 for a body not declared
+as a nonce's length and with 503 while it stops. It reads no other body, and waits
+for the nonce at most two seconds (408), so that a question whose nonce never
+comes cannot keep the service from stopping. A proof is not use: it does not keep
+an idle service from stopping. The service does not require a proof before it serves a
+request that carries its token: the proof protects the client.
+
+The service writes its own record once it listens, and removes it as it ends.
+The record says that its service proves itself. A record without that mark was
+written by the relay of 2.7.0a1, or of a development build before 2.7.0a2, for a
+service that cannot: a relay of this version asks that service to stop, with that
+service's own token, on a connection it does not prove, and starts its own, as it
+replaces any older version's service. That token reaches nothing once the service
+has stopped, since every service draws its own.
 
 ## The read API
 
@@ -177,10 +231,10 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 The command line's dashboard (`cpersona dashboard`) is the first client: it asks
 the store's service for every answer instead of opening the database file
 (`cpersona/dashboard/client.py`). It joins the running service whatever its
-settings, since a read does not depend on them. It tells that service from a
-program that took the port after the service stopped by the settings digests the
-service answers with: they are salted with a value only the service's record
-(owner-only) holds, and the record holds them too. It finds the service again for
+settings, since a read does not depend on them. It proves each connection
+([how](#telling-the-service-from-another-program-on-its-port)), so a program that
+took the port after the service stopped is sent nothing but the proof question.
+It finds the service again for
 every read, and reads the note below again for every service it starts, so a page
 left open for days starts one with the settings the store's clients use then.
 When none runs it starts one, and a terminal has none of
@@ -282,18 +336,20 @@ the header.
 - **Explicit stop**: `cpersona service stop [KEY]`; `cpersona service list` shows
   the recorded services without their tokens.
 - **Restart**: when a relay finds nothing listening (the service stopped while
-  idle, crashed, or the machine slept through its idle period), or the service
-  refuses a message unread (401: the port now belongs to another service or
-  program; 503: the service is stopping), it finds or starts a service once and
-  sends the message again; nothing had run, so nothing runs twice. If that fails
-  too, the client gets an error naming the service's log.
+  idle, crashed, or the machine slept through its idle period), or what listens
+  does not prove itself (the port now belongs to another program), or the service
+  refuses a message unread (503: it is stopping), it finds or starts a service
+  once and sends the message again; nothing had run, so nothing runs twice. If
+  that fails too, the client gets an error naming the service's log.
 - **No service at first**: a relay whose first attempt found no service keeps
   running. Each request asks again, and one that still finds none is answered with
   why.
   The relay never falls back to serving the client in-process, which would bring
   the second path back.
-- **Startup failure**: a service that exits before it answers, or does not answer
-  within 60 seconds, is reported with the last lines of its log.
+- **Startup failure**: a service that exits before it records itself, or has not
+  recorded itself and answered within 60 seconds, is reported with the last lines
+  of its log and ended. A service that cannot write its record does not serve: no
+  relay could find it.
 
 ## Starting a service that outlives its client
 
@@ -330,7 +386,7 @@ the design was fixed.
 
 | File | What it holds |
 |---|---|
-| `<key>.json` | port, process id, version, start time, the store, the token and the hash key |
+| `<key>.json` | written by the service once it listens, and removed as it ends: port, process id (the service's own), version, start time, the store, the token, the hash key, and the mark that it proves itself |
 | `<key>.lock` | held while a relay finds or starts the service |
 | `<key>.alive` | held by the service for as long as it runs; whether it is held is how a relay tells that a service runs |
 | `<key>.log` | the service's output; started afresh when it passes 5 MB at a start |
@@ -356,6 +412,8 @@ the key 2.7.0a1 used for the same store (a hash of the path and the version)
 2. A client with other settings is refused with the names of the differing settings
    and no values.
 3. No request reaches the MCP endpoint without the token and a loopback Host.
+   The Host is checked first, and the proof route is the one path served without
+   the token (`tests/test_local_service.py`).
 4. A keyless caller's in-process state is its connection's: one connection's pause
    does not skip another's writes.
 5. The service stops only when idle (no request in progress, no recent request or
@@ -366,3 +424,7 @@ the key 2.7.0a1 used for the same store (a hash of the path and the version)
    service takes the store's liveness lock before it opens the store and exits if
    the lock is held, a relay starts none while it is held, and a relay replaces an
    older version's service only once that service has let go of the store.
+8. A client sends nothing but the proof question, which carries no token, to a
+   port until what listens there has proven it holds the service's token; a relay
+   starting a service sends nothing to any port until the service has recorded
+   itself (`tests/test_service_proof.py`, `tests/test_local_service.py`).

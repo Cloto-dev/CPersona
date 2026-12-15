@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/local-service.md@blob:e0504a0174e8d1b8efb34007e25a19dca75a35ed -->
+<!-- i18n-source: docs/local-service.md@blob:93dd9d6185ef183de45658b9050fd5bc65ddb6c6 -->
 
 # ローカルサービス { #the-local-service }
 
@@ -51,12 +51,14 @@ cpersona service stop KEY      # ask one service to stop
 
 | ファイル | 内容 |
 |---|---|
-| `<key>.json` | サービスのポート、プロセス ID、バージョン、ストア、トークン、ハッシュキー |
+| `<key>.json` | サービスのポート、プロセス ID、バージョン、ストア、トークン、ハッシュキー (待ち受け開始時にサービスによって書き込まれ、停止時に削除される) |
 | `<key>.lock` | クライアントがサービスを検索または起動している間に保持される |
 | `<key>.alive` | サービスが稼働している限り、サービスによって保持される |
 | `<key>.log` | サービスの出力 (起動時に 5 MiB を超えている場合は新しく開始される) |
 
 キーはストアパスのハッシュです。サービスの起動に失敗した場合や、クライアントがサービスに到達できない場合、エラーには確認すべきログの名前が示されます。
+
+サービスは自身のポートを選択します。クライアントが新しい接続でサービスへ何かを送信する前に、サービスは自身の記録にあるトークンを保持していることを証明します。そのため、サービスの停止後にそのポートを取得したプログラムは、クライアントから何も受け取りません ([仕組み](LOCAL_SERVICE_DESIGN.md#telling-the-service-from-another-program-on-its-port))。
 
 ## 2.6 との違い { #things-that-differ-from-26 }
 

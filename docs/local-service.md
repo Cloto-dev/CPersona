@@ -79,13 +79,18 @@ moves it), which only the owner can read:
 
 | File | What it holds |
 |---|---|
-| `<key>.json` | the service's port, process id, version, store, token and hash key |
+| `<key>.json` | the service's port, process id, version, store, token and hash key, written by the service when it starts listening and removed when it stops |
 | `<key>.lock` | held while a client finds or starts the service |
 | `<key>.alive` | held by the service for as long as it runs |
 | `<key>.log` | the service's output, started afresh when it passes 5 MiB at a start |
 
 The key is a hash of the store path. When a service fails to start, or a client
 cannot reach it, the error names the log to read.
+
+The service picks its own port. Before a client sends the service anything on a
+new connection, the service proves it holds the token in its record, so a program
+that takes the port after the service stops receives nothing from the client
+([how](LOCAL_SERVICE_DESIGN.md#telling-the-service-from-another-program-on-its-port)).
 
 ## Things that differ from 2.6
 

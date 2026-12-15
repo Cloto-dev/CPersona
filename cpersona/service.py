@@ -37,6 +37,16 @@ token), ``<key>.lock`` (held while a service is found or started),
 ``<key>.alive`` (held by the service for as long as it runs) and ``<key>.log``
 (the service's output).
 
+The service writes its own record, once it is listening on a port it bound itself,
+and removes it when it ends. Such a record says so (``"proof"``); a record without
+it was written by the relay of an earlier version, for a service that cannot prove
+itself and is only ever asked to stop (:func:`_replace`). A relay never picks the port: a port picked by one
+process and bound by another is free in between for any program to take, and the
+relay, waiting for the service to answer there, sent its token to whatever did.
+Everything that reaches the service proves each new connection first
+(cpersona/service_proof.py), so a program that takes the port after the service
+has stopped receives neither the token nor a message.
+
 Whether a service is running for a store is asked of ``<key>.alive``, never of
 the record: the system drops the lock when the process ends, however it ends,
 while a recorded process id and port outlive it (after a restart of the machine
@@ -64,7 +74,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from cpersona import __version__, fileperms
+from cpersona import __version__, fileperms, service_proof
 
 logger = logging.getLogger("cpersona-relay")
 
@@ -86,6 +96,7 @@ CONNECTION_SETTINGS = frozenset(
         "CPERSONA_SERVICE_TOKEN",
         "CPERSONA_SERVICE_KEY",
         "CPERSONA_SERVICE_SETTINGS",
+        "CPERSONA_SERVICE_SALT",
         # Which tools the client is shown (cpersona/tool_surface.py): a view of
         # the store, so clients of one service may differ in it.
         "CPERSONA_TOOL_SURFACE",
@@ -335,7 +346,7 @@ def _write_info(key: str, info: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(info, fh)
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(tmp)
@@ -346,25 +357,39 @@ def _write_info(key: str, info: dict) -> None:
 ANSWERED, ABSENT, BUSY = "answered", "absent", "busy"
 
 
-def _probe(port: int, token: str, connection: str | None = None, timeout: float | None = None) -> tuple[str, dict | None]:
+def _send(method: str, port: int, route: str, token: str, *, proven: bool = True, **kwargs) -> httpx.Response:
+    """One request to the service on ``port``, never through a proxy.
+
+    On a proven connection (cpersona/service_proof.py), unless ``proven`` is False:
+    only to ask a service of an earlier version to stop, as such a service cannot
+    prove itself (:func:`_replace`).
+    """
+    url = f"http://127.0.0.1:{port}/api/v1/{route}"
+    if proven:
+        return service_proof.request(method, url, token, **kwargs)
+    headers = {**kwargs.pop("headers", {}), "Authorization": f"Bearer {token}"}
+    return httpx.request(method, url, headers=headers, trust_env=False, **kwargs)
+
+
+def _probe(
+    port: int, token: str, connection: str | None = None, timeout: float | None = None, proven: bool = True
+) -> tuple[str, dict | None]:
     """What is on ``port``: ``(ANSWERED, body)`` for a CPersona service that answered,
     ``(BUSY, None)`` when the connection was not answered in time, and
-    ``(ABSENT, None)`` for anything else -- nothing listening, or an answer that is
-    not that of a running CPersona service.
-
-    ``trust_env=False``: the request goes to this machine, and a proxy named by
-    ``HTTP_PROXY`` / ``ALL_PROXY`` or the system settings would otherwise receive
-    the service's token.
+    ``(ABSENT, None)`` for anything else -- nothing listening, something that does
+    not prove it holds ``token`` (it is sent nothing else), or an answer that is not
+    that of a running CPersona service. ``proven`` as for :func:`_send`.
     """
-    headers = {"Authorization": f"Bearer {token}"}
-    if connection:
-        headers[CONNECTION_HEADER] = connection
+    headers = {CONNECTION_HEADER: connection} if connection else {}
     try:
-        response = httpx.get(
-            f"http://127.0.0.1:{port}/api/v1/instance",
+        response = _send(
+            "GET",
+            port,
+            "instance",
+            token,
+            proven=proven,
             headers=headers,
             timeout=PROBE_TIMEOUT_SECS if timeout is None else timeout,
-            trust_env=False,
         )
     except httpx.TimeoutException:
         return BUSY, None
@@ -379,6 +404,24 @@ def _probe(port: int, token: str, connection: str | None = None, timeout: float 
     return (ANSWERED, body) if isinstance(body, dict) and body.get("service") == "cpersona" else (ABSENT, None)
 
 
+def _replace_file(src: str, dst: str, wait: float = 1.0) -> None:
+    """``os.replace``, tried again for up to ``wait`` seconds while it is refused.
+
+    On Windows a file that another process has open cannot be replaced, and the
+    service writes its record while the relay that started it reads the directory
+    every 50 ms for it: a refusal there would end the service it was waiting for.
+    """
+    give_up = time.monotonic() + wait
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() > give_up:
+                raise
+            time.sleep(0.02)
+
+
 def instance(port: int, token: str, connection: str | None = None, timeout: float | None = None) -> dict | None:
     """What the service on ``port`` says it is, or None when nothing answers as one.
 
@@ -388,10 +431,71 @@ def instance(port: int, token: str, connection: str | None = None, timeout: floa
     return _probe(port, token, connection, timeout)[1]
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def listen_socket() -> socket.socket:
+    """The socket the service listens on: bound by the service itself, to a port the
+    system picks on loopback.
+
+    On Windows with ``SO_EXCLUSIVEADDRUSE``, which refuses another socket its
+    address and port: a socket opened with ``SO_REUSEADDR``, as uvicorn opens its
+    own, was shared there by another that asked for it. Elsewhere no option:
+    without ``SO_REUSEADDR`` no other socket can bind the same address and port
+    while this one is open.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(2048)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def advertise(key: str, port: int, token: str, salt: str, settings: dict) -> None:
+    """Write the record of the service for ``key``: called by the service itself,
+    once it listens on ``port`` and holds the store's liveness lock."""
+    _write_info(
+        key,
+        {
+            "key": key,
+            "store": store_path(),
+            "port": port,
+            "pid": os.getpid(),
+            "token": token,
+            "salt": salt,
+            "settings": settings,
+            "version": __version__,
+            "started_at": time.time(),
+            "proof": service_proof.VERSION,
+        },
+    )
+
+
+def _proves(info: dict) -> bool:
+    """Whether the service ``info`` records answers proofs: one that recorded itself.
+
+    Any version of the proof counts: a later one keeps answering this version's
+    question at its route, so a client of this version proves it. Taking a later
+    mark for an earlier version's would have this client stop a newer service.
+    """
+    mark = info.get("proof")
+    return isinstance(mark, int) and not isinstance(mark, bool) and mark >= service_proof.VERSION
+
+
+def withdraw(key: str, token: str) -> None:
+    """Remove the record of the service for ``key`` if it is the one holding ``token``:
+    called by the service as it ends. No other service can have written the record
+    since, as none starts while this one holds the store's liveness lock."""
+    # A record left behind is no harm: a relay asks the liveness lock before it
+    # follows one. So nothing here keeps the service from ending.
+    try:
+        info = _load_info(key)
+        if info is not None and hmac.compare_digest(info["token"].encode("utf-8"), token.encode("utf-8")):
+            os.remove(_info_path(key))
+    except (_UnusableRecord, OSError) as e:
+        logger.warning("the service record %s was not removed: %s", _info_path(key), e)
 
 
 @contextlib.contextmanager
@@ -459,21 +563,22 @@ def _ended(key: str, wait: float) -> bool:
     return True
 
 
-def _ask_to_stop(port: int, token: str) -> None:
+def _ask_to_stop(port: int, token: str, proven: bool = True) -> None:
     with contextlib.suppress(httpx.HTTPError):
-        httpx.post(
-            f"http://127.0.0.1:{port}/api/v1/stop",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=PROBE_TIMEOUT_SECS,
-            trust_env=False,  # to this machine, never through a proxy
-        )
+        _send("POST", port, "stop", token, proven=proven, timeout=PROBE_TIMEOUT_SECS)
 
 
-def _replace(key: str, store: str, port: int, token: str, version: object, wait: float) -> None:
+def _replace(key: str, store: str, port: int, token: str, version: object, wait: float, proven: bool = True) -> None:
     """Ask the older version's service for ``key`` to stop, and wait for it to let go
-    of the store; raise :class:`ServiceError` when it has not within ``wait``."""
+    of the store; raise :class:`ServiceError` when it has not within ``wait``.
+
+    ``proven=False`` for a service of a version that cannot prove itself: it is
+    sent the request to stop, with its own token, on a connection that is not
+    proven, while it holds the store's liveness lock and so its port. That token
+    reaches nothing once the service has stopped, as every service draws its own.
+    """
     logger.info("asking the CPersona service of version %s for %s to stop for version %s", version, store, __version__)
-    _ask_to_stop(port, token)
+    _ask_to_stop(port, token, proven)
     if not _ended(key, wait):
         raise ServiceError(
             f"the CPersona service of version {version} for {store} was asked to stop so that version "
@@ -506,9 +611,8 @@ def _stop_legacy(key: str, store: str, patient: bool) -> None:
                 return
             info = _read_info(legacy)
             if info is not None:
-                state, seen = _probe(info["port"], info["token"])
-                if state == ANSWERED and seen is not None and seen.get("key") == legacy:
-                    _ask_to_stop(info["port"], info["token"])
+                # 2.7.0a1 cannot prove itself (_replace, proven=False).
+                _ask_to_stop(info["port"], info["token"], proven=False)
             if not _ended(legacy, REPLACE_WAIT_SECS if patient else 0.0):
                 raise ServiceError(
                     f"a CPersona service of an earlier version (2.7.0a1) is running for {store} (it holds "
@@ -741,6 +845,12 @@ def _running(
     cannot be used: none is started while it runs. Where it is about to end, or
     busy, it is waited for first, unless ``patient`` is False.
     """
+    if not _liveness_held(key):
+        # bug-1003: no service runs for the store, so whatever its record names is
+        # not one -- after the service ended, its port is free for any program to
+        # take. Asked before the record is read, so that nothing is sent there and
+        # no answer from there can refuse this client its store.
+        return None
     end_wait = END_WAIT_SECS if patient else 0.0
     path = _info_path(key)
     try:
@@ -761,6 +871,11 @@ def _running(
             return None
         raise _held_but_unreachable(key, store, f"it has no record ({path} is missing)")
     port, token, pid = info["port"], str(info.get("token", "")), info.get("pid")
+    if not _proves(info):
+        # Recorded by the relay of an earlier version, whose service cannot prove
+        # itself: replaced, as an older version's service is, without a probe.
+        _replace(key, store, port, token, info.get("version"), REPLACE_WAIT_SECS if patient else 0.0, proven=False)
+        return None
     state, seen = _probe(port, token, connection)
     if state == BUSY:
         if not _liveness_held(key):
@@ -782,10 +897,8 @@ def _running(
                 "was not started: two would both write the store. Try again once it answers; if it never "
                 f"does, {_how_to_end(key)}."
             )
-    # A client with settings tells its own service by them (below); one that takes
-    # the service whatever its settings tells it by the record.
-    unproven = settings is None and not _answers_as_recorded(info, seen or {})
-    if state != ANSWERED or seen is None or seen.get("key") != key or unproven:
+    # What answered proved it holds the record's token (cpersona/service_proof.py).
+    if state != ANSWERED or seen is None or seen.get("key") != key:
         if _ended(key, end_wait):
             return None
         raise _held_but_unreachable(
@@ -811,37 +924,29 @@ def _running(
     return Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid, False, _idle_minutes(seen))
 
 
-def _answers_as_recorded(info: dict, seen: dict) -> bool:
-    """Whether the answer on the recorded port is the recorded service's own.
-
-    The key it answers with is derived from the store's path and anyone can work it
-    out; the settings it answers with are digests salted with the record's salt,
-    which only this user can read. After a service stops, its port is free for any
-    program on the machine to take, and a client that compares no settings (the
-    dashboard, which joins a service whatever its settings) would otherwise send
-    its reads, and the record's token, to whatever answers there.
-    """
-    recorded = info.get("settings")
-    return isinstance(recorded, dict) and seen.get("settings") == recorded
-
-
 def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], connection: str | None) -> Service:
-    """Start the service for ``key``, wait for it to answer, and record it."""
-    port, token, salt = _free_port(), secrets.token_urlsafe(32), secrets.token_hex(16)
+    """Start the service for ``key`` and wait for it to record itself and answer.
+
+    The service binds its own port and writes its own record once it listens there
+    (:func:`advertise`); this waits for a record carrying the token it was given,
+    and talks to the port only then, proving the connection first.
+    """
+    token, salt = secrets.token_urlsafe(32), secrets.token_hex(16)
     digest = settings_digest(settings, salt)
     child = dict(env)
     child.update(
         {
             "CPERSONA_TRANSPORT": "local-service",
-            "CPERSONA_HTTP_HOST": "127.0.0.1",
-            "CPERSONA_HTTP_PORT": str(port),
             "CPERSONA_SERVICE_TOKEN": token,
+            "CPERSONA_SERVICE_SALT": salt,
             "CPERSONA_SERVICE_KEY": key,
             "CPERSONA_SERVICE_SETTINGS": json.dumps(digest, sort_keys=True),
             "CPERSONA_DB_PATH": store,
         }
     )
-    child.pop("CPERSONA_AUTH_TOKEN", None)
+    # The service picks its own address; these describe the client's HTTP server.
+    for name in ("CPERSONA_AUTH_TOKEN", "CPERSONA_HTTP_HOST", "CPERSONA_HTTP_PORT"):
+        child.pop(name, None)
     # The client's choice of tool list goes with its requests; left in the
     # service's environment it would be the answer for every other client.
     child.pop(TOOL_SURFACE_SETTING, None)
@@ -852,11 +957,14 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
     try:
         deadline = time.monotonic() + START_TIMEOUT_SECS
         while True:
-            state, seen = _probe(port, token, connection, timeout=1.0)
-            # The port was free a moment ago and anything could have taken it since:
-            # only the service given this salt answers with these digests.
-            if state == ANSWERED and seen is not None and seen.get("key") == key and seen.get("settings") == digest:
-                break
+            # bug-964: nothing is sent to any port until the service has recorded
+            # the port it listens on; a record with another token is the one a
+            # service that has ended left.
+            info = _read_info(key)
+            if info is not None and hmac.compare_digest(info["token"].encode("utf-8"), token.encode("utf-8")):
+                state, seen = _probe(info["port"], token, connection, timeout=1.0)
+                if state == ANSWERED and seen is not None and seen.get("key") == key and seen.get("settings") == digest:
+                    break
             if not started.alive() or time.monotonic() > deadline:
                 tail = _log_tail(key)
                 raise ServiceError(
@@ -864,26 +972,15 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
                     + (f"; last lines:\n{tail}" if tail else "")
                 )
             time.sleep(0.05)
-        _write_info(
-            key,
-            {
-                "key": key,
-                "store": store,
-                "port": port,
-                "pid": started.pid,
-                "token": token,
-                "salt": salt,
-                "settings": digest,
-                "version": __version__,
-                "started_at": time.time(),
-            },
-        )
     except BaseException:
-        # Not recorded, so no relay would find it and nothing would stop it, while
-        # it holds the store: a second writer for the next relay that starts one.
+        # Given up on: it may still record itself, and a service no relay uses
+        # would hold the store with nobody using it.
         started.end()
         raise
-    return Service(key, f"http://127.0.0.1:{port}/mcp/", token, started.pid, True, _idle_minutes(seen))
+    # The process id is the one the service recorded, its own: on Windows the
+    # process this relay started is a launcher (and with a virtual environment the
+    # service is the child of another).
+    return Service(key, f"http://127.0.0.1:{info['port']}/mcp/", token, info["pid"], True, _idle_minutes(seen))
 
 
 def known_services() -> list[dict]:
@@ -897,7 +994,15 @@ def known_services() -> list[dict]:
         if name.endswith(".json"):
             info = _read_info(name[: -len(".json")])
             if info is not None:
-                running = instance(info["port"], info.get("token", ""), timeout=1.0) is not None
+                if _proves(info):
+                    state, _seen = _probe(info["port"], info.get("token", ""), timeout=1.0)
+                else:
+                    # A service of a version that cannot prove itself is asked only
+                    # while one holds the store: its port may belong to anything now.
+                    with _locked(info["key"]):
+                        held = _liveness_held(info["key"])
+                    state = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=False)[0] if held else ABSENT
+                running = state == ANSWERED
                 rows.append({k: v for k, v in info.items() if k not in ("token", "salt", "settings")} | {"running": running})
     return rows
 
@@ -910,7 +1015,7 @@ def stop(key: str | None = None) -> list[str]:
             continue
         info = _read_info(row["key"]) or {}
         if row["running"]:
-            _ask_to_stop(info["port"], info.get("token", ""))
+            _ask_to_stop(info["port"], info.get("token", ""), _proves(info))
             asked.append(row["key"])
     return asked
 
@@ -947,6 +1052,7 @@ def run_relay() -> None:
         headers={CONNECTION_HEADER: connection, **tool_surface_headers()},
         recover=_recoverer(connection),
         trust_env=False,
+        prove=True,
     )
     try:
         service = ensure(connection=connection)

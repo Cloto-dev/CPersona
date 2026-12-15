@@ -28,7 +28,7 @@ import threading
 
 import httpx
 
-from cpersona import known_stores, service
+from cpersona import known_stores, service, service_proof
 from cpersona.dashboard import api
 
 #: How long one read may take: the pictures and groups of a large store are slow.
@@ -103,24 +103,17 @@ class ServiceReader:
 
     def _send(self, svc: service.Service, route: str, query: dict) -> httpx.Response:
         base = svc.url.rsplit("/mcp/", 1)[0]
-        # trust_env=False: the request goes to this machine, and a proxy named in
-        # the environment would otherwise receive the service's token.
-        return httpx.get(
-            f"{base}/api/v1/{route}",
-            params=query,
-            headers={"Authorization": f"Bearer {svc.token}"},
-            timeout=READ_TIMEOUT_SECS,
-            trust_env=False,
-        )
+        # On a proven connection, never through a proxy (cpersona/service_proof.py).
+        return service_proof.request("GET", f"{base}/api/v1/{route}", svc.token, params=query, timeout=READ_TIMEOUT_SECS)
 
     def _get(self, route: str, query: dict) -> httpx.Response:
         # Found again for every read: the service may have stopped and the port
-        # been taken by another program, which the service's record and its
-        # answer to /api/v1/instance tell apart.
+        # been taken by another program, which the service's liveness lock and the
+        # proof of each connection tell apart.
         svc = self.connect()
         try:
             response = self._send(svc, route, query)
-        except (httpx.ConnectError, httpx.RemoteProtocolError):
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError):
             response = None
         if response is not None and response.status_code != 503:
             return response

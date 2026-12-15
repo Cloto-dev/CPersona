@@ -16,7 +16,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from cpersona import acl, config, database, known_stores, server, service, session
+from cpersona import acl, config, database, known_stores, server, service, service_proof, session
 from cpersona.dashboard import client, graph, overall, remote
 from cpersona.database import get_db
 from cpersona.importer import cli, plan, write
@@ -764,33 +764,42 @@ def test_a_request_goes_to_the_stores_service_with_its_token_and_no_proxy(monkey
     store = _service_store(monkeypatch, reader)
     seen = []
 
-    def request(method, url, **kwargs):
-        seen.append((method, url, kwargs))
+    def request(method, url, token, **kwargs):
+        seen.append((method, url, token, kwargs))
         return httpx.Response(200, json={"ok": True, "dry_run": True, "results": [{"ok": True}]})
 
-    monkeypatch.setattr(httpx, "request", request)
+    # Through the proving client (cpersona/service_proof.py), which proves each
+    # connection and never uses a proxy named in the environment: either would
+    # otherwise hand the service's token and the records to another program.
+    monkeypatch.setattr(service_proof, "request", request)
     assert store.send([{"op": "delete", "memory_id": 1}], True) == [{"ok": True}]
-    ((method, url, kwargs),) = seen
-    assert (method, url) == ("POST", "http://127.0.0.1:5/api/v1/batch")
+    ((method, url, token, kwargs),) = seen
+    assert (method, url, token) == ("POST", "http://127.0.0.1:5/api/v1/batch", "service-token")
     assert kwargs["json"] == {"agent_id": AGENT, "dry_run": True, "ops": [{"op": "delete", "memory_id": 1}]}
-    assert kwargs["headers"] == {"Authorization": "Bearer service-token"}
-    assert kwargs["trust_env"] is False
     assert store.send([], False) == [] and len(seen) == 1
 
 
-@pytest.mark.parametrize("first", [httpx.ConnectError("refused"), httpx.Response(503, json={"stopping": True})])
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.ConnectError("refused"),
+        # The proof of the connection was not answered in time: nothing else was sent.
+        httpx.ConnectTimeout("the proof was not answered in time"),
+        httpx.Response(503, json={"stopping": True}),
+    ],
+)
 def test_a_request_none_of_which_was_run_is_sent_once_more(monkeypatch, first):
     reader = _Reader()
     store = _service_store(monkeypatch, reader)
     answers = [first, httpx.Response(200, json={"results": [{"ok": True}]})]
 
-    def request(method, url, **kwargs):
+    def request(method, url, token, **kwargs):
         answer = answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(service_proof, "request", request)
     assert store.send([{"op": "delete", "memory_id": 1}], False) == [{"ok": True}]
     # The service is found again for the second try: the first one's may be gone.
     assert reader.connects == 2 and answers == []
@@ -811,13 +820,13 @@ def test_an_answer_that_is_not_the_routes_stops_the_run(monkeypatch, answers, sa
     store = _service_store(monkeypatch, _Reader())
     left = list(answers)
 
-    def request(method, url, **kwargs):
+    def request(method, url, token, **kwargs):
         answer = left.pop(0)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(service_proof, "request", request)
     with pytest.raises(write.WriteError, match=said):
         store.send([{"op": "delete", "memory_id": 1}], False)
     # A request that may have been run is not sent again.
@@ -844,11 +853,11 @@ def test_reading_a_row_asks_the_read_api(monkeypatch):
     }
     seen = []
 
-    def request(method, url, **kwargs):
+    def request(method, url, token, **kwargs):
         seen.append((method, url))
         return answers[kwargs["params"]["id"]]
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(service_proof, "request", request)
     assert store.row(7) == {"id": 7, "agent_id": AGENT, "content": "mine"}
     assert store.row(8) is None and store.row(9) is None
     with pytest.raises(write.WriteError, match="answered 403: This client has no grants"):
@@ -1286,7 +1295,7 @@ async def test_a_request_the_service_finds_too_long_is_halved_and_one_record_alo
 )
 def test_a_request_refused_before_any_of_it_ran_is_told_apart(monkeypatch, answer, said):
     store = _service_store(monkeypatch, _Reader())
-    monkeypatch.setattr(httpx, "request", lambda method, url, **kwargs: answer)
+    monkeypatch.setattr(service_proof, "request", lambda method, url, token, **kwargs: answer)
     with pytest.raises(write.NotRun, match=said):
         store.send([{"op": "delete", "memory_id": 1}], False)
 
