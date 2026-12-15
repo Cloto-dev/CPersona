@@ -5,7 +5,7 @@ Bridges local MCP stdio transport to a remote CPersona Streamable HTTP server,
 enabling Claude Code (which only supports stdio MCP) to use a remote DB.
 
 Env vars:
-  CPERSONA_REMOTE_URL          - Remote MCP endpoint (default: http://localhost:8402/mcp)
+  CPERSONA_REMOTE_URL          - Remote MCP endpoint (default: http://127.0.0.1:8402/mcp)
   CPERSONA_AUTH_TOKEN          - Bearer token for authentication (required)
   CPERSONA_PROXY_MAX_INFLIGHT  - Messages accepted from stdin but not yet answered
                                  (default: 8). Also the cap on concurrent POSTs.
@@ -26,7 +26,11 @@ import httpx
 
 logger = logging.getLogger("cpersona-proxy")
 
-REMOTE_URL = os.environ.get("CPERSONA_REMOTE_URL", "http://localhost:8402/mcp")
+# bug-1049: a loopback address, not the name localhost, which the HTTP client
+# looks up on ::1 before 127.0.0.1: another local account listening at [::1] on
+# the port would receive the bearer token. The server listens on 127.0.0.1 by
+# default.
+REMOTE_URL = os.environ.get("CPERSONA_REMOTE_URL", "http://127.0.0.1:8402/mcp")
 AUTH_TOKEN = os.environ.get("CPERSONA_AUTH_TOKEN", "")
 
 # bug-253: how many messages may be read from stdin without having been answered

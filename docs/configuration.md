@@ -368,7 +368,7 @@ server, sending `CPERSONA_AUTH_TOKEN` as the bearer token.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CPERSONA_REMOTE_URL` | `http://localhost:8402/mcp` | The server's MCP endpoint |
+| `CPERSONA_REMOTE_URL` | `http://127.0.0.1:8402/mcp` | The server's MCP endpoint. For a server on this machine over plain http, write the loopback address it listens on (`127.0.0.1`, or `[::1]` when `CPERSONA_HTTP_HOST` is `::1`), not `localhost`: the proxy looks `localhost` up on ::1 first, where another local account could listen and receive the token |
 | `CPERSONA_PROXY_MAX_INFLIGHT` | 8 | Messages read from stdin but not yet answered, which also caps concurrent requests. A value below 1 is taken as 1 |
 
 ## Recall fusion mode (`CPERSONA_RECALL_MODE`)

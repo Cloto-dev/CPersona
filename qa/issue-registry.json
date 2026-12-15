@@ -15941,6 +15941,22 @@
       "note": "Found by an independent review of the dashboard's sign-in on 2026-12-15, from the code and a socket test on macOS (a second socket took [::1] at the port while 127.0.0.1 was held, and a connection to localhost reached it); the attack was not run end to end. Present from 2.6.15a1.",
       "fix_note": "open_dashboard refuses a plain-http CPERSONA_DASHBOARD_PUBLIC_URL unless its host is the loopback address the server listens on (127.0.0.1 when CPERSONA_HTTP_HOST is 127.0.0.1, the default, or 0.0.0.0; ::1 when it is ::1 or ::) and its port is CPERSONA_HTTP_PORT. The other loopback address and any other port are refused for the same reason, since a program there could relay to the server and read the link and the session; so is an address with a user name or a backslash, which a browser reads as another host. Its error names the accepted forms. Accepting localhost again, [::1] while the server listens on 127.0.0.1, or another port makes tests/test_dashboard_remote.py::test_the_tool_refuses_a_public_address_a_browser_would_drop_the_cookie_from fail.",
       "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1049",
+      "summary": "(MEDIUM) The stdio proxy's default endpoint was http://localhost:8402/mcp (cpersona/proxy_stdio.py), while the HTTP server listens on 127.0.0.1 by default. The proxy's HTTP client looks localhost up on both ::1 and 127.0.0.1 and tries ::1 first, and nothing kept another local account from listening at [::1] on the port. Its program then received the proxy's requests with the bearer token, which opens the server to it.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-15T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/proxy_stdio.py",
+      "pattern": "bug-1049: a loopback address",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Default to the loopback address and port the server listens on by default, written as an address, which the client does not look up.",
+      "note": "Found by an independent review of the dashboard's sign-in on 2026-12-15, from the code. Reproduced on macOS on 2026-12-16: with a server at 127.0.0.1 and a second socket at [::1] on the same port, the proxy pointed at localhost sent its first request, with the Authorization header, to the second socket, and pointed at 127.0.0.1 it reached the server. Present from 2.4.6.",
+      "fix_note": "The proxy's default CPERSONA_REMOTE_URL is http://127.0.0.1:8402/mcp, the address and port the HTTP server listens on by default. The configuration and upgrade docs say to write a loopback address rather than localhost in the setting, and how to reach a server started with CPERSONA_HTTP_HOST=::1. Defaulting to localhost again, or to another port, makes tests/test_proxy_stdio.py::test_the_default_endpoint_is_the_address_and_port_the_server_listens_on fail.",
+      "fixed_in": "2.7.0a2"
     }
   ]
 }

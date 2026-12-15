@@ -14946,6 +14946,16 @@ MUTATIONS += [
         breaks='the sockets the service binds itself queue a different number of connections than uvicorn would have',
         expect='test_listen.py::test_the_sockets_queue_as_many_connections_as_uvicorns_own',
     ),
+    Mutation(
+        id='M1634',
+        tests=('tests/test_proxy_stdio.py',),
+        target="the stdio proxy's default endpoint is a loopback address",
+        file='cpersona/proxy_stdio.py',
+        find='REMOTE_URL = os.environ.get("CPERSONA_REMOTE_URL", "http://127.0.0.1:8402/mcp")\n',
+        replace='REMOTE_URL = os.environ.get("CPERSONA_REMOTE_URL", "http://localhost:8402/mcp")\n',
+        breaks='the proxy looks its default endpoint up on ::1 first, where another local account could listen and receive the token',
+        expect='test_proxy_stdio.py::test_the_default_endpoint_is_the_address_and_port_the_server_listens_on',
+    ),
 ]
 
 

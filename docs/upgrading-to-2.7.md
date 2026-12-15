@@ -127,6 +127,15 @@ another port, use https. Such an address gets the
 same tab-held session; an https address keeps its cookie
 ([the dashboard](dashboard.md)).
 
+**The stdio proxy's default endpoint is `http://127.0.0.1:8402/mcp` (2.7.0a2).**
+It was `http://localhost:8402/mcp`, which the proxy looks up on ::1 before
+127.0.0.1, while the server listens on 127.0.0.1 by default; another local
+account listening at [::1] on the port received the bearer token. A server
+started with `CPERSONA_HTTP_HOST=::1` is reached with
+`CPERSONA_REMOTE_URL=http://[::1]:8402/mcp`. Write a loopback address rather
+than `localhost` in `CPERSONA_REMOTE_URL` for the same reason
+([Configuration](configuration.md)).
+
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
