@@ -117,9 +117,11 @@ process an earlier version ran keeps running until it is stopped, with its sessi
 in a cookie that every program on 127.0.0.1 is sent: stop it with
 `cpersona dashboard --stop`.
 On a server with the remote dashboard, a plain-http `CPERSONA_DASHBOARD_PUBLIC_URL`
-now has to name a loopback address itself (`http://127.0.0.1:<port>` or
-`http://[::1]:<port>`): `open_dashboard` refuses `http://localhost`, which a browser
-may reach on the address the server does not listen on. Such an address gets the
+now has to name the loopback address the server listens on itself:
+`http://127.0.0.1:<port>` by default, `http://[::1]:<port>` when
+`CPERSONA_HTTP_HOST` is `::1`. `open_dashboard` refuses `http://localhost`, which a
+browser may reach on the address the server does not listen on, and the other
+loopback address for the same reason. Such an address gets the
 same tab-held session; an https address keeps its cookie
 ([the dashboard](dashboard.md)).
 

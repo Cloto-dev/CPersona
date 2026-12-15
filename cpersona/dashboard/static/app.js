@@ -323,10 +323,12 @@ async function keyed() {
   if (r.status === 401) throw lock(signin("noToken"));
   const body = r.ok ? await r.json().catch(() => ({})) : {};
   if (typeof body.key !== "string" || typeof body.kid !== "string") throw lock();
-  kid = body.kid;
-  pageKey = await subtle.importKey("raw", unb64(body.key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const seal = await subtle.sign("HMAC", pageKey, utf8.encode("cpersona-dashboard-seal-v1"));
-  sealKey = await subtle.importKey("raw", seal, "AES-GCM", false, ["encrypt", "decrypt"]);
+  try {
+    const key = await subtle.importKey("raw", unb64(body.key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const seal = await subtle.sign("HMAC", key, utf8.encode("cpersona-dashboard-seal-v1"));
+    sealKey = await subtle.importKey("raw", seal, "AES-GCM", false, ["encrypt", "decrypt"]);
+    [kid, pageKey] = [body.kid, key];
+  } catch { throw lock(); }
 }
 // The proof is asked for without the session: nothing is sent before it.
 async function prove() {

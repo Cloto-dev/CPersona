@@ -16,6 +16,7 @@ What has to hold, each against the wrong answer it guards:
 
 import asyncio
 import contextlib
+import signal
 import socket
 import time
 
@@ -357,7 +358,7 @@ def test_a_session_token_has_one_spelling():
     door = loopback.Door(lambda: Scope(None))
     until, _, mac = door.redeem(door.issue()).partition(".")
     assert door.session(f"{until}.{mac}") is not None
-    for spelled in (f"+{until}", f" {until}", f"{until} ", f"{until[:3]}_{until[3:]}"):
+    for spelled in (f"+{until}", f" {until}", f"{until} ", f"{until[:3]}_{until[3:]}", f"0{until}", f"00{until}"):
         assert door.session(f"{spelled}.{mac}") is None, spelled
     # Thousands of digits, which int() refuses, are a token that opens nothing,
     # not an error.
@@ -420,3 +421,26 @@ def test_a_signal_stops_the_service_as_a_stop_request_does():
     server._stop_on_signal(srv, holder)
     srv.handle_exit(15, None)
     assert holder.get("stopping") is True and called == [15]
+
+
+def test_the_service_is_built_so_a_signal_marks_it_stopping(monkeypatch):
+    # uvicorn installs the server's own handle_exit for SIGTERM while it serves; the
+    # service's server is built with the handler that marks it stopping. Called
+    # outside capture_signals, so uvicorn raises no signal afterwards. Building a
+    # uvicorn Config applies its logging setup, which closes every log handler of
+    # the process; the service does that once at its start, the test must not.
+    # uvicorn's handle_exit, as sse_starlette replaces it, also sets a flag for the
+    # whole process that ends every event stream; the test puts it back.
+    import sse_starlette.sse
+    import uvicorn.config
+
+    monkeypatch.setattr(uvicorn.config.Config, "configure_logging", lambda self: None)
+    monkeypatch.setattr(sse_starlette.sse.AppStatus, "should_exit", False)
+    holder: dict = {}
+    srv = server._service_server(lambda scope, receive, send: None, holder)
+    with srv.capture_signals():
+        handler = signal.getsignal(signal.SIGTERM)
+    # A method of the server, so sse_starlette can find the server from it.
+    assert getattr(handler, "__self__", None) is srv
+    handler(signal.SIGTERM, None)
+    assert holder.get("stopping") is True and srv.should_exit

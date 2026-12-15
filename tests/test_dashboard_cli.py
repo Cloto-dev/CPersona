@@ -10,6 +10,7 @@ flag of the earlier fixed-port dashboard that a shortcut still passes refused.
 import base64
 import hashlib
 import hmac
+import http.client
 import http.server
 import json
 import os
@@ -393,39 +394,84 @@ async def test_open_dashboard_says_it_is_deprecated_and_what_replaces_it():
         assert "only way to sign in" in text and "before 2.7" in text and "cpersona dashboard" not in text
 
 
-@pytest.mark.parametrize("answer", ["drip", "large"])
+#: What a program at the earlier port may send: the first bytes, then a piece sent
+#: again and again, and the pause between.
+_EARLIER_ANSWERS = {
+    "body-drip": (b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n", b"{", 0.2),
+    "header-drip": (b"HTTP/1.1 200 OK\r\n", b"X", 0.2),
+    "continue": (b"", b"HTTP/1.1 100 Continue\r\n\r\n", 0.2),
+    "trailer": (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n", b"X-T: 1\r\n", 0.2),
+    "large": (b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n", b"{" * 65536, 0),
+    # Part of an answer, then silence: a read that waits past the deadline is not
+    # taken as the whole answer.
+    "stall": (b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{", b"", 0.2),
+    # A whole answer, read once the time is up: refused as too slow, not with an
+    # error the command does not catch.
+    "late": (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", b"", 0.2),
+}
+
+
+@pytest.mark.parametrize("answer", sorted(_EARLIER_ANSWERS))
 def test_a_program_at_the_earlier_port_does_not_hold_the_stop_command(monkeypatch, answer):
     # Any program may listen at the port an earlier version used. One that answers
-    # one byte at a time, or with a body without end, gets the command's read for
-    # a bounded time and size, then the command goes on.
-    monkeypatch.setattr(dashboard_cli, "EARLIER_ANSWER_SECONDS", 1.0)
+    # a byte at a time, in its headers or its body, or without end, gets the
+    # command's read for a bounded time, and one that sends too much for a bounded
+    # size: the large answer is given 30 seconds, so only the size can end it.
+    monkeypatch.setattr(dashboard_cli, "EARLIER_ANSWER_SECONDS", {"large": 30.0, "late": 0.0}.get(answer, 1.0))
+    first, then, pause = _EARLIER_ANSWERS[answer]
     done = threading.Event()
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
 
     def serve():
-        conn, _ = listener.accept()
-        with conn:
-            conn.recv(4096)
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n")
-            try:
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(first)
                 while not done.is_set():
-                    conn.sendall(b"{" if answer == "drip" else b"{" * 65536)
-                    time.sleep(0.2 if answer == "drip" else 0)
-            except OSError:
-                pass
+                    conn.sendall(then)
+                    time.sleep(pause)
+        except OSError:
+            pass  # the command closed the connection, as it should
 
     threading.Thread(target=serve, daemon=True).start()
     out = {}
-    asker = threading.Thread(
-        target=lambda: out.update(answer=dashboard_cli._earlier_ask(listener.getsockname()[1], "/api/instance", {})),
-        daemon=True,
-    )
+
+    def ask():
+        try:
+            out["answer"] = dashboard_cli._earlier_ask(listener.getsockname()[1], "/api/instance", {})
+        except http.client.HTTPException as e:
+            out["refused"] = str(e)
+
+    asker = threading.Thread(target=ask, daemon=True)
     started = time.monotonic()
     asker.start()
     asker.join(timeout=10)
     done.set()
     listener.close()
     assert not asker.is_alive(), "the command is still reading"
-    assert out["answer"] == (200, {}) and time.monotonic() - started < 5
+    assert "refused" in out and time.monotonic() - started < 5, out
+
+
+def test_the_earlier_process_is_read_as_it_answers():
+    # The earlier dashboard answered with a Content-Length and kept the connection
+    # open or closed it; the command reads exactly that much, either way.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    body = b'{"app": "cpersona-dashboard"}'
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body + b"trailing")
+            time.sleep(3)
+
+    threading.Thread(target=serve, daemon=True).start()
+    started = time.monotonic()
+    answer = dashboard_cli._earlier_ask(listener.getsockname()[1], "/api/instance", {})
+    listener.close()
+    assert answer == (200, {"app": "cpersona-dashboard"}) and time.monotonic() - started < 2

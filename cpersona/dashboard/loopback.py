@@ -104,9 +104,12 @@ class Door:
         """The viewer a session token stands for, and a renewed token once half of
         it has passed (else None); None for one forged or expired."""
         until_text, _, mac = value.partition(".")
-        # Digits only: int() would also take a sign, "_" and spaces, giving one
-        # token several spellings; and few, since int() refuses thousands of them.
+        # Digits only, without a leading zero: int() would also take a sign, "_",
+        # spaces and zeros, giving one token several spellings; and few, since int()
+        # refuses thousands of them.
         if not (until_text.isascii() and until_text.isdigit()) or len(until_text) > 12:
+            return None
+        if until_text.startswith("0"):
             return None
         until = int(until_text)
         if not hmac.compare_digest(mac.encode(), self._mac(until).encode()):

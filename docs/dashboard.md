@@ -95,11 +95,13 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   gets a session for it. On an https address the session is a cookie (HttpOnly,
   Secure, SameSite=Strict, sent only to `/dashboard/`) that lasts 30 days and is
   renewed once half of it has passed, so a bookmark of the page keeps working for
-  as long as it is used. The address must be https, or plain http at a loopback
-  address written as one (`http://127.0.0.1:<port>` or `http://[::1]:<port>`).
-  The tool refuses `localhost`: a browser looks that name up on both ::1 and
-  127.0.0.1, and a program of another account could listen at the one the server
-  does not hold and be sent the link. On plain http a browser would send a cookie
+  as long as it is used. The address must be https, or plain http at the loopback
+  address the server listens on, written as one: `http://127.0.0.1:<port>` by
+  default, `http://[::1]:<port>` when `CPERSONA_HTTP_HOST` is `::1`. The tool
+  refuses `localhost` and the other loopback address: a browser looks
+  `localhost` up on both ::1 and 127.0.0.1, and a program of another account
+  could listen at the address the server does not hold, relay to it, and read
+  the link and the session. On plain http a browser would send a cookie
   to every program on the machine, so there the session is a token the tab keeps,
   for 8 hours, renewed while the page is used, and signed with a key the server
   makes when it starts, so a restart ends it; the page proves the server before

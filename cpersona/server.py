@@ -3367,16 +3367,23 @@ def _open_remote_dashboard() -> dict:
             "The remote dashboard needs CPERSONA_DASHBOARD_PUBLIC_URL: the address people "
             "reach this server at (for example https://memory.example.com)."
         )
+    if _misread_address(config.DASHBOARD_PUBLIC_URL):
+        return error_response(
+            "CPERSONA_DASHBOARD_PUBLIC_URL must name no user and hold no backslash: a browser "
+            "reads such an address as another host than this server does, and would send "
+            "the link there."
+        )
     if not _secure_origin(config.DASHBOARD_PUBLIC_URL):
         # Plain http off this machine would carry the link and the session over the
         # network unencrypted.
         return error_response(
             "CPERSONA_DASHBOARD_PUBLIC_URL must start with https://, because the link and the "
             "session would otherwise cross the network unencrypted. Plain http works only at "
-            "a loopback address written as one (http://127.0.0.1:<port> or "
-            "http://[::1]:<port>): a browser looks the name localhost up on both ::1 and "
-            "127.0.0.1, and a program of another account can listen at the one this server "
-            "does not hold."
+            "the loopback address this server listens on (CPERSONA_HTTP_HOST), written as "
+            "one: http://127.0.0.1:<port> for 127.0.0.1 (the default) or 0.0.0.0, "
+            "http://[::1]:<port> for ::1 or ::. A browser looks the name localhost up on "
+            "both ::1 and 127.0.0.1, and a program of another account can listen at the "
+            "address this server does not hold."
         )
     try:
         # Refuses a caller the dashboard cannot serve; the session reads the grants
@@ -3408,18 +3415,33 @@ def _open_remote_dashboard() -> dict:
     }
 
 
+#: The loopback address a plain-http public address may name, and the bind
+#: addresses (CPERSONA_HTTP_HOST) that listen there.
+_PLAIN_HTTP_BINDS = {"127.0.0.1": ("127.0.0.1", "0.0.0.0"), "::1": ("::1", "::")}
+
+
 def _secure_origin(url: str) -> bool:
     """Whether a page at ``url`` reaches this server without crossing the network in
-    clear: https, or plain http at a loopback address written as one. bug-1048: not
-    the name localhost: a browser looks it up on both ::1 and 127.0.0.1, trying ::1 first, and a
-    program of another account can listen at the one the server does not hold, and
-    be sent the link."""
+    clear: https, or plain http at the loopback address this server listens on,
+    written as one. bug-1048: not the name localhost, nor the other loopback
+    address: a browser looks localhost up on both ::1 and 127.0.0.1, trying ::1
+    first, and a program of another account can listen at the one the server does
+    not hold, relay to it, and read the link and the session it opens."""
     from urllib.parse import urlsplit
 
     parts = urlsplit(url)
     if parts.scheme == "https":
         return True
-    return parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1")
+    bind = os.environ.get("CPERSONA_HTTP_HOST", "127.0.0.1")
+    return parts.scheme == "http" and bind in _PLAIN_HTTP_BINDS.get(parts.hostname or "", ())
+
+
+def _misread_address(url: str) -> bool:
+    """Whether a browser would read ``url`` as another host than urlsplit does: a
+    user name, or a backslash, which a browser takes as a slash."""
+    from urllib.parse import urlsplit
+
+    return "\\" in url or "@" in urlsplit(url).netloc
 
 
 def _enable_dashboard(registry) -> None:
@@ -5152,7 +5174,6 @@ async def _run_local_service():
     import contextlib
     from collections.abc import AsyncIterator
 
-    import uvicorn
     from starlette.applications import Starlette
 
     token = os.environ.get("CPERSONA_SERVICE_TOKEN", "")
@@ -5207,9 +5228,8 @@ async def _run_local_service():
         label,
         serves_page=serves_page,
     )
-    server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
+    server = _service_server(app, holder)
     holder["server"] = server
-    _stop_on_signal(server, holder)
     try:
         await server.serve(sockets=socks)
     finally:
@@ -5219,18 +5239,31 @@ async def _run_local_service():
         raise SystemExit("the CPersona local service did not start; the lines above say why")
 
 
+def _service_server(app, holder: dict):
+    """The uvicorn server the local service runs, which a signal stops as stop() does."""
+    import uvicorn
+
+    server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
+    _stop_on_signal(server, holder)
+    return server
+
+
 def _stop_on_signal(server, holder: dict) -> None:
     """A signal stops the service as ``stop()`` does: it marks it stopping first, so
     the dashboard is answered 503 until the listeners close, and gives no page a
     proof in the moment before another program could take the port."""
+    import types
+
     exit_on = server.handle_exit
 
-    def handle_exit(sig, frame) -> None:
+    def handle_exit(_server, sig, frame) -> None:
         holder["stopping"] = True
         exit_on(sig, frame)
 
-    # uvicorn installs the instance's handle_exit as the signal handler when it serves.
-    server.handle_exit = handle_exit
+    # uvicorn installs the instance's handle_exit as the signal handler when it
+    # serves. It stays a method of the server, as uvicorn's own is: sse_starlette
+    # finds the server from the installed handler's __self__ to end event streams.
+    server.handle_exit = types.MethodType(handle_exit, server)
 
 
 def _preflight_http_auth() -> None:

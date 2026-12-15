@@ -534,9 +534,29 @@ async def test_the_tool_refuses_a_public_address_a_browser_would_drop_the_cookie
         monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", name)
         out = await server.do_open_dashboard()
         assert not out.get("ok") and "localhost" in json.dumps(out), name
-    for address in ("http://127.0.0.1:8402", "http://[::1]:8402"):
-        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", address)
-        assert (await server.do_open_dashboard())["ok"], address
+    # Nor the loopback address the server does not listen on, for the same reason:
+    # a program there could relay to the server and read what passes.
+    for bind, accepted, refused in (
+        (None, "http://127.0.0.1:8402", "http://[::1]:8402"),
+        ("0.0.0.0", "http://127.0.0.1:8402", "http://[::1]:8402"),
+        ("::1", "http://[::1]:8402", "http://127.0.0.1:8402"),
+        ("::", "http://[::1]:8402", "http://127.0.0.1:8402"),
+    ):
+        if bind is None:
+            monkeypatch.delenv("CPERSONA_HTTP_HOST", raising=False)
+        else:
+            monkeypatch.setenv("CPERSONA_HTTP_HOST", bind)
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", accepted)
+        assert (await server.do_open_dashboard())["ok"], (bind, accepted)
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", refused)
+        out = await server.do_open_dashboard()
+        assert not out.get("ok") and "CPERSONA_HTTP_HOST" in json.dumps(out), (bind, refused)
+    monkeypatch.delenv("CPERSONA_HTTP_HOST", raising=False)
+    # An address a browser reads as another host than the server does.
+    for misread in ("http://evil.example\\@127.0.0.1:8402", "https://evil.example@memory.example.com"):
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", misread)
+        out = await server.do_open_dashboard()
+        assert not out.get("ok") and "backslash" in json.dumps(out), misread
 
 
 def test_a_remote_viewer_is_not_told_where_the_store_is(tmp_path):

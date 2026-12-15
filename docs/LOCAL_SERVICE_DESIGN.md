@@ -273,12 +273,15 @@ fixed port 48700).
 - **The page proves the service before each request**: the service stops when it
   has not been used for a while, and another program may then listen at its port;
   a tab left open would send it the next request. Once a page load, the page asks
-  with its session for a key the service made when it started
-  (`GET /dashboard/api/key`) and keeps it in memory only. Before each request it
-  sends a random nonce to `GET /dashboard/api/proof`, without the session, and
-  goes on only if the answer is the HMAC of the nonce under that key. A page that
-  gets no proof sends nothing more, drops its session and the tabs it kept, and
-  asks to be opened again. Where the tab is (folders, searches, open records) is
+  with its session for its key (`GET /dashboard/api/key`) and keeps it in memory
+  only. The service derives the key, and an id that names it, from a secret it
+  made when it started; on the remote dashboard each client gets a key of its
+  own. Before each request the page sends the id and a random nonce to
+  `GET /dashboard/api/proof`, without the session, and goes on only if the answer
+  is the HMAC of the nonce under that key. A page that gets no proof, or is
+  refused its key, or cannot use the key it got, sends nothing more, drops its
+  session and the tabs it kept, never asks for a key again, and asks to be
+  opened again. Where the tab is (folders, searches, open records) is
   kept sealed with a key derived from the same one (AES-GCM), and is not written in
   the address. The proof route needs no session because it gives out nothing that
   opens anything: what it signs is labelled apart from the seal key. A tab

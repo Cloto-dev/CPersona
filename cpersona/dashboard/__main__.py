@@ -34,6 +34,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -145,28 +146,47 @@ EARLIER_ANSWER_SECONDS = 5.0
 
 
 def _earlier_ask(port: int, path: str, headers: dict) -> tuple[int, dict]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+    """GET ``path`` from the port an earlier version used: (status, JSON object).
+
+    Asked on a bare socket, within a size and a time for the whole answer, headers
+    included: any program may listen there now, and one that answers a byte at a
+    time, or without end, does not hold the command. Too much or too slow raises
+    HTTPException, as a malformed answer does."""
     deadline = time.monotonic() + EARLIER_ANSWER_SECONDS
-    try:
-        conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **headers})
-        response = conn.getresponse()
-        # Read in pieces, within a size and a time: a program that sends a large
-        # body, or one byte at a time, does not hold the command.
-        raw = b""
+    request = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+    request = f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{request}\r\n"
+    raw, length = b"", None
+    with socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
+        sock.sendall(request.encode("latin-1"))
         while True:
-            if len(raw) > EARLIER_ANSWER_BYTES or time.monotonic() > deadline:
-                return response.status, {}
-            piece = response.read1(4096)
+            head, sep, body = raw.partition(b"\r\n\r\n")
+            if sep and length is None:
+                found = re.search(rb"(?im)^content-length:[ \t]*(\d{1,9})[ \t]*$", head)
+                length = int(found.group(1)) if found else -1
+            if length is not None and 0 <= length <= len(body):
+                break
+            left = deadline - time.monotonic()
+            if len(raw) > EARLIER_ANSWER_BYTES or left <= 0:
+                raise http.client.HTTPException("its answer was too long or too slow")
+            sock.settimeout(min(2.0, left))
+            try:
+                piece = sock.recv(4096)
+            except TimeoutError:
+                raise http.client.HTTPException("its answer was too long or too slow") from None
             if not piece:
                 break
             raw += piece
-        try:
-            body = json.loads(raw or b"{}")
-        except ValueError:
-            body = {}
-        return response.status, body if isinstance(body, dict) else {}
-    finally:
-        conn.close()
+    head, sep, body = raw.partition(b"\r\n\r\n")
+    status = re.match(rb"HTTP/1\.[01] ([2-5]\d\d)(?: |\r|$)", head)
+    if not sep or status is None:
+        raise http.client.HTTPException("it did not answer in HTTP")
+    if length is not None and length >= 0:
+        body = body[:length]
+    try:
+        value = json.loads(body or b"{}")
+    except ValueError:
+        value = {}
+    return int(status.group(1)), value if isinstance(value, dict) else {}
 
 
 def _earlier_proofs(db: str, port: int, now: float) -> list[str]:

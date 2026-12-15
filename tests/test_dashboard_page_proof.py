@@ -54,6 +54,7 @@ async function fetch(url, init) {
   const u = new URL(String(url), "http://page.localhost/dashboard/");
   if (u.pathname.endsWith("/api/key")) {
     if (cfg.key_answer === "expired") return answer(401, { error: "expired" });
+    if (cfg.key_answer === "unusable") return answer(200, { key: "", kid: "kid-1" });
     return answer(200, cfg.key_answer === "none" ? {} : { key: cfg.key, kid: cfg.kid || "kid-1" });
   }
   if (u.pathname.endsWith("/api/proof")) {
@@ -138,9 +139,10 @@ def test_each_request_waits_for_its_server_to_prove_the_key():
         {"proofs": ["wrong"]},  # another program, which never had the key
         {"proofs": ["down"]},  # nothing answers: the server has stopped
         {"key_answer": "none"},  # no key to prove with
+        {"key_answer": "unusable"},  # a key Web Crypto refuses
         {"no_crypto": True},  # a page that cannot check the proof
     ],
-    ids=["wrong-proof", "server-gone", "no-key", "no-web-crypto"],
+    ids=["wrong-proof", "server-gone", "no-key", "unusable-key", "no-web-crypto"],
 )
 def test_a_page_that_cannot_prove_its_server_sends_nothing_more(server):
     scenario = (
@@ -155,8 +157,9 @@ def test_a_page_that_cannot_prove_its_server_sends_nothing_more(server):
     # Neither request reached the program, and the second asked it nothing at all.
     assert "api/search" not in _paths(out) and "api/tree" not in _paths(out)
     assert len(out["asked"]) <= 2
-    # The session and the tabs the page kept are dropped.
+    # The session and the tabs the page kept are dropped, and the key is asked for once.
     assert "cp.token" not in out["store"] and "cp.tabs" not in out["store"]
+    assert _paths(out).count("api/key") <= 1
 
 
 def test_a_server_that_proved_itself_once_is_asked_again_before_the_next_request():

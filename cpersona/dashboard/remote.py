@@ -20,7 +20,7 @@ Off unless ``CPERSONA_DASHBOARD_REMOTE`` is set. Who can read it:
   page loads nothing from anywhere else.
 - bug-994: a cookie is used only on an https address. Cookies are not kept apart
   by port (RFC 6265 section 8.5), so on a plain-http one such as
-  ``http://localhost:<port>`` every program on the machine would be sent it. There
+  ``http://127.0.0.1:<port>`` every program on the machine would be sent it. There
   the session is a token the page holds for its tab and sends in a header
   (:class:`HeaderDoor`), signed with a key made for this process, and lasting
   ``HEADER_SESSION_SECONDS``.
