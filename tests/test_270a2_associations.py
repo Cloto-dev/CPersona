@@ -419,7 +419,7 @@ def test_bug_975_the_design_doc_states_the_read_bound():
     bound = f"{associations.NEIGHBOURHOOD_MAX_RELATIONS:,}"
     phrases = {
         "ASSOCIATIVE_MEMORY_DESIGN.md": f"keeps at most {bound} relation rows",
-        "ASSOCIATIVE_MEMORY_DESIGN.ja.md": f"使う関係は最大 {bound} 行",
+        "ASSOCIATIVE_MEMORY_DESIGN.ja.md": f"保持する関係行は最大 {bound} 行",
     }
     for page, phrase in phrases.items():
         text = (root / page).read_text(encoding="utf-8")
