@@ -1747,8 +1747,15 @@ def _start_2_7_0a1(env, extra=None):
         "CPERSONA_SERVICE_SETTINGS": "{}",
     }
     service._spawn(child, service.log_path(legacy))
+
+    # The stand-in records itself as a service of this version does, then writes
+    # the record again without the proof's mark: wait for the second.
+    def recorded() -> bool:
+        info = service._read_info(legacy) or {}
+        return info.get("token") == token and "proof" not in info
+
     deadline = time.monotonic() + 30
-    while (service._read_info(legacy) or {}).get("token") != token:
+    while not recorded():
         assert time.monotonic() < deadline, service._log_tail(legacy)
         time.sleep(0.05)
     return legacy
