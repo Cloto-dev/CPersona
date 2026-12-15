@@ -388,10 +388,12 @@ async def test_open_dashboard_says_it_is_deprecated_and_what_replaces_it():
     finally:
         embedded.stop_all()
     assert out["ok"] and "2.7" in out["deprecated"] and "cpersona dashboard" in out["deprecated"]
-    # Over HTTP nothing replaces it yet, and `cpersona dashboard` (loopback only)
-    # would not reach that server, so the remote notice does not point at it.
+    # Over HTTP the plain `cpersona dashboard` (this machine's store) would not reach
+    # that server: the remote notice points at `--remote` and the page's sign-in.
     for text in (server._REMOTE_DEPRECATED, server._OPEN_REMOTE_DASHBOARD_DESCRIPTION):
-        assert "only way to sign in" in text and "before 2.7" in text and "cpersona dashboard" not in text
+        assert "`cpersona dashboard --remote`" in text
+        assert "sign in on the dashboard's page" in text or "signing in on the dashboard's page" in text
+        assert "only way to sign in" not in text and "`cpersona dashboard`" not in text
 
 
 #: What a program at the earlier port may send: the first bytes, then a piece sent

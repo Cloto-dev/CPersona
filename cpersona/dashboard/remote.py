@@ -13,7 +13,11 @@ Off unless ``CPERSONA_DASHBOARD_REMOTE`` is set. Who can read it:
   while it is used, so a bookmark of the page keeps working, and it outlives a
   restart. Its signature also covers the client's current bearer token, so replacing
   that token ends every session it opened; removing the client from the ACL ends
-  them too.
+  them too. bug-961: a client with no static token (one an identity provider
+  asserts) gets no link session, since there would be nothing to bind it to.
+- A person who signs in through an identity provider signs in on the page instead
+  (``sign_in``, when the access table has a ``dashboard_sign_in`` section): the
+  session is kept on the server and ends when the provider stops renewing it.
 - Every request reads the client's grants as the ACL states them now, through a
   connection narrowed to the agents those grants let them read (``scope``).
 - Only GET and HEAD are answered, except the POST that opens a session, and the
@@ -46,7 +50,7 @@ from collections.abc import Callable
 from urllib.parse import parse_qs
 
 from cpersona import acl, fileperms
-from cpersona.dashboard import api, web
+from cpersona.dashboard import api, sign_in, web
 from cpersona.dashboard.scope import Scope
 
 logger = logging.getLogger(__name__)
@@ -172,7 +176,17 @@ def _credential(owner: str, bearer: str) -> bytes | None:
     if owner not in config.grants_by_client or owner in config.per_subject_clients:
         return None
     tokens = sorted(t for t, c in config.token_entries if c == owner)
+    if not tokens:
+        # bug-961: a client with no static token is one an identity provider
+        # asserts. A session bound to nothing but its name would outlive the
+        # provider's refusal of the person, so such a client signs in on the page.
+        return None
     return "\0".join(tokens).encode()
+
+
+def link_opens(owner: str, bearer: str = "") -> bool:
+    """Whether a link made for ``owner`` would open a session."""
+    return _credential(owner, bearer) is not None
 
 
 def _viewer(owner: str) -> Scope:
@@ -261,18 +275,27 @@ def _set_cookie(value: str, seconds: int) -> tuple[bytes, bytes]:
     )
 
 
-def _cookie(headers: list) -> str:
-    """The session cookie's value, or "" when there is none or more than one.
+def _set_login_cookie(value: str, seconds: int) -> tuple[bytes, bytes]:
+    # Lax, not Strict: the browser comes back from the provider's site, and a
+    # Strict cookie is not sent on a navigation another site starts.
+    return (
+        b"set-cookie",
+        f"{sign_in.LOGIN_COOKIE}={value}; Path={PREFIX}/callback; Max-Age={seconds}; HttpOnly; Secure; SameSite=Lax".encode(),
+    )
+
+
+def _cookie(headers: list, name: str = COOKIE) -> str:
+    """The value of the cookie ``name``, or "" when there is none or more than one.
 
     Two cookies of this name mean one was set from elsewhere (a sibling host, a
     narrower path), and which of them the browser sent first is not ours to trust.
     """
     found = []
-    for name, value in headers:
-        if name == b"cookie":
+    for header, value in headers:
+        if header == b"cookie":
             for part in value.decode("latin-1").split(";"):
                 k, _, v = part.strip().partition("=")
-                if k == COOKIE:
+                if k == name:
                     found.append(v)
     return found[0] if len(found) == 1 else ""
 
@@ -344,6 +367,7 @@ def make_app(
     door=None,
     again: str = "Ask your agent to open the dashboard again.",
     origins: frozenset[str] = frozenset(),
+    signing_in: "sign_in.SignIn | None" = None,
 ):
     """The ASGI app for ``PREFIX``; it checks its own session, not the bearer token.
 
@@ -359,9 +383,14 @@ def make_app(
     addresses the page is served at (the public address), for the check of where a
     request to open a session comes from.
 
+    ``signing_in`` signs a person in on the page through an identity provider
+    (``sign_in.SignIn``), on an https address only (a cookie session).
+
     ``health`` makes the store's health report for the server's running loop; the
     report waits on that loop, so it is called from a worker thread.
     """
+    if door is not None:
+        signing_in = None
     name = api.store_name(db_path)  # bug-861: cut at either separator
     checking = api.OneCheck()  # bug-1032: one health check at a time
     static = web.static_files(installable=door is None)
@@ -390,6 +419,8 @@ def make_app(
         # Whether the router strips the mount point or not, read the path below it.
         if path.startswith(PREFIX):
             path = path[len(PREFIX):]
+        if path in ("/login", "/callback") and signing_in is not None:
+            return await _sign_in_route(signing_in, path, scope, headers, send, respond, as_json)
         if path == "/api/session":
             # Opening a session uses the code up, so only a POST does it: a link or
             # an image elsewhere cannot, and a HEAD request does not.
@@ -417,8 +448,10 @@ def make_app(
         if scope.get("method") not in ("GET", "HEAD"):
             return await as_json(send, 405, {"error": "This dashboard only reads."})
         if path == "/api/logout":
-            # The session lives in the cookie or the tab, so signing out is the
-            # browser dropping it.
+            # A link's session lives in the cookie or the tab, so signing out is the
+            # browser dropping it; a sign-in's is also deleted here and revoked.
+            if signing_in is not None and not head:
+                await signing_in.end(_cookie(headers))
             return await respond(send, 204, b"", "text/plain", [_set_cookie("", 0)] if door is None else [])
         if path in static:
             file, ctype = static[path]
@@ -432,12 +465,24 @@ def make_app(
             # address proves the server).
             return await as_json(send, *door.page.answer(q))
         if door is None:
-            held = session(_cookie(headers), db_path, bearer)
+            value = _cookie(headers)
+            if signing_in is not None and value.startswith(sign_in.SESSION_PREFIX):
+                try:
+                    held = await signing_in.session(value)
+                except sign_in.ProviderUnavailable as e:
+                    logger.warning("a dashboard session could not be renewed: %s", e)
+                    return await as_json(
+                        send, 503, {"error": "The sign-in provider could not be reached. Try again in a moment."}
+                    )
+            else:
+                held = session(value, db_path, bearer)
         else:
             value = _bearer(headers)
             held = door.session(value) if value else None
         if held is None:
-            return await as_json(send, 401, {"error": again})
+            # The page offers to sign in where it can.
+            refused = {"error": again, "sign_in": "login"} if signing_in is not None else {"error": again}
+            return await as_json(send, 401, refused)
         viewer, renewed = held
         if not renewed:
             renew = []
@@ -465,3 +510,37 @@ def make_app(
         return await as_json(send, code, out, renew)
 
     return app
+
+
+async def _sign_in_route(signing_in, path, scope, headers, send, respond, as_json) -> None:
+    """``/login`` sends the browser to the provider; ``/callback`` is where it comes back.
+
+    Both are navigations, so a failure is answered by sending the browser to the
+    page, which says the sign-in did not finish; the reason goes to the log only.
+    """
+    if scope.get("method") != "GET":
+        return await as_json(send, 405, {"error": "Sign in with GET."}, [(b"allow", b"GET")])
+    failed = f"{signing_in.home}#signin=failed".encode()
+    if path == "/login":
+        try:
+            url, state = await signing_in.begin()
+        except sign_in.ProviderUnavailable as e:
+            logger.warning("a dashboard sign-in could not start: %s", e)
+            return await respond(send, 303, b"", "text/plain", [(b"location", failed)])
+        return await respond(
+            send, 302, b"", "text/plain", [(b"location", url.encode()), _set_login_cookie(state, sign_in.LOGIN_SECONDS)]
+        )
+    query = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
+    done = _set_login_cookie("", 0)
+    try:
+        value = await signing_in.finish(query, _cookie(headers, sign_in.LOGIN_COOKIE))
+    except (sign_in.SignInFailed, sign_in.ProviderUnavailable) as e:
+        logger.warning("a dashboard sign-in did not finish: %s", e)
+        return await respond(send, 303, b"", "text/plain", [(b"location", failed), done])
+    return await respond(
+        send,
+        303,
+        b"",
+        "text/plain",
+        [(b"location", signing_in.home.encode()), done, _set_cookie(value, sign_in.ABSOLUTE_SECONDS)],
+    )

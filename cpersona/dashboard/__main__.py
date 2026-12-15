@@ -21,9 +21,16 @@ the dashboard itself instead, reading the file read-only, until it is stopped
 ``--install-shortcut`` makes a desktop shortcut that runs this for one database
 (``shortcut``), so the dashboard opens with a double-click.
 
+``--remote`` opens the dashboard of the remote server this machine's stdio proxy
+reaches instead: it asks the server, at ``CPERSONA_REMOTE_URL`` with
+``CPERSONA_AUTH_TOKEN``, for a one-time link and opens the browser on it. It sends
+the token only to an https address. A connection an identity provider signs in has
+no token here; the server answers with its sign-in page, which the person opens.
+
 Exit codes: 0 when the dashboard was opened or ran, or a shortcut was made or
 removed; 2 when the database cannot be read, the store's service could not be
-found, started or asked for a link, or a shortcut could not be made.
+found, started or asked for a link, the remote server gave no link, or a shortcut
+could not be made.
 """
 
 import argparse
@@ -53,6 +60,11 @@ EARLIER_PORT = 48700
 _EARLIER_DOMAIN = b"cpersona-dashboard-local"
 
 _LINK = re.compile(r"http://[0-9a-f]{32}\.localhost:[0-9]{1,5}/dashboard/#c=[A-Za-z0-9_-]{16,64}")
+#: What a remote server's link and sign-in page look like; anything else is not opened.
+_REMOTE_LINK = re.compile(r"https://[^\s#?\\@]+/dashboard/#c=[A-Za-z0-9_-]{16,64}")
+_REMOTE_SIGN_IN = re.compile(r"https://[^\s#?\\@]+/dashboard/login")
+#: How long the command waits for a remote server's answer.
+REMOTE_SECONDS = 15.0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -76,6 +88,11 @@ def _parser() -> argparse.ArgumentParser:
         help="make a desktop shortcut that opens this database's dashboard, and exit",
     )
     p.add_argument("--remove-shortcut", action="store_true", help="remove that shortcut, and exit")
+    p.add_argument(
+        "--remote",
+        action="store_true",
+        help="open the dashboard of the remote server at $CPERSONA_REMOTE_URL, signing in with $CPERSONA_AUTH_TOKEN",
+    )
     # Before, the dashboard ran on a port of its own until it was stopped.
     # Taken and ignored, so a shortcut or a script made for that still works.
     p.add_argument("--port", type=int, help=argparse.SUPPRESS)
@@ -137,6 +154,63 @@ def _link(svc: service.Service) -> str:
     if not isinstance(url, str) or not _LINK.fullmatch(url):
         raise RuntimeError(f"it did not give a link (HTTP {response.status_code})")
     return url
+
+
+def _remote_link(remote_url: str, token: str) -> str:
+    """A one-time link to the dashboard of the server at ``remote_url`` (its MCP
+    address, as the stdio proxy is given it), or its sign-in page. Raises RuntimeError.
+
+    The token goes only to an https address, as the proxy sends it (bug-1050), and a
+    redirect is not followed: it would send the token on to wherever it points.
+    """
+    url = remote_url.strip()
+    try:
+        parts = httpx.URL(url)
+        host = parts.raw_host
+    except (httpx.InvalidURL, TypeError, ValueError):
+        parts, host = None, b""
+    if parts is None or parts.scheme != "https" or not host:
+        raise RuntimeError(
+            "CPERSONA_REMOTE_URL is not the server's https address. The token is sent only over "
+            "https: over plain http, whatever listens at the address would receive it."
+        )
+    if not token:
+        raise RuntimeError("CPERSONA_AUTH_TOKEN is not set: the server gives a link only to a caller with its token.")
+    path = parts.path.rstrip("/")
+    if path.endswith("/mcp"):
+        path = path[: -len("/mcp")]
+    endpoint = parts.copy_with(path=f"{path}/api/v1/dashboard/link", query=None, fragment=None)
+    try:
+        with httpx.Client(timeout=REMOTE_SECONDS, follow_redirects=False) as http:
+            response = http.post(endpoint, headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"the server did not answer ({type(e).__name__})") from None
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        answer = {}
+    if response.status_code == 404:
+        raise RuntimeError("the server does not serve the dashboard (CPERSONA_DASHBOARD_REMOTE), or is an earlier CPersona")
+    if response.status_code != 200:
+        why = answer.get("error")
+        raise RuntimeError(why if isinstance(why, str) and why else f"HTTP {response.status_code}")
+    link = answer.get("url", "")
+    pattern = _REMOTE_SIGN_IN if answer.get("sign_in") else _REMOTE_LINK
+    if not isinstance(link, str) or not pattern.fullmatch(link):
+        raise RuntimeError(f"the server did not give a link (HTTP {response.status_code})")
+    return link
+
+
+def _open_remote(no_browser: bool) -> int:
+    try:
+        url = _remote_link(os.environ.get("CPERSONA_REMOTE_URL", ""), os.environ.get("CPERSONA_AUTH_TOKEN", ""))
+    except RuntimeError as e:
+        print(f"The remote server did not open the dashboard: {_printable(e)}", file=sys.stderr)
+        return 2
+    _open(url, no_browser)
+    return 0
 
 
 #: How much of an answer the command reads from the port an earlier version used,
@@ -268,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.port is not None:
         print("--port is no longer used: the store's service serves the dashboard on its own port.", file=sys.stderr)
+    if args.remote:
+        return _open_remote(args.no_browser)
     db = _database(args)
     if not db:
         print(

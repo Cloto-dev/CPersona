@@ -101,6 +101,7 @@ const T = {
     palettePh: "Search memories, or type a command", cmdGo: v => `Go to ${v}`, cmdLang: "Switch to 日本語", cmd: "Command",
     today: "Today", yesterday: "Yesterday", readOnly: "read-only",
     noToken: "Open the dashboard again from the address it printed, or ask your agent for a new link.",
+    signIn: "Sign in", signInNeeded: "Not signed in.", signInFailed: "Sign-in failed.", signedOutSignIn: "Signed out.",
     linkUsed: "This link has been used or has expired. Ask your agent to open the dashboard again.",
     noTokenLocal: "Not signed in. Run cpersona dashboard, or open it from its desktop shortcut.",
     linkUsedLocal: "This link has been used or has expired. Run cpersona dashboard again.",
@@ -231,6 +232,7 @@ const T = {
     palettePh: "記憶を検索、またはコマンドを入力", cmdGo: v => `${v} へ移動`, cmdLang: "Switch to English", cmd: "コマンド",
     today: "今日", yesterday: "昨日", readOnly: "読み取り専用",
     noToken: "表示されたアドレスから開き直すか、エージェントに新しいリンクを頼んでください。",
+    signIn: "ログインする", signInNeeded: "ログインしていません。", signInFailed: "ログインに失敗しました。", signedOutSignIn: "ログアウトしました。",
     linkUsed: "このリンクは使用済みか、期限が切れています。エージェントに、ダッシュボードを開き直すよう頼んでください。",
     noTokenLocal: "ログインしていません。cpersona dashboard を実行するか、デスクトップのショートカットから開いてください。",
     linkUsedLocal: "このリンクは使用済みか、期限が切れています。cpersona dashboard をもう一度実行してください。",
@@ -438,7 +440,7 @@ function levelLabel(level, key) {
 // an https server a session cookie, not a token, carries the access.
 async function api(path, params = {}) {
   const r = await send(path.replace(/^\//, "") + "?" + new URLSearchParams(params));
-  if (r.status === 401) throw new Error(signin("noToken"));
+  if (r.status === 401) throw await refusedError(r);
   const body = await r.json();
   if (!r.ok) throw new Error(body.error || r.statusText);
   return body;
@@ -473,7 +475,18 @@ function toast(msg) {
 }
 
 function fail(e) {
-  $("page").innerHTML = `<div class="empty"><h2>${esc(e.message)}</h2></div>`;
+  // A server that signs people in on this page offers it; the link is a navigation
+  // to the identity provider, not a request the page makes.
+  const signIn = e.signIn ? `<p><a class="btn" href="login">${esc(t("signIn"))}</a></p>` : "";
+  $("page").innerHTML = `<div class="empty"><h2>${esc(e.message)}</h2>${signIn}</div>`;
+}
+
+// What a 401 means: where the server signs people in on this page, its answer says
+// so (sign_in), and the page offers that instead of asking for a new link.
+async function refusedError(r) {
+  const body = await r.json().catch(() => ({}));
+  if (body && body.sign_in === "login") return Object.assign(new Error(t("signInNeeded")), { signIn: true });
+  return new Error(signin("noToken"));
 }
 
 let overviewData = null;
@@ -1220,7 +1233,7 @@ const NET_KEEP = 6;
 const netKept = new Map(); // request parameters -> the answer's text
 async function apiText(path, params) {
   const r = await send(path.replace(/^\//, "") + "?" + new URLSearchParams(params));
-  if (r.status === 401) throw new Error(signin("noToken"));
+  if (r.status === 401) throw await refusedError(r);
   const text = await r.text();
   if (!r.ok) throw new Error(JSON.parse(text).error || r.statusText);
   return text;
@@ -2054,6 +2067,11 @@ if (document.querySelector('link[rel="manifest"]') && "serviceWorker" in navigat
     // A link carries a one-time code after the "#": it is sent once, in a header
     // of a POST (never in a URL a log or a Referer could keep), for a session: a
     // cookie on an https server, else a token this tab keeps.
+    // The server sends the browser here when a sign-in at the provider did not finish.
+    if (H0.get("signin") === "failed") {
+      history.replaceState(null, "", location.pathname);
+      throw Object.assign(new Error(t("signInFailed")), { signIn: true });
+    }
     const code = H0.get("c");
     if (code) {
       history.replaceState(null, "", location.pathname);
@@ -2068,7 +2086,8 @@ if (document.querySelector('link[rel="manifest"]') && "serviceWorker" in navigat
     // Whether this store has a recall log, so a memory can offer the recalls that considered it.
     api("/api/recalls", { limit: 0 }).then(r => { recallLogExists = r.exists; }).catch(() => {});
   } catch (e) {
-    return fail(H0.get("signedout") ? new Error(signin("signedOut")) : e);
+    if (!H0.get("signedout")) return fail(e);
+    return fail(e.signIn ? Object.assign(new Error(t("signedOutSignIn")), { signIn: true }) : new Error(signin("signedOut")));
   }
   $("dbname").textContent = overviewData.db;
   for (const k of ["memories", "episodes", "entities", "profiles"]) $("n-" + k).textContent = overviewData.counts[k].toLocaleString();

@@ -25,7 +25,7 @@ import logging
 import os
 import stat
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from cpersona import config, fileperms
 from cpersona.aliases import ALIAS_PREFIX
@@ -58,6 +58,9 @@ _SCOPE_KEYS = ("agent_id", "source_agent_id", "target_agent_id")
 LOCAL_CLIENT_ID = "local"
 
 _CLIENT_KEYS = {"client_id", "token", "grants", "per_subject"}
+# The optional section for signing in on the remote dashboard's page.
+SIGN_IN_SECTION = "dashboard_sign_in"
+_SIGN_IN_KEYS = {"issuer", "client_id", "client_secret"}
 
 # The self sentinel (docs/OAUTH_DESIGN.md §12): a caller behind a per-subject
 # boundary cannot know its alias before the server has issued one, so "@me"
@@ -77,6 +80,26 @@ class AclConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class DashboardSignIn:
+    """The remote dashboard's own client at an identity provider (``dashboard_sign_in``).
+
+    The page signs a person in through it (``cpersona/dashboard/sign_in.py``), and
+    what they may read is the grants of the row ``oauth:<issuer>:<client_id>``.
+    """
+
+    issuer: str
+    client_id: str
+    #: Kept out of the representation, so no log or error message shows it.
+    secret: str = field(repr=False)
+
+    @property
+    def owner(self) -> str:
+        from cpersona.oauth import namespaced_client_id
+
+        return namespaced_client_id(self.issuer, self.client_id)
+
+
+@dataclass(frozen=True)
 class AclConfig:
     """Loaded, validated grant table.
 
@@ -90,6 +113,7 @@ class AclConfig:
     grants_by_client: dict[str, dict[str, int]]
     token_entries: tuple[tuple[str, str], ...]
     per_subject_clients: frozenset[str] = frozenset()
+    dashboard_sign_in: DashboardSignIn | None = None
 
 
 def _resolve_token_value(raw: str, client_id: str) -> str:
@@ -125,9 +149,10 @@ def load_config(path: str) -> AclConfig:
     except OSError:  # pragma: no cover - stat raced with deletion; load already succeeded
         pass
 
-    if not isinstance(raw, dict) or set(raw) != {"clients"}:
+    if not isinstance(raw, dict) or "clients" not in raw or set(raw) - {"clients", SIGN_IN_SECTION}:
         raise AclConfigError(
-            f"ACL file {path!r}: top level must be exactly {{\"clients\": [...]}}"
+            f"ACL file {path!r}: top level must be {{\"clients\": [...]}}, with "
+            f"{SIGN_IN_SECTION!r} beside it if the dashboard's page signs people in"
         )
     clients = raw["clients"]
     if not isinstance(clients, list) or not clients:
@@ -136,6 +161,7 @@ def load_config(path: str) -> AclConfig:
     grants_by_client: dict[str, dict[str, int]] = {}
     token_entries: list[tuple[str, str]] = []
     per_subject_clients: set[str] = set()
+    asserted_clients: set[str] = set()
 
     for i, entry in enumerate(clients):
         if not isinstance(entry, dict):
@@ -184,7 +210,9 @@ def load_config(path: str) -> AclConfig:
                 "null for a principal a resolver asserts rather than one a caller "
                 "presents; omitting the key does not declare that"
             )
-        elif entry["token"] is not None:
+        elif entry["token"] is None:
+            asserted_clients.add(client_id)
+        else:
             token_raw = entry["token"]
             if not isinstance(token_raw, str) or not token_raw:
                 raise AclConfigError(
@@ -221,11 +249,57 @@ def load_config(path: str) -> AclConfig:
     except identity.CredentialError as exc:
         raise AclConfigError(str(exc)) from exc
 
+    sign_in = None
+    if SIGN_IN_SECTION in raw:
+        sign_in = _sign_in_section(raw[SIGN_IN_SECTION], grants_by_client, asserted_clients, per_subject_clients)
+
     return AclConfig(
         grants_by_client=grants_by_client,
         token_entries=tuple(token_entries),
         per_subject_clients=frozenset(per_subject_clients),
+        dashboard_sign_in=sign_in,
     )
+
+
+def _sign_in_section(
+    section, grants_by_client: dict, asserted_clients: set[str], per_subject_clients: set[str]
+) -> DashboardSignIn:
+    """Read ``dashboard_sign_in``: the dashboard's client at the provider, and its row.
+
+    The row it signs people in as has to be there, with grants, and be one a
+    provider's token asserts (``"token": null``): a static token would open the same
+    grants another way. A per-subject row is refused: the dashboard does not open
+    for one yet.
+    """
+    if not isinstance(section, dict) or set(section) != _SIGN_IN_KEYS:
+        raise AclConfigError(f"ACL {SIGN_IN_SECTION}: must be an object with exactly {sorted(_SIGN_IN_KEYS)}")
+    for key in sorted(_SIGN_IN_KEYS):
+        if not isinstance(section[key], str) or not section[key].strip():
+            raise AclConfigError(f"ACL {SIGN_IN_SECTION}: {key} must be a non-empty string")
+    issuer, client_id = section["issuer"], section["client_id"]
+    try:
+        # "${VAR}" reads the secret from the environment, as a token may.
+        secret = identity.resolve_env_token(section["client_secret"])
+    except identity.CredentialError as exc:
+        raise AclConfigError(f"ACL {SIGN_IN_SECTION}: client_secret: {exc}") from exc
+    sign_in = DashboardSignIn(issuer=issuer, client_id=client_id, secret=secret)
+    owner = sign_in.owner
+    if owner not in grants_by_client:
+        raise AclConfigError(
+            f"ACL {SIGN_IN_SECTION}: no client row {owner!r}; add one with \"token\": null and "
+            "the grants a person signed in on the dashboard's page may read"
+        )
+    if owner not in asserted_clients:
+        raise AclConfigError(
+            f"ACL {SIGN_IN_SECTION}: the client row {owner!r} must have \"token\": null, since the "
+            "identity provider asserts it"
+        )
+    if owner in per_subject_clients:
+        raise AclConfigError(
+            f"ACL {SIGN_IN_SECTION}: the client row {owner!r} is per_subject, and the dashboard "
+            "does not open for a per-subject client yet"
+        )
+    return sign_in
 
 
 # ---------------------------------------------------------------------------

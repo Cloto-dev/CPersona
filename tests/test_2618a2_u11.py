@@ -48,15 +48,25 @@ def _plant(path, text=KNOWN, mode=0o600):
     os.chmod(path, mode)
 
 
+#: The client's static token, which a forger is taken to know: what is under test is
+#: whether the key file planted beside the store is the key that signs.
+TOKEN = "tok-v"
+
+
 def _forged_cookie(owner: str, text: str = KNOWN) -> str:
     key = hashlib.sha256(text.encode()).digest()
     until = int(time.time()) + 3600
-    return f"v1.{remote._b64(owner.encode())}.{until}.{remote._mac(key, owner, until, b'')}"
+    # The client "v" is bound to its token; without an ACL ("") a session is bound
+    # to the server's token, which is empty in these tests.
+    credential = TOKEN.encode() if owner else b""
+    return f"v1.{remote._b64(owner.encode())}.{until}.{remote._mac(key, owner, until, credential)}"
 
 
 def _tokenless_client():
-    # A client that signs in by OAuth holds no static token.
-    acl.activate(acl.AclConfig(grants_by_client={"v": {"a": acl.PERM_READ}}, token_entries=()))
+    # Named for what it was: a client with no static token, whose cookie only the
+    # key signed. bug-961 gives such a client no link session, so the client now
+    # holds a token the forger knows, which leaves the key as the one secret.
+    acl.activate(acl.AclConfig(grants_by_client={"v": {"a": acl.PERM_READ}}, token_entries=((TOKEN, "v"),)))
 
 
 def _signs_with(store: str, text: str = KNOWN) -> bool:
