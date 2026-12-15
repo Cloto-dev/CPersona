@@ -1,32 +1,27 @@
 <!-- i18n-source: docs/SUPERAUDITOR_STANDARD.md@blob:39649f71b8cbf61bb86e8290c83c045b186cb937 -->
 
-# SuperAuditor 標準
+# SuperAuditor 標準 { #superauditor-standard }
 
-> **翻訳について**: 原文は英語版です。日本語版が古いときは英語版を参照してください。
+> **翻訳について**: 原文は英語版です。記述が食い違う場合は英語版が優先です
+> (右上の言語切替から参照できます)。
 
-SuperAuditor 標準は、サーバーが自分の保存状態について見つけた問題を、すべての応答に
-添えるのでなく、求められた時に正直な件数とともに渡す方法を定めます。標準は独立した
-リポジトリ **[Cloto-dev/superauditor](https://github.com/Cloto-dev/superauditor)** に
-移りました。正式な本文 ([STANDARD.md](https://github.com/Cloto-dev/superauditor/blob/main/STANDARD.md)、
-v1.1)、応答のスキーマ、適合性の fixture、写して使う参照実装、動いているサーバーを外から
-検査するチェッカーがそこにあります。v1 はこのページで最初に公開されました。
+SuperAuditor 標準は、サーバーが自身の保存状態で検出した問題を、すべての応答に添付するのではなく、要求に応じて正確な件数とともに報告する方法を定義しています。現在は独自のリポジトリ **[Cloto-dev/superauditor](https://github.com/Cloto-dev/superauditor)** を持ち、正式な本文 ([STANDARD.md](https://github.com/Cloto-dev/superauditor/blob/main/STANDARD.md)、v1.1)、応答スキーマ、準拠フィクスチャ、コピー用のリファレンス実装、および稼働中のサーバーを外部からテストするチェッカーを収録しています。バージョン 1 は最初にこのページで公開されました。
 
 ## CPersona での実装 { #how-cpersona-implements-it }
 
-CPersona の `get_session_findings` ([ツール](tools.md)) は v1.1 に準拠し、そのことを
-`_meta.superauditor` で示します。所見は `check_health` が計算するもので、検出器は 1 つです。
+CPersona の `get_session_findings` ([ツール一覧](tools.md)) は v1.1 に準拠しており、その旨を `_meta.superauditor` に示します。検出結果は `check_health` が算出するものであり、単一の検出器を通じて返されます。
 
-| 要件 | CPersona では |
+| 要件 | CPersona での対応 |
 | --- | --- |
-| kind と severity | すべての health check が、固定の severity を持つ kind です。固定の規則で段階を上げる check は、段階ごとに別の kind で届けます。`null_embedding_expected` (info)、`null_embedding` (warn)、`null_embedding_pipeline_down` (critical)。 |
-| 実行できなかった check | その check の所見の代わりに、check の名前を載せた `check_crashed` の所見 (warn) として届けます。他の check は届けます。 |
-| 予約キー | check 自身の `kind` フィールドは `object_kind` に、check 自身が付けた `severity` は `health_severity` に移します。check がどちらかの名前を自分で出していたら、フィールドが知らないうちに置き換わる代わりに呼び出しを拒否します。 |
-| 分離 | データベース全体が対象です。所見は agent や project で絞らないので、このツールにはすべての agent を読む権限が要ります。 |
-| broadcast | ありません。CPersona は他の応答に所見を添えたことがないので、移行の要件 (C9) は該当しません。 |
+| 種別と重大度 | すべてのヘルスチェックは、固定の重大度を持つ 1 つの種別です。固定のルールに従ってエスカレーションするチェックは、各段階を独自の種別として返します: `null_embedding_expected` (info)、`null_embedding` (warn)、`null_embedding_pipeline_down` (critical)。 |
+| 実行されなかったチェック | そのチェックの検出結果の代わりに、チェック名を示す `check_crashed` の検出結果 (warn) として返されます。ほかのチェックもそのまま返されます。 |
+| 予約キー | チェック固有の `kind` フィールドは `object_kind` に、チェック固有の段階的な `severity` は `health_severity` に移されます。チェック自身がどちらかの名前を出力することがあれば、一方のフィールドがもう一方を暗黙に置き換えるのではなく、呼び出しが拒否されます。 |
+| 分離 | データベース全体: 検出結果はエージェントやプロジェクトで絞り込まれないため、このツールにはすべてのエージェントへの読み取りアクセスが必要です。 |
+| ブロードキャスト | なし。CPersona はほかの応答に検出結果を添付したことがないため、移行要件 (C9) は適用されません。 |
 
-`conformance/superauditor/v1/` の fixture は、標準の `conformance/v1/` の写しです。
+`conformance/superauditor/v1/` のフィクスチャは、標準の `conformance/v1/` のコピーです。
 
-動いている CPersona を外から検査するには、次を実行します。
+稼働中の CPersona を外部から確認するには:
 
 ```bash
 uvx --from git+https://github.com/Cloto-dev/superauditor superauditor-check -- cpersona
