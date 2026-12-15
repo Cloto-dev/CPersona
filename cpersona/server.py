@@ -51,6 +51,7 @@ from cpersona import excerpts
 from cpersona import folders as folders_module
 from cpersona.dashboard import api as dashboard_api
 from cpersona.dashboard import embedded as dashboard_embedded
+from cpersona.dashboard import loopback as dashboard_loopback
 from cpersona.dashboard import remote as dashboard_remote
 from cpersona.dashboard import scope as dashboard_scope
 from cpersona.dashboard import store as dashboard_store
@@ -65,6 +66,7 @@ from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient  # no
 from cpersona._vendored_mcp_common.mcp_utils import ToolRegistry, install_mgp_validation_filter
 from cpersona._vendored_mcp_common.validation import validate_int, validate_str
 
+from cpersona import listen
 from cpersona import service
 from cpersona import service_proof
 from cpersona import session
@@ -3287,6 +3289,25 @@ def _dashboard_health(loop: asyncio.AbstractEventLoop):
 async def do_open_dashboard(open_browser: bool = False) -> dict:
     if not config.serves_local_user():
         return _open_remote_dashboard()
+    if config.transport() == config.LOCAL_SERVICE_TRANSPORT and _local_dashboard:
+        # The local service serves the page itself; the link signs the browser in.
+        if _local_dashboard.get("refused"):
+            return {"ok": False, "error": f"The dashboard is not served: {_local_dashboard['refused']}"}
+        url = _local_dashboard_link()
+        opened = bool(open_browser) and webbrowser.open(dashboard_web.browser_address(url))
+        return {
+            "ok": True,
+            "url": url,
+            "read_only": True,
+            "opened": opened,
+            "expires_in_seconds": dashboard_loopback.LINK_SECONDS,
+            "hint": (
+                "Give this address to the person. It opens only on this machine, once, within two "
+                "minutes, and the page stays signed in while its tab is open. Do not pass it to a "
+                "command: other accounts on a machine can read a command's arguments."
+            ),
+            "deprecated": _DEPRECATED,
+        }
     try:
         url = dashboard_embedded.open_for(config.DB_PATH, _dashboard_health(asyncio.get_running_loop()))
     except dashboard_store.StoreError as e:
@@ -3303,6 +3324,40 @@ async def do_open_dashboard(open_browser: bool = False) -> dict:
     }
 
 
+def _remote_dashboard_app(auth_token: str):
+    """The dashboard an HTTP server serves at /dashboard. bug-994: on a plain-http
+    public address (http://localhost, say) the session is a token the page holds for
+    its tab, not a cookie, since every program on that host would be sent a cookie."""
+    plain = _public_scheme() == "http"
+    return dashboard_remote.make_app(
+        config.DB_PATH,
+        _dashboard_health,
+        bearer=auth_token,
+        door=dashboard_remote.HeaderDoor(config.DB_PATH, auth_token) if plain else None,
+        origins=frozenset({_origin_of(config.DASHBOARD_PUBLIC_URL)}) if config.DASHBOARD_PUBLIC_URL else frozenset(),
+    )
+
+
+def _public_scheme() -> str:
+    """The scheme of CPERSONA_DASHBOARD_PUBLIC_URL, in lower case, as a browser reads it."""
+    from urllib.parse import urlsplit
+
+    return urlsplit(config.DASHBOARD_PUBLIC_URL).scheme
+
+
+def _origin_of(url: str) -> str:
+    """The origin a browser names for a page under ``url``: its scheme, host and a
+    port other than the scheme's default, without a path."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    netloc = parts.netloc.rpartition("@")[2].lower()
+    default = {"http": ":80", "https": ":443"}.get(parts.scheme, "")
+    if default and netloc.endswith(default):
+        netloc = netloc[: -len(default)]
+    return f"{parts.scheme}://{netloc}"
+
+
 def _open_remote_dashboard() -> dict:
     """A one-time link to /dashboard on this server, for the caller's agents only."""
     if not config.DASHBOARD_PUBLIC_URL:
@@ -3311,11 +3366,12 @@ def _open_remote_dashboard() -> dict:
             "reach this server at (for example https://memory.example.com)."
         )
     if not _secure_origin(config.DASHBOARD_PUBLIC_URL):
-        # The session cookie is Secure, so a browser on plain http would drop it and
-        # every link would fail after using its code up.
+        # Plain http off this machine would carry the link and the session over the
+        # network unencrypted.
         return error_response(
             "CPERSONA_DASHBOARD_PUBLIC_URL must start with https:// (plain http works only "
-            "for localhost), because the dashboard's session cookie is sent over https only."
+            "for localhost), because the link and the session would otherwise cross the "
+            "network unencrypted."
         )
     try:
         # Refuses a caller the dashboard cannot serve; the session reads the grants
@@ -3325,6 +3381,7 @@ def _open_remote_dashboard() -> dict:
         return error_response(str(e))
     principal = acl.current_principal()
     code = dashboard_remote.issue_link(principal.client_id if principal is not None and acl.is_active() else "")
+    https = _public_scheme() == "https"
     return {
         "ok": True,
         "url": f"{config.DASHBOARD_PUBLIC_URL}{dashboard_remote.PREFIX}/#c={code}",
@@ -3334,8 +3391,13 @@ def _open_remote_dashboard() -> dict:
             "Give this address to the person, or open it in their browser through a file "
             "only they can read that forwards to it. Do not pass it to a command: other "
             "accounts on a machine can read a command's arguments. It opens once, within "
-            "ten minutes, signs the browser in for 30 days, and shows only the agents "
-            "this connection can read."
+            "ten minutes, "
+            + (
+                "signs the browser in for 30 days, "
+                if https
+                else "signs in only the tab it opens in, for eight hours at most while it is used, "
+            )
+            + "and shows only the agents this connection can read."
         ),
         "deprecated": _REMOTE_DEPRECATED,
     }
@@ -4572,7 +4634,7 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
         # The read API goes with it (the same switch, the same reach rules), behind
         # the bearer check: a caller reads what the dashboard would show them.
         routes = [
-            Mount(dashboard_remote.PREFIX, app=dashboard_remote.make_app(config.DB_PATH, _dashboard_health, bearer=auth_token)),
+            Mount(dashboard_remote.PREFIX, app=_remote_dashboard_app(auth_token)),
             Mount(dashboard_api.PREFIX, app=dashboard_api.make_app(config.DB_PATH, dashboard_api.caller_viewer, _dashboard_health)),
         ] + routes
     if oauth is not None:
@@ -4757,13 +4819,27 @@ class LocalServiceMiddleware:
     token: it is how a client tells this service from another program on its port
     before it sends the token. It is not use, so it does not keep the service from
     stopping when idle.
+
+    The dashboard (``/dashboard``, cpersona/dashboard/loopback.py) is served without
+    the token too, since its page signs in with its own session, and only at the
+    host name made for this start (``page_host``, ``<label>.localhost:<port>``),
+    which serves nothing else. Its use keeps the service running, as a client's does.
     """
 
-    def __init__(self, app, token: str, port: int, activity: _Activity):
+    def __init__(self, app, token: str, port: int, activity: _Activity, page_host: str = ""):
         self.app = app
         self.token = token.encode("utf-8")
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+        self.page_host = page_host.lower()
         self.activity = activity
+
+    async def _used(self, scope, receive, send, app) -> None:
+        self.activity.in_flight += 1
+        try:
+            await app(scope, receive, send)
+        finally:
+            self.activity.in_flight -= 1
+            self.activity.last = time.monotonic()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -4776,11 +4852,27 @@ class LocalServiceMiddleware:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         from starlette.responses import JSONResponse
 
-        if headers.get("host", "").lower() not in self.hosts:
+        host = headers.get("host", "").lower()
+        path = scope.get("path", "")
+        page = path == dashboard_remote.PREFIX or path.startswith(dashboard_remote.PREFIX + "/")
+        if page != (bool(self.page_host) and host == self.page_host):
+            # bug-967, bug-986: the page only at the name made for this start, and
+            # that name only for the page.
+            await JSONResponse(
+                {"error": "The dashboard is served only at the address `cpersona dashboard` opens."}
+                if page
+                else {"error": "This service answers only requests addressed to its own loopback address."},
+                status_code=421,
+            )(scope, receive, send)
+            return
+        if not page and host not in self.hosts:
             await JSONResponse(
                 {"error": "This service answers only requests addressed to its own loopback address."},
                 status_code=421,
             )(scope, receive, send)
+            return
+        if page:
+            await self._used(scope, receive, send, _foreign_origin_refusal(headers) or self.app)
             return
         if scope.get("path") == service_proof.PATH:
             refusal = _foreign_origin_refusal(headers)
@@ -4800,12 +4892,9 @@ class LocalServiceMiddleware:
         name = headers.get(service.CONNECTION_HEADER.lower(), "")
         connection_token = session.CONNECTION.set(name if _CONNECTION_NAME.fullmatch(name) else None)
         principal_token = acl.set_principal(acl.Principal(acl.LOCAL_CLIENT_ID)) if acl.is_active() else None
-        self.activity.in_flight += 1
         try:
-            await self.app(scope, receive, send)
+            await self._used(scope, receive, send, self.app)
         finally:
-            self.activity.in_flight -= 1
-            self.activity.last = time.monotonic()
             if principal_token is not None:
                 acl.reset_principal(principal_token)
             session.CONNECTION.reset(connection_token)
@@ -4819,12 +4908,51 @@ def _local_service_settings() -> dict:
     return settings if isinstance(settings, dict) else {}
 
 
-def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, activity: _Activity, stop, stopping):
-    """The local service's app: the MCP endpoint, two small routes and the read
-    API (``/api/v1``, cpersona/dashboard/api.py), behind one door.
+#: The local service's dashboard, once it serves one: what makes its links, and why
+#: it gives none when it does not.
+_local_dashboard: dict = {}
 
-    No CORS (no browser page talks to it), no OAuth and no catch-all mount: a path
-    that is not listed answers 404 rather than reaching the MCP endpoint.
+#: Why a local service gives no link to its dashboard.
+_NO_PAGE = (
+    "this service could not hold its port on ::1, where a browser looks first for the "
+    "dashboard's name, so another program could take the sign-in there. Stop it "
+    "(`cpersona service stop`) and open the dashboard again."
+)
+
+
+def _local_dashboard_viewer() -> dashboard_scope.Scope | None:
+    """What the local service's dashboard shows: everything, or with an access table
+    the grants of the local service's caller (None when it has none), as the read
+    API narrows that caller."""
+    config_ = acl.active_config()
+    if config_ is None:
+        return dashboard_scope.Scope(None)
+    grants = config_.grants_by_client.get(acl.LOCAL_CLIENT_ID)
+    return None if grants is None else dashboard_scope.Scope(grants)
+
+
+def _local_dashboard_link() -> str:
+    """A one-time link that signs a browser in to the local service's dashboard."""
+    return _local_dashboard["link"]()
+
+
+def _build_local_service_app(
+    token: str,
+    port: int,
+    mcp_endpoint,
+    lifespan,
+    activity: _Activity,
+    stop,
+    stopping,
+    label: str = "",
+    serves_page: bool = True,
+):
+    """The local service's app: the MCP endpoint, two small routes, the read API
+    (``/api/v1``, cpersona/dashboard/api.py) and the dashboard
+    (``/dashboard``, at ``<label>.localhost``), behind one door.
+
+    No CORS (no page on another origin talks to it), no OAuth and no catch-all
+    mount: a path that is not listed answers 404 rather than reaching the MCP endpoint.
     """
     from starlette.applications import Starlette
     from starlette.middleware import Middleware
@@ -4851,6 +4979,33 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
     async def stop_service(_request):
         stop()
         return JSONResponse({"stopping": True})
+
+    page_host = f"{label or dashboard_web.page_label()}.localhost:{port}"
+    door = dashboard_loopback.Door(_local_dashboard_viewer)
+
+    def link() -> str:
+        return f"http://{page_host}{dashboard_remote.PREFIX}/#c={door.issue()}"
+
+    _local_dashboard.update(link=link, refused=None if serves_page else _NO_PAGE)
+    page = dashboard_remote.make_app(
+        config.DB_PATH,
+        _dashboard_health,
+        door=door,
+        again=dashboard_loopback.AGAIN,
+        origins=frozenset({f"http://{page_host}"}),
+    )
+
+    async def dashboard_link(_request):
+        # Asked with the service's token: only its owner's command line gets one.
+        if not serves_page:
+            return JSONResponse({"error": _NO_PAGE}, status_code=503)
+        return JSONResponse({"url": link(), "expires_in_seconds": dashboard_loopback.LINK_SECONDS})
+
+    async def dashboard(scope, receive, send):
+        if stopping():
+            await JSONResponse({"service": "cpersona", "stopping": True}, status_code=503)(scope, receive, send)
+            return
+        await page(scope, receive, send)
 
     async def prove(request):
         if stopping():
@@ -4885,7 +5040,7 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
         dashboard_api.caller_viewer,
         _dashboard_health,
         local=True,
-        beside={"instance": ("GET", "HEAD"), "stop": ("POST",), "proof": ("POST",)},
+        beside={"instance": ("GET", "HEAD"), "stop": ("POST",), "proof": ("POST",), "dashboard/link": ("POST",)},
         # Only here. An HTTP server mounts the same app without it, so a write
         # route on a public address waits for the review of how callers sign in.
         writes=_batch_writes,
@@ -4903,13 +5058,15 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
             Route("/api/v1/instance", instance, methods=["GET"]),
             Route("/api/v1/stop", stop_service, methods=["POST"]),
             Route(service_proof.PATH, prove, methods=["POST"]),
-            # After the two routes above, which it would otherwise answer 404 for.
+            Route(f"{dashboard_api.PREFIX}/dashboard/link", dashboard_link, methods=["POST"]),
+            # After the routes above, which it would otherwise answer 404 for.
             Mount(dashboard_api.PREFIX, app=api),
+            Mount(dashboard_remote.PREFIX, app=dashboard),
             Mount("/mcp", app=mcp),
         ],
         middleware=[
             Middleware(RequestBodyBudgetMiddleware),
-            Middleware(LocalServiceMiddleware, token=token, port=port, activity=activity),
+            Middleware(LocalServiceMiddleware, token=token, port=port, activity=activity, page_host=page_host),
         ],
         lifespan=lifespan,
     )
@@ -4977,9 +5134,9 @@ def _hold_service_liveness() -> None:
 async def _run_local_service():
     """Run the local service that stdio clients relay to (cpersona/service.py).
 
-    It listens on a port it binds itself (service.listen_socket) and records
-    itself once it does (service.advertise), so no other process ever holds the
-    port between being told it and listening there. The record is removed as it
+    It listens on a port it binds itself, on 127.0.0.1 and ::1 (cpersona/listen.py),
+    and records itself once it does (service.advertise), so no other process ever
+    holds the port between being told it and listening there. The record is removed as it
     ends. A service that cannot record itself does not serve: no relay would
     find it, and the next would start a second writer on the store.
     """
@@ -4992,9 +5149,14 @@ async def _run_local_service():
     token = os.environ.get("CPERSONA_SERVICE_TOKEN", "")
     key = os.environ.get("CPERSONA_SERVICE_KEY", "")
     # bug-1019: bound here, by the process that serves on it; never a port another
-    # process chose and let go of.
-    sock = service.listen_socket()
-    port = sock.getsockname()[1]
+    # process chose and let go of. On ::1 as well, where a browser looks first for
+    # the dashboard's page name: when that cannot be held, no link to it is given.
+    socks, serves_page = listen.loopback()
+    port = socks[0].getsockname()[1]
+    if not serves_page:
+        logger.warning("CPersona local service: port %d could not be held on ::1, so it gives no dashboard link", port)
+    # The dashboard's host name for this start (cpersona/dashboard/loopback.py).
+    label = dashboard_web.page_label()
     session_manager = _http_session_manager()
     activity = _Activity()
     holder: dict = {}
@@ -5026,14 +5188,23 @@ async def _run_local_service():
                     await watch
 
     app = _build_local_service_app(
-        token, port, mcp_endpoint, lifespan, activity, stop, lambda: holder.get("stopping", False)
+        token,
+        port,
+        mcp_endpoint,
+        lifespan,
+        activity,
+        stop,
+        lambda: holder.get("stopping", False),
+        label,
+        serves_page=serves_page,
     )
     server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
     holder["server"] = server
     try:
-        await server.serve(sockets=[sock])
+        await server.serve(sockets=socks)
     finally:
-        sock.close()
+        for sock in socks:
+            sock.close()
     if not server.started:
         raise SystemExit("the CPersona local service did not start; the lines above say why")
 

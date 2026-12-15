@@ -1,23 +1,34 @@
-"""The command line's dashboard reads through the local service (dashboard/client.py).
+"""The command line's dashboard and the local service (dashboard/client.py).
 
-What has to hold: the page's data comes from the store's service and not from the
-file; when no service runs, the dashboard starts one configured as the store's
-clients configured theirs, so a client that comes after it is not refused; and a
-service that stopped while the page was open is found or started again on the next
-read. One test starts real services in subprocesses; the rest drive the pieces.
+What has to hold: the page is served by the store's service and reads through it,
+not the file; when no service runs, the dashboard starts one configured as the
+store's clients configured theirs, so a client that comes after it is not
+refused; and with no settings noted, or the service turned off, the dashboard
+serves the file itself. One test starts real services in subprocesses; the rest
+drive the pieces.
 """
 
 import json
 import os
-import threading
-import urllib.request
+import socket
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 
 from cpersona import fileperms, known_stores, service
 from cpersona.dashboard import __main__ as dashboard_cli
-from cpersona.dashboard import client, local, store, web
+from cpersona.dashboard import client, store, web
+from tests.conftest import page_proof
+
+
+def _has_v6_loopback() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
 
 
 @pytest.fixture
@@ -123,11 +134,11 @@ def test_without_a_note_the_dashboard_reads_the_file_itself(stores_file, tmp_pat
     db = str(tmp_path / "a.db")
     assert client.reader_for(db, {"EMBEDDING_MODE": "none"}) is None
     monkeypatch.setattr(store, "open_store", lambda path: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr(local, "probe", lambda port: None)
     seen = {}
-    monkeypatch.setattr(web, "make_server", lambda path, port, **kw: seen.update(kw) or (_ for _ in ()).throw(OSError("stop here")))
-    assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
-    assert seen["read"] is None and seen["health"] is None
+    monkeypatch.setattr(web, "make_server", lambda path, *a, **kw: seen.update(kw, path=path) or (_ for _ in ()).throw(OSError("stop here")))
+    assert dashboard_cli.main(["--db", db, "--no-browser"]) == 2
+    # It serves the page itself and reads the file: no reader is handed to it.
+    assert seen == {"path": db}
 
 
 def test_the_list_is_written_through_a_temp_file_no_other_writer_holds(stores_file, monkeypatch, tmp_path):
@@ -144,110 +155,23 @@ def test_the_list_is_written_through_a_temp_file_no_other_writer_holds(stores_fi
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("stores.json")) == ["stores.json", planted.name]
 
 
-# ---- The page's data comes from the reader it is given
-
-def test_the_handler_answers_from_the_reader_it_is_given_and_not_the_file(tmp_path):
-    asked = []
-
-    def read(db_path, route, q, name):
-        asked.append((route, q))
-        return 200, {"from": "service"}
-
-    server, _ = web.make_server(str(tmp_path / "none.db"), 0, token="tok", read=read)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        port = server.server_address[1]
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/memories?q=x", headers={"Authorization": "Bearer tok", "Host": f"127.0.0.1:{port}"}
-        )
-        with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310 - loopback
-            assert json.loads(response.read()) == {"from": "service"}
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert asked == [("/api/memories", {"q": "x"})]
-
-
-def test_each_read_finds_the_service_again_and_goes_through_no_proxy(monkeypatch, tmp_path):
-    reader = client.ServiceReader({})
-    found = []
-    monkeypatch.setattr(service, "ensure", lambda env, **kw: found.append(kw) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
-    calls = []
-
-    def request(method, url, token, **kw):
-        calls.append((method, url, token))
-        return httpx.Response(200, json={"ok": True})
-
-    # Through the proving client (cpersona/service_proof.py), which proves each
-    # connection and never uses a proxy named in the environment: either would
-    # otherwise hand the service's token to another program.
-    monkeypatch.setattr(client.service_proof, "request", request)
-    for _ in range(2):
-        assert reader.answer("", "/api/overview", {}, "") == (200, {"ok": True})
-    # Found again for each read: a port the service left may be another program's now.
-    assert len(found) == 2
-    assert calls[0] == ("GET", "http://127.0.0.1:1/api/v1/overview", "t")
-
-
-def test_a_route_that_is_not_one_word_is_not_sent(monkeypatch, tmp_path):
-    reader = client.ServiceReader({})
-    monkeypatch.setattr(service, "ensure", lambda env, **kw: pytest.fail("the service was asked"))
-    # The service's own routes are not the read API's: instance names the store's path.
-    for route in ("/api/../../mcp/", "/api/x/../instance", "/api/overview/", "/api/Overview", "/api/instance", "/api/stop"):
-        assert reader.answer("", route, {}, "")[0] == 404, route
-
-
-def test_a_read_answered_by_a_stopping_service_is_sent_to_the_next_one(monkeypatch, tmp_path):
-    reader = client.ServiceReader({})
-    monkeypatch.setattr(service, "ensure", lambda env, **kw: service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
-    answers = [httpx.Response(503, json={"stopping": True}), httpx.Response(200, json={"rows": []})]
-    monkeypatch.setattr(reader, "_send", lambda svc, route, query: answers.pop(0))
-    assert reader.answer("", "/api/memories", {}, "") == (200, {"rows": []})
-    assert answers == []
-
-
-@pytest.mark.parametrize(
-    "failure",
-    # Nothing listens or what listens did not prove itself (a ConnectError), or the
-    # proof was not answered in time: in each, nothing but the proof was sent.
-    [httpx.ConnectError("refused"), httpx.ConnectTimeout("the proof was not answered in time")],
-)
-def test_a_read_is_sent_again_once_after_the_service_went_away(monkeypatch, tmp_path, failure):
-    reader = client.ServiceReader({})
-    found = []
-    monkeypatch.setattr(service, "ensure", lambda env, **kw: found.append(kw) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
-    sent = []
-
-    def send(svc, route, query):
-        sent.append(route)
-        raise failure
-
-    monkeypatch.setattr(reader, "_send", send)
-    status, out = reader.answer("", "/api/overview", {}, "")
-    assert status == 502 and "did not answer" in out["error"]
-    assert sent == ["overview", "overview"]  # once more, and only once
-    assert found == [{"any_settings": True}] * 2
-
-
 def test_the_command_line_stops_when_the_noted_settings_cannot_be_trusted(monkeypatch, tmp_path, capsys):
     db = str(tmp_path / "a.db")
     monkeypatch.setattr(store, "open_store", lambda path: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr(local, "probe", lambda port: None)
     monkeypatch.setattr(known_stores, "remember", lambda *a, **k: None)
     monkeypatch.setattr(known_stores, "settings_of", lambda path: (_ for _ in ()).throw(known_stores.UnusableNote("chmod 600 it")))
     monkeypatch.setattr(web, "make_server", lambda *a, **kw: pytest.fail("the dashboard started"))
-    assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
+    assert dashboard_cli.main(["--db", db, "--no-browser"]) == 2
     assert "chmod 600 it" in capsys.readouterr().err
 
 
 def test_the_command_line_reports_a_service_it_cannot_use(monkeypatch, tmp_path, capsys):
     db = str(tmp_path / "a.db")
     monkeypatch.setattr(store, "open_store", lambda path: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr(local, "probe", lambda port: None)
     monkeypatch.setattr(client.ServiceReader, "connect", lambda self: (_ for _ in ()).throw(service.ServiceError("no room")))
     monkeypatch.setattr(known_stores, "remember", lambda *a, **k: None)
     monkeypatch.setattr(known_stores, "settings_of", lambda path: {"CPERSONA_DB_PATH": db})
-    assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
+    assert dashboard_cli.main(["--db", db, "--no-browser"]) == 2
     assert "no room" in capsys.readouterr().err
 
 
@@ -255,12 +179,12 @@ def test_with_the_service_turned_off_the_dashboard_reads_the_file(monkeypatch, t
     monkeypatch.setenv("CPERSONA_LOCAL_SERVICE", "off")
     db = str(tmp_path / "a.db")
     monkeypatch.setattr(store, "open_store", lambda path: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr(local, "probe", lambda port: None)
     monkeypatch.setattr(known_stores, "remember", lambda *a, **k: None)
     seen = {}
-    monkeypatch.setattr(web, "make_server", lambda path, port, **kw: seen.update(kw) or (_ for _ in ()).throw(OSError("stop here")))
-    assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
-    assert seen["read"] is None and seen["health"] is None
+    monkeypatch.setattr(web, "make_server", lambda path, *a, **kw: seen.update(kw, path=path) or (_ for _ in ()).throw(OSError("stop here")))
+    assert dashboard_cli.main(["--db", db, "--no-browser"]) == 2
+    # It serves the page itself and reads the file: no reader is handed to it.
+    assert seen == {"path": db}
 
 
 def test_a_service_the_page_starts_later_gets_the_settings_noted_by_then(stores_file, monkeypatch, tmp_path):
@@ -291,9 +215,8 @@ def test_a_list_this_user_does_not_keep_private_stops_the_dashboard_before_it_is
     os.chmod(stores_file, 0o644)
     before = stores_file.read_text()
     monkeypatch.setattr(store, "open_store", lambda path: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr(local, "probe", lambda port: None)
     monkeypatch.setattr(web, "make_server", lambda *a, **kw: pytest.fail("the dashboard started"))
-    assert dashboard_cli.main(["--db", db, "--port", "0", "--no-browser"]) == 2
+    assert dashboard_cli.main(["--db", db, "--no-browser"]) == 2
     assert "chmod 600" in capsys.readouterr().err
     # Left as it was: noting the store again would have replaced it with a private
     # list without its settings, and the dashboard would have read the file instead.
@@ -344,16 +267,26 @@ def test_the_dashboard_starts_the_service_as_the_stores_clients_did_and_reads_th
     stranger = client.ServiceReader(client.environ_for(db, {"CPERSONA_DB_PATH": db, "CPERSONA_MAX_MEMORIES": "5"}, terminal)).connect()
     assert (stranger.pid, stranger.started) == (started.pid, False)
 
-    name = os.path.basename(db)
-    status, out = reader.answer(db, "/api/overview", {}, name)
-    assert status == 200
-    assert out == json.loads(json.dumps(web.answer(db, "/api/overview", {}, name)[1]))
-    assert "status" in reader.health()
-
-    # The service stops (once idle, say) while the page is open: the next read
-    # finds no service and starts it again.
-    service.stop(started.key)
-    assert service._ended(started.key, service.END_WAIT_SECS)
-    status, _ = reader.answer(db, "/api/memories", {}, name)
-    assert status == 200
-    assert reader._service.pid not in (first.pid, started.pid)
+    # The service serves the dashboard: a link it gives on a proven connection
+    # opens a session at the page's own host name, and the page reads the store.
+    url = dashboard_cli._link(started)
+    parts = urlsplit(url)
+    code = parts.fragment.removeprefix("c=")
+    with httpx.Client(base_url=f"http://127.0.0.1:{parts.port}", headers={"Host": parts.netloc}, trust_env=False, timeout=60) as http:
+        opened = http.post("/dashboard/api/session", headers={"X-Dashboard-Code": code})
+        assert opened.status_code == 200 and "set-cookie" not in opened.headers
+        auth = {"Authorization": f"Bearer {opened.json()['token']}"}
+        overview = http.get("/dashboard/api/overview", headers=auth)
+        assert overview.status_code == 200 and "counts" in overview.json()
+        assert "status" in http.get("/dashboard/api/health", headers=auth).json()
+        # The page proves the service before each request with a key it was given.
+        key = http.get("/dashboard/api/key", headers=auth).json()["key"]
+        assert http.get("/dashboard/api/proof", params={"n": "a-nonce"}).json()["proof"] == page_proof(key, "a-nonce")
+        # At the loopback address the page is not served, nor its data.
+        assert http.get("/dashboard/api/overview", headers={**auth, "Host": f"127.0.0.1:{parts.port}"}).status_code == 421
+        # A browser looks the page's name up on ::1 first: the service holds its port
+        # there too, so no other program is sent the sign-in or the session.
+        if _has_v6_loopback():
+            v6 = httpx.Client(base_url=f"http://[::1]:{parts.port}", headers={"Host": parts.netloc}, trust_env=False, timeout=60)
+            with v6:
+                assert v6.get("/dashboard/api/overview", headers=auth).status_code == 200

@@ -26,7 +26,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cpersona import config, entry, fileperms, health, proxy_stdio, server, service, service_proof, session
+from cpersona import config, entry, fileperms, health, listen, proxy_stdio, server, service, service_proof, session
 
 # --- which service a client uses ---------------------------------------------------
 
@@ -408,8 +408,8 @@ def test_a_proof_question_held_back_does_not_keep_the_service_from_stopping(monk
     import uvicorn
 
     async def run():
-        sock = service.listen_socket()
-        port = sock.getsockname()[1]
+        socks, _ = listen.loopback()
+        port = socks[0].getsockname()[1]
         holder = {}
 
         def stop():
@@ -428,7 +428,7 @@ def test_a_proof_question_held_back_does_not_keep_the_service_from_stopping(monk
             TOKEN, port, endpoint, lifespan, server._Activity(), stop, lambda: holder.get("stopping", False)
         )
         holder["server"] = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
-        serving = asyncio.create_task(holder["server"].serve(sockets=[sock]))
+        serving = asyncio.create_task(holder["server"].serve(sockets=socks))
         try:
             while not holder["server"].started:
                 await asyncio.sleep(0.02)
@@ -445,7 +445,8 @@ def test_a_proof_question_held_back_does_not_keep_the_service_from_stopping(monk
         finally:
             holder["server"].force_exit = True
             await asyncio.wait({serving}, timeout=5.0)
-            sock.close()
+            for sock in socks:
+                sock.close()
 
     assert asyncio.run(run()), "the service was still running 3 seconds after it was asked to stop"
 

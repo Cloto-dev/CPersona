@@ -91,8 +91,13 @@ def test_the_layout_choice_and_the_network_places_use_different_keys():
 def test_a_tabs_choice_left_under_the_old_key_is_carried_over():
     names = _constants(SCRIPT)
     old = re.search(r'localStorage\.getItem\("([^"]+)"\) === "tabs"', SCRIPT)
-    assert old and old.group(1) == names["LAYOUT_KEY"] == "cp.layout"
+    # 2.6.15 kept the choice under "cp.layout". bug-999: the network's points moved
+    # to a key of their own, and what was kept under the old one is dropped, but
+    # only after the choice has been carried over.
+    assert old and old.group(1) == "cp.layout" != names["LAYOUT_KEY"]
     assert "localStorage.setItem(LAYOUT_MODE_KEY, chosen)" in SCRIPT
+    dropped = SCRIPT.index('localStorage.removeItem("cp.layout")')
+    assert old.start() < dropped
 
     # A "tabs" under the old key alone opens the tabbed layout and is written under the
     # new key; without this the tabbed choice is lost on upgrade (or "null" is saved)
@@ -117,3 +122,55 @@ def test_a_tabs_choice_left_under_the_old_key_is_carried_over():
         fresh = _start_layout(stored)
         assert fresh["layout"] == fresh["shown"] == "classic", (stored, fresh)
         assert fresh["writes"] == [], (stored, fresh)
+
+
+# Runs the page's own layout keeping (LAYOUT_KEY .. saveLayout) against a stubbed
+# localStorage: saves a picture of a folder and its points, reads it back, and
+# reports what the browser was left holding.
+POINTS_RUNNER = r"""
+const vm = require("vm");
+const [block, storedJson] = process.argv.slice(1);
+const store = JSON.parse(storedJson);
+const localStorage = {
+  getItem: k => (k in store ? store[k] : null),
+  setItem: (k, v) => { store[k] = String(v); },
+  removeItem: k => { delete store[k]; },
+};
+const ctx = { localStorage, Date, JSON, Math, Object, String };
+ctx.state = { around: null, cluster: null, entity: null, path: ["secret-agent", "secret-project"], month: "2026-11" };
+ctx.overviewData = { db: "private-store.db" };
+vm.createContext(ctx);
+vm.runInContext(block + `
+const key = layoutKey();
+saveLayout(key, [{ id: "a:secret-agent", x: 1.23, y: 4.56 }, { id: "m:4242", x: -7, y: 8 }]);
+const back = loadLayout(layoutKey()) || {};
+globalThis.kept = [back[opaque("a:secret-agent")], back[opaque("m:4242")]];
+`, ctx);
+process.stdout.write(JSON.stringify({ held: store, kept: ctx.kept }));
+"""
+
+
+def _points(stored: dict) -> dict:
+    start = SCRIPT.index("const LAYOUT_KEY = ")
+    block = SCRIPT[start : SCRIPT.index("function stopGraph()", start)]
+    done = subprocess.run(
+        ["node", "-e", POINTS_RUNNER, block, json.dumps(stored)], capture_output=True, text=True, check=True, timeout=30
+    )
+    return json.loads(done.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_bug_999_the_network_points_are_kept_under_digests_not_names():
+    # A page another program serves later at the same address can read this
+    # browser's storage there: what the network keeps must not name the store, its
+    # folders, its agents or its memories.
+    out = _points({"cp.layout": json.dumps({"private-store.db|f:old": {"t": 1, "pos": {"a:old-agent": [0, 0]}}})})
+    held = json.dumps(out["held"])
+    for name in ("secret-agent", "secret-project", "private-store", "2026-11", "4242", "old-agent"):
+        assert name not in held, (name, held)
+    # What the earlier version kept under the old key, in plain text, is gone.
+    assert list(out["held"]) == ["cp.points"]
+    # And the points are still found again where they were left, by the picture
+    # that reads them under the same digest.
+    assert out["kept"] == [[1.2, 4.6], [-7, 8]]
+    assert SCRIPT.count("saved[opaque(n.id)]") == 1

@@ -6,35 +6,51 @@ database when it starts). There is no fallback to the server's relative default
 (``data/cpersona.db``): from a terminal that resolves against whatever directory
 the command runs in, and would open the wrong file or none.
 
-It listens on 127.0.0.1 at a fixed port (``--port``, default 48700) and runs until
-it is stopped (``--stop``) so that a shortcut or a bookmark finds it again. Run a
-second time for the same store, it starts nothing: the running dashboard gives a
-sign-in code and the browser opens on it.
+The store's local service serves the dashboard (``loopback``). This command finds
+that service, or starts it with the settings the store's last service ran with
+(``client``), proves it is the service before it sends anything
+(``service_proof``), asks it for a one-time link and opens the browser on it, then
+exits. The page stays signed in while its tab is open; to open it again, run this
+again (or the desktop shortcut). The address changes whenever the service starts.
 
-The page's data comes from the store's local service, which the dashboard finds,
-or starts with the settings the store's last service ran with (``client``), so the
-dashboard does not open the database file beside the service. With no settings
-noted, and with the service turned off, it reads the file itself, read-only.
+With no settings noted for the store, and with the service turned off, it serves
+the dashboard itself instead, reading the file read-only, until it is stopped
+(Ctrl-C).
 
 ``--install-shortcut`` makes a desktop shortcut that runs this for one database
 (``shortcut``), so the dashboard opens with a double-click.
 
-Exit codes: 0 when the dashboard ran, was opened or was stopped, or a shortcut was
-made or removed; 1 when ``--stop`` found none of this store; 2 when the database
-cannot be read, the port is taken, the store's service could not be found or
-started, the running dashboard refused to stop, or a shortcut could not be made.
+Exit codes: 0 when the dashboard was opened or ran, or a shortcut was made or
+removed; 2 when the database cannot be read, the store's service could not be
+found, started or asked for a link, or a shortcut could not be made.
 """
 
 import argparse
+import base64
+import hashlib
+import hmac
 import http.client
+import json
 import os
+import re
 import subprocess
 import sys
+import time
+import unicodedata
 import webbrowser
 
+import httpx
+
 from cpersona import known_stores as stores
-from cpersona import service
-from cpersona.dashboard import client, local, store, web
+from cpersona import service, service_proof
+from cpersona.dashboard import client, remote, store, web
+
+#: What a link from the service looks like; anything else is not opened or printed.
+#: Where the dashboard process of CPersona 2.6.16 to 2.7.0a1 listened unless told.
+EARLIER_PORT = 48700
+_EARLIER_DOMAIN = b"cpersona-dashboard-local"
+
+_LINK = re.compile(r"http://[0-9a-f]{32}\.localhost:[0-9]{1,5}/dashboard/#c=[A-Za-z0-9_-]{16,64}")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -47,24 +63,21 @@ def _parser() -> argparse.ArgumentParser:
         help="the database file (default: $CPERSONA_DB_PATH, else the one a CPersona server opened last)",
     )
     p.add_argument(
-        "--port",
-        type=int,
-        default=local.DEFAULT_PORT,
-        help=f"the port on 127.0.0.1 (default: {local.DEFAULT_PORT}; 0 for any free port)",
-    )
-    p.add_argument(
         "--no-browser",
         action="store_true",
         help="print the address without opening a browser",
     )
     p.add_argument("--list", action="store_true", help="list the databases CPersona servers have opened, and exit")
-    p.add_argument("--stop", action="store_true", help="stop the dashboard of this database on the port, and exit")
     p.add_argument(
         "--install-shortcut",
         action="store_true",
         help="make a desktop shortcut that opens this database's dashboard, and exit",
     )
     p.add_argument("--remove-shortcut", action="store_true", help="remove that shortcut, and exit")
+    # Before, the dashboard ran on a port of its own until it was stopped.
+    # Taken and ignored, so a shortcut or a script made for that still works.
+    p.add_argument("--port", type=int, help=argparse.SUPPRESS)
+    p.add_argument("--stop", action="store_true", help=argparse.SUPPRESS)
     return p
 
 
@@ -73,6 +86,13 @@ def _database(args) -> str:
         return args.db or os.environ["CPERSONA_DB_PATH"]
     seen = stores.known()
     return seen[0]["path"] if seen else ""
+
+
+def _printable(text: object) -> str:
+    """``text`` with its control characters shown as "?". bug-998: what a server
+    answers is printed to the person's terminal, where a control sequence could
+    rewrite the screen or the clipboard."""
+    return "".join("?" if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") else c for c in str(text))
 
 
 def _shown(no_browser: bool) -> bool:
@@ -88,12 +108,128 @@ def _open(url: str, no_browser: bool) -> None:
         webbrowser.open(web.browser_address(url))  # bug-918: not the code itself
 
 
+def _link(svc: service.Service) -> str:
+    """A one-time link to the dashboard ``svc`` serves. Raises RuntimeError."""
+    base = svc.url.rsplit("/mcp/", 1)[0]
+    try:
+        # bug-979: on a proven connection (cpersona/service_proof.py), so the
+        # service's token goes to the service and the link comes from it, not
+        # from another program that took its port or answers to its name.
+        response = service_proof.request("POST", f"{base}/api/v1/dashboard/link", svc.token, timeout=10.0)
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"it did not answer: {e or type(e).__name__}") from None
+    if response.status_code == 404:
+        raise RuntimeError("it does not serve the dashboard (a service of an earlier CPersona; stop it with `cpersona service stop`)")
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        answer = {}
+    if response.status_code == 503 and isinstance(answer.get("error"), str):
+        # Why the service gives no link (its port is not held on ::1, say).
+        raise RuntimeError(answer["error"])
+    url = answer.get("url", "") if response.status_code == 200 else ""
+    # bug-963: only a link to the page host of the service's start is opened, not
+    # an address another program chose.
+    if not isinstance(url, str) or not _LINK.fullmatch(url):
+        raise RuntimeError(f"it did not give a link (HTTP {response.status_code})")
+    return url
+
+
+def _earlier_ask(port: int, path: str, headers: dict) -> tuple[int, dict]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+    try:
+        conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **headers})
+        response = conn.getresponse()
+        try:
+            body = json.loads(response.read() or b"{}")
+        except ValueError:
+            body = {}
+        return response.status, body if isinstance(body, dict) else {}
+    finally:
+        conn.close()
+
+
+def _earlier_proofs(db: str, port: int, now: float) -> list[str]:
+    """What the earlier dashboard process of ``db`` takes as a request to stop: a
+    stamp signed with the store's dashboard key, for stopping only. From 2.6.18 the
+    port is signed too and the stamp counts milliseconds; 2.6.16 and 2.6.17 sign
+    neither."""
+    key = remote._signing_key(db)
+
+    def signed(*parts: bytes) -> str:
+        raw = hmac.new(key, b"\0".join((_EARLIER_DOMAIN, *parts)), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    millis, seconds = str(int(now * 1000)), str(int(now))
+    return [
+        f"{millis}.{signed(b'stop', str(port).encode(), millis.encode())}",
+        f"{seconds}.{signed(b'stop', seconds.encode())}",
+    ]
+
+
+def _stop_earlier(db: str | None, port: int) -> int:
+    """Stop the dashboard process that an earlier CPersona (2.6.16 to 2.7.0a1) left
+    running for ``db`` on ``port``. It ran until it was stopped, and kept its
+    sessions in a cookie that a browser sends to every program on 127.0.0.1
+    (bug-952), so an upgrade leaves it running unless it is stopped here."""
+    try:
+        status, body = _earlier_ask(port, "/api/instance", {})
+    except (OSError, http.client.HTTPException):
+        status, body = None, {}
+    ours = db is not None and body.get("store") == hashlib.sha256(os.path.abspath(db).encode()).hexdigest()[:16]
+    if status != 200 or body.get("app") != "cpersona-dashboard" or not ours:
+        print(
+            "There is no dashboard process to stop: from CPersona 2.7 the store's service serves "
+            "the dashboard. Close its tab; `cpersona service stop` stops the service.",
+            file=sys.stderr,
+        )
+        return 0
+    for proof in _earlier_proofs(db, port, time.time()):
+        try:
+            status, body = _earlier_ask(port, "/api/stop", {"X-Dashboard-Proof": proof})
+        except (OSError, http.client.HTTPException) as e:
+            status, body = None, {"error": str(e) or type(e).__name__}
+        if status == 202:
+            print(f"Stopped the dashboard an earlier CPersona left running on port {port}.")
+            return 0
+    print(f"The dashboard on port {port} did not stop: {_printable(body.get('error', status))}", file=sys.stderr)
+    return 2
+
+
+def _serve_file(db: str, no_browser: bool) -> int:
+    """Serve the dashboard from this process, reading the file read-only, until Ctrl-C."""
+    try:
+        server, url = web.make_server(db)
+    except OSError as e:
+        print(f"Cannot listen on the loopback address: {e}.", file=sys.stderr)
+        return 2
+    _open(url, no_browser)
+    print("It reads the file itself and runs until stopped (Ctrl-C here).", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.list:
         for row in stores.known():
             print(f"{row['path']}\t(last opened {row.get('last_used', '?')})")
         return 0
+    if args.stop:
+        db = _database(args)
+        return _stop_earlier(
+            os.path.abspath(os.path.expanduser(db)) if db else None,
+            args.port if args.port is not None else EARLIER_PORT,
+        )
+    if args.port is not None:
+        print("--port is no longer used: the store's service serves the dashboard on its own port.", file=sys.stderr)
     db = _database(args)
     if not db:
         print(
@@ -103,8 +239,8 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    # bug-981: one path for everything below. open_store expands "~"; the proof key,
-    # the instance check, the note and the shortcut must name the same file.
+    # bug-981: one path for everything below. open_store expands "~"; the service,
+    # the note and the shortcut must name the same file.
     db = os.path.abspath(os.path.expanduser(db))
     try:
         store.open_store(db).close()
@@ -124,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         from cpersona.dashboard import shortcut
 
         try:
-            paths = shortcut.install(db, args.port) if args.install_shortcut else shortcut.remove(db)
+            paths = shortcut.install(db) if args.install_shortcut else shortcut.remove(db)
         except (OSError, ValueError, subprocess.CalledProcessError) as e:  # bug-990: a path a launcher cannot hold
             print(f"Could not {'make' if args.install_shortcut else 'remove'} the shortcut: {e}", file=sys.stderr)
             return 2
@@ -133,69 +269,17 @@ def main(argv: list[str] | None = None) -> int:
         for path in paths:
             print(f"  {path}")
         return 0
-    found = local.probe(args.port) if args.port else None
-    mine = isinstance(found, dict) and found.get("store") == local.store_id(db)
-    if args.stop:
-        if not mine:
-            print(f"No dashboard of {db} is running on port {args.port}.", file=sys.stderr)
-            return 1
-        # bug-818: only an accepted request stopped it; a refusal leaves it running.
-        try:
-            status, body = local.ask(args.port, "stop", db)
-        except (OSError, http.client.HTTPException) as e:
-            status, body = None, {"error": str(e) or type(e).__name__}
-        if status != 202:
-            print(f"The dashboard on port {args.port} did not stop: {body.get('error', status)}", file=sys.stderr)
-            return 2
-        print(f"Stopped the dashboard on port {args.port}.")
-        return 0
-    if mine:
-        status, body = local.ask(args.port, "code", db)
-        if status != 200:
-            print(f"The dashboard on port {args.port} did not open a session: {body.get('error', status)}", file=sys.stderr)
-            return 2
-        _open(f"http://{local.HOST}:{args.port}/#c={body['code']}", args.no_browser)
-        return 0
-    if found is not None:
-        what = "the dashboard of another database" if isinstance(found, dict) else "another program"
-        print(f"Port {args.port} is used by {what}. Pass --port <n> to use another.", file=sys.stderr)
-        return 2
-    sessions = local.Sessions(db)
-    # The page's data comes from the store's local service (client.py), found or
-    # started at the page's first read, once the port is held, so a port in use
-    # starts no service. None when the dashboard reads the file itself.
+    if reader is None:
+        return _serve_file(db, args.no_browser)
     try:
-        server, url = web.make_server(
-            db,
-            args.port,
-            local=sessions,
-            read=reader.answer if reader else None,
-            health=reader.health if reader else None,
-        )
-    except OSError as e:
-        print(f"Cannot listen on port {args.port}: {e}. Pass --port <n> to use another.", file=sys.stderr)
+        url = _link(reader.connect())
+    except service.ServiceError as e:
+        print(f"The dashboard of {db} is served by its CPersona service, which could not be used: {_printable(e)}", file=sys.stderr)
         return 2
-    if reader is not None:
-        try:
-            reader.connect()
-        except service.ServiceError as e:
-            server.server_close()
-            print(f"The dashboard reads {db} through its CPersona service, which could not be used: {e}", file=sys.stderr)
-            return 2
-    port = server.server_address[1]
-    # The token address stays valid while this process runs; the browser opens on a
-    # one-time code instead, which signs it in for later visits.
-    if _shown(args.no_browser):
-        print(f"Token address (for scripts): {url}", flush=True)
-    _open(f"http://{local.HOST}:{port}/#c={sessions.issue()}", args.no_browser)
-    stop = "cpersona dashboard --stop" + ("" if args.port == local.DEFAULT_PORT else f" --port {port}")
-    print(f"It runs until stopped: {stop} (or Ctrl-C here).", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    except RuntimeError as e:
+        print(f"The CPersona service of {db} did not open the dashboard: {_printable(e)}", file=sys.stderr)
+        return 2
+    _open(url, args.no_browser)
     return 0
 
 

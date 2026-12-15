@@ -4,20 +4,16 @@
   than CACHE_SECONDS, and a store whose vectors pass CACHE_MAX_BYTES is not held.
 - bug-820: the declared lines of a picture are read in batches, so a folder with more
   memories than SQLite's bound-parameter limit is drawn.
-- bug-818: `cpersona dashboard --stop` reports a stop the dashboard refused as a
-  failure, not as stopped.
+- bug-818: `cpersona dashboard --stop` reported a stop the dashboard refused as
+  stopped. Its tests went with the fixed-port dashboard in 2.7.0a2: there is no
+  dashboard process to stop since the store's service serves the page.
 - bug-922: the overview's month histogram escapes the month label in its attributes.
 """
 
-import base64
-import hashlib
-import hmac
-import http.client
 import re
 import shutil
 import sqlite3
 import subprocess
-import threading
 import time
 from pathlib import Path
 
@@ -26,8 +22,7 @@ import pytest
 import pytest_asyncio
 
 from cpersona import database
-from cpersona.dashboard import graph, local, overall, remote, store, web
-from cpersona.dashboard.__main__ import main as dashboard_main
+from cpersona.dashboard import graph, overall, store
 from cpersona.database import get_db
 
 APP_JS = Path(__file__).resolve().parent.parent / "cpersona" / "dashboard" / "static" / "app.js"
@@ -161,91 +156,6 @@ async def test_bug_820_declared_lines_are_read_in_batches(db):
         (f"{name[a]}:{s}", f"{name[b]}:{o}", p) for a, s, p, b, o in rels
     ]
     assert sorted(n["entity"] for n in out["nodes"] if n["kind"] == "entity") == ents
-
-
-# ---- bug-818
-
-
-@pytest.fixture
-def _dashboard_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / "stores.json"))
-    monkeypatch.delenv("CPERSONA_DB_PATH", raising=False)
-    remote.clear()
-    yield
-    remote.clear()
-
-
-async def _copy_db(tmp_path):
-    await database.get_db()
-    path = tmp_path / "a.db"
-    src = sqlite3.connect(database.DB_PATH)
-    dst = sqlite3.connect(path)
-    src.backup(dst)
-    src.close()
-    dst.close()
-    return str(path)
-
-
-@pytest.mark.asyncio
-async def test_bug_818_a_refused_stop_is_not_reported_as_stopped(tmp_path, monkeypatch, capsys, _dashboard_env):
-    db = await _copy_db(tmp_path)
-    sessions = local.Sessions(db)
-    server, _url = web.make_server(db, 0, token="tok", local=sessions)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    port = server.server_address[1]
-    try:
-        # The stopping process signs with another key than the running dashboard.
-        other_key = hashlib.sha256(b"another process's key").digest()
-
-        def foreign_proof(db_path, action, now=None):
-            stamp = str(int(time.time()))
-            raw = hmac.new(other_key, b"\0".join((local._DOMAIN, action.encode(), stamp.encode())), hashlib.sha256)
-            return f"{stamp}.{base64.urlsafe_b64encode(raw.digest()).decode().rstrip('=')}"
-
-        monkeypatch.setattr(local, "proof", foreign_proof)
-        rc = dashboard_main(["--db", db, "--port", str(port), "--stop"])
-        out = capsys.readouterr()
-        time.sleep(0.3)
-        assert thread.is_alive(), "precondition: the dashboard was not stopped"
-        assert rc == 2, f"--stop exited {rc} although the dashboard refused it: {out.out!r}"
-        assert "Stopped" not in out.out
-        assert "Only the command line of this store's owner" in out.err
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-@pytest.mark.asyncio
-async def test_bug_818_an_accepted_stop_still_stops(tmp_path, capsys, _dashboard_env):
-    db = await _copy_db(tmp_path)
-    sessions = local.Sessions(db)
-    server, _url = web.make_server(db, 0, token="tok", local=sessions)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    port = server.server_address[1]
-    try:
-        rc = dashboard_main(["--db", db, "--port", str(port), "--stop"])
-        out = capsys.readouterr()
-        thread.join(timeout=5)
-        assert rc == 0 and f"Stopped the dashboard on port {port}." in out.out
-        assert not thread.is_alive()
-    finally:
-        server.server_close()
-
-
-@pytest.mark.asyncio
-async def test_bug_818_a_dropped_connection_is_not_reported_as_stopped(tmp_path, monkeypatch, capsys, _dashboard_env):
-    db = await _copy_db(tmp_path)
-    monkeypatch.setattr(local, "probe", lambda port: {"app": local.APP, "store": local.store_id(db)})
-
-    def dropped(port, action, db_path):
-        raise http.client.RemoteDisconnected("Remote end closed connection without response")
-
-    monkeypatch.setattr(local, "ask", dropped)
-    rc = dashboard_main(["--db", db, "--port", "1", "--stop"])
-    out = capsys.readouterr()
-    assert rc == 2 and "Stopped" not in out.out and out.err
 
 
 # ---- bug-922

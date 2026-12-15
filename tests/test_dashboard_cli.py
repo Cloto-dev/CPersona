@@ -1,28 +1,32 @@
-"""The dashboard opened from the command line (2.6.16): which store it opens, the
-fixed port it is found again on, the sign-in that replaces the per-start token, and
-the requests only the store's owner can make.
+"""The dashboard opened from the command line: which store it opens, and how it
+gets the store's service to open the page.
 
 Each check is made against the wrong answer it guards: a store list read in the
-order it was written, an instance check that names the path, a code or a stop
-granted without a proof, a code that opens two sessions, a cookie of one store
-taken by another's dashboard, a cookie that outlives the dashboard that signed it
-(a browser sends it to whatever program holds the port next), a note written with
-the notes turned off.
+order it was written, a note written with the notes turned off, a link taken from
+an answer that is not one, a server's text printed to the terminal as it came, a
+flag of the earlier fixed-port dashboard that a shortcut still passes refused.
 """
 
-import http.client
+import base64
+import hashlib
+import hmac
+import http.server
 import json
 import os
+import re
 import socket
+import sqlite3
 import threading
 import time
 
+import httpx
 import pytest
 import pytest_asyncio
 
-from cpersona import database
+from cpersona import database, service, service_proof
 from cpersona import known_stores as stores
-from cpersona.dashboard import local, remote, web
+from cpersona.dashboard import __main__ as dashboard_cli
+from cpersona.dashboard import client, remote, web
 from cpersona.dashboard.__main__ import main as dashboard_main
 
 
@@ -42,8 +46,6 @@ def _fresh(tmp_path, monkeypatch):
 
 
 def _db(tmp_path, name="a.db"):
-    import sqlite3
-
     path = tmp_path / name
     src = sqlite3.connect(database.DB_PATH)
     dst = sqlite3.connect(path)
@@ -51,28 +53,6 @@ def _db(tmp_path, name="a.db"):
     src.close()
     dst.close()
     return str(path)
-
-
-def _get(port, path, headers=None):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
-    r = conn.getresponse()
-    body = r.read()
-    out = (r.status, json.loads(body) if body else {}, r.getheader("Set-Cookie"))
-    conn.close()
-    return out
-
-
-@pytest.fixture
-def served(tmp_path):
-    db = _db(tmp_path)
-    sessions = local.Sessions(db)
-    server, _url = web.make_server(db, 0, token="tok", local=sessions)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield db, server.server_address[1], sessions, thread
-    server.shutdown()
-    server.server_close()
 
 
 # ---- the store list
@@ -125,123 +105,270 @@ def test_a_relative_path_is_noted_as_the_file_the_server_opens(tmp_path, monkeyp
 # ---- the dashboard's own routes
 
 
-def test_the_instance_check_names_the_store_by_a_digest_not_its_path(served):
-    db, port, sessions, _t = served
-    status, body, _c = _get(port, "/api/instance")
-    assert status == 200 and body["app"] == local.APP and body["store"] == local.store_id(db)
-    assert db not in json.dumps(body) and os.path.basename(db) not in json.dumps(body)
-    assert local.probe(port) == body
-
-
-def test_a_code_or_a_stop_needs_the_owners_proof(served):
-    db, port, _s, thread = served
-    for action in ("code", "stop"):
-        assert _get(port, f"/api/{action}")[0] == 403
-        assert _get(port, f"/api/{action}", {"X-Dashboard-Proof": "1.forged"})[0] == 403
-        # A proof for one action does not do the other, and an old one is refused.
-        other = "stop" if action == "code" else "code"
-        assert _get(port, f"/api/{action}", {"X-Dashboard-Proof": local.proof(db, other, port)})[0] == 403
-        stale = local.proof(db, action, port, now=time.time() - local.PROOF_SECONDS - 5)
-        assert _get(port, f"/api/{action}", {"X-Dashboard-Proof": stale})[0] == 403
-    assert thread.is_alive()
-    status, body = local.ask(port, "code", db)
-    assert status == 200 and body["code"]
-
-
-def test_a_code_signs_in_once_and_the_cookie_reads_the_data(served):
-    db, port, sessions, _t = served
-    assert _get(port, "/api/overview")[0] == 401
-    code = local.ask(port, "code", db)[1]["code"]
-    status, _b, cookie = _get(port, "/api/session", {"X-Dashboard-Code": code})
-    assert status == 204 and cookie.startswith(sessions.cookie + "=")
-    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Path=/" in cookie
-    # Used up.
-    assert _get(port, "/api/session", {"X-Dashboard-Code": code})[0] == 410
-    pair = cookie.split(";")[0]
-    assert _get(port, "/api/overview", {"Cookie": pair})[0] == 200
-    # Another store's dashboard does not take this store's cookie, even renamed.
-    other = local.Sessions(os.path.join(os.path.dirname(db), "b.db"))
-    assert other.cookie != sessions.cookie
-    assert _get(port, "/api/overview", {"Cookie": f"{other.cookie}={pair.split('=', 1)[1]}"})[0] == 401
-    # The token still works, as the agent's way in.
-    assert _get(port, "/api/overview", {"Authorization": "Bearer tok"})[0] == 200
-    # Signing out clears the cookie.
-    assert "Max-Age=0" in _get(port, "/api/logout", {"Cookie": pair})[2]
-
-
-def test_a_session_ends_with_the_dashboard_that_signed_it(served):
-    db, port, sessions, _t = served
-    code = local.ask(port, "code", db)[1]["code"]
-    pair = _get(port, "/api/session", {"X-Dashboard-Code": code})[2].split(";")[0]
-    value = pair.split("=", 1)[1]
-    assert sessions.check(pair) == (True, None)
-    # The next dashboard of the same store, as after a restart, or a program that
-    # took the port in between, cannot use it.
-    assert local.Sessions(db).check(pair) == (False, None)
-    # Nor is the store's key file what signs it: a session signed with that key, as
-    # the remote dashboard's are, does not open this one.
-    other = remote.redeem(remote.issue_link(""), db)
-    assert other and other != value
-    assert sessions.check(f"{sessions.cookie}={other}") == (False, None)
-    # The proofs the command line makes still use the key file, so a second run
-    # still gets a code from this dashboard.
-    assert local.ask(port, "code", db)[0] == 200
-
-
-def test_a_stop_with_the_proof_stops_the_dashboard(served):
-    db, port, _s, thread = served
-    assert local.ask(port, "stop", db)[0] == 202
-    thread.join(timeout=5)
-    assert not thread.is_alive()
-
-
 # ---- the command line
 
 
 def test_with_no_database_named_it_opens_the_one_a_server_opened_last(tmp_path, monkeypatch, capsys):
-    assert dashboard_main(["--no-browser", "--port", "0", "--list"]) == 0
-    assert dashboard_main(["--no-browser", "--stop"]) == 2  # nothing noted yet: which database?
+    assert dashboard_main(["--no-browser", "--list"]) == 0
+    assert dashboard_main(["--no-browser"]) == 2  # nothing noted yet: which database?
+    assert "Which database?" in capsys.readouterr().err
     db = _db(tmp_path)
     stores.remember(db)
     seen = {}
-    monkeypatch.setattr(web, "make_server", lambda path, port, **kw: seen.setdefault("db", path) and (_ for _ in ()).throw(OSError("stop here")))
-    assert dashboard_main(["--no-browser", "--port", "0"]) == 2
+    # No settings are noted for it, so the dashboard serves the file itself.
+    monkeypatch.setattr(web, "make_server", lambda path, *a, **kw: seen.setdefault("db", path) and (_ for _ in ()).throw(OSError("stop here")))
+    assert dashboard_main(["--no-browser"]) == 2
     assert seen["db"] == db
 
 
-def test_a_second_run_for_the_same_store_opens_the_running_one(served, monkeypatch, capsys):
-    db, port, _s, _t = served
-    monkeypatch.setattr(web, "make_server", lambda *a, **kw: pytest.fail("a second dashboard started"))
-    assert dashboard_main(["--db", db, "--port", str(port), "--no-browser"]) == 0
+class _Answer:
+    def __init__(self, status, body):
+        self.status_code, self._body = status, body
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+LINK = f"http://{'a1' * 16}.localhost:51234/dashboard/#c=" + "C" * 32
+
+
+@pytest.fixture
+def through_a_service(tmp_path, monkeypatch):
+    """A store whose service is found, and the requests the command line sends it."""
+    db = _db(tmp_path)
+    svc = service.Service("k", "http://127.0.0.1:51234/mcp/", "service-token", 1, False)
+    monkeypatch.setattr(client, "reader_for", lambda path: client.ServiceReader({"CPERSONA_DB_PATH": path}))
+    monkeypatch.setattr(client.ServiceReader, "connect", lambda self: svc)
+    monkeypatch.setattr(web, "make_server", lambda *a, **kw: pytest.fail("the dashboard served the file itself"))
+    sent, answers = [], []
+
+    def request(method, url, token, **kw):
+        sent.append((method, url, token))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(service_proof, "request", request)
+    return db, sent, answers
+
+
+def test_the_service_gives_the_link_on_a_proven_connection_and_it_is_opened(through_a_service, monkeypatch, capsys):
+    db, sent, answers = through_a_service
+    answers.append(_Answer(200, {"url": LINK, "expires_in_seconds": 120}))
+    opened = []
+    monkeypatch.setattr(dashboard_cli.webbrowser, "open", opened.append)
+    assert dashboard_main(["--db", db]) == 0
+    # Asked once, with the service's token, on a connection the proof covers.
+    assert sent == [("POST", "http://127.0.0.1:51234/api/v1/dashboard/link", "service-token")]
+    # bug-918: the browser is sent the link through a page only its owner reads.
+    assert len(opened) == 1 and opened[0].startswith("file://") and LINK not in opened[0]
+    # Not a terminal here (bug-1016): the code is not printed.
     out = capsys.readouterr().out
-    assert f"http://127.0.0.1:{port}/#c=" in out
+    assert LINK.partition("#")[0] in out and "#c=" not in out
 
 
-def test_a_port_held_by_another_store_or_program_is_reported_not_shared(served, tmp_path, capsys):
-    _db_a, port, _s, _t = served
-    b = _db(tmp_path, "b.db")
-    assert dashboard_main(["--db", b, "--port", str(port), "--no-browser"]) == 2
-    assert "another database" in capsys.readouterr().err
-    other = socket.socket()
-    other.bind(("127.0.0.1", 0))
-    other.listen(1)
+def test_with_no_browser_the_link_is_printed_and_nothing_is_opened(through_a_service, monkeypatch, capsys):
+    db, _sent, answers = through_a_service
+    answers.append(_Answer(200, {"url": LINK}))
+    monkeypatch.setattr(dashboard_cli.webbrowser, "open", lambda url: pytest.fail("opened a browser"))
+    assert dashboard_main(["--db", db, "--no-browser"]) == 0
+    assert LINK in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _Answer(200, {"url": "http://evil.example/dashboard/#c=" + "C" * 32}),
+        _Answer(200, {"url": LINK.replace(".localhost", ".localhost.evil.example")}),
+        _Answer(200, {"url": LINK + "\x1b]52;c;cm0gLXJmIH4=\x07"}),
+        _Answer(200, {"url": 5}),
+        _Answer(200, {}),
+        _Answer(200, ValueError("not JSON")),
+        _Answer(200, [LINK]),
+        _Answer(500, {"url": LINK}),
+        _Answer(503, {"url": LINK}),
+    ],
+)
+def test_an_answer_that_is_not_a_link_is_neither_opened_nor_printed(through_a_service, monkeypatch, capsys, answer):
+    db, _sent, answers = through_a_service
+    answers.append(answer)
+    monkeypatch.setattr(dashboard_cli.webbrowser, "open", lambda url: pytest.fail("opened a browser"))
+    assert dashboard_main(["--db", db, "--no-browser"]) == 2
+    out, err = capsys.readouterr()
+    assert "did not give a link" in err and "evil" not in out + err and "\x1b" not in out + err
+
+
+def test_the_reason_a_service_gives_no_link_is_printed_without_control_characters(through_a_service, capsys):
+    db, _sent, answers = through_a_service
+    answers.append(_Answer(503, {"error": "it could not hold its port on ::1\x1b[2J"}))
+    assert dashboard_main(["--db", db, "--no-browser"]) == 2
+    out, err = capsys.readouterr()
+    assert "could not hold its port on ::1?[2J" in err and "\x1b" not in out + err
+
+
+def test_a_service_of_an_earlier_version_is_named_as_such(through_a_service, capsys):
+    db, _sent, answers = through_a_service
+    answers.append(_Answer(404, {"ok": False, "error": "not found"}))
+    assert dashboard_main(["--db", db, "--no-browser"]) == 2
+    assert "earlier CPersona" in capsys.readouterr().err
+
+
+def test_a_servers_text_reaches_the_terminal_without_its_control_characters(through_a_service, monkeypatch, capsys):
+    # bug-998: a control sequence in what a server says could rewrite the screen or
+    # the clipboard (OSC 52) of the terminal it is printed to.
+    db, _sent, answers = through_a_service
+    answers.append(httpx.ConnectError("refused \x1b]52;c;cm0gLXJmIH4=\x07 \x9b2J \u202e"))
+    assert dashboard_main(["--db", db, "--no-browser"]) == 2
+    err = capsys.readouterr().err
+    assert "refused" in err
+    assert not any(c in err for c in "\x1b\x07\x9b\u202e")
+    monkeypatch.setattr(client.ServiceReader, "connect", lambda self: (_ for _ in ()).throw(service.ServiceError("gone \x1b[2J")))
+    assert dashboard_main(["--db", db, "--no-browser"]) == 2
+    err = capsys.readouterr().err
+    assert "gone" in err and "\x1b" not in err
+
+
+def test_printable_keeps_text_and_shows_each_control_character_as_a_mark():
+    assert dashboard_cli._printable("a b\u00e9\u65e5") == "a b\u00e9\u65e5"
+    assert dashboard_cli._printable("\x1b[2J\x00\x7f\x9b\u200b\u2028") == "?[2J?????"
+
+
+def test_the_flags_of_the_fixed_port_dashboard_are_taken_and_ignored(through_a_service, monkeypatch, capsys):
+    # A shortcut made before 2.7.0a2 may pass --port; a script may run --stop.
+    db, sent, answers = through_a_service
+    answers.append(_Answer(200, {"url": LINK}))
+    monkeypatch.setattr(dashboard_cli.webbrowser, "open", lambda url: None)
+    assert dashboard_main(["--db", db, "--port", "48700"]) == 0
+    assert "--port is no longer used" in capsys.readouterr().err and len(sent) == 1
+    monkeypatch.setattr(dashboard_cli, "EARLIER_PORT", _free_port())
+    assert dashboard_main(["--db", db, "--stop"]) == 0
+    assert "no dashboard process to stop" in capsys.readouterr().err and len(sent) == 1
+    # Neither is offered any more.
+    help_text = dashboard_cli._parser().format_help()
+    assert "--port" not in help_text and "--stop" not in help_text
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class _Earlier:
+    """The dashboard process an earlier CPersona left running: it answers its
+    instance check, and stops only for a proof made the way its version checks one
+    (2.6.16 and 2.6.17 without the port, from 2.6.18 with it)."""
+
+    def __init__(self, db, signs_port):
+        self.db, self.signs_port, self.stopped, self.asked = db, signs_port, False, []
+        earlier = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - the stdlib's name
+                if self.path == "/api/instance":
+                    store = hashlib.sha256(os.path.abspath(earlier.db).encode()).hexdigest()[:16]
+                    self._json(200, {"app": "cpersona-dashboard", "store": store})
+                elif self.path == "/api/stop":
+                    value = self.headers.get("X-Dashboard-Proof", "")
+                    earlier.asked.append(value)
+                    if earlier.proof_ok(value):
+                        earlier.stopped = True
+                        self._json(202, {"stopping": True})
+                    else:
+                        self._json(403, {"error": "not a proof \x1b[2J"})
+                else:
+                    self._json(404, {})
+
+            def _json(self, status, value):
+                body = json.dumps(value).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def proof_ok(self, value):
+        stamp, _, mac = value.partition(".")
+        key = remote._signing_key(self.db)
+        if self.signs_port:
+            parts = (b"cpersona-dashboard-local", b"stop", str(self.port).encode(), stamp.encode())
+            age = time.time() - int(stamp) / 1000
+        else:
+            parts = (b"cpersona-dashboard-local", b"stop", stamp.encode())
+            age = time.time() - int(stamp)
+        raw = hmac.new(key, b"\0".join(parts), hashlib.sha256).digest()
+        return 0 <= age <= 60 and hmac.compare_digest(mac, base64.urlsafe_b64encode(raw).decode().rstrip("="))
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.mark.parametrize("signs_port", [True, False], ids=["2.6.18-to-2.7.0a1", "2.6.16-and-2.6.17"])
+def test_stop_ends_a_dashboard_process_an_earlier_cpersona_left_running(tmp_path, monkeypatch, capsys, signs_port):
+    # bug-952: it ran until stopped and kept its sessions in a cookie every program
+    # on 127.0.0.1 is sent; an upgrade does not stop it.
+    db = _db(tmp_path)
+    earlier = _Earlier(db, signs_port)
     try:
-        busy = other.getsockname()[1]
-        threading.Thread(target=lambda: other.accept()[0].close(), daemon=True).start()
-        assert dashboard_main(["--db", b, "--port", str(busy), "--no-browser"]) == 2
-        assert "another program" in capsys.readouterr().err
+        monkeypatch.setattr(dashboard_cli, "EARLIER_PORT", earlier.port)
+        assert dashboard_main(["--db", db, "--stop"]) == 0
+        assert earlier.stopped and "Stopped the dashboard" in capsys.readouterr().out
+        # The newer form is sent first; a process of 2.6.16 or 2.6.17 refuses it and
+        # takes the older one.
+        assert len(earlier.asked) == (1 if signs_port else 2)
     finally:
-        other.close()
+        earlier.close()
 
 
-def test_stop_from_the_command_line_stops_only_this_stores_dashboard(served, tmp_path, capsys):
-    db, port, _s, thread = served
-    b = _db(tmp_path, "b.db")
-    assert dashboard_main(["--db", b, "--port", str(port), "--stop"]) == 1
-    assert thread.is_alive()
-    assert dashboard_main(["--db", db, "--port", str(port), "--stop"]) == 0
-    thread.join(timeout=5)
-    assert not thread.is_alive()
+def test_stop_asks_nothing_of_a_dashboard_of_another_store(tmp_path, capsys):
+    db, other = _db(tmp_path), str(tmp_path / "other.db")
+    earlier = _Earlier(other, True)
+    try:
+        assert dashboard_main(["--db", db, "--stop", "--port", str(earlier.port)]) == 0
+        assert not earlier.asked and "no dashboard process to stop" in capsys.readouterr().err
+    finally:
+        earlier.close()
+
+
+def test_a_refused_stop_is_reported_without_control_characters(tmp_path, capsys):
+    db = _db(tmp_path)
+    earlier = _Earlier(db, True)
+    earlier.proof_ok = lambda value: False
+    try:
+        assert dashboard_main(["--db", db, "--stop", "--port", str(earlier.port)]) == 2
+        err = capsys.readouterr().err
+        assert "did not stop: not a proof ?[2J" in err and len(earlier.asked) == 2 and not earlier.stopped
+    finally:
+        earlier.close()
+
+
+def test_without_a_service_it_serves_the_file_itself_with_a_token_address(tmp_path, monkeypatch, capsys):
+    db = _db(tmp_path)
+    served = {}
+
+    class _Server:
+        def serve_forever(self):
+            served["ran"] = True
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            served["closed"] = True
+
+    monkeypatch.setattr(web, "make_server", lambda path, *a, **kw: (_Server(), f"http://{'b2' * 16}.localhost:5/#t=tok"))
+    monkeypatch.setattr(dashboard_cli.webbrowser, "open", lambda url: pytest.fail("opened a browser"))
+    assert dashboard_main(["--db", db, "--no-browser"]) == 0
+    assert served == {"ran": True, "closed": True}
+    assert re.search(r"http://[0-9a-f]{32}\.localhost:5/#t=tok", capsys.readouterr().out)
 
 
 # ---- open_dashboard, deprecated in 2.6.16

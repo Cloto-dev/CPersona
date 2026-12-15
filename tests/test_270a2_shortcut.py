@@ -132,8 +132,8 @@ def test_bug_990_a_line_break_in_the_store_path_starts_no_key_or_group(tmp_path,
 def test_bug_990_backslashes_and_quotes_in_the_path_reach_the_command_unchanged(tmp_path, py):
     # The string escapes come first, so a backslash the Exec quoting needs is written twice.
     db = str(tmp_path / 'it\\" --port 1 \\"s $HOME `x` 100% \\n.db')
-    read = _read_entry(shortcut.linux_entry(db, 48800))
-    assert _exec_argv(read["Exec"]) == [INTERP, *shortcut.arguments(db, 48800)]
+    read = _read_entry(shortcut.linux_entry(db))
+    assert _exec_argv(read["Exec"]) == [INTERP, *shortcut.arguments(db)]
     assert read["Comment"].endswith(os.path.abspath(db))
     assert read["Name"] == f"CPersona Dashboard ({os.path.splitext(os.path.basename(db))[0]})"
 
@@ -165,7 +165,7 @@ def test_bug_990_the_command_line_reports_the_refusal_and_makes_nothing(tmp_path
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setattr(shortcut, "_linux_desktop_dir", lambda h: os.path.join(h, "Desktop"))
     install = shortcut.install
-    monkeypatch.setattr(shortcut, "install", lambda path, port: install(path, port, home=str(home), system="linux"))
+    monkeypatch.setattr(shortcut, "install", lambda path: install(path, home=str(home), system="linux"))
     assert dashboard_main(["--db", db, "--install-shortcut"]) == 2
     assert "Could not make the shortcut" in capsys.readouterr().err
     assert not (tmp_path / "data").exists() and os.listdir(home / "Desktop") == []

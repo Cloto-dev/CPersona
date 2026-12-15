@@ -64,7 +64,6 @@ import logging
 import os
 import secrets
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -429,28 +428,6 @@ def instance(port: int, token: str, connection: str | None = None, timeout: floa
     number can belong to anything, and a port can be taken by another program.
     """
     return _probe(port, token, connection, timeout)[1]
-
-
-def listen_socket() -> socket.socket:
-    """The socket the service listens on: bound by the service itself, to a port the
-    system picks on loopback.
-
-    On Windows with ``SO_EXCLUSIVEADDRUSE``, which refuses another socket its
-    address and port: a socket opened with ``SO_REUSEADDR``, as uvicorn opens its
-    own, was shared there by another that asked for it. Elsewhere no option:
-    without ``SO_REUSEADDR`` no other socket can bind the same address and port
-    while this one is open.
-    """
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        if os.name == "nt":
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        sock.bind(("127.0.0.1", 0))
-        sock.listen(2048)
-    except BaseException:
-        sock.close()
-        raise
-    return sock
 
 
 def advertise(key: str, port: int, token: str, salt: str, settings: dict) -> None:

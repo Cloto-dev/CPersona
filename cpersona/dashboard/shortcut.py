@@ -2,15 +2,15 @@
 
 ``cpersona dashboard --install-shortcut`` makes it, ``--remove-shortcut`` takes it
 away. What it runs is ``python -P -m cpersona dashboard --db <the store>`` with no
-window of its own: the first run starts the dashboard, which then keeps running
-(``local``), and a later one opens the running dashboard in the default browser.
+window of its own: it opens the dashboard the store's CPersona service serves in
+the default browser (``loopback``), starting the service when none runs.
 The store is fixed when the shortcut is made, so a shortcut always opens the same
 one. The command holds the interpreter's path and the store's, never a secret.
 
 - Windows: a ``.lnk`` on the desktop and in the Start menu, made by PowerShell's
   WScript.Shell (no extra package), running ``pythonw.exe`` so no console opens.
 - macOS: a small ``.app`` in ``~/Applications`` with a link to it on the desktop.
-  Its script starts the dashboard in the background and returns, so the app does
+  Its script runs the command in the background and returns, so the app does
   not stay open in the Dock.
 - Linux: a ``.desktop`` file among the applications and a copy on the desktop,
   marked as trusted where GNOME asks for it.
@@ -30,7 +30,6 @@ import unicodedata
 from importlib import resources
 
 from cpersona import fileperms
-from cpersona.dashboard import local
 
 NAME = "CPersona Dashboard"
 
@@ -62,10 +61,9 @@ def interpreter(windowless: bool = False) -> str:
     return exe
 
 
-def arguments(db_path: str, port: int = local.DEFAULT_PORT) -> list[str]:
+def arguments(db_path: str) -> list[str]:
     # bug-991: -P keeps the working directory off sys.path, so nothing there shadows CPersona
-    args = ["-P", "-m", "cpersona", "dashboard", "--db", os.path.abspath(db_path)]
-    return args + ([] if port == local.DEFAULT_PORT else ["--port", str(port)])
+    return ["-P", "-m", "cpersona", "dashboard", "--db", os.path.abspath(db_path)]
 
 
 # ---- Windows
@@ -80,7 +78,7 @@ def _ps(text: str) -> str:
     return "'" + "".join(c * 2 if c in _PS_QUOTES else c for c in text) + "'"
 
 
-def windows_script(db_path: str, port: int = local.DEFAULT_PORT, remove: bool = False) -> str:
+def windows_script(db_path: str, remove: bool = False) -> str:
     """The PowerShell that makes (or removes) the desktop and Start menu shortcuts.
     The folders are asked of Windows, so a desktop moved to OneDrive is found."""
     file = _name(db_path) + ".lnk"
@@ -94,7 +92,7 @@ def windows_script(db_path: str, port: int = local.DEFAULT_PORT, remove: bool = 
     if remove:
         lines.append("foreach ($p in $paths) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p } ; $p }")
         return "\n".join(lines) + "\n"
-    args = subprocess.list2cmdline(arguments(db_path, port))
+    args = subprocess.list2cmdline(arguments(db_path))
     lines += [
         "$shell = New-Object -ComObject WScript.Shell",
         "foreach ($p in $paths) {",
@@ -130,10 +128,10 @@ def _run_powershell(script: str) -> list[str]:
 # ---- macOS
 
 
-def mac_app(db_path: str, home: str, port: int = local.DEFAULT_PORT) -> dict[str, bytes | str]:
+def mac_app(db_path: str, home: str) -> dict[str, bytes | str]:
     """The files of the ``.app`` bundle, by their path under ``home``."""
     app = os.path.join(home, "Applications", _name(db_path) + ".app")
-    command = " ".join(shlex.quote(a) for a in [interpreter(), *arguments(db_path, port)])
+    command = " ".join(shlex.quote(a) for a in [interpreter(), *arguments(db_path)])
     script = (
         "#!/bin/sh\n"
         "# Opens the CPersona dashboard of one database; made by `cpersona dashboard --install-shortcut`.\n"
@@ -181,8 +179,8 @@ def _desktop_string(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 
 
-def linux_entry(db_path: str, port: int = local.DEFAULT_PORT) -> str:
-    command = " ".join(_desktop_quote(a) for a in [interpreter(), *arguments(db_path, port)])
+def linux_entry(db_path: str) -> str:
+    command = " ".join(_desktop_quote(a) for a in [interpreter(), *arguments(db_path)])
     # Exec is a string too: its reader removes these escapes before it reads the quoting.
     return (
         "[Desktop Entry]\n"
@@ -207,14 +205,14 @@ def _linux_desktop_dir(home: str) -> str:
 # ---- making and removing
 
 
-def install(db_path: str, port: int = local.DEFAULT_PORT, home: str | None = None, system: str | None = None) -> list[str]:
+def install(db_path: str, home: str | None = None, system: str | None = None) -> list[str]:
     """Make the shortcuts; returns where they are."""
     home = home or os.path.expanduser("~")
     system = system or sys.platform
     if system == "win32":
-        return _run_powershell(windows_script(db_path, port))
+        return _run_powershell(windows_script(db_path))
     if system == "darwin":
-        files = mac_app(db_path, home, port)
+        files = mac_app(db_path, home)
         for path, body in files.items():
             fileperms.makedirs_private(os.path.dirname(path))
             with fileperms.open_private(path, "wb") as fh:
@@ -232,7 +230,7 @@ def install(db_path: str, port: int = local.DEFAULT_PORT, home: str | None = Non
                 os.symlink(app, link)
                 made.append(link)
         return made
-    entry = linux_entry(db_path, port)
+    entry = linux_entry(db_path)
     apps = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "applications")
     made = []
     for folder in (apps, _linux_desktop_dir(home)):
