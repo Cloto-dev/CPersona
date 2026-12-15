@@ -5,16 +5,19 @@ Bridges local MCP stdio transport to a remote CPersona Streamable HTTP server,
 enabling Claude Code (which only supports stdio MCP) to use a remote DB.
 
 Env vars:
-  CPERSONA_REMOTE_URL          - Remote MCP endpoint (default: http://localhost:8402/mcp)
+  CPERSONA_REMOTE_URL          - Remote MCP endpoint (default: http://127.0.0.1:8402/mcp).
+                                 Over plain http, not a name for a loopback address.
   CPERSONA_AUTH_TOKEN          - Bearer token for authentication (required)
   CPERSONA_PROXY_MAX_INFLIGHT  - Messages accepted from stdin but not yet answered
                                  (default: 8). Also the cap on concurrent POSTs.
 """
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
+import socket
 import sys
 import threading
 from collections.abc import Awaitable, Callable
@@ -26,7 +29,11 @@ import httpx
 
 logger = logging.getLogger("cpersona-proxy")
 
-REMOTE_URL = os.environ.get("CPERSONA_REMOTE_URL", "http://localhost:8402/mcp")
+# bug-1049: a loopback address, not the name localhost, which the HTTP client
+# looks up on ::1 before 127.0.0.1: another local account listening at [::1] on
+# the port would receive the bearer token. The server listens on 127.0.0.1 by
+# default.
+REMOTE_URL = os.environ.get("CPERSONA_REMOTE_URL", "http://127.0.0.1:8402/mcp")
 AUTH_TOKEN = os.environ.get("CPERSONA_AUTH_TOKEN", "")
 
 # bug-253: how many messages may be read from stdin without having been answered
@@ -73,9 +80,73 @@ class Target:
     prove: bool = False
 
 
+def _refused_remote_url(url: str) -> str | None:
+    """Why the proxy sends nothing to ``url``, or None.
+
+    bug-1049: over plain http, not to a name for a loopback address: localhost, a
+    name under it, or any name that resolves to one (such as localhost.localdomain,
+    or this machine's own .local name). The HTTP client tries each address the name
+    resolves to, ::1 first, while the server listens on one of them, and another
+    local account listening at another on the port would receive the bearer token.
+    Over https the server proves itself whichever address answers. The URL is read
+    as the HTTP client reads it.
+    """
+    try:
+        parts = httpx.URL(url)
+        # The name as it is looked up: .host decodes an IDNA label, and raises on
+        # one that does not decode.
+        host = parts.raw_host.decode("ascii").rstrip(".")
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return None  # the request fails as it would have
+    if parts.scheme != "http" or not host or not _names_loopback(host):
+        return None
+    port = f":{parts.port}" if parts.port is not None else ""
+    # The path only: a query may carry what the client should not be shown.
+    return (
+        f"CPERSONA_REMOTE_URL names {host} over plain http, a name for this machine that this proxy "
+        "may look up on ::1 before 127.0.0.1: another account on this machine listening at the "
+        "address the server does not hold would receive the token, so nothing is sent. Write the "
+        f"address the server listens on: http://127.0.0.1{port}{parts.path}, or "
+        f"http://[::1]{port}{parts.path} when its CPERSONA_HTTP_HOST is ::1, with the rest of the "
+        "URL as it is."
+    )
+
+
+def _names_loopback(host: str) -> bool:
+    """Whether ``host``, as written in a URL, is a name for a loopback address."""
+    try:
+        ipaddress.ip_address(host)
+        return False  # an address, connected to as written
+    except ValueError:
+        pass
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False  # no address: nothing can be sent to it either
+    return any(_is_loopback(info[4][0]) for info in found)
+
+
+def _is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
 def _default_target() -> Target:
     from cpersona import service
 
+    refused = _refused_remote_url(REMOTE_URL)
+    if refused is not None:
+        logger.error("%s", refused)
+
+        async def refuse(target: Target, token: str | None) -> str:
+            return refused
+
+        # No address: each message is answered with why, and nothing is sent.
+        return Target(url="", token="", recover=refuse)
     return Target(url=REMOTE_URL, token=AUTH_TOKEN, headers=service.tool_surface_headers())
 
 
