@@ -110,25 +110,32 @@ including secrets such as an embedding API key.
 The service runs the HTTP transport with the name `local-service`, which the
 relay sets. It differs from a deployment of the HTTP transport in what it lets in:
 
-- It listens on `127.0.0.1` only, on a socket it opens itself, at a port the
-  system picks. On Windows the socket is opened with `SO_EXCLUSIVEADDRUSE`, which
-  refuses another socket its address and port: one opened with `SO_REUSEADDR`,
-  as uvicorn opens its own, was shared there by another that asked for it.
+- It listens on `127.0.0.1` and `::1` only, on sockets it opens itself, at one
+  port the system picks. A port already taken on `::1` is let go and another one
+  picked; on a machine without `::1`, where no program can listen, it listens on
+  `127.0.0.1` alone. On Windows each socket is opened with `SO_EXCLUSIVEADDRUSE`,
+  which refuses another socket its address and port: one opened with
+  `SO_REUSEADDR`, as uvicorn opens its own, was shared there by another that
+  asked for it.
 - The **Host** header must name a loopback address (`127.0.0.1`, `localhost` or
-  `[::1]`) with the service's port. Any other request is refused with 421 before
-  anything else is looked at: a web page that points a name of its own at
-  `127.0.0.1` sends that name.
+  `[::1]`) with the service's port, or, for [the dashboard](#the-dashboard) only,
+  the host name made for this start, which serves nothing else. Any other request
+  is refused with 421 before anything else is looked at: a web page that points a
+  name of its own at `127.0.0.1` sends that name.
 - Every request except the [proof](#telling-the-service-from-another-program-on-its-port)
-  carries the service's **token**. The relay reads it from the service record,
+  and the dashboard's page, which signs in with a session of its own, carries the
+  service's **token**. The relay reads it from the service record,
   which only the owner can read. The token is new for every service started.
 - No CORS, no OAuth discovery, and no catch-all route: `/mcp/`,
   `/api/v1/instance`, `/api/v1/stop`, `/api/v1/proof`, the
-  [read API](#the-read-api) and the [write route](#the-write-route) are all there
-  is, and any other path is 404.
+  [read API](#the-read-api), the [write route](#the-write-route), and the
+  dashboard's `/api/v1/dashboard/link` and `/dashboard/` are all there is, and
+  any other path is 404.
 - With an ACL file, every request is the reserved `local` principal, as the
   stdio process was ([ACL design §5.4](ACL_DESIGN.md)).
 - It serves the person on its own machine, so it behaves as the stdio server did
-  where the two transports differ: `open_dashboard` opens a page on this machine.
+  where the two transports differ: `open_dashboard` returns a link to its own
+  dashboard.
 
 `/api/v1/instance` answers what the service is (the package version, its key,
 store, process id, the settings hashes and the idle period), and `503` once it is
@@ -228,21 +235,67 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   and to an HTTP server as the server builds each, and compares each answer with
   the dashboard's.
 
-The command line's dashboard (`cpersona dashboard`) is the first client: it asks
-the store's service for every answer instead of opening the database file
-(`cpersona/dashboard/client.py`). It joins the running service whatever its
-settings, since a read does not depend on them. It proves each connection
-([how](#telling-the-service-from-another-program-on-its-port)), so a program that
-took the port after the service stopped is sent nothing but the proof question.
-It finds the service again for
-every read, and reads the note below again for every service it starts, so a page
-left open for days starts one with the settings the store's clients use then.
-When none runs it starts one, and a terminal has none of
-the settings a client's configuration gives its server, so each service notes the
-store's settings it runs with beside the store's path in the list the dashboard
-reads (`~/.cpersona/stores.json`, owner-only, API keys among the settings), and the
-dashboard starts the service with those. The store is matched by the file, so a
-path spelled another way finds its clients' note.
+## The dashboard
+
+From 2.7.0a2 the service serves the [dashboard](dashboard.md) itself, and
+`cpersona dashboard` keeps no process of its own (up to 2.6 it ran one on the
+fixed port 48700).
+
+- **Its address** is `http://<label>.localhost:<port>/dashboard/`: the service's
+  port, and a label of 128 random bits made when the service starts. A browser
+  keeps storage, caches and service workers per origin, and the origin is new at
+  every start, so nothing a program left at an address the service held before (a
+  service worker that would read the sign-in code, say) reaches the page. Browsers
+  resolve every `*.localhost` name to the loopback addresses themselves and try
+  `::1` first, so the service holds its port on `::1` as well as on `127.0.0.1`:
+  otherwise another account's program could listen there and be sent the sign-in.
+  A service that could not hold its port on `::1` gives no link. The service
+  answers the page only at that name, and that name only with the page; any other
+  request is refused with 421. The page cannot be installed as an app and
+  registers no service worker.
+- **Signing in**: `cpersona dashboard` finds the store's service, or starts it,
+  and asks `POST /api/v1/dashboard/link` with the service's token on a
+  [proven connection](#telling-the-service-from-another-program-on-its-port). The
+  answer is a link whose one-time code, after `#`, opens one session within 120
+  seconds. The command opens only a link of that shape, so it never sends the
+  browser to an address a program on the port chose. The page sends the code once,
+  in a header of a POST from its own page (`Sec-Fetch-Site` and `Origin` say so; a
+  request from another site's page is refused), and gets a session token, which it
+  keeps for its tab and sends as `Authorization: Bearer`.
+- **The session is not a cookie**: a browser sends a cookie for 127.0.0.1 to every
+  program there, whatever its port. The token opens only the dashboard, which only
+  reads; it lasts 8 hours and is renewed in a response header while the page is
+  used. It is signed with a key the service makes when it starts, so it opens
+  nothing after a restart, and the service's own token does not open the
+  dashboard. The page reads what the [read API](#the-read-api) lets the service's
+  caller read: everything, or with an access table the grants of the `local`
+  principal. A session opens, and reads on, only while that principal has grants.
+- **The page proves the service before each request**: the service stops when it
+  has not been used for a while, and another program may then listen at its port;
+  a tab left open would send it the next request. Once a page load, the page asks
+  with its session for a key the service made when it started
+  (`GET /dashboard/api/key`) and keeps it in memory only. Before each request it
+  sends a random nonce to `GET /dashboard/api/proof`, without the session, and
+  goes on only if the answer is the HMAC of the nonce under that key. A page that
+  gets no proof sends nothing more, drops its session and the tabs it kept, and
+  asks to be opened again. Where the tab is (folders, searches, open records) is
+  kept sealed with a key derived from the same one (AES-GCM), and is not written in
+  the address. The proof route needs no session because it gives out nothing that
+  opens anything: what it signs is labelled apart from the seal key. A tab
+  reloaded after the service stopped loads whatever holds the port then, which
+  can read what the tab kept (a session that opens nothing once its service has
+  stopped, and the sealed tabs) but not open it.
+- **Its use keeps the service running**, as a client's does. A stopping service
+  answers the page with 503.
+- `open_dashboard`, called in the service, returns a link to the same page.
+
+`cpersona dashboard` joins the service running for the store whatever its
+settings, since the page only reads. When none runs it starts one, and a terminal
+has none of the settings a client's configuration gives its server, so each
+service notes the store's settings it runs with beside the store's path in the
+list the dashboard reads (`~/.cpersona/stores.json`, owner-only, API keys among
+the settings), and the dashboard starts the service with those. The store is
+matched by the file, so a path spelled another way finds its clients' note.
 
 Settings choose the environment a service starts in, so they are trusted only from
 this user's private regular file and only under a store's setting names
@@ -253,12 +306,12 @@ list is written through a temp file no other writer holds, which a failed write
 removes.
 
 With no settings noted (no client has used the store through its service yet, as
-right after an upgrade), the dashboard starts no service and reads the file
-itself, read-only, as up to 2.6. A service it started would have only the
+right after an upgrade), the dashboard starts no service and serves the page
+itself, reading the file read-only. A service it started would have only the
 terminal's settings: the client that came next would be refused until that
 service stopped, and the service would have run its start-up work on settings no
 client chose. The first client to use the store notes its settings, and from then
-on the dashboard reads through the service.
+on the service serves the dashboard.
 
 ## The write route
 

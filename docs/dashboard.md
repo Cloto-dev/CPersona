@@ -14,39 +14,49 @@ blocks.
 cpersona dashboard                                 # the database a CPersona server opened last
 cpersona dashboard --db ~/.claude/cpersona.db      # or: uvx cpersona dashboard --db …
 cpersona dashboard --list                          # the databases CPersona servers have opened
-cpersona dashboard --stop                          # stop the dashboard of that database
 cpersona dashboard --install-shortcut              # a desktop shortcut that opens it
 ```
 
 - **From a terminal or a shortcut**: `cpersona dashboard` opens the database
   `--db` or `CPERSONA_DB_PATH` names, else the one a CPersona server opened last:
   each server notes the database it opens in `~/.cpersona/stores.json` when it
-  starts (owner-only; `CPERSONA_DASHBOARD_STORES_PATH` moves it). It listens on
-  port 48700 and runs until `cpersona dashboard --stop`. Run
-  again for the same database, it starts nothing and opens the running one; a
-  port held by another database or program is reported, and `--port` picks
-  another. The browser signs in with a one-time code for a session cookie, so a
-  bookmark or the installed app opens the page again while the dashboard runs.
-  The session ends when the dashboard stops; after a restart, open it from the
-  shortcut or `cpersona dashboard`, which signs the browser in again. A browser
-  sends the cookie to every program on 127.0.0.1, whatever its port, so on a
-  machine other people log in to, stop the dashboard when you are not using it.
+  starts (owner-only; `CPERSONA_DASHBOARD_STORES_PATH` moves it). The store's
+  [local service](LOCAL_SERVICE_DESIGN.md#the-dashboard) serves the page (from
+  2.7.0a2): the command finds the service, or starts it, asks it for a one-time
+  link, opens the browser on the link and exits. The page is at
+  `http://<label>.localhost:<port>/dashboard/`, where the port is the service's
+  and the label is made at random each time the service starts, so the address
+  changes with each start: a bookmark stops working once the service stops (after
+  30 minutes unused, by default), and `cpersona dashboard` or the shortcut opens
+  the page again. The browser exchanges the link's code for a session the tab
+  keeps (8 hours, renewed while the page is used) and sends with each request.
+  There is no cookie, which a browser would send to every program on 127.0.0.1;
+  closing the tab or *Sign out* ends the session in that tab, and it ends for
+  every browser when the service stops. A tab left open after that sends nothing
+  to a program that took the port since: before each request the page asks the
+  service to prove a key it gave the page at sign-in, and with no proof it says
+  that it sent nothing and asks to be opened again. Where a tab is (its folders,
+  searches and open records) is kept sealed with that key, and not in the
+  address. What the page keeps in the browser (the layout, where the network's
+  points were left) is kept per address, so it starts afresh with each start of
+  the service. `--port`, which the fixed-port dashboard
+  of 2.6 took, is accepted and does nothing; `--stop` stops the dashboard process
+  an earlier version (2.6.16 to 2.7.0a1) left running for the store.
   `CPERSONA_DASHBOARD_STORES=false` stops the servers' notes.
-- **Where the page's data comes from** (2.7): the dashboard asks the store's
-  [local service](LOCAL_SERVICE_DESIGN.md#the-read-api) for every answer rather
-  than opening the database file, so its status page shows the service's own
-  check. It joins the service running for the store, whatever its settings. When
-  none runs, it starts one with the settings the store's last service ran with,
-  which each local service notes in `stores.json` beside the path: a terminal has
-  none of the settings an MCP client gives its server, and a service started
-  without them would refuse the clients that come after it until it stops. With
-  no settings noted (no AI app has used the store through its service yet), it
-  starts no service and reads the file itself, read-only. The settings include API keys, so the
-  list is used only when it is your own private file; otherwise the dashboard
-  stops and says how to fix it (`chmod 600`). Left open past the service's idle
-  stop, the page starts the service again on its next read, with the settings
-  noted by then. With
-  `CPERSONA_LOCAL_SERVICE=off` the dashboard reads the file itself.
+- **Where the page's data comes from** (2.7): the page reads through the store's
+  local service rather than the database file, so its status page shows the
+  service's own check. `cpersona dashboard` joins the service running for the
+  store, whatever its settings. When none runs, it starts one with the settings
+  the store's last service ran with, which each local service notes in
+  `stores.json` beside the path: a terminal has none of the settings an MCP client
+  gives its server, and a service started without them would refuse the clients
+  that come after it until it stops. The settings include API keys, so the list is
+  used only when it is your own private file; otherwise the dashboard stops and
+  says how to fix it (`chmod 600`). With no settings noted (no AI app has used the
+  store through its service yet), or with `CPERSONA_LOCAL_SERVICE=off`, it starts
+  no service: `cpersona dashboard` serves the page itself, reading the file
+  read-only, until Ctrl-C, at an address that carries a token made for that start
+  after `#t=` in place of the sign-in.
 - **A shortcut, and an app**: `cpersona dashboard --install-shortcut` makes a
   shortcut that opens that database's dashboard with a double-click: on Windows
   on the desktop and in the Start menu (pin it to the taskbar from there), on
@@ -54,13 +64,17 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   Dock), on Linux an entry among the applications and on the desktop.
   `--remove-shortcut` removes it. The shortcut runs the Python CPersona is
   installed in, so install CPersona with `uv tool install` or `pip` for it:
-  `uvx` runs from a cache that can be cleared. The page can also be installed
-  from the browser as an app (Chrome and Edge; Safari's Add to Dock); its service
-  worker passes every request through and keeps nothing in the browser.
+  `uvx` runs from a cache that can be cleared. A remote dashboard on an https
+  address (below) can also be installed from the browser as an app (Chrome and
+  Edge; Safari's Add to Dock); its service worker passes every request through
+  and keeps nothing in the browser. The page on this machine cannot: its address
+  changes with each start of the service, and an installed app would reopen an
+  address another program may hold by then.
 - **From your agent** (deprecated; `open_dashboard` is removed in 2.7, and
   `cpersona dashboard` above opens the dashboard without an agent): ask it to open the dashboard. Under the stdio transport the
-  server registers `open_dashboard`, which opens the page for the database the
-  server already uses and returns the address, so nobody has to look the path up.
+  server registers `open_dashboard`, which returns an address of the page for the
+  database the server already uses, so nobody has to look the path up: in the
+  local service (2.7's default) a one-time link to the service's own page.
   Opened this way the store's status page also shows the server's check, the
   same checks as `check_health` without repairs. The page runs until the server stops.
   `CPERSONA_DASHBOARD=false` removes the tool. Over HTTP it is registered only with
@@ -77,12 +91,17 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   minutes; the tool tells the agent to give it to the person, or to open it in
   their browser through a file only they can read, and never to pass it to a
   command. The link's code is after `#`, so no request line, access log or Referer
-  carries it: the page sends it once in a header and gets a session cookie for it
-  (HttpOnly, Secure, SameSite=Strict, sent only to `/dashboard/`). The session lasts
-  30 days and is renewed once half of it has passed, so a bookmark of the page
-  keeps working for as long as it is used.
-  The address must be https, or plain http on localhost; a browser drops a Secure
-  cookie from any other http address, so the tool refuses one. Over HTTP the
+  carries it: the page sends it once, in a header of a POST from its own page, and
+  gets a session for it. On an https address the session is a cookie (HttpOnly,
+  Secure, SameSite=Strict, sent only to `/dashboard/`) that lasts 30 days and is
+  renewed once half of it has passed, so a bookmark of the page keeps working for
+  as long as it is used. The address must be https, or plain http on localhost,
+  where a browser would send a cookie to every program on the machine: there the
+  session is a token the tab keeps, for 8 hours, renewed while the page is used,
+  and signed with a key the server makes when it starts, so a restart ends it; the
+  page proves the server before each request, as the local one does. A
+  browser drops a Secure cookie from any other http address, so the tool refuses
+  one. Over HTTP the
   deprecated `open_dashboard` is, for now, the only way to sign in; a way that
   does not need it comes before 2.7.0, which removes the tool.
   - **Who sees what**: only the agents the client's grants let it read. Memories,
@@ -92,7 +111,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     calibration values for every agent are shown only to a client that reads
     every agent; an agent's own calibration values to a client that reads it. Without an ACL the holder of the one token sees everything. A
     per-subject connection cannot open it yet.
-  - **What it answers**: GET and HEAD only. Everything outside `/dashboard/`,
+  - **What it answers**: GET and HEAD only, and the POST that opens a session; a
+    request to open one that another site's page makes is refused. Everything outside `/dashboard/`,
     the bare `/dashboard` included, still needs the bearer token. The server's
     check runs one at a time: one asked meanwhile is answered `429`, and one that
     fails is reported without its reason, which goes to the server's log.
@@ -100,7 +120,7 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     `/api/v1/` to a caller with the bearer token, for a program rather than a
     browser, with the same reach as the page
     ([the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)).
-  - **The session is the cookie**, signed by the server: it names the client and
+  - **On https the session is the cookie**, signed by the server: it names the client and
     when it ends, and its signature covers the client's current bearer token
     (the server's token without an ACL). A restart keeps it. Replacing the
     client's token, or removing the client from the ACL, ends every session it
@@ -124,19 +144,21 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   each page load reads the last committed state. A database whose schema this
   release does not know (newer, or older than schema 19) is refused with a
   message instead of being read.
-- **Who can see it**: it listens on 127.0.0.1 only: on port 48700 from the
-  command line, on a free port when an agent opens it. The address it prints
-  carries a token made for this start after `#`, which the browser never sends in
-  a request; the data is answered only to requests carrying it (or, from the
-  command line, the session cookie its one-time code opened), only for a Host
-  header naming the loopback address, and only to GET. Asking a running dashboard
-  for a code, or to stop, takes a proof made with the store's key file, which only
-  its owner can read. Another user of the same machine can reach the port but not
-  the data. `--no-browser` prints the address without opening it. From the
-  command line, the address with the token and the one with the sign-in code are
+- **Who can see it**: it listens on the loopback addresses only (127.0.0.1, and
+  ::1 at the same port, where a browser looks first for the page's name). Served by the local service,
+  the page is answered only at the host name made for that start, and its data
+  only to the session a one-time link opened; a link is given only for the
+  service's token, which only the store's owner can read. Served by
+  `cpersona dashboard` itself, or by an agent outside the local service, the
+  address it prints carries a token made for that start after `#`, which the
+  browser never sends in a request; the data is answered only to requests
+  carrying it, only for a Host header naming the page's address or the loopback
+  address, and only to GET. Another user of the same machine can reach the port
+  but not the data. `--no-browser` prints the address without opening it. The
+  address with the token or the sign-in code is
   printed only to a terminal, or with `--no-browser`: a shortcut starts the
   dashboard without a terminal, and its output may go to a system log other
-  accounts can read, so there the address is printed without them. The browser is
+  accounts can read, so there the address is printed without it. The browser is
   not started with that address on its command line, which other accounts can
   read: it is given a page only its owner can read, which sends it on. A browser
   installed as a snap or flatpak on Linux keeps its own temporary folder and may
@@ -219,7 +241,9 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   points settled is then kept in the browser, for the 20 pictures opened most
   recently: on the next load they start there, a point added since starts beside
   the points it is tied to, and only the new points move while they settle. The
-  positions are kept per database file name and picture, in that browser only.
+  positions are kept per picture, in that browser only and for the page's
+  address, under digests that name neither the store nor its folders, agents or
+  memories.
 - **Episodes and entities** are listed and opened as memories are: in the drawer
   in the standard layout, in a tab of their own in the tabbed one. Episodes come
   the latest conversation first, searched in their summaries and keywords; an
@@ -251,6 +275,6 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   offers the recalls whose trace names it, and the filter takes a reference
   (`mem:12`) as well as query text. A viewer of a shared server sees only the
   rows of the agents they read.
-- Nothing is edited from the page. The server's check appears only when an agent
-  opened the page: started from a terminal, the dashboard cannot judge it from
-  the file alone.
+- Nothing is edited from the page. The server's check appears when a server or
+  the local service serves the page: served by `cpersona dashboard` itself, the
+  dashboard cannot judge it from the file alone.
