@@ -133,8 +133,10 @@ It was `http://localhost:8402/mcp`, which the proxy looks up on ::1 before
 account listening at [::1] on the port received the bearer token. A server
 started with `CPERSONA_HTTP_HOST=::1` is reached with
 `CPERSONA_REMOTE_URL=http://[::1]:8402/mcp`. For the same reason the proxy
-refuses a plain-http `CPERSONA_REMOTE_URL` naming `localhost` or a name under
-it: it sends nothing and answers each message with the address to write
+refuses a plain-http `CPERSONA_REMOTE_URL` that names a loopback address
+(`localhost`, a name under it, or any name that resolves to one, such as
+`localhost.localdomain` or the machine's own `.local` name): it sends nothing
+and answers each message with the address to write
 instead. An https address is used as before ([Configuration](configuration.md)).
 
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone

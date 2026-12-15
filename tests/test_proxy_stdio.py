@@ -90,6 +90,44 @@ def test_the_default_endpoint_is_the_address_and_port_the_server_listens_on():
             os.environ["CPERSONA_HTTP_PORT"] = old
 
 
+#: What the stand-in resolver answers; any other name does not resolve.
+_RESOLVES = {
+    "localhost.localdomain": ["::1", "127.0.0.1"],
+    "mybox.local": ["fe80::1%en0", "172.16.0.5", "127.0.0.1"],
+    "memory.example.com": ["203.0.113.5"],
+}
+
+
+@pytest.fixture
+def resolver(monkeypatch):
+    import socket
+
+    looked_up = []
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        looked_up.append(host)
+        if host not in _RESOLVES:
+            raise socket.gaierror(socket.EAI_NONAME, "not known")
+        return [(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, 0)) for a in _RESOLVES[host]]
+
+    monkeypatch.setattr(proxy_stdio.socket, "getaddrinfo", getaddrinfo)
+    return looked_up
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost.localdomain:8402/mcp",
+        "http://mybox.local:8402/mcp",
+    ],
+)
+def test_a_plain_http_name_that_resolves_to_a_loopback_address_is_refused(url, resolver):
+    # bug-1049: not only localhost; the client tries every address such a name
+    # resolves to, ::1 among them.
+    refused = proxy_stdio._refused_remote_url(url)
+    assert refused is not None and "http://127.0.0.1:8402/mcp" in refused and resolver
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -101,7 +139,7 @@ def test_the_default_endpoint_is_the_address_and_port_the_server_listens_on():
         "HTTP://user@localhost:1/mcp",
     ],
 )
-def test_a_plain_http_endpoint_named_localhost_is_refused(url):
+def test_a_plain_http_endpoint_named_localhost_is_refused(url, resolver):
     # bug-1049: the client looks the name up on ::1 first, where another local
     # account could listen while the server holds 127.0.0.1.
     refused = proxy_stdio._refused_remote_url(url)
@@ -109,18 +147,41 @@ def test_a_plain_http_endpoint_named_localhost_is_refused(url):
 
 
 @pytest.mark.parametrize(
-    "url",
+    ("url", "looked_up"),
     [
-        "https://localhost:8402/mcp",
-        "http://127.0.0.1:8402/mcp",
-        "http://[::1]:8402/mcp",
-        "http://notlocalhost:8402/mcp",
-        "http://localhost.example.com/mcp",
-        "https://memory.example.com/mcp",
+        ("https://localhost:8402/mcp", False),
+        ("http://127.0.0.1:8402/mcp", False),
+        ("http://[::1]:8402/mcp", False),
+        ("http://notlocalhost:8402/mcp", True),
+        ("http://localhost.example.com/mcp", True),
+        ("https://memory.example.com/mcp", False),
+        ("http://memory.example.com/mcp", True),
+        ("https://localhost.localdomain/mcp", False),
+        ("https://xn--i-7iq.ws/mcp", False),
+        ("http://xn--zz:8402/mcp", True),
     ],
 )
-def test_an_endpoint_written_as_an_address_or_over_https_is_used(url):
+def test_an_endpoint_written_as_an_address_or_over_https_is_used(url, looked_up, resolver):
+    # An address is connected to as written and a name over https is proven by the
+    # server, so neither is looked up. A name that resolves elsewhere or not at all,
+    # or an IDNA label that does not decode, is left to the request.
     assert proxy_stdio._refused_remote_url(url) is None
+    assert bool(resolver) == looked_up, resolver
+
+
+def test_the_refusal_names_the_path_but_not_the_query(resolver):
+    refused = proxy_stdio._refused_remote_url("http://alice:pw@localhost:1/mcp?key=q-secret")
+    assert "http://127.0.0.1:1/mcp" in refused
+    assert "q-secret" not in refused and "pw" not in refused
+
+
+def test_a_refused_endpoint_is_given_no_address_and_no_token(monkeypatch, caplog):
+    monkeypatch.setattr(proxy_stdio, "REMOTE_URL", "http://localhost:1/mcp")
+    monkeypatch.setattr(proxy_stdio, "AUTH_TOKEN", "a-test-token")
+    with caplog.at_level("ERROR", logger="cpersona-proxy"):
+        target = proxy_stdio._default_target()
+    assert (target.url, target.token) == ("", "") and target.recover is not None
+    assert any("names localhost" in r.getMessage() for r in caplog.records)
 
 
 def test_the_proxy_sends_nothing_to_localhost_and_says_what_to_write():
