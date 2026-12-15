@@ -167,3 +167,13 @@ def test_the_exclusive_bind_is_the_default_only_on_windows(monkeypatch):
         socks, _ = listen.loopback()
         _close(opened.v4)
         assert opened.exclusive == [default, default]
+
+
+def test_the_sockets_queue_as_many_connections_as_uvicorns_own():
+    # The service binds its sockets itself and hands them to uvicorn, which then
+    # does not choose their backlog; they keep the one uvicorn would have chosen.
+    import inspect
+
+    import uvicorn
+
+    assert listen.BACKLOG == inspect.signature(uvicorn.Config.__init__).parameters["backlog"].default

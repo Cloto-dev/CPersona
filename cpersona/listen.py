@@ -25,6 +25,8 @@ import socket
 
 #: How many ports to try before giving up on holding one on both addresses.
 ATTEMPTS = 16
+#: How many connections wait to be accepted: uvicorn's own default, which the
+#: service's sockets would have had had uvicorn bound them.
 BACKLOG = 2048
 
 # The errors that say this machine has no ::1, so that no program can listen there.

@@ -14936,6 +14936,16 @@ MUTATIONS += [
         breaks='an earlier dashboard whose Content-Length is its last header, and which keeps its connection open, makes --stop wait out the deadline',
         expect='test_dashboard_cli.py::test_the_earlier_process_is_read_as_it_answers',
     ),
+    Mutation(
+        id='M1633',
+        tests=('tests/test_listen.py',),
+        target="the service's sockets keep uvicorn's backlog",
+        file='cpersona/listen.py',
+        find='BACKLOG = 2048\n',
+        replace='BACKLOG = 2049\n',
+        breaks='the sockets the service binds itself queue a different number of connections than uvicorn would have',
+        expect='test_listen.py::test_the_sockets_queue_as_many_connections_as_uvicorns_own',
+    ),
 ]
 
 
