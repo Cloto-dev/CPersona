@@ -272,7 +272,7 @@ jobs:
         run: uv run --frozen python scripts/dashboard-fixture.py "$RUNNER_TEMP/sample.db"
       - name: Check the pages
         run: |
-          uv run --frozen cpersona dashboard --db "$RUNNER_TEMP/sample.db" --port 48700 --no-browser > "$RUNNER_TEMP/dashboard.log" 2>&1 &
+          uv run --frozen cpersona dashboard --db "$RUNNER_TEMP/sample.db" --no-browser > "$RUNNER_TEMP/dashboard.log" 2>&1 &
           dashboard=$!
           # Stop the dashboard when this step ends, pass or fail. Left running,
           # its `uv run` keeps uv's cache in use, and setup-uv's post step (a

@@ -22,7 +22,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let base = "";
 for (let i = 0; i < 120 && !base; i++) {
-  try { base = (readFileSync(logPath, "utf8").match(/http:\/\/127\.0\.0\.1:\d+\/#t=[A-Za-z0-9_-]+/) || [""])[0]; } catch {}
+  // The page is served at a name under "localhost" made for each start.
+  try { base = (readFileSync(logPath, "utf8").match(/http:\/\/[0-9a-f]{32}\.localhost:\d+\/#t=[A-Za-z0-9_-]+/) || [""])[0]; } catch {}
   if (!base) await sleep(500);
 }
 if (!base) { console.error("the dashboard printed no address"); process.exit(2); }
@@ -136,13 +137,16 @@ for (const scheme of ["light", "dark"]) {
   }
 }
 const axeVersion = await evaluate("axe.version");
-// The page installs as an app: Chrome finds the manifest, the icons and the worker.
+// The local page does not install as an app: a page at an address another program
+// may hold between two visits keeps no manifest and registers no worker (bug-967).
 try {
   await open("&view=overview&lang=ja");
-  await sleep(1500); // the worker registers after the page loads
+  await sleep(1500); // a worker would register after the page loads
   const errors = (await send("Page.getInstallabilityErrors")).result?.installabilityErrors;
   if (!Array.isArray(errors)) failures.push("install: Chrome did not report whether the page installs");
-  else if (errors.length) failures.push(`install: ${errors.map(e => e.errorId).join(", ")}`);
+  else if (!errors.some(e => e.errorId === "no-manifest")) failures.push(`install: the page has a manifest (${errors.map(e => e.errorId).join(", ") || "installable"})`);
+  const workers = await evaluate("navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(r => r.length) : 0");
+  if (workers) failures.push(`install: the page registered ${workers} service worker(s)`);
 } catch (e) {
   failures.push(`install: ${e.message}`);
 }
