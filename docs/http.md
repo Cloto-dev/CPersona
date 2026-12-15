@@ -95,7 +95,9 @@ codex mcp add cpersona --url https://memory.example.com/mcp \
 
 **A client that speaks only stdio** runs the stdio proxy as its server command. The
 proxy forwards each message to the server, with `CPERSONA_AUTH_TOKEN` as the bearer
-token:
+token. It sends only to an https address, where the server proves itself; for a
+server on the same machine, outside a container or virtual machine, use the
+`cpersona` command instead:
 
 ```json
 {

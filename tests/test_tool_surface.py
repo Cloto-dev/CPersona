@@ -559,6 +559,7 @@ def test_a_relay_sends_the_choice_to_the_local_service_and_to_a_remote_server(mo
     monkeypatch.setattr(service, "ensure", lambda **_: service.Service("k", "http://127.0.0.1:2/mcp/", "t", 4242, False, idle_minutes=4))
     monkeypatch.setattr(service, "_relay", relay)
     monkeypatch.setenv("CPERSONA_TOOL_SURFACE", "default")
+    monkeypatch.setattr(proxy_stdio, "REMOTE_URL", "https://memory.example.com/mcp")
     service.run_relay()
     assert relayed["target"].headers["X-CPersona-Tool-Surface"] == "default"
     assert proxy_stdio._default_target().headers == {"X-CPersona-Tool-Surface": "default"}

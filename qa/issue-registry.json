@@ -15949,13 +15949,29 @@
       "discovered": "2026-12-15T00:00:00Z",
       "version": "2.7.0a1",
       "file": "cpersona/proxy_stdio.py",
-      "pattern": "bug-1049: a loopback address",
+      "pattern": "bug-1049, a name for a loopback address over plain http",
       "expected": "present",
       "status": "fixed",
       "category": "security",
-      "fix_sketch": "Default to the loopback address and port the server listens on by default, written as an address, and refuse a plain-http endpoint that names a loopback address rather than writing one, which the client may look up on ::1 first.",
+      "fix_sketch": "Superseded before release by bug-1050 (https only). As first written: Default to the loopback address and port the server listens on by default, written as an address, and refuse a plain-http endpoint that names a loopback address rather than writing one, which the client may look up on ::1 first.",
       "note": "Found by an independent review of the dashboard's sign-in on 2026-12-15, from the code. Reproduced on macOS on 2026-12-16: with a server at 127.0.0.1 and a second socket at [::1] on the same port, the proxy pointed at localhost sent its first request, with the Authorization header, to the second socket, and pointed at 127.0.0.1 it reached the server. Present from 2.4.6.",
-      "fix_note": "The proxy's default CPERSONA_REMOTE_URL is http://127.0.0.1:8402/mcp, the address and port the HTTP server listens on by default. A plain-http CPERSONA_REMOTE_URL whose host, as httpx reads it, is a name for a loopback address is refused: localhost or a name under it (in any case, with or without the root dot), or any other name that resolves to a loopback address, such as localhost.localdomain or the machine's own .local name. The proxy then sends nothing, logs why, and answers each message with the loopback addresses to write instead, naming the URL's path but not its query; an address is used as written, and https as before. The configuration and upgrade docs say so, and how to reach a server started with CPERSONA_HTTP_HOST=::1. Defaulting to localhost or another port makes tests/test_proxy_stdio.py::test_the_default_endpoint_is_the_address_and_port_the_server_listens_on fail; sending to localhost again makes test_the_proxy_sends_nothing_to_localhost_and_says_what_to_write fail; letting a name under localhost, localhost. or a name that resolves to a loopback address through makes test_a_plain_http_endpoint_named_localhost_is_refused or test_a_plain_http_name_that_resolves_to_a_loopback_address_is_refused fail.",
+      "fix_note": "Replaced before release by the bug-1050 fix, which closes this case with the rest: the proxy has no default CPERSONA_REMOTE_URL and sends nothing to a plain-http address, a loopback name included; it logs why and answers each message with what to use instead. As first merged, the default was http://127.0.0.1:8402/mcp and only a plain-http name for a loopback address was refused. Sending to localhost over plain http again makes tests/test_proxy_stdio.py::test_any_other_endpoint_is_refused_with_what_to_use_instead fail.",
+      "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1050",
+      "summary": "(MEDIUM) The stdio proxy (cpersona/proxy_stdio.py) sent its requests, with the bearer token, to whatever answered at a plain-http CPERSONA_REMOTE_URL, which it had no way to tell from the server. While a server on the same machine was stopped or restarting, another local account could listen at its address and port, receive the token with the next request and answer as the server; on a network, anything on the path could read the token. Its default endpoint was such an address.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-16T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/proxy_stdio.py",
+      "pattern": "bug-1050: https only, and no default",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Send only to an https address, where the server proves itself with its certificate, and say what to use instead: the cpersona command, which relays to the local service that proves itself, for a server on the same machine, and https for one on another.",
+      "note": "Found by an independent review of the bug-1049 fix on 2026-12-16. Reproduced on macOS on 2026-12-16: with CPERSONA_REMOTE_URL at a plain socket listening on 127.0.0.1, the proxy sent it POST /mcp with the Authorization header. Present from 2.4.6.",
+      "fix_note": "The proxy has no default CPERSONA_REMOTE_URL and uses only an https address with a host, read without surrounding spaces. For any other, whether plain http to a name or an address, on this machine or another, unset, or not a URL it can read, it sends nothing, logs why and answers each request with what to use instead: the cpersona command with the server's CPERSONA_DB_PATH for a server on this machine, an https address for one on another machine or in a container or virtual machine. The answer does not repeat the URL, which may carry a password or a key, and no name is looked up to decide. It follows no redirect, so an https server cannot send the next message on to a plain-http address, and its start-up log shows the URL without its user, password and query. The configuration, HTTP and upgrade docs say so. Sending over plain http again makes tests/test_proxy_stdio.py::test_any_other_endpoint_is_refused_with_what_to_use_instead and test_the_proxy_sends_nothing_over_plain_http_and_says_what_to_use fail; a default endpoint makes test_the_proxy_has_no_default_endpoint fail; following a redirect or logging the whole URL makes test_a_redirect_is_not_followed_and_the_log_shows_no_secret fail.",
       "fixed_in": "2.7.0a2"
     }
   ]

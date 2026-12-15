@@ -25,6 +25,12 @@ from cpersona import proxy_stdio
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
+@pytest.fixture(autouse=True)
+def _remote(monkeypatch):
+    # The proxy sends only to an https address (bug-1050).
+    monkeypatch.setattr(proxy_stdio, "REMOTE_URL", "https://memory.example.com/mcp")
+
+
 def _client_factory(handler):
     """Build a drop-in httpx.AsyncClient that answers from ``handler``."""
 
