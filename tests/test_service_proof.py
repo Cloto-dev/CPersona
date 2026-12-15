@@ -102,6 +102,13 @@ class _Server:
             except OSError:
                 pass
             conn.close()
+        # On Linux a listening socket closed while another thread waits in accept()
+        # keeps listening until that call returns, so the port could not be taken
+        # again; shutting it down first ends the wait.
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.sock.close()
 
 
