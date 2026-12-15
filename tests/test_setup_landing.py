@@ -108,6 +108,6 @@ def test_the_guide_opens_with_the_agent_route(page, website):
     """
     text = (ROOT / page).read_text(encoding="utf-8")
     first = text[text.index("\n## ") :].split("\n## ", 2)[1]
-    assert first.startswith(("Let your agent set it up", "エージェントに任せる { #let-your-agent-set-it-up }")), first[:60]
+    assert first.startswith(("Let your agent set it up", "エージェントにセットアップさせる { #let-your-agent-set-it-up }")), first[:60]
     assert f"]({website})" in first, f"{page}: the first section does not link the website's setup prompt"
     assert "Claude Code" in first and "Codex" in first, f"{page}: the first section must name both agents"

@@ -419,7 +419,7 @@ TOOL_COUNT_CLAIMS = (
 
 SCHEMA_VERSION_CLAIMS = re.compile(
     r"(?<!from )\b[Ss]chema version (\d+)\b"
-    r"|スキーマのバージョン\s*(\d+)(?!\d)(?!\s*から)"
+    r"|スキーマの?バージョン\s*(\d+)(?!\d)(?!\s*(?:\([^)]*\)\s*)?から)"
 )
 
 
@@ -444,7 +444,8 @@ def check_tool_and_schema_claims(tool_count: int, schema_version: int) -> None:
                 fail(f"{rel}: claims '{m.group(0)}' but SCHEMA_VERSION is {schema_version}")
         # bug-838: the spelled-out forms too. A table row and a migration's
         # starting point ("from schema version 13", and the Japanese form ending
-        # in "kara") are history, not a claim about the current schema.
+        # in "kara", with or without a parenthetical before it) are history, not
+        # a claim about the current schema.
         for line in text.splitlines():
             if line.lstrip().startswith("|"):
                 continue
@@ -628,7 +629,7 @@ _AXIS_COUNT_CLAIMS = (
     # (axis, English pattern, Japanese pattern). Both spellings for the reason the
     # tool-count check carries both: a detector that only knows the English phrase
     # passes the translation vacuously, and vacuous is indistinguishable from correct.
-    ("agent_id", r"`agent_id` is accepted by\s+most tools \((\d+)\)", r"`agent_id` はほとんどのツール\s*\((\d+) 個\) が受け取り"),
+    ("agent_id", r"`agent_id` is accepted by\s+most tools \((\d+)\)", r"`agent_id` はほとんどのツール\s*\((\d+) 個\) (?:が受け取り|で受け付け)"),
     ("project_id", r"`project_id` by (\w+)", r"`project_id` は (\d+) 個"),
     ("channel", r"`channel` by exactly (\w+)", r"`channel` はちょうど (\d+) 個"),
 )
@@ -722,7 +723,7 @@ def check_calibrate_default(method: str) -> None:
     for doc in DOC_FILES:
         text = doc.read_text()
         rel = doc.relative_to(ROOT)
-        for m in re.finditer(r"by default \(`(\w+)`\)|既定 \(`(\w+)`\)", text):
+        for m in re.finditer(r"by default \(`(\w+)`\)|既定(?:の手法)? \(`(\w+)`\)", text):
             seen += 1
             claimed = m.group(1) or m.group(2)
             if claimed != method:
@@ -733,7 +734,7 @@ def check_calibrate_default(method: str) -> None:
     if not seen:
         fail(
             "no document states the calibrate_threshold default any more: the "
-            "pattern this gate reads (\"by default (`method`)\" / \"既定 (`method`)\") "
+            "pattern this gate reads (\"by default (`method`)\" / \"既定 (`method`)\" / \"既定の手法 (`method`)\") "
             "matched nothing across DOC_FILES. Restore the sentence or update the "
             "pattern — a gate that cannot find its subject must not pass."
         )
@@ -742,7 +743,7 @@ def check_calibrate_default(method: str) -> None:
 def check_embed_batch(batch: int) -> None:
     if batch < 0:
         return  # already reported by the measurement
-    seen = {r"at most \*\*(\d+) texts per request\*\*": 0, r"送るのは最大 \*\*(\d+) 件\*\*": 0}
+    seen = {r"at most \*\*(\d+) texts per request\*\*": 0, r"\*\*1 リクエストあたり最大 (\d+) 件のテキスト\*\*": 0}
     for doc in DOC_FILES:
         text = doc.read_text()
         rel = doc.relative_to(ROOT)
@@ -860,12 +861,15 @@ VOLATILE_CLAIMS = {
     r"~([\d,]+) cases": "collected cases",
     r"\(~([\d,]+) LOC, more test code": "test LOC",
     r"~([\d,]+) LOC Python across": "server LOC",
-    # The Japanese QA page states the same three LOC figures in its own word
-    # order. Without these the translation is the one page whose numbers are
-    # never read, and it keeps the old figure after the English one is fixed.
-    r"~([\d,]+) LOC\*\* の Python": "server LOC",
-    r"([\d,]+) 行の vendored": "vendored LOC",
-    r"\(~([\d,]+) LOC、サーバーコードより": "test LOC",
+    # The Japanese QA page states the same LOC figures and the module and case
+    # counts in its own word order. Without these the translation is the one
+    # page whose numbers are never read, and it keeps the old figure after the
+    # English one is fixed.
+    r"約 ([\d,]+) LOC\*\* の Python": "server LOC",
+    r"([\d,]+) 行の MCP 共通スナップショット": "vendored LOC",
+    r"\(約 ([\d,]+) LOC、サーバーコードより": "test LOC",
+    r"約 ([\d,]+) 個のテストモジュール": "test modules",
+    r"約 ([\d,]+) ケース": "collected cases",
 }
 
 

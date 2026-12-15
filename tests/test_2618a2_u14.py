@@ -177,6 +177,7 @@ def test_bug_838_schema_claim_pattern_exemptions(tmp_path):
     assert failures_for("It migrates to schema version 20 (19 for older).\n")
     assert failures_for("Schema version 20 is current.\n")
     assert failures_for("データベースをスキーマのバージョン 20 まで移行します。\n")
+    assert failures_for("データベースをスキーマバージョン 20 へ移行します。\n")
     assert failures_for("We are on schema v20.\n")
     # Correct claims pass.
     assert not failures_for("It migrates to schema version 21 (20 for older).\n")
@@ -184,4 +185,6 @@ def test_bug_838_schema_claim_pattern_exemptions(tmp_path):
     # A migration's starting point and table rows are history, not current state.
     assert not failures_for("It migrates from schema version 13 to schema version 21.\n")
     assert not failures_for("2.5.x のスキーマのバージョン 13 から、スキーマのバージョン 21 まで。\n")
+    assert not failures_for("スキーマバージョン 13 (すべての 2.5.x リリース) からスキーマバージョン 21 へ。\n")
+    assert failures_for("スキーマバージョン 13 (すべての 2.5.x リリース) からスキーマバージョン 20 へ。\n")
     assert not failures_for("| Schema version 14 | 2.6.0a3 | nodes |\n")

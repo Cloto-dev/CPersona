@@ -322,7 +322,7 @@ def test_a_push_to_a_maintenance_line_runs_ci():
     ("page", "start", "end"),
     [
         ("operations.md", "**The `.db` is not the whole instance.**", "## Detecting a dead embedding server"),
-        ("operations.ja.md", "**`.db` はインスタンスの全体ではありません。**", "## "),
+        ("operations.ja.md", "**`.db` がインスタンスのすべてではありません。**", "## "),
     ],
 )
 def test_backup_runbook_lists_the_alias_ledger(page, start, end):

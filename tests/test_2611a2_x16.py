@@ -323,7 +323,9 @@ def test_a_volatile_claim_pattern_with_no_subject_fails(cdf, tmp_path):
     assert len(dead) == len(cdf.VOLATILE_CLAIMS), cdf.failures
 
 
-@pytest.mark.parametrize("key", ["server LOC", "vendored LOC", "test LOC"])
+@pytest.mark.parametrize(
+    "key", ["server LOC", "vendored LOC", "test LOC", "test modules", "collected cases"]
+)
 def test_japanese_qa_page_loc_claims_are_read(cdf, key):
     ja = (ROOT / "docs" / "quality-assurance.ja.md").read_text(encoding="utf-8")
     en = (ROOT / "docs" / "quality-assurance.md").read_text(encoding="utf-8")
