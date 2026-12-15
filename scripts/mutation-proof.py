@@ -6479,8 +6479,9 @@ MUTATIONS += [
         file='cpersona/dashboard/remote.py',
         find='        (_DOMAIN, _VERSION.encode(), owner.encode(), str(until).encode(),',
         replace='        (_DOMAIN, _VERSION.encode(), b"", str(until).encode(),',
-        breaks="a cookie of one client is relabelled as another's and reads its agents",
-        expect='test_dashboard_remote.py::test_a_client_without_a_static_token_is_held_to_its_name_and_its_row',
+        breaks="nothing observable since a link session needs a static token (bug-961): tokens are unique across clients, so the credential in the signature already refuses a cookie relabelled as another client's. M1691 removes both layers",
+        expect='',
+        equivalent=True,
     ),
     Mutation(
         id='M635',
@@ -6489,8 +6490,9 @@ MUTATIONS += [
         file='cpersona/dashboard/remote.py',
         find='    if owner not in config.grants_by_client or owner in config.per_subject_clients:\n',
         replace='    if owner in config.per_subject_clients:\n',
-        breaks="a client taken out of the ACL keeps reading through its cookie",
-        expect='test_dashboard_remote.py::test_a_client_without_a_static_token_is_held_to_its_name_and_its_row',
+        breaks='nothing observable since a link session needs a static token (bug-961): a client taken out of the ACL loses its tokens with its row, so it has no credential to open or keep a session',
+        expect='',
+        equivalent=True,
     ),
     Mutation(
         id='M636',
@@ -15435,6 +15437,16 @@ MUTATIONS += [
         replace='    r"https://[^\\s#?\\\\@]+"\n',
         breaks='a link with control characters in its host would be printed to the terminal',
         expect='test_dashboard_sign_in.py::test_the_command_opens_only_a_dashboard_link_it_was_given',
+    ),
+    Mutation(
+        id='M1691',
+        tests=('tests/test_dashboard_remote.py',),
+        target='dashboard remote — a session is signed for its client, by name and by credential, together',
+        file='cpersona/dashboard/remote.py',
+        find='        (_DOMAIN, _VERSION.encode(), owner.encode(), str(until).encode(), hashlib.sha256(credential).digest())\n',
+        replace='        (_DOMAIN, _VERSION.encode(), b"", str(until).encode(), hashlib.sha256(b"").digest())\n',
+        breaks="a cookie of one client is relabelled as another's and reads its agents",
+        expect='test_dashboard_remote.py::test_a_session_is_held_to_the_name_in_its_signature_and_its_row',
     ),
 ]
 
