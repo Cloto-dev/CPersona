@@ -225,6 +225,13 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   (`403`). `health` answers only a caller who reads every agent. A per-subject
   connection reads nothing yet (`403`). Only the local service's unnarrowed owner
   is told where the store is on disk, in an error or a failed health check.
+- **The dashboard's link**: beside the reads, `POST /api/v1/dashboard/link` gives
+  the caller a one-time link to the dashboard, on the local service (for
+  `cpersona dashboard`) and, with the remote dashboard on, on an HTTP server (for
+  `cpersona dashboard --remote`, with the bearer token). On an HTTP server the
+  answer is the one `open_dashboard` gives the same caller: a client an identity
+  provider signs in gets the address of the page's sign-in instead, or `409` with
+  the reason where the server offers none.
 - **What it answers**: GET and HEAD. A path below `/api/v1/` that names no route,
   in whatever spelling (`/api/v1/memories/` and `/api/v1//memories` among them),
   is `404` and never reaches the MCP endpoint; any other method on a route is
