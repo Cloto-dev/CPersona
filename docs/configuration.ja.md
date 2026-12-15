@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:54e17a06eabd823fe2467048e808dca59714999d -->
+<!-- i18n-source: docs/configuration.md@blob:e11d947baf68e94ff4c8e7351966f0f3a0e90dbd -->
 
 # 設定リファレンス { #configuration }
 
@@ -267,7 +267,7 @@ stdio 起動時に中継先となるローカルサービスも各メッセー�
 
 | 変数 | 既定値 | 説明 |
 |----------|---------|-------------|
-| `CPERSONA_REMOTE_URL` | `http://127.0.0.1:8402/mcp` | サーバーの MCP エンドポイント。このマシン上のサーバーに平文 http で接続する場合は、`localhost` ではなく、サーバーが待ち受けるループバックアドレス (`127.0.0.1`、または `CPERSONA_HTTP_HOST` が `::1` の場合は `[::1]`) を記述します。プロキシは `localhost` を最初に ::1 で名前解決するため、別のローカルアカウントがそこで待ち受けてトークンを受け取る可能性があります |
+| `CPERSONA_REMOTE_URL` | `http://127.0.0.1:8402/mcp` | サーバーの MCP エンドポイント。平文 http では、プロキシは `localhost` およびその配下の名前を拒否します。プロキシはこれらを最初に ::1 で名前解決するため、別のローカルアカウントがそこで待ち受けてトークンを受け取る可能性があります。サーバーが待ち受けるループバックアドレス (`127.0.0.1`、または `CPERSONA_HTTP_HOST` が `::1` の場合は `[::1]`) を記述してください。拒否した場合、プロキシは何も送信せず、各メッセージに対して記述すべきアドレスを返します |
 | `CPERSONA_PROXY_MAX_INFLIGHT` | 8 | stdin から読み取られたもののまだ応答が返っていないメッセージ数。同時リクエスト数の上限にもなります。1 未満の値は 1 として扱われます |
 
 ## recall 融合モード (`CPERSONA_RECALL_MODE`) { #recall-fusion-mode-cpersona_recall_mode }

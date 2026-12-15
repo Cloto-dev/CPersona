@@ -5,7 +5,8 @@ Bridges local MCP stdio transport to a remote CPersona Streamable HTTP server,
 enabling Claude Code (which only supports stdio MCP) to use a remote DB.
 
 Env vars:
-  CPERSONA_REMOTE_URL          - Remote MCP endpoint (default: http://127.0.0.1:8402/mcp)
+  CPERSONA_REMOTE_URL          - Remote MCP endpoint (default: http://127.0.0.1:8402/mcp).
+                                 Over plain http, not localhost or a name under it.
   CPERSONA_AUTH_TOKEN          - Bearer token for authentication (required)
   CPERSONA_PROXY_MAX_INFLIGHT  - Messages accepted from stdin but not yet answered
                                  (default: 8). Also the cap on concurrent POSTs.
@@ -77,9 +78,44 @@ class Target:
     prove: bool = False
 
 
+def _refused_remote_url(url: str) -> str | None:
+    """Why the proxy sends nothing to ``url``, or None.
+
+    bug-1049: over plain http, not to localhost or a name under it. The HTTP client
+    looks such a name up on both ::1 and 127.0.0.1 and tries ::1 first, while the
+    server listens on one of them, and another local account listening at the other
+    on the port would receive the bearer token. Over https the server proves itself
+    whichever address answers. The URL is read as the HTTP client reads it.
+    """
+    try:
+        parts = httpx.URL(url)
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return None  # the request fails as it would have
+    host = parts.host.rstrip(".")
+    if parts.scheme != "http" or not (host == "localhost" or host.endswith(".localhost")):
+        return None
+    port = f":{parts.port}" if parts.port is not None else ""
+    return (
+        f"CPERSONA_REMOTE_URL names {host} over plain http, which this proxy looks up on both "
+        "::1 and 127.0.0.1, trying ::1 first: another account on this machine listening at the "
+        "address the server does not hold would receive the token, so nothing is sent. Write the "
+        f"address the server listens on: http://127.0.0.1{port}{parts.raw_path.decode('ascii')}, "
+        f"or http://[::1]{port}{parts.raw_path.decode('ascii')} when its CPERSONA_HTTP_HOST is ::1."
+    )
+
+
 def _default_target() -> Target:
     from cpersona import service
 
+    refused = _refused_remote_url(REMOTE_URL)
+    if refused is not None:
+        logger.error("%s", refused)
+
+        async def refuse(target: Target, token: str | None) -> str:
+            return refused
+
+        # No address: each message is answered with why, and nothing is sent.
+        return Target(url="", token="", recover=refuse)
     return Target(url=REMOTE_URL, token=AUTH_TOKEN, headers=service.tool_surface_headers())
 
 

@@ -88,3 +88,76 @@ def test_the_default_endpoint_is_the_address_and_port_the_server_listens_on():
     finally:
         if old is not None:
             os.environ["CPERSONA_HTTP_PORT"] = old
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:8402/mcp",
+        "http://LOCALHOST:8402/mcp",
+        "http://localhost.:8402/mcp",
+        "http://x.localhost:8402/mcp",
+        "http://localhost/mcp",
+        "HTTP://user@localhost:1/mcp",
+    ],
+)
+def test_a_plain_http_endpoint_named_localhost_is_refused(url):
+    # bug-1049: the client looks the name up on ::1 first, where another local
+    # account could listen while the server holds 127.0.0.1.
+    refused = proxy_stdio._refused_remote_url(url)
+    assert refused is not None and "http://127.0.0.1" in refused and "http://[::1]" in refused
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://localhost:8402/mcp",
+        "http://127.0.0.1:8402/mcp",
+        "http://[::1]:8402/mcp",
+        "http://notlocalhost:8402/mcp",
+        "http://localhost.example.com/mcp",
+        "https://memory.example.com/mcp",
+    ],
+)
+def test_an_endpoint_written_as_an_address_or_over_https_is_used(url):
+    assert proxy_stdio._refused_remote_url(url) is None
+
+
+def test_the_proxy_sends_nothing_to_localhost_and_says_what_to_write():
+    # End to end: listening at both loopback addresses on the port, neither is
+    # reached, and the client's message is answered with the address to write.
+    import os
+    import socket
+    import subprocess
+    import sys
+
+    v4 = socket.socket(socket.AF_INET)
+    v4.bind(("127.0.0.1", 0))
+    v4.listen(8)
+    port = v4.getsockname()[1]
+    listeners = [v4]
+    try:
+        v6 = socket.socket(socket.AF_INET6)
+        v6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        v6.bind(("::1", port))
+        v6.listen(8)
+        listeners.append(v6)
+    except OSError:
+        pass  # no ::1 here: 127.0.0.1 alone is watched
+    try:
+        env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")}
+        env |= {"CPERSONA_REMOTE_URL": f"http://localhost:{port}/mcp", "CPERSONA_AUTH_TOKEN": "a-test-token"}
+        message = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}}) + "\n"
+        out = subprocess.run(
+            [sys.executable, "-m", "cpersona.proxy_stdio"],
+            input=message, env=env, capture_output=True, text=True, timeout=20,
+        ).stdout
+        answer = json.loads(out.strip().splitlines()[0])
+        assert answer["id"] == 7 and f"http://127.0.0.1:{port}/mcp" in answer["error"]["message"]
+        for sock in listeners:
+            sock.settimeout(0.2)
+            with pytest.raises(socket.timeout):
+                sock.accept()
+    finally:
+        for sock in listeners:
+            sock.close()
