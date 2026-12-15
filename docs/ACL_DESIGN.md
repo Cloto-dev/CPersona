@@ -176,7 +176,9 @@ schema also stays untouched, which is a 2.5.x line invariant.
     The row `oauth:<issuer>:<client_id>` has to be there with `token: null`:
     with a static token it would be opened another way, and a section without
     its row is a startup error. A `per_subject` row is refused, since the
-    dashboard does not open for one yet. The grants of that row apply to
+    dashboard does not open for one yet. The row may grant at most `read`:
+    the dashboard only reads, and the provider's tokens for the client reach
+    the MCP endpoint with the same grants. The grants of that row apply to
     everyone the provider signs in through the client, as they do for any
     client's row. Without an https `CPERSONA_DASHBOARD_PUBLIC_URL` or OAuth
     verification, or with an issuer the server does not list, the section is

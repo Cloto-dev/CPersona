@@ -134,9 +134,12 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     in loses the dashboard within the life of one access token. If the provider
     cannot be reached then, the request is answered `503` and the session is kept.
     A session also ends 8 hours after it was last used and 7 days after it began,
-    whatever the provider says, and *Sign out* deletes it and revokes its refresh
-    token. The sessions are kept beside the store (`<db>.dashboard-sessions.db`,
-    owner-only), as a hash of each session id. The sign-in needs an https
+    whatever the provider says, and *Sign out* ends it. Whatever ends a session
+    (these limits, signing out, a change to the client's row, or a person's 21st
+    session pushing out their oldest), the server revokes its refresh token at the
+    provider. The sessions are kept beside the store (`<db>.dashboard-sessions.db`,
+    owner-only, with SQLite's secure delete on, so an ended session's refresh token
+    does not stay in the file), as a hash of each session id. The sign-in needs an https
     `CPERSONA_DASHBOARD_PUBLIC_URL` and OAuth token verification
     (`CPERSONA_OAUTH_RESOURCE`, `CPERSONA_OAUTH_AUTHORIZATION_SERVERS`, with the
     section's issuer among the servers); a section that cannot work is said in the
