@@ -455,9 +455,11 @@ def test_a_program_at_the_earlier_port_does_not_hold_the_stop_command(monkeypatc
     assert "refused" in out and time.monotonic() - started < 5, out
 
 
-def test_the_earlier_process_is_read_as_it_answers():
+@pytest.mark.parametrize("after", [b"", b"X-Frame-Options: DENY\r\n"], ids=["last-header", "more-headers"])
+def test_the_earlier_process_is_read_as_it_answers(after):
     # The earlier dashboard answered with a Content-Length and kept the connection
-    # open or closed it; the command reads exactly that much, either way.
+    # open or closed it; the command reads exactly that much, either way, wherever
+    # the Content-Length line is among the headers.
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
@@ -467,10 +469,7 @@ def test_the_earlier_process_is_read_as_it_answers():
         conn, _ = listener.accept()
         with conn:
             conn.recv(4096)
-            # As the earlier dashboard did: more headers after Content-Length.
-            conn.sendall(
-                b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nX-Frame-Options: DENY\r\n\r\n" % len(body) + body + b"trailing"
-            )
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n" % len(body) + after + b"\r\n" + body + b"trailing")
             time.sleep(3)
 
     threading.Thread(target=serve, daemon=True).start()

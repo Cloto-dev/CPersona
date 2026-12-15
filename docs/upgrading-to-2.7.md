@@ -122,7 +122,8 @@ now has to name the loopback address and port the server listens on itself:
 `CPERSONA_HTTP_HOST` is `::1`, with the port of `CPERSONA_HTTP_PORT`.
 `open_dashboard` refuses `http://localhost`, which a browser may reach on the
 address the server does not listen on, and the other loopback address or another
-port for the same reason. Such an address gets the
+port for the same reason. Behind a container's published port or a forward to
+another port, use https. Such an address gets the
 same tab-held session; an https address keeps its cookie
 ([the dashboard](dashboard.md)).
 

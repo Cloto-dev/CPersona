@@ -229,6 +229,10 @@ def session(
         if version != _VERSION:
             return None
         owner = _unb64(owner_b64).decode()
+        # The owner as the server wrote it: the decoder drops padding and
+        # characters outside its alphabet, giving one session several spellings.
+        if _b64(owner.encode()) != owner_b64:
+            return None
         # Digits only, without a leading zero, and few: int() would also take a
         # sign, "_", spaces and zeros, giving one session several spellings.
         if not (until_text.isascii() and until_text.isdigit()) or until_text.startswith("0") or len(until_text) > 12:

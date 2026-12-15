@@ -555,13 +555,17 @@ async def test_the_tool_refuses_a_public_address_a_browser_would_drop_the_cookie
     # Nor at another port than the server's (80 when the address names none): a
     # program of another account may hold any other and relay.
     monkeypatch.delenv("CPERSONA_HTTP_PORT", raising=False)
-    for address in ("http://127.0.0.1", "http://127.0.0.1:80", "http://127.0.0.1:8080", "http://127.0.0.1:8402x"):
+    for address in ("http://127.0.0.1", "http://127.0.0.1:80", "http://127.0.0.1:8080", "http://127.0.0.1:8402x", "http://127.0.0.1:0"):
         monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", address)
         out = await server.do_open_dashboard()
         assert not out.get("ok") and "CPERSONA_HTTP_PORT" in json.dumps(out), address
     monkeypatch.setenv("CPERSONA_HTTP_PORT", "9000")
     monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:9000")
     assert (await server.do_open_dashboard())["ok"]
+    # A port of 0 is a port named, not none: it is not taken as 80.
+    monkeypatch.setenv("CPERSONA_HTTP_PORT", "80")
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:0")
+    assert not (await server.do_open_dashboard()).get("ok")
     monkeypatch.delenv("CPERSONA_HTTP_PORT", raising=False)
     # An address a browser reads as another host than the server does: a browser
     # takes a backslash as a slash, so the last one opens evil.example.
@@ -820,3 +824,6 @@ def test_a_remote_session_has_one_spelling(db):
     version, owner, until, mac = value.split(".")
     for spelled in (f"+{until}", f" {until}", f"{until} ", f"{until[:3]}_{until[3:]}", f"0{until}", "9" * 5000):
         assert remote.session(".".join((version, owner, spelled, mac)), database.DB_PATH) is None, spelled[:20]
+    # The owner too: the decoder would drop padding and characters outside its alphabet.
+    for spelled in (f"{owner}=", f"{owner}==", f"{owner}!", f"{owner}~", f" {owner}"):
+        assert remote.session(".".join((version, spelled, until, mac)), database.DB_PATH) is None, spelled

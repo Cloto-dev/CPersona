@@ -3383,7 +3383,9 @@ def _open_remote_dashboard() -> dict:
             "CPERSONA_HTTP_PORT), written as such: http://127.0.0.1:<port> for 127.0.0.1 "
             "(the default) or 0.0.0.0, http://[::1]:<port> for ::1 or ::. A browser looks "
             "the name localhost up on both ::1 and 127.0.0.1, and a program of another "
-            "account can listen at an address or port this server does not hold."
+            "account can listen at an address or port this server does not hold. Plain http "
+            "works only when the browser reaches this server's own socket: behind a "
+            "container's published port or a forward to another port, use https."
         )
     try:
         # Refuses a caller the dashboard cannot serve; the session reads the grants
@@ -3443,7 +3445,7 @@ def _listens_at_port(parts) -> bool:
     """Whether the port of ``parts`` (80 when it names none) is the one this server
     listens on: a program of another account may hold any other."""
     try:
-        return (parts.port or 80) == _resolve_http_port()
+        return (80 if parts.port is None else parts.port) == _resolve_http_port()
     except ValueError:
         return False
 

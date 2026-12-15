@@ -101,7 +101,9 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   `CPERSONA_HTTP_HOST` is `::1`. The tool refuses `localhost`, the other loopback
   address and another port: a browser looks `localhost` up on both ::1 and
   127.0.0.1, and a program of another account could listen at an address or port
-  the server does not hold, relay to it, and read the link and the session. On plain http a browser would send a cookie
+  the server does not hold, relay to it, and read the link and the session. Plain
+  http works only when the browser reaches the server's own socket: behind a
+  container's published port or a forward to another port, use https. On plain http a browser would send a cookie
   to every program on the machine, so there the session is a token the tab keeps,
   for 8 hours, renewed while the page is used, and signed with a key the server
   makes when it starts, so a restart ends it; the page proves the server before
