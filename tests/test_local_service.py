@@ -2171,7 +2171,8 @@ def test_loopback_calls_never_go_through_a_configured_proxy(isolated, proxied, a
     assert proxied.connections == 0
 
 
-def test_a_remote_server_is_still_reached_through_the_configured_proxy(proxied):
+def test_a_remote_server_is_still_reached_through_the_configured_proxy(proxied, monkeypatch):
+    monkeypatch.setattr(proxy_stdio, "REMOTE_URL", "https://memory.example.com/mcp")
     listener = _Listener({})
     remote = proxy_stdio.Target(url=f"http://127.0.0.1:{listener.port}/mcp", token="")
     assert proxy_stdio._default_target().trust_env is True

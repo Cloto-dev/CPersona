@@ -127,17 +127,18 @@ another port, use https. Such an address gets the
 same tab-held session; an https address keeps its cookie
 ([the dashboard](dashboard.md)).
 
-**The stdio proxy's default endpoint is `http://127.0.0.1:8402/mcp` (2.7.0a2).**
-It was `http://localhost:8402/mcp`, which the proxy looks up on ::1 before
-127.0.0.1, while the server listens on 127.0.0.1 by default; another local
-account listening at [::1] on the port received the bearer token. A server
-started with `CPERSONA_HTTP_HOST=::1` is reached with
-`CPERSONA_REMOTE_URL=http://[::1]:8402/mcp`. For the same reason the proxy
-refuses a plain-http `CPERSONA_REMOTE_URL` that names a loopback address
-(`localhost`, a name under it, or any name that resolves to one, such as
-`localhost.localdomain` or the machine's own `.local` name): it sends nothing
-and answers each message with the address to write
-instead. An https address is used as before ([Configuration](configuration.md)).
+**The stdio proxy sends only to an https address (2.7.0a2).** It used to send the
+bearer token to whatever listened at a plain-http `CPERSONA_REMOTE_URL`, and its
+default, `http://localhost:8402/mcp`, was one. While a server on the same machine
+was stopped or restarting, another account could listen at its address and port
+and receive the token; on a network, anything on the path could read it. The
+proxy now has no default, and for a plain-http address (a loopback address and a
+forwarded port included) or none at all it sends nothing and answers each message
+with what to use instead. For a server on the same machine, use the `cpersona`
+command in place of the proxy, with the server's `CPERSONA_DB_PATH`: it relays to
+the local service, which proves itself before the token is sent. For a server on
+another machine, serve it over https and write its https address
+([HTTP transport](http.md)).
 
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
 started with the repository's `server.py` relays to the local service under

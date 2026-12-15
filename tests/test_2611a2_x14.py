@@ -509,6 +509,7 @@ def _drive_proxy(monkeypatch, handler, lines):
                 self.loop.call_soon(self.queue.put_nowait, line)
             self.loop.call_soon(self.queue.put_nowait, None)
 
+    monkeypatch.setattr(proxy_stdio, "REMOTE_URL", "https://memory.example.com/mcp")
     monkeypatch.setattr(proxy_stdio, "AUTH_TOKEN", "")
     monkeypatch.setattr(proxy_stdio, "_write_stdout", written.append)
     monkeypatch.setattr(
