@@ -39,6 +39,12 @@ VERSION = 1
 #: The length of the nonce a client sends, and the only length the service accepts.
 NONCE_BYTES = 32
 
+#: How long the service waits for the nonce once the question's head has come. A
+#: client sends both at once; the question is answered without the token, so what
+#: sends a head and holds back its body must not keep the service waiting, or
+#: keep it from stopping.
+BODY_WAIT_SECS = 2.0
+
 _KEY_LABEL = b"cpersona-proof-key-v1"
 _PROOF_LABEL = b"cpersona-service-proof-v1"
 # An answer is a hex SHA-256 HMAC; a response head longer than this is not one.
@@ -133,6 +139,16 @@ class _Reply:
             raise ProofFailed("the answer to the proof does not match the token")
 
 
+def _unproven(error: Exception) -> ProofFailed:
+    """A connection reset or broken while it was being proven: a connection that
+    failed, like one that was refused, since nothing but the question was sent on
+    it. Its own class (a read or write error) would read as a request that may have
+    run, and a caller would not send it to the next service."""
+    if isinstance(error, ProofFailed):
+        return error
+    return ProofFailed(f"the connection failed while it was being proven: {type(error).__name__}: {error}")
+
+
 def _token_getter(token: str | Callable[[], str]) -> Callable[[], str]:
     return token if callable(token) else (lambda: token)
 
@@ -157,6 +173,9 @@ class _Backend(httpcore.NetworkBackend):
         except httpcore.TimeoutException as e:
             stream.close()
             raise httpcore.ConnectTimeout(f"the proof was not answered in time: {e}") from None
+        except (httpcore.NetworkError, OSError) as e:
+            stream.close()
+            raise _unproven(e) from None
         except BaseException:
             stream.close()
             raise
@@ -189,6 +208,9 @@ class _AsyncBackend(httpcore.AsyncNetworkBackend):
         except httpcore.TimeoutException as e:
             await stream.aclose()
             raise httpcore.ConnectTimeout(f"the proof was not answered in time: {e}") from None
+        except (httpcore.NetworkError, OSError) as e:
+            await stream.aclose()
+            raise _unproven(e) from None
         except BaseException:
             await stream.aclose()
             raise

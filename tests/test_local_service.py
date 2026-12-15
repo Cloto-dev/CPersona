@@ -359,6 +359,97 @@ async def test_the_proof_refuses_what_is_not_a_question_from_this_machine():
         assert (await client.post(service_proof.PATH, content=nonce)).status_code == 503
 
 
+async def _proof_held_back(app, headers):
+    """The status the proof route answers a question whose body never comes."""
+    sent = []
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": service_proof.PATH,
+        "raw_path": service_proof.PATH.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", f"127.0.0.1:{PORT}".encode()), *headers],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", PORT),
+    }
+    await asyncio.wait_for(app(scope, receive, send), 2.0)
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
+@pytest.mark.asyncio
+async def test_the_proof_reads_no_body_but_a_nonce_and_waits_for_it_briefly(monkeypatch):
+    # Answered without the token: a body of another declared length is refused
+    # unread, and one held back is given up on, so neither can hold the service.
+    app, seen, _, _ = _service_app()
+    monkeypatch.setattr(service_proof, "BODY_WAIT_SECS", 30.0)
+    for headers in ([(b"content-length", b"64")], [(b"content-length", b"999999999")], [(b"transfer-encoding", b"chunked")], []):
+        assert await _proof_held_back(app, headers) == 400, headers
+    monkeypatch.setattr(service_proof, "BODY_WAIT_SECS", 0.2)
+    assert await _proof_held_back(app, [(b"content-length", b"32")]) == 408
+    assert seen == {}
+
+
+def test_a_proof_question_held_back_does_not_keep_the_service_from_stopping(monkeypatch):
+    # The service waits for the requests it is running before it stops; a question
+    # whose nonce never comes must not be one of them, or anything on the machine
+    # could keep a stopped or replaced service holding its store.
+    monkeypatch.setattr(service_proof, "BODY_WAIT_SECS", 0.3)
+    import uvicorn
+
+    async def run():
+        sock = service.listen_socket()
+        port = sock.getsockname()[1]
+        holder = {}
+
+        def stop():
+            holder["stopping"] = True
+            holder["server"].should_exit = True
+
+        async def endpoint(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        @contextlib.asynccontextmanager
+        async def lifespan(_app):
+            yield
+
+        app = server._build_local_service_app(
+            TOKEN, port, endpoint, lifespan, server._Activity(), stop, lambda: holder.get("stopping", False)
+        )
+        holder["server"] = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
+        serving = asyncio.create_task(holder["server"].serve(sockets=[sock]))
+        try:
+            while not holder["server"].started:
+                await asyncio.sleep(0.02)
+            _reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(
+                f"POST {service_proof.PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 32\r\n\r\n".encode()
+            )
+            await writer.drain()
+            await asyncio.sleep(0.1)
+            stop()
+            done, _ = await asyncio.wait({serving}, timeout=3.0)
+            writer.close()
+            return bool(done)
+        finally:
+            holder["server"].force_exit = True
+            await asyncio.wait({serving}, timeout=5.0)
+            sock.close()
+
+    assert asyncio.run(run()), "the service was still running 3 seconds after it was asked to stop"
+
+
 @pytest.mark.asyncio
 async def test_every_request_counts_as_use():
     # The heartbeat is a request to /api/v1/instance: if a request did not move the
@@ -917,6 +1008,57 @@ def test_a_service_records_itself_and_removes_only_its_own_record(monkeypatch, t
     service.withdraw("k", "mine")
     assert service._read_info("k") is None
     service.withdraw("k", "mine")  # nothing left to remove
+
+
+def test_a_record_that_cannot_be_removed_does_not_keep_the_service_from_ending(monkeypatch, tmp_path, caplog):
+    # On Windows a record another process has open cannot be removed. Left behind,
+    # it is no harm: a relay asks the liveness lock before it follows a record.
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    monkeypatch.setenv("CPERSONA_DB_PATH", str(tmp_path / "a.db"))
+    service.advertise("k", 4321, "mine", "salt", {})
+
+    def refused(path):
+        raise PermissionError(13, "in use", path)
+
+    monkeypatch.setattr(service.os, "remove", refused)
+    with caplog.at_level(logging.WARNING, logger=service.logger.name):
+        service.withdraw("k", "mine")
+    assert service._read_info("k") is not None and "was not removed" in caplog.text
+
+
+def test_a_record_is_written_while_a_reader_briefly_holds_it(monkeypatch, tmp_path):
+    # On Windows a file another process has open cannot be replaced, and the relay
+    # that started the service reads for its record every 50 ms.
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    monkeypatch.setenv("CPERSONA_DB_PATH", str(tmp_path / "a.db"))
+    real, refusals = os.replace, []
+
+    def replace(src, dst):
+        if len(refusals) < 2:
+            refusals.append(dst)
+            raise PermissionError(13, "in use", dst)
+        real(src, dst)
+
+    monkeypatch.setattr(service.os, "replace", replace)
+    service.advertise("k", 4321, "mine", "salt", {})
+    assert len(refusals) == 2 and service._read_info("k")["token"] == "mine"
+    # A refusal that lasts is not waited out for ever.
+    monkeypatch.setattr(service.os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError(13, "in use")))
+    started = time.monotonic()
+    with pytest.raises(PermissionError):
+        service._replace_file(str(tmp_path / "x"), str(tmp_path / "y"), wait=0.2)
+    assert time.monotonic() - started < 2.0
+    assert not [name for name in os.listdir(tmp_path) if ".tmp." in name]
+
+
+def test_a_later_version_of_the_proof_counts_as_a_service_that_proves_itself():
+    # Taking a later mark for an earlier version's would have this client ask a newer
+    # service to stop, unproven, and start its own over it.
+    assert service._proves({"proof": service_proof.VERSION})
+    assert service._proves({"proof": service_proof.VERSION + 1})
+    for mark in (None, 0, True, "1", 1.0):
+        assert not service._proves({"proof": mark}), mark
+    assert not service._proves({})
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows does not let a process remove its working directory")
@@ -1969,7 +2111,7 @@ def test_a_service_runs_in_a_session_of_its_own(tmp_path, monkeypatch):
     assert log.read_text().strip() == "leader True"
 
 
-def test_loopback_calls_never_go_through_a_configured_proxy(isolated, proxied):
+def test_loopback_calls_never_go_through_a_configured_proxy(isolated, proxied, alive):
     # The service's token, and through the relay every message, would reach it.
     key = service.service_key(service.store_path(isolated))
     listener = _Listener(_answer_for(isolated, key))
@@ -1985,7 +2127,9 @@ def test_loopback_calls_never_go_through_a_configured_proxy(isolated, proxied):
                 return await client.post(local.url, content=b"{}")
 
         assert asyncio.run(post()).status_code == 200
-        # A service of a version that cannot prove itself is still reached directly.
+        # A running service of a version that cannot prove itself is still reached
+        # directly.
+        alive()
         _record(isolated, listener.port, proves=False)
         assert service.stop() == [key]
     finally:
@@ -2251,6 +2395,21 @@ def test_a_start_sends_nothing_until_its_service_has_recorded_itself(isolated, m
     # The service picks its own address; the client's HTTP settings are not passed.
     assert "CPERSONA_HTTP_PORT" not in given and "CPERSONA_HTTP_HOST" not in given
     assert given["CPERSONA_SERVICE_TOKEN"] != "a-service-that-ended" and given["CPERSONA_SERVICE_SALT"]
+
+
+def test_the_service_list_asks_no_unproven_port_whose_store_no_service_holds(isolated):
+    # A record of a version that cannot prove itself, left behind by a service that
+    # has ended: its port may be another program's, which is sent nothing (not the
+    # dead token either) and not listed as the service.
+    stranger = _Listener({"service": "cpersona"}, token=None)
+    try:
+        key = _record(isolated, stranger.port, proves=False)
+        rows = service.known_services()
+        assert [(row["key"], row["running"]) for row in rows] == [(key, False)]
+        assert service.stop() == []
+    finally:
+        stranger.close()
+    assert stranger.requests == []
 
 
 def test_the_service_list_leaves_out_what_tells_a_service_apart(isolated):

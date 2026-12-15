@@ -346,7 +346,7 @@ def _write_info(key: str, info: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(info, fh)
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(tmp)
@@ -404,6 +404,24 @@ def _probe(
     return (ANSWERED, body) if isinstance(body, dict) and body.get("service") == "cpersona" else (ABSENT, None)
 
 
+def _replace_file(src: str, dst: str, wait: float = 1.0) -> None:
+    """``os.replace``, tried again for up to ``wait`` seconds while it is refused.
+
+    On Windows a file that another process has open cannot be replaced, and the
+    service writes its record while the relay that started it reads the directory
+    every 50 ms for it: a refusal there would end the service it was waiting for.
+    """
+    give_up = time.monotonic() + wait
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() > give_up:
+                raise
+            time.sleep(0.02)
+
+
 def instance(port: int, token: str, connection: str | None = None, timeout: float | None = None) -> dict | None:
     """What the service on ``port`` says it is, or None when nothing answers as one.
 
@@ -456,21 +474,28 @@ def advertise(key: str, port: int, token: str, salt: str, settings: dict) -> Non
 
 
 def _proves(info: dict) -> bool:
-    """Whether the service ``info`` records answers proofs: one that recorded itself."""
-    return info.get("proof") == service_proof.VERSION
+    """Whether the service ``info`` records answers proofs: one that recorded itself.
+
+    Any version of the proof counts: a later one keeps answering this version's
+    question at its route, so a client of this version proves it. Taking a later
+    mark for an earlier version's would have this client stop a newer service.
+    """
+    mark = info.get("proof")
+    return isinstance(mark, int) and not isinstance(mark, bool) and mark >= service_proof.VERSION
 
 
 def withdraw(key: str, token: str) -> None:
     """Remove the record of the service for ``key`` if it is the one holding ``token``:
     called by the service as it ends. No other service can have written the record
     since, as none starts while this one holds the store's liveness lock."""
+    # A record left behind is no harm: a relay asks the liveness lock before it
+    # follows one. So nothing here keeps the service from ending.
     try:
         info = _load_info(key)
-    except _UnusableRecord:
-        return
-    if info is not None and hmac.compare_digest(info["token"].encode("utf-8"), token.encode("utf-8")):
-        with contextlib.suppress(FileNotFoundError):
+        if info is not None and hmac.compare_digest(info["token"].encode("utf-8"), token.encode("utf-8")):
             os.remove(_info_path(key))
+    except (_UnusableRecord, OSError) as e:
+        logger.warning("the service record %s was not removed: %s", _info_path(key), e)
 
 
 @contextlib.contextmanager
@@ -969,7 +994,14 @@ def known_services() -> list[dict]:
         if name.endswith(".json"):
             info = _read_info(name[: -len(".json")])
             if info is not None:
-                state, _seen = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=_proves(info))
+                if _proves(info):
+                    state, _seen = _probe(info["port"], info.get("token", ""), timeout=1.0)
+                else:
+                    # A service of a version that cannot prove itself is asked only
+                    # while one holds the store: its port may belong to anything now.
+                    with _locked(info["key"]):
+                        held = _liveness_held(info["key"])
+                    state = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=False)[0] if held else ABSENT
                 running = state == ANSWERED
                 rows.append({k: v for k, v in info.items() if k not in ("token", "salt", "settings")} | {"running": running})
     return rows

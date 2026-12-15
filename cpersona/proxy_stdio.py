@@ -294,7 +294,9 @@ async def _forward(
             try:
                 response = await client.post(target.url, content=line, headers=headers_now())
                 unread = target.recover is not None and response.status_code in UNREAD_STATUSES
-            except httpx.ConnectError:
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # Nothing was sent: no connection, or one whose proof failed or
+                # was not answered in time (cpersona/service_proof.py).
                 if target.recover is None:
                     raise
                 unread = True

@@ -747,7 +747,9 @@ class ServiceStore:
         try:
             try:
                 response = once()
-            except httpx.ConnectError:
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # Nothing was sent: no connection, or one whose proof failed or
+                # was not answered in time (cpersona/service_proof.py).
                 response = None
             if response is None or response.status_code == 503:
                 response = once()

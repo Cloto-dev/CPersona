@@ -159,14 +159,19 @@ before it sends anything else on it (`cpersona/service_proof.py`):
    service that stops takes its connections with it, so the next request opens a
    new one and proves it.
 
-A connection that does not prove itself is a connection that failed, which the
-relay already recovers from. The answer must be an HTTP/1.1 response with a
-length and nothing after it, so that the connection can carry the request.
+A connection that does not prove itself (a wrong answer, a reset, or no answer
+in time) is a connection that failed, on which nothing but the question was sent,
+and the relay, `cpersona dashboard` and `cpersona import --write` find or start
+the store's service and send their request there once. The answer must be an
+HTTP/1.1 response with a length and nothing after it, so that the connection can
+carry the request.
 
 The service answers the proof without the token, after the Host check, and
-refuses it with 403 to a page on another site, with 400 for a nonce of another
-length and with 503 while it stops. A proof is not use: it does not keep an idle
-service from stopping. The service does not require a proof before it serves a
+refuses it with 403 to a page on another site, with 400 for a body not declared
+as a nonce's length and with 503 while it stops. It reads no other body, and waits
+for the nonce at most two seconds (408), so that a question whose nonce never
+comes cannot keep the service from stopping. A proof is not use: it does not keep
+an idle service from stopping. The service does not require a proof before it serves a
 request that carries its token: the proof protects the client.
 
 The service writes its own record once it listens, and removes it as it ends.

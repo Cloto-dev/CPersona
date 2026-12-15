@@ -779,7 +779,15 @@ def test_a_request_goes_to_the_stores_service_with_its_token_and_no_proxy(monkey
     assert store.send([], False) == [] and len(seen) == 1
 
 
-@pytest.mark.parametrize("first", [httpx.ConnectError("refused"), httpx.Response(503, json={"stopping": True})])
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.ConnectError("refused"),
+        # The proof of the connection was not answered in time: nothing else was sent.
+        httpx.ConnectTimeout("the proof was not answered in time"),
+        httpx.Response(503, json={"stopping": True}),
+    ],
+)
 def test_a_request_none_of_which_was_run_is_sent_once_more(monkeypatch, first):
     reader = _Reader()
     store = _service_store(monkeypatch, reader)

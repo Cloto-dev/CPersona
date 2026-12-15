@@ -9,6 +9,7 @@ for byte and every malformed answer can be given.
 
 import asyncio
 import socket
+import struct
 import threading
 
 import httpx
@@ -17,6 +18,10 @@ import pytest
 from cpersona import proxy_stdio, service_proof
 
 TOKEN = "the-service-token"
+
+
+#: What a server's ``respond`` returns to reset the connection instead of answering.
+_RESET = object()
 
 
 class _Server:
@@ -76,6 +81,10 @@ class _Server:
                 answer = self.respond(head.split(b" ")[1].decode(), body, self.port)
                 if answer is None:
                     self._done.wait(10)
+                    return
+                if answer is _RESET:
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    conn.close()
                     return
                 conn.sendall(answer)
         except OSError:
@@ -165,6 +174,50 @@ def test_a_port_that_does_not_prove_itself_is_sent_the_question_and_nothing_else
     assert stranger.requests() == [f"POST {service_proof.PATH} HTTP/1.1".encode()]
     received = b"".join(stranger.connections)
     assert TOKEN.encode() not in received and b"authorization" not in received.lower()
+
+
+def test_a_connection_reset_while_it_is_proven_is_a_connection_that_failed(servers):
+    # A read or write error would read as a request that may have run, and no caller
+    # would send it to the next service.
+    reset = servers(lambda path, body, port: _RESET)
+    with pytest.raises(httpx.ConnectError):
+        _get(reset.port)
+    assert reset.requests() == [f"POST {service_proof.PATH} HTTP/1.1".encode()]
+
+
+@pytest.mark.parametrize("what", ["resets", "never answers", "proves another token"])
+def test_the_relay_recovers_from_a_port_that_does_not_prove_itself(servers, what):
+    # After the service stopped, a program on its port resets the connection, says
+    # nothing, or answers wrongly: each time nothing was sent but the question, so
+    # the relay finds or starts the store's service and sends the message there.
+    respond = {
+        "resets": lambda path, body, port: _RESET,
+        "never answers": lambda path, body, port: None,
+        "proves another token": _UNUSABLE["wrong proof"],
+    }[what]
+    stranger = servers(respond)
+    recovered = []
+
+    async def recover(target, sent_with):
+        recovered.append(sent_with)
+        return "the store's service could not be started"
+
+    target = proxy_stdio.Target(
+        url=f"http://127.0.0.1:{stranger.port}/mcp/", token=TOKEN, recover=recover, trust_env=False, prove=True
+    )
+    out = asyncio.Queue()
+    line = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{"content":"a secret"}}}'
+
+    async def relay():
+        transport = service_proof.AsyncProvingTransport(lambda: target.token)
+        async with httpx.AsyncClient(transport=transport, timeout=0.5, trust_env=False) as client:
+            await proxy_stdio._forward(client, line, {}, out, None, target)
+
+    asyncio.run(relay())
+    assert recovered == [TOKEN]
+    assert out.get_nowait().message == "the store's service could not be started"
+    received = b"".join(stranger.connections)
+    assert TOKEN.encode() not in received and b"a secret" not in received
 
 
 def test_a_port_that_never_answers_the_question_is_not_sent_the_token(servers):

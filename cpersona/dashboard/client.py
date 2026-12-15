@@ -113,7 +113,7 @@ class ServiceReader:
         svc = self.connect()
         try:
             response = self._send(svc, route, query)
-        except (httpx.ConnectError, httpx.RemoteProtocolError):
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError):
             response = None
         if response is not None and response.status_code != 503:
             return response

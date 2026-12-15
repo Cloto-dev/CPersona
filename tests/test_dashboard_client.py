@@ -206,7 +206,13 @@ def test_a_read_answered_by_a_stopping_service_is_sent_to_the_next_one(monkeypat
     assert answers == []
 
 
-def test_a_read_is_sent_again_once_after_the_service_went_away(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "failure",
+    # Nothing listens or what listens did not prove itself (a ConnectError), or the
+    # proof was not answered in time: in each, nothing but the proof was sent.
+    [httpx.ConnectError("refused"), httpx.ConnectTimeout("the proof was not answered in time")],
+)
+def test_a_read_is_sent_again_once_after_the_service_went_away(monkeypatch, tmp_path, failure):
     reader = client.ServiceReader({})
     found = []
     monkeypatch.setattr(service, "ensure", lambda env, **kw: found.append(kw) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
@@ -214,7 +220,7 @@ def test_a_read_is_sent_again_once_after_the_service_went_away(monkeypatch, tmp_
 
     def send(svc, route, query):
         sent.append(route)
-        raise httpx.ConnectError("refused")
+        raise failure
 
     monkeypatch.setattr(reader, "_send", send)
     status, out = reader.answer("", "/api/overview", {}, "")
