@@ -10,9 +10,10 @@ whose ::1 is already taken is let go and another one picked. On a machine with
 no ::1, no program can listen there, and 127.0.0.1 is enough.
 
 On Windows each socket takes its port for itself (``SO_EXCLUSIVEADDRUSE``),
-because a socket that allows sharing (``SO_REUSEADDR``, which uvicorn and the
-standard library's HTTP server set) is shared there with another socket that
-asks for it, even another account's. Elsewhere no option is needed: without
+because a socket that allows sharing (``SO_REUSEADDR``, which the standard
+library's HTTP server sets, and uvicorn when it binds for ``--reload`` or
+``--workers``) is shared there with another socket that asks for it, even another
+account's. Elsewhere no option is needed: without
 ``SO_REUSEADDR`` no other socket can bind the same address and port while this
 one is open.
 """
