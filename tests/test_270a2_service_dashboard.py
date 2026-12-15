@@ -359,6 +359,9 @@ def test_a_session_token_has_one_spelling():
     assert door.session(f"{until}.{mac}") is not None
     for spelled in (f"+{until}", f" {until}", f"{until} ", f"{until[:3]}_{until[3:]}"):
         assert door.session(f"{spelled}.{mac}") is None, spelled
+    # Thousands of digits, which int() refuses, are a token that opens nothing,
+    # not an error.
+    assert door.session(f"{'9' * 5000}.{mac}") is None
 
 
 
@@ -372,19 +375,21 @@ async def test_the_page_can_tell_its_service_by_a_key_made_for_this_start(db):
     app, _ = _app()
     auth = {"Authorization": f"Bearer {await _signed_in(app)}"}
     assert (await _ask(app, "GET", "/dashboard/api/key")).status_code == 401
-    key = (await _ask(app, "GET", "/dashboard/api/key", headers=auth)).json()["key"]
-    proof = (await _ask(app, "GET", "/dashboard/api/proof?n=a-nonce")).json()["proof"]
+    given = (await _ask(app, "GET", "/dashboard/api/key", headers=auth)).json()
+    key, kid = given["key"], given["kid"]
+    proof = (await _ask(app, "GET", f"/dashboard/api/proof?k={kid}&n=a-nonce")).json()["proof"]
     assert proof == page_proof(key, "a-nonce") != page_proof(key, "a-noncf")
     # Only at the page's own name, as everything under /dashboard.
-    assert (await _ask(app, "GET", "/dashboard/api/proof?n=a-nonce", host=LOOPBACK)).status_code == 421
+    assert (await _ask(app, "GET", f"/dashboard/api/proof?k={kid}&n=a-nonce", host=LOOPBACK)).status_code == 421
     # Another start of the service has a key of its own.
     other, _ = _app()
     other_auth = {"Authorization": f"Bearer {await _signed_in(other)}"}
     assert (await _ask(other, "GET", "/dashboard/api/key", headers=other_auth)).json()["key"] != key
     # A nonce of 1 to 64 ASCII characters, and no other.
-    assert (await _ask(app, "GET", f"/dashboard/api/proof?n={'x' * 64}")).status_code == 200
+    assert (await _ask(app, "GET", f"/dashboard/api/proof?k={kid}&n={'x' * 64}")).status_code == 200
     for bad in ("", "x" * 65, "%C3%A9"):
-        assert (await _ask(app, "GET", f"/dashboard/api/proof?n={bad}")).status_code == 400, bad
+        assert (await _ask(app, "GET", f"/dashboard/api/proof?k={kid}&n={bad}")).status_code == 400, bad
+        assert (await _ask(app, "GET", f"/dashboard/api/proof?k={bad}&n=a-nonce")).status_code == 400, bad
 
 
 def test_sessions_of_one_door_open_nothing_at_another():
@@ -398,3 +403,20 @@ def test_the_remote_cookie_and_the_loopback_token_are_not_each_other():
     door = loopback.Door(lambda: Scope(None))
     assert door.redeem(remote.issue_link()) is None
     assert remote.redeem(door.issue(), database.DB_PATH) is None
+
+
+def test_a_signal_stops_the_service_as_a_stop_request_does():
+    # A signal marks the service stopping before the listeners close, so the page
+    # is answered 503, and given no proof, in the moment before another program
+    # could take the port.
+    called = []
+
+    class Server:
+        def handle_exit(self, sig, frame):
+            called.append(sig)
+
+    holder: dict = {}
+    srv = Server()
+    server._stop_on_signal(srv, holder)
+    srv.handle_exit(15, None)
+    assert holder.get("stopping") is True and called == [15]

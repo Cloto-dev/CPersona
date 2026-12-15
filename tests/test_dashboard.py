@@ -272,10 +272,11 @@ def test_the_page_can_tell_this_dashboard_by_a_key_made_for_this_start(served):
     # The key needs the token; a proof needs none, so the page sends nothing
     # before it has one.
     assert _get(served, "/api/key", token=None)[0] == 401
-    key = json.loads(_get(served, "/api/key")[2])["key"]
-    status, _, body = _get(served, "/api/proof?n=a-nonce", token=None)
+    given = json.loads(_get(served, "/api/key")[2])
+    key = given["key"]
+    status, _, body = _get(served, f"/api/proof?k={given['kid']}&n=a-nonce", token=None)
     assert status == 200 and json.loads(body)["proof"] == page_proof(key, "a-nonce")
-    assert _get(served, "/api/proof?n=", token=None)[0] == 400
+    assert _get(served, f"/api/proof?k={given['kid']}&n=", token=None)[0] == 400
     server, _ = web.make_server(_path(), token="tok")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -52,13 +52,18 @@ function proofOf(key, nonce) {
 async function fetch(url, init) {
   asked.push({ url: String(url), auth: (init && init.headers && init.headers.Authorization) || "" });
   const u = new URL(String(url), "http://page.localhost/dashboard/");
-  if (u.pathname.endsWith("/api/key")) return answer(200, cfg.key_answer === "none" ? {} : { key: cfg.key });
+  if (u.pathname.endsWith("/api/key")) {
+    if (cfg.key_answer === "expired") return answer(401, { error: "expired" });
+    return answer(200, cfg.key_answer === "none" ? {} : { key: cfg.key, kid: cfg.kid || "kid-1" });
+  }
   if (u.pathname.endsWith("/api/proof")) {
     proofs += 1;
     const mode = (cfg.proofs || [])[proofs - 1] || "right";
     if (mode === "down") throw new TypeError("Failed to fetch");
     if (mode === "fixed") return answer(200, { proof: cfg.fixed_proof });
-    const key = mode === "wrong" ? Buffer.alloc(32, 7) : Buffer.from(cfg.key, "base64url");
+    // A proof under the key the page was given, for the id it was given with.
+    const right = mode !== "wrong" && u.searchParams.get("k") === (cfg.kid || "kid-1");
+    const key = right ? Buffer.from(cfg.key, "base64url") : Buffer.alloc(32, 7);
     return answer(200, { proof: proofOf(key, u.searchParams.get("n")) });
   }
   return answer(200, { ok: true });
@@ -164,6 +169,30 @@ def test_a_server_that_proved_itself_once_is_asked_again_before_the_next_request
     assert _paths(out) == ["api/key", "api/proof", "api/overview", "api/proof"]
 
 
+def test_a_page_refused_its_key_never_asks_for_one_again():
+    # A session that has ended is told so, and the page stops there: asking again
+    # later could take a key from a program that took the address since.
+    scenario = (
+        'const seen = [];'
+        'for (const path of ["api/overview", "api/search?q=private+words"]) {'
+        '  try { await send(path); seen.push("sent"); } catch (e) { seen.push(e.message); }'
+        '}'
+        'return seen;'
+    )
+    out = _run(scenario, key_answer="expired", stored=STORED)
+    assert out["out"] == ["message:noToken", "message:noToken"]
+    assert _paths(out) == ["api/key"]
+    assert "cp.token" not in out["store"] and "cp.tabs" not in out["store"]
+
+
+def test_the_page_names_its_key_in_each_proof_request():
+    # The server proves the key it gave under that key's id; the stub answers
+    # rightly only for the id it gave.
+    out = _run('try { await send("api/overview"); return "sent"; } catch (e) { return e.message; }', kid="kid-2")
+    assert out["out"] == "sent"
+    assert any("k=kid-2" in a["url"] for a in out["asked"])
+
+
 def test_requests_started_together_share_one_proof():
     out = _run('await Promise.all([send("api/overview"), send("api/recalls"), send("api/graph")]); return "sent";')
     assert out["out"] == "sent"
@@ -181,11 +210,13 @@ def test_the_page_checks_the_proof_the_server_makes(same_server):
     # The server's proof (web.PageKey) and the page's check must use the same
     # bytes: a nonce the page will choose, answered by the server's own code.
     server, other = web.PageKey(), web.PageKey()
+    given = server.given("a-client")
     nonce = base64.urlsafe_b64encode(bytes([5] * 24)).decode().rstrip("=")
-    proof = (server if same_server else other).proof(nonce)
+    proof = (server if same_server else other).proof(given["kid"], nonce)
     out = _run(
         'try { await send("api/overview"); return "sent"; } catch (e) { return e.message; }',
-        key=server.text(),
+        key=given["key"],
+        kid=given["kid"],
         proofs=["fixed"],
         fixed_proof=proof,
         fixed_nonce=5,
@@ -234,5 +265,7 @@ def test_no_proof_is_the_key_that_seals_a_pages_tabs():
     label = "cpersona-dashboard-seal-v1"
     assert f'utf8.encode("{label}")' in SCRIPT  # the label the page derives the seal key with
     page = web.PageKey()
-    seal = base64.urlsafe_b64encode(hmac.new(page.key, label.encode(), hashlib.sha256).digest()).decode().rstrip("=")
-    assert page.proof(label) != seal
+    given = page.given()
+    key = base64.urlsafe_b64decode(given["key"] + "=" * (-len(given["key"]) % 4))
+    seal = base64.urlsafe_b64encode(hmac.new(key, label.encode(), hashlib.sha256).digest()).decode().rstrip("=")
+    assert page.proof(given["kid"], label) != seal

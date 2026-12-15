@@ -3250,7 +3250,8 @@ _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
     "open in a browser: what is stored and when, the logical directory, and each "
     "memory in full with how it is split. It shows only the agents this connection "
     "can read and writes nothing. The link opens once, within ten minutes, and then "
-    "the browser stays signed in for 30 days, so the person can bookmark the page; "
+    "the browser stays signed in for 30 days on an https address (so the person can "
+    "bookmark the page) or for 8 hours in the tab on a plain-http one; "
     "each call makes a new link. Do not pass it to a command such as `open`: other "
     "accounts on a machine can read a command's arguments. Give it to the person, or "
     "open it in their browser through a file only they can read that forwards to it. "
@@ -3303,8 +3304,9 @@ async def do_open_dashboard(open_browser: bool = False) -> dict:
             "expires_in_seconds": dashboard_loopback.LINK_SECONDS,
             "hint": (
                 "Give this address to the person. It opens only on this machine, once, within two "
-                "minutes, and the page stays signed in while its tab is open. Do not pass it to a "
-                "command: other accounts on a machine can read a command's arguments."
+                "minutes. The page asks to be opened again when its session ends or the service "
+                "stops. Do not pass it to a command: other accounts on a machine can read a "
+                "command's arguments."
             ),
             "deprecated": _DEPRECATED,
         }
@@ -3326,7 +3328,7 @@ async def do_open_dashboard(open_browser: bool = False) -> dict:
 
 def _remote_dashboard_app(auth_token: str):
     """The dashboard an HTTP server serves at /dashboard. bug-994: on a plain-http
-    public address (http://localhost, say) the session is a token the page holds for
+    public address (http://127.0.0.1, say) the session is a token the page holds for
     its tab, not a cookie, since every program on that host would be sent a cookie."""
     plain = _public_scheme() == "http"
     return dashboard_remote.make_app(
@@ -3369,9 +3371,12 @@ def _open_remote_dashboard() -> dict:
         # Plain http off this machine would carry the link and the session over the
         # network unencrypted.
         return error_response(
-            "CPERSONA_DASHBOARD_PUBLIC_URL must start with https:// (plain http works only "
-            "for localhost), because the link and the session would otherwise cross the "
-            "network unencrypted."
+            "CPERSONA_DASHBOARD_PUBLIC_URL must start with https://, because the link and the "
+            "session would otherwise cross the network unencrypted. Plain http works only at "
+            "a loopback address written as one (http://127.0.0.1:<port> or "
+            "http://[::1]:<port>): a browser looks the name localhost up on both ::1 and "
+            "127.0.0.1, and a program of another account can listen at the one this server "
+            "does not hold."
         )
     try:
         # Refuses a caller the dashboard cannot serve; the session reads the grants
@@ -3404,13 +3409,17 @@ def _open_remote_dashboard() -> dict:
 
 
 def _secure_origin(url: str) -> bool:
-    """Whether a browser keeps a Secure cookie from ``url``: https, or http on localhost."""
+    """Whether a page at ``url`` reaches this server without crossing the network in
+    clear: https, or plain http at a loopback address written as one. bug-1048: not
+    the name localhost: a browser looks it up on both ::1 and 127.0.0.1, trying ::1 first, and a
+    program of another account can listen at the one the server does not hold, and
+    be sent the link."""
     from urllib.parse import urlsplit
 
     parts = urlsplit(url)
     if parts.scheme == "https":
         return True
-    return parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")
+    return parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1")
 
 
 def _enable_dashboard(registry) -> None:
@@ -5200,6 +5209,7 @@ async def _run_local_service():
     )
     server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
     holder["server"] = server
+    _stop_on_signal(server, holder)
     try:
         await server.serve(sockets=socks)
     finally:
@@ -5207,6 +5217,20 @@ async def _run_local_service():
             sock.close()
     if not server.started:
         raise SystemExit("the CPersona local service did not start; the lines above say why")
+
+
+def _stop_on_signal(server, holder: dict) -> None:
+    """A signal stops the service as ``stop()`` does: it marks it stopping first, so
+    the dashboard is answered 503 until the listeners close, and gives no page a
+    proof in the moment before another program could take the port."""
+    exit_on = server.handle_exit
+
+    def handle_exit(sig, frame) -> None:
+        holder["stopping"] = True
+        exit_on(sig, frame)
+
+    # uvicorn installs the instance's handle_exit as the signal handler when it serves.
+    server.handle_exit = handle_exit
 
 
 def _preflight_http_auth() -> None:

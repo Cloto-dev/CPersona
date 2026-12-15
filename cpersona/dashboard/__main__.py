@@ -10,8 +10,9 @@ The store's local service serves the dashboard (``loopback``). This command find
 that service, or starts it with the settings the store's last service ran with
 (``client``), proves it is the service before it sends anything
 (``service_proof``), asks it for a one-time link and opens the browser on it, then
-exits. The page stays signed in while its tab is open; to open it again, run this
-again (or the desktop shortcut). The address changes whenever the service starts.
+exits. The page asks to be opened again when its session ends or the service
+stops; run this again (or the desktop shortcut). The address changes whenever the
+service starts.
 
 With no settings noted for the store, and with the service turned off, it serves
 the dashboard itself instead, reading the file read-only, until it is stopped
@@ -137,13 +138,30 @@ def _link(svc: service.Service) -> str:
     return url
 
 
+#: How much of an answer the command reads from the port an earlier version used,
+#: and for how long: any program may listen there now.
+EARLIER_ANSWER_BYTES = 65536
+EARLIER_ANSWER_SECONDS = 5.0
+
+
 def _earlier_ask(port: int, path: str, headers: dict) -> tuple[int, dict]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+    deadline = time.monotonic() + EARLIER_ANSWER_SECONDS
     try:
         conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **headers})
         response = conn.getresponse()
+        # Read in pieces, within a size and a time: a program that sends a large
+        # body, or one byte at a time, does not hold the command.
+        raw = b""
+        while True:
+            if len(raw) > EARLIER_ANSWER_BYTES or time.monotonic() > deadline:
+                return response.status, {}
+            piece = response.read1(4096)
+            if not piece:
+                break
+            raw += piece
         try:
-            body = json.loads(response.read() or b"{}")
+            body = json.loads(raw or b"{}")
         except ValueError:
             body = {}
         return response.status, body if isinstance(body, dict) else {}

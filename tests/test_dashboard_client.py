@@ -280,8 +280,9 @@ def test_the_dashboard_starts_the_service_as_the_stores_clients_did_and_reads_th
         assert overview.status_code == 200 and "counts" in overview.json()
         assert "status" in http.get("/dashboard/api/health", headers=auth).json()
         # The page proves the service before each request with a key it was given.
-        key = http.get("/dashboard/api/key", headers=auth).json()["key"]
-        assert http.get("/dashboard/api/proof", params={"n": "a-nonce"}).json()["proof"] == page_proof(key, "a-nonce")
+        given = http.get("/dashboard/api/key", headers=auth).json()
+        proof = http.get("/dashboard/api/proof", params={"k": given["kid"], "n": "a-nonce"}).json()["proof"]
+        assert proof == page_proof(given["key"], "a-nonce")
         # At the loopback address the page is not served, nor its data.
         assert http.get("/dashboard/api/overview", headers={**auth, "Host": f"127.0.0.1:{parts.port}"}).status_code == 421
         # A browser looks the page's name up on ::1 first: the service holds its port

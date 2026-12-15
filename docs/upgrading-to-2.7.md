@@ -117,8 +117,11 @@ process an earlier version ran keeps running until it is stopped, with its sessi
 in a cookie that every program on 127.0.0.1 is sent: stop it with
 `cpersona dashboard --stop`.
 On a server with the remote dashboard, a plain-http `CPERSONA_DASHBOARD_PUBLIC_URL`
-(on localhost) now gets the same tab-held session; an https address keeps its
-cookie ([the dashboard](dashboard.md)).
+now has to name a loopback address itself (`http://127.0.0.1:<port>` or
+`http://[::1]:<port>`): `open_dashboard` refuses `http://localhost`, which a browser
+may reach on the address the server does not listen on. Such an address gets the
+same tab-held session; an https address keeps its cookie
+([the dashboard](dashboard.md)).
 
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
 started with the repository's `server.py` relays to the local service under

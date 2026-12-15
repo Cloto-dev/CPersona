@@ -292,6 +292,11 @@ class HeaderDoor:
     def session(self, value: str) -> tuple[Scope, str | None] | None:
         return session(value, self.db_path, self.bearer, key=self.key, seconds=self.seconds)
 
+    def holder(self, value: str) -> str:
+        """Whose a valid session is: the client it was opened for. Each client's pages
+        get a page key of their own, so one client cannot answer another's proofs."""
+        return _unb64(value.split(".")[1]).decode()
+
 
 def _header(headers: list, name: bytes) -> str:
     for k, v in headers:
@@ -447,7 +452,7 @@ def make_app(
                 return await as_json(send, 502, {"error": "The health check did not finish."}, renew)
             return await as_json(send, 200, out, renew)
         if path == "/api/key" and door is not None:
-            return await as_json(send, 200, {"key": door.page.text()}, renew)
+            return await as_json(send, 200, door.page.given(door.holder(value)), renew)
         code, out = await asyncio.to_thread(web.answer, db_path, path, q, name, viewer)
         return await as_json(send, code, out, renew)
 

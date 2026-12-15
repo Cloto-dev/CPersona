@@ -391,3 +391,41 @@ async def test_open_dashboard_says_it_is_deprecated_and_what_replaces_it():
     # would not reach that server, so the remote notice does not point at it.
     for text in (server._REMOTE_DEPRECATED, server._OPEN_REMOTE_DASHBOARD_DESCRIPTION):
         assert "only way to sign in" in text and "before 2.7" in text and "cpersona dashboard" not in text
+
+
+@pytest.mark.parametrize("answer", ["drip", "large"])
+def test_a_program_at_the_earlier_port_does_not_hold_the_stop_command(monkeypatch, answer):
+    # Any program may listen at the port an earlier version used. One that answers
+    # one byte at a time, or with a body without end, gets the command's read for
+    # a bounded time and size, then the command goes on.
+    monkeypatch.setattr(dashboard_cli, "EARLIER_ANSWER_SECONDS", 1.0)
+    done = threading.Event()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n")
+            try:
+                while not done.is_set():
+                    conn.sendall(b"{" if answer == "drip" else b"{" * 65536)
+                    time.sleep(0.2 if answer == "drip" else 0)
+            except OSError:
+                pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    out = {}
+    asker = threading.Thread(
+        target=lambda: out.update(answer=dashboard_cli._earlier_ask(listener.getsockname()[1], "/api/instance", {})),
+        daemon=True,
+    )
+    started = time.monotonic()
+    asker.start()
+    asker.join(timeout=10)
+    done.set()
+    listener.close()
+    assert not asker.is_alive(), "the command is still reading"
+    assert out["answer"] == (200, {}) and time.monotonic() - started < 5

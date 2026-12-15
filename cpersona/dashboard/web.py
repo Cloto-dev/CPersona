@@ -122,38 +122,53 @@ class PageKey:
     made for each start, so a page can tell that server from a program that took
     its address after it stopped.
 
-    The page asks for the key once per load, with its session (``/api/key``), and
-    keeps it in memory only. Before each request it sends a nonce to
-    ``/api/proof``, without the session, and sends nothing more unless the answer
-    is ``proof(nonce)``; it also seals what it keeps in the tab's storage with a
-    key derived from this one, so a page another program serves at the address
-    cannot read it. A proof needs no session: it tells nothing about the key, and
-    only a page that has the key can check it.
+    The page asks for its key once per load, with its session (``/api/key``), and
+    keeps it in memory only. Each holder of sessions (a client of the server) has a
+    key of its own, named by an id that tells nothing about it (``kid``), so one
+    client cannot answer another's proofs. Before each request the page sends the
+    id and a nonce to ``/api/proof``, without the session, and sends nothing more
+    unless the answer is ``proof(kid, nonce)``; it also seals what it keeps in the
+    tab's storage with a key derived from its own, so a page another program serves
+    at the address cannot read it. A proof needs no session: it tells nothing about
+    the key, and only a page that has the key can check it.
     """
 
     #: Labels the proof's input, so no proof is the seal key the page derives.
     DOMAIN = b"cpersona-dashboard-proof-v1"
-    #: The longest nonce a page sends.
+    #: The longest nonce, or key id, a page sends.
     NONCE_MAX = 64
 
     def __init__(self) -> None:
-        self.key = secrets.token_bytes(32)
+        self._master = secrets.token_bytes(32)
 
-    def text(self) -> str:
-        return base64.urlsafe_b64encode(self.key).decode().rstrip("=")
+    def _mac(self, label: bytes, value: str) -> bytes:
+        return hmac.new(self._master, label + b"\0" + value.encode(), hashlib.sha256).digest()
 
-    def proof(self, nonce: str) -> str | None:
+    def _key(self, kid: str) -> bytes:
+        return self._mac(b"cpersona-dashboard-page-v1", kid)
+
+    def given(self, holder: str = "") -> dict:
+        """``/api/key``: the key id and the key of ``holder``'s pages, the same for
+        each of its sessions while this server runs (a reload opens what it sealed)."""
+        kid = _b64(self._mac(b"cpersona-dashboard-kid-v1", holder))[:22]
+        return {"kid": kid, "key": _b64(self._key(kid))}
+
+    def proof(self, kid: str, nonce: str) -> str | None:
         """The answer to a page's nonce, or None for an empty, long or non-ASCII one."""
-        if not nonce or len(nonce) > self.NONCE_MAX or not nonce.isascii():
+        if not all(v and len(v) <= self.NONCE_MAX and v.isascii() for v in (kid, nonce)):
             return None
-        mac = hmac.new(self.key, self.DOMAIN + b"\0" + nonce.encode(), hashlib.sha256).digest()
-        return base64.urlsafe_b64encode(mac).decode().rstrip("=")
-
+        return _b64(hmac.new(self._key(kid), self.DOMAIN + b"\0" + nonce.encode(), hashlib.sha256).digest())
 
     def answer(self, q: dict) -> tuple[int, dict]:
-        """``/api/proof``: the proof of the nonce in ``n``, or 400."""
-        proof = self.proof(q.get("n", ""))
-        return (400, {"error": "Send a nonce of 1 to 64 ASCII characters as n."}) if proof is None else (200, {"proof": proof})
+        """``/api/proof``: the proof of the nonce in ``n`` under the key named ``k``, or 400."""
+        proof = self.proof(q.get("k", ""), q.get("n", ""))
+        if proof is None:
+            return _err(400, "Send a key id as k and a nonce as n, each of 1 to 64 ASCII characters.")
+        return 200, {"proof": proof}
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
 def _err(code: int, message: str) -> tuple[int, dict]:
@@ -354,7 +369,7 @@ def make_handler(
                         502, {"error": f"The health check did not finish: {e}"}
                     )
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
-            code, out = (200, {"key": page.text()}) if url.path == "/api/key" else answer(db_path, url.path, q, name)
+            code, out = (200, page.given()) if url.path == "/api/key" else answer(db_path, url.path, q, name)
             return self._json(code, out)
 
         def _refuse(self):

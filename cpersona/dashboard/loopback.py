@@ -95,13 +95,18 @@ class Door:
             return None
         return self._sign(now)
 
+    def holder(self, value: str) -> str:
+        """Whose a session is: the local service has one caller, so every page shares
+        its page key."""
+        return ""
+
     def session(self, value: str) -> tuple[Scope, str | None] | None:
         """The viewer a session token stands for, and a renewed token once half of
         it has passed (else None); None for one forged or expired."""
         until_text, _, mac = value.partition(".")
         # Digits only: int() would also take a sign, "_" and spaces, giving one
-        # token several spellings.
-        if not (until_text.isascii() and until_text.isdigit()):
+        # token several spellings; and few, since int() refuses thousands of them.
+        if not (until_text.isascii() and until_text.isdigit()) or len(until_text) > 12:
             return None
         until = int(until_text)
         if not hmac.compare_digest(mac.encode(), self._mac(until).encode()):

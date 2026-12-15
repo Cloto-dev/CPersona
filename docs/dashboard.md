@@ -95,13 +95,17 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   gets a session for it. On an https address the session is a cookie (HttpOnly,
   Secure, SameSite=Strict, sent only to `/dashboard/`) that lasts 30 days and is
   renewed once half of it has passed, so a bookmark of the page keeps working for
-  as long as it is used. The address must be https, or plain http on localhost,
-  where a browser would send a cookie to every program on the machine: there the
-  session is a token the tab keeps, for 8 hours, renewed while the page is used,
-  and signed with a key the server makes when it starts, so a restart ends it; the
-  page proves the server before each request, as the local one does. A
-  browser drops a Secure cookie from any other http address, so the tool refuses
-  one. Over HTTP the
+  as long as it is used. The address must be https, or plain http at a loopback
+  address written as one (`http://127.0.0.1:<port>` or `http://[::1]:<port>`).
+  The tool refuses `localhost`: a browser looks that name up on both ::1 and
+  127.0.0.1, and a program of another account could listen at the one the server
+  does not hold and be sent the link. On plain http a browser would send a cookie
+  to every program on the machine, so there the session is a token the tab keeps,
+  for 8 hours, renewed while the page is used, and signed with a key the server
+  makes when it starts, so a restart ends it; the page proves the server before
+  each request, as the local one does, with a key of its own for each client of
+  the server. A browser drops a Secure cookie from any other http address, so the
+  tool refuses one. Over HTTP the
   deprecated `open_dashboard` is, for now, the only way to sign in; a way that
   does not need it comes before 2.7.0, which removes the tool.
   - **Who sees what**: only the agents the client's grants let it read. Memories,

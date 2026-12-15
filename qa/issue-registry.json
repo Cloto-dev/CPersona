@@ -15925,6 +15925,22 @@
       "note": "Found by a security scan of 2.7.0a1 on 2026-12-08, from the code; the attack was not run.",
       "fix_note": "The points are kept under cp.points, with the picture's key and each point's id replaced by a 64-bit digest, so the browser holds no store name, folder, agent or memory id; what an earlier version kept under cp.layout is removed as the page loads, after the layout choice kept there has been carried over, and signing out removes the points. The digest is not keyed: it keeps a name from a reader who has not already guessed it. The page's origin also changes with each start (bug-967). Keeping a point under its id makes tests/test_dashboard_storage_keys.py::test_bug_999_the_network_points_are_kept_under_digests_not_names fail.",
       "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1048",
+      "summary": "(MEDIUM) The remote dashboard took http://localhost as a public address (cpersona/server.py _secure_origin), while the HTTP server listens on one address, 127.0.0.1 by default. A browser looks localhost up on both ::1 and 127.0.0.1 and tries ::1 first, and nothing kept another local account from listening at [::1] on the same port. Its program then received the page the person opened from a one-time link, read the link's code from the address, and exchanged it at 127.0.0.1 for a session that read every agent the client could read.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-15T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/server.py",
+      "pattern": "bug-1048: not",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Accept plain http only at a loopback address written as one, which the browser does not look up.",
+      "note": "Found by an independent review of the dashboard's sign-in on 2026-12-15, from the code and a socket test on macOS (a second socket took [::1] at the port while 127.0.0.1 was held, and a connection to localhost reached it); the attack was not run end to end. Present from 2.6.15a1.",
+      "fix_note": "open_dashboard refuses a plain-http CPERSONA_DASHBOARD_PUBLIC_URL unless its host is 127.0.0.1 or [::1], and its error names those forms and why localhost is refused. Accepting localhost again makes tests/test_dashboard_remote.py::test_the_tool_refuses_a_public_address_a_browser_would_drop_the_cookie_from fail.",
+      "fixed_in": "2.7.0a2"
     }
   ]
 }

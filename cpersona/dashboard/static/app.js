@@ -304,10 +304,12 @@ const subtle = globalThis.crypto?.subtle;
 const utf8 = new TextEncoder();
 const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64 = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
-let pageKey = null, sealKey = null, proving = null, locked = "";
-// The page stops sending, and drops the session and the tabs it kept.
-function lock() {
-  locked = signin("notProven");
+let pageKey = null, sealKey = null, kid = "", proving = null, locked = "";
+// The page stops sending, and drops the session and the tabs it kept. It asks for
+// its key only once a load: a page that did not get it never asks again, so it
+// never takes a key from a program that took the address since.
+function lock(message = signin("notProven")) {
+  locked = message;
   pageKey = sealKey = null;
   try { sessionStorage.removeItem("cp.token"); sessionStorage.removeItem("cp.tabs"); } catch {}
   return new Error(locked);
@@ -318,9 +320,10 @@ async function keyed() {
   if (!subtle) throw lock();
   let r;
   try { r = renewed(await fetch("api/key", authed())); } catch { throw lock(); }
-  if (r.status === 401) throw new Error(signin("noToken"));
+  if (r.status === 401) throw lock(signin("noToken"));
   const body = r.ok ? await r.json().catch(() => ({})) : {};
-  if (typeof body.key !== "string") throw lock();
+  if (typeof body.key !== "string" || typeof body.kid !== "string") throw lock();
+  kid = body.kid;
   pageKey = await subtle.importKey("raw", unb64(body.key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const seal = await subtle.sign("HMAC", pageKey, utf8.encode("cpersona-dashboard-seal-v1"));
   sealKey = await subtle.importKey("raw", seal, "AES-GCM", false, ["encrypt", "decrypt"]);
@@ -329,7 +332,7 @@ async function keyed() {
 async function prove() {
   const nonce = b64(crypto.getRandomValues(new Uint8Array(24)));
   let r;
-  try { r = await fetch("api/proof?" + new URLSearchParams({ n: nonce })); } catch { throw lock(); }
+  try { r = await fetch("api/proof?" + new URLSearchParams({ k: kid, n: nonce })); } catch { throw lock(); }
   const body = r.ok ? await r.json().catch(() => ({})) : {};
   const want = b64(new Uint8Array(await subtle.sign("HMAC", pageKey, utf8.encode("cpersona-dashboard-proof-v1\0" + nonce))));
   if (body.proof !== want) throw lock();
