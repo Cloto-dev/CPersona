@@ -9,6 +9,7 @@ one_service``); the rest drive the pieces directly.
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import http.server
 import json
 import logging
@@ -25,7 +26,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cpersona import config, entry, fileperms, health, proxy_stdio, server, service, session
+from cpersona import config, entry, fileperms, health, proxy_stdio, server, service, service_proof, session
 
 # --- which service a client uses ---------------------------------------------------
 
@@ -228,7 +229,8 @@ def _service_app(stopping=lambda: False, fails=False):
 
 async def _call(app, path="/mcp/", method="POST", headers=None, host=f"127.0.0.1:{PORT}"):
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url=f"http://{host}") as client:
+    # The Host header is set as given; the URL only has to parse.
+    async with httpx.AsyncClient(transport=transport, base_url=f"http://127.0.0.1:{PORT}") as client:
         return await client.request(method, path, headers={"host": host, **(headers or {})})
 
 
@@ -247,13 +249,20 @@ async def test_a_request_without_the_token_never_reaches_the_endpoint():
 
 @pytest.mark.asyncio
 async def test_a_request_naming_another_host_is_refused():
-    # A page that rebinds its own name to 127.0.0.1 sends its name as Host.
+    # A page that rebinds its own name to 127.0.0.1 sends its name as Host. Refused
+    # before the token is looked at, and on the proof route too, which is served
+    # without one.
     app, seen, _, _ = _service_app()
-    response = await _call(app, headers=_auth(), host=f"attacker.example:{PORT}")
-    assert response.status_code == 401
-    response = await _call(app, headers=_auth(), host="127.0.0.1:1")
-    assert response.status_code == 401
+    for host in (f"attacker.example:{PORT}", "127.0.0.1:1", f"127.0.0.1:{PORT}.attacker.example", "127.0.0.1", f"localhost.:{PORT}"):
+        response = await _call(app, headers=_auth(), host=host)
+        assert response.status_code == 421, host
+        response = await _call(app, path=service_proof.PATH, host=host)
+        assert response.status_code == 421, host
     assert seen == {}
+    # The loopback names, with this service's port, in any case.
+    for host in (f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}", f"LocalHost:{PORT}"):
+        response = await _call(app, headers=_auth(), host=host)
+        assert response.status_code == 200, host
 
 
 @pytest.mark.asyncio
@@ -266,6 +275,88 @@ async def test_a_request_from_a_web_page_on_another_site_is_refused():
     assert seen == {}
     response = await _call(app, headers=_auth(Origin=f"http://127.0.0.1:{PORT}"))
     assert response.status_code == 200
+
+
+# The proof for a nonce, computed here apart from cpersona/service_proof.py, so that a
+# change to what the service's answer covers fails here rather than moving both sides.
+def _proof_by_hand(token: str, nonce: bytes, port: int) -> str:
+    key = hmac.new(token.encode(), b"cpersona-proof-key-v1", hashlib.sha256).digest()
+    framed = b"".join(len(part).to_bytes(4, "big") + part for part in (b"cpersona-service-proof-v1", nonce, str(port).encode()))
+    return hmac.new(key, framed, hashlib.sha256).hexdigest()
+
+
+def test_the_proof_covers_the_token_the_nonce_and_the_port():
+    nonce = bytes(range(32))
+    assert service_proof.answer("service-token", nonce, 48999) == _proof_by_hand("service-token", nonce, 48999)
+    # Pinned: a relay and a service of different versions must agree on it.
+    assert service_proof.answer("service-token", nonce, 48999) == (
+        "14b87425aea1f8d63a9699560f9f35ff1de7643a7b78ac6ea3c95d46d452012a"
+    )
+    others = {
+        service_proof.answer("other-token", nonce, 48999),
+        service_proof.answer("service-token", bytes(32), 48999),
+        service_proof.answer("service-token", nonce, 48998),
+    }
+    assert len(others) == 3 and service_proof.answer("service-token", nonce, 48999) not in others
+    # Not keyed with the token itself: a value that meant something to a check
+    # keyed with the token would then be had for the asking.
+    plain = hmac.new(b"service-token", nonce, hashlib.sha256).hexdigest()
+    assert service_proof.answer("service-token", nonce, 48999) != plain
+
+
+@pytest.mark.asyncio
+async def test_the_proof_is_answered_without_the_token_and_is_not_use():
+    app, seen, activity, _ = _service_app()
+    before = activity.last
+    nonce = os.urandom(service_proof.NONCE_BYTES)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=f"http://127.0.0.1:{PORT}") as client:
+        response = await client.post(service_proof.PATH, content=nonce)
+    assert response.status_code == 200
+    assert response.text == _proof_by_hand(TOKEN, nonce, PORT)
+    # Nothing behind the door ran, and a proof does not keep the service from idling.
+    assert seen == {} and activity.last == before and activity.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_the_proof_is_the_only_path_served_without_the_token():
+    app, seen, _, stopped = _service_app()
+    for method, path in (
+        ("GET", "/api/v1/instance"),
+        ("POST", "/api/v1/stop"),
+        ("GET", "/api/v1/memories"),
+        ("POST", "/api/v1/batch"),
+        ("POST", f"{service_proof.PATH}/"),
+        ("POST", f"{service_proof.PATH}x"),
+        ("POST", "/api/v1/proo"),
+        ("POST", f"/mcp{service_proof.PATH}"),
+        ("POST", "/mcp/"),
+    ):
+        response = await _call(app, path=path, method=method)
+        assert response.status_code == 401, (method, path)
+    assert seen == {} and stopped == []
+
+
+@pytest.mark.asyncio
+async def test_the_proof_refuses_what_is_not_a_question_from_this_machine():
+    app, seen, _, _ = _service_app()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=f"http://127.0.0.1:{PORT}") as client:
+        for size in (0, 31, 33, 4096):
+            assert (await client.post(service_proof.PATH, content=b"x" * size)).status_code == 400, size
+        nonce = os.urandom(service_proof.NONCE_BYTES)
+        refused = await client.post(service_proof.PATH, content=nonce, headers={"Origin": "https://attacker.example"})
+        assert refused.status_code == 403
+        # Only POST; another method lands on the read API, which answers it as a
+        # refusal of the route and reads nothing.
+        assert (await client.get(service_proof.PATH)).status_code in (401, 405)
+    assert seen == {}
+    stopping_app, _, _, _ = _service_app(stopping=lambda: True)
+    transport = httpx.ASGITransport(app=stopping_app)
+    async with httpx.AsyncClient(transport=transport, base_url=f"http://127.0.0.1:{PORT}") as client:
+        # A client that proved this connection would send its request to a service
+        # about to close it.
+        assert (await client.post(service_proof.PATH, content=nonce)).status_code == 503
 
 
 @pytest.mark.asyncio
@@ -809,20 +900,23 @@ async def test_two_requests_that_fail_together_are_both_told_of_the_new_service(
     assert [a.message for a in answers] == [service.RESTARTED, service.RESTARTED]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("record", "stops"),
-    [(None, True), ({"token": "someone-else"}, True), ({"token": "mine"}, False)],
-)
-async def test_a_service_that_was_never_recorded_stops(monkeypatch, tmp_path, record, stops):
-    # A relay killed while it waited for the service it started leaves that service
-    # unrecorded; it must not stay on as a second writer nobody can find.
+def test_a_service_records_itself_and_removes_only_its_own_record(monkeypatch, tmp_path):
+    # The service writes its record once it listens, so no relay killed while it
+    # waits can leave it running unrecorded; and it removes the record as it ends,
+    # but not one another service wrote.
     monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
-    if record is not None:
-        service._write_info("k", {"key": "k", "port": 1, "pid": 1, **record})
-    stopped = []
-    await asyncio.wait_for(server._record_watch("k", "mine", lambda: stopped.append(1), grace=0.01), 2)
-    assert stopped == ([1] if stops else [])
+    monkeypatch.setenv("CPERSONA_DB_PATH", str(tmp_path / "a.db"))
+    service.advertise("k", 4321, "mine", "salt", {"CPERSONA_DB_PATH": "d"})
+    info = service._read_info("k")
+    assert info["pid"] == os.getpid() and info["port"] == 4321 and info["token"] == "mine"
+    assert info["salt"] == "salt" and info["settings"] == {"CPERSONA_DB_PATH": "d"}
+    assert info["version"] == service.__version__ and info["store"] == str(tmp_path / "a.db")
+    assert service._proves(info)
+    service.withdraw("k", "someone-else")
+    assert service._read_info("k") is not None
+    service.withdraw("k", "mine")
+    assert service._read_info("k") is None
+    service.withdraw("k", "mine")  # nothing left to remove
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows does not let a process remove its working directory")
@@ -992,7 +1086,13 @@ def test_clients_of_one_store_share_one_service(isolated, monkeypatch):
     info = json.loads((open(os.path.join(isolated["CPERSONA_SERVICE_DIR"], f"{first.key}.json")).read()))
     if os.name != "nt":
         assert oct(os.stat(os.path.join(isolated["CPERSONA_SERVICE_DIR"], f"{first.key}.json")).st_mode & 0o777) == "0o600"
-    assert info["token"] == first.token
+    # Recorded by the service itself: its own process id (on Windows the relay starts
+    # a launcher, and in a virtual environment the service is the child of another
+    # process), and the mark of a service that proves itself.
+    assert info["token"] == first.token and info["pid"] == first.pid and service._proves(info)
+    assert service.instance(info["port"], first.token)["pid"] == first.pid
+    # It does not answer as the service to a client without its token.
+    assert service._probe(info["port"], "another-token") == (service.ABSENT, None)
 
     with pytest.raises(service.SettingsMismatch, match="CPERSONA_MAX_MEMORIES") as caught:
         service.ensure(isolated | {"CPERSONA_MAX_MEMORIES": "7"})
@@ -1011,6 +1111,11 @@ def test_clients_of_one_store_share_one_service(isolated, monkeypatch):
     monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.5)
     assert service.ensure(isolated).pid == first.pid
     assert service.stop(first.key) == [first.key]
+    # It removes its record as it ends.
+    deadline = time.monotonic() + 10
+    while service._read_info(first.key) is not None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert service._read_info(first.key) is None
     # A stopping or stopped service is not reused: the next client gets a new one,
     # once the stopping one has let go of the store.
     third = service.ensure(isolated)
@@ -1020,11 +1125,16 @@ def test_clients_of_one_store_share_one_service(isolated, monkeypatch):
 # --- the service records ------------------------------------------------------------
 
 
-def _record(env, port, *, pid=None, token="t", salt="s"):
-    """Write the record a started service would have, for ``env``'s store."""
+def _record(env, port, *, pid=None, token="t", salt="s", proves=True):
+    """Write the record a started service would have, for ``env``'s store.
+
+    ``proves=False`` writes it as the relay of a version before services recorded
+    themselves did: without the mark that the service answers proofs.
+    """
     key = service.service_key(service.store_path(env))
     fileperms.makedirs_private(service.service_dir())
-    service._write_info(key, {"key": key, "port": port, "pid": os.getpid() if pid is None else pid, "token": token, "salt": salt})
+    info = {"key": key, "port": port, "pid": os.getpid() if pid is None else pid, "token": token, "salt": salt}
+    service._write_info(key, info | ({"proof": service_proof.VERSION} if proves else {}))
     return key
 
 
@@ -1193,7 +1303,6 @@ def test_a_second_service_for_a_store_exits_before_opening_it(isolated):
                 "CPERSONA_TRANSPORT": "local-service",
                 "CPERSONA_SERVICE_TOKEN": "t",
                 "CPERSONA_SERVICE_KEY": key,
-                "CPERSONA_HTTP_PORT": str(service._free_port()),
             },
             capture_output=True,
             text=True,
@@ -1220,21 +1329,40 @@ def test_a_process_number_that_names_a_group_is_never_alive():
 class _Listener:
     """A loopback HTTP server answering every request with ``body``; it records them.
 
-    ``delay_first`` holds the first answer back that long, as a service busy with
+    It proves itself as the service holding ``token`` (cpersona/service_proof.py),
+    recording each proof it gives in ``proofs`` apart from ``requests``; with
+    ``token=None`` it cannot, and answers the proof request as any other, as a
+    program that took a service's port would. ``delay_first`` holds the first
+    answer to a request other than a proof back that long, as a service busy with
     something else would.
     """
 
-    def __init__(self, body, delay_first=0.0):
+    def __init__(self, body, delay_first=0.0, token="t", on_request=None):
         self.requests = []
+        self.proofs = []
         listener = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            # Keeps the connection, as the service does: a proven connection carries
+            # the requests that follow on it.
+            protocol_version = "HTTP/1.1"
+
             def _answer(self):
-                listener.requests.append((self.command, self.path, dict(self.headers)))
                 # Read what was sent before answering. A socket closed with bytes
                 # still unread is reset, and the reset can reach the client before
                 # it has read the answer.
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path == service_proof.PATH and token is not None:
+                    listener.proofs.append(dict(self.headers))
+                    data = service_proof.answer(token, sent, listener.port).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                listener.requests.append((self.command, self.path, dict(self.headers)))
+                if on_request is not None:
+                    on_request(listener.requests[-1])
                 if len(listener.requests) == 1 and delay_first:
                     time.sleep(delay_first)
                 data = json.dumps(body).encode()
@@ -1339,38 +1467,75 @@ def stand_in(monkeypatch):
             child.proc.wait(5)
 
 
-# A service as far as a relay can tell: it answers /api/v1/instance as the service it
-# was started as, and stops when asked.
+# A service as far as a relay can tell: it holds the store's liveness lock, listens on
+# a port it bound itself, records itself there, proves itself, answers
+# /api/v1/instance as the service it was started as with a version
+# (STAND_IN_VERSION, else this package's), stops when asked unless STAND_IN_STOPS
+# is "0", and removes its record as it ends. With STAND_IN_PROVES "0" it is a
+# service of a version before services proved themselves (2.7.0a1): it answers the
+# proof route 404 and its record does not carry the mark.
 _STAND_IN = r"""
-import http.server, json, os, threading
+import http.server, json, os, sys, threading
+from cpersona import service, service_proof
+key, token = os.environ["CPERSONA_SERVICE_KEY"], os.environ["CPERSONA_SERVICE_TOKEN"]
+held = service.hold_liveness(key)
+if held is None:
+    sys.exit(1)
+settings = json.loads(os.environ["CPERSONA_SERVICE_SETTINGS"])
 answer = {
     "service": "cpersona",
-    "key": os.environ["CPERSONA_SERVICE_KEY"],
-    "settings": json.loads(os.environ["CPERSONA_SERVICE_SETTINGS"]),
+    "key": key,
+    "settings": settings,
     "idle_minutes": 1,
+    "version": os.environ.get("STAND_IN_VERSION", service.__version__),
 }
+stops = os.environ.get("STAND_IN_STOPS", "1") == "1"
+proves = os.environ.get("STAND_IN_PROVES", "1") == "1"
 class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        data = json.dumps(answer).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+    protocol_version = "HTTP/1.1"
+    def _send(self, data, kind, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+    def do_GET(self):
+        self._send(json.dumps(answer).encode(), "application/json")
     def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == service_proof.PATH:
+            if proves:
+                self._send(service_proof.answer(token, body, self.server.server_address[1]).encode(), "text/plain")
+            else:
+                self._send(b"{}", "application/json", 404)
+            return
         self.do_GET()
-        threading.Thread(target=self.server.shutdown).start()
+        if stops:
+            threading.Thread(target=self.server.shutdown).start()
     def log_message(self, *args):
         pass
-http.server.HTTPServer(("127.0.0.1", int(os.environ["CPERSONA_HTTP_PORT"])), Handler).serve_forever()
+httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+service.advertise(key, httpd.server_address[1], token, os.environ["CPERSONA_SERVICE_SALT"], settings)
+if not proves:
+    record = service._read_info(key)
+    del record["proof"]
+    service._write_info(key, record)
+httpd.serve_forever()
+service.withdraw(key, token)
 """
+_VERSIONED_STAND_IN = _STAND_IN
 
 
 def test_a_started_service_is_recorded_with_its_idle_period(isolated, stand_in):
     use, children = stand_in
     use(_STAND_IN)
     first = service.ensure(isolated)
-    assert first.started and first.idle_minutes == 1 and first.pid == children[0].pid
+    # The process id is the one the service recorded, its own (on Windows the
+    # process the relay started is a launcher).
+    info = service._read_info(first.key)
+    assert first.started and first.idle_minutes == 1 and first.pid == info["pid"]
+    if os.name != "nt":
+        assert first.pid == children[0].pid
     again = service.ensure(isolated)
     assert (again.started, again.url, again.idle_minutes) == (False, first.url, 1)
     assert len(children) == 1
@@ -1405,44 +1570,30 @@ def _has_ended(child, within: float = 5.0) -> bool:
     return True
 
 
-# A stand-in that holds the store's liveness lock as a service does, answers with a
-# version (STAND_IN_VERSION, else this package's), and stops when asked unless
-# STAND_IN_STOPS is "0".
-_VERSIONED_STAND_IN = r"""
-import http.server, json, os, sys, threading
-from cpersona import service
-key = os.environ["CPERSONA_SERVICE_KEY"]
-held = service.hold_liveness(key)
-if held is None:
-    sys.exit(1)
-answer = {
-    "service": "cpersona",
-    "key": key,
-    "settings": json.loads(os.environ["CPERSONA_SERVICE_SETTINGS"]),
-    "idle_minutes": 1,
-    "version": os.environ.get("STAND_IN_VERSION", service.__version__),
-}
-stops = os.environ.get("STAND_IN_STOPS", "1") == "1"
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        data = json.dumps(answer).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-    def do_POST(self):
-        self.do_GET()
-        if stops:
-            threading.Thread(target=self.server.shutdown).start()
-    def log_message(self, *args):
-        pass
-http.server.HTTPServer(("127.0.0.1", int(os.environ["CPERSONA_HTTP_PORT"])), Handler).serve_forever()
-"""
-
-
 def _port(found) -> int:
     return int(found.url.rsplit(":", 1)[1].split("/", 1)[0])
+
+
+def _start_2_7_0a1(env, extra=None):
+    """Start the stand-in as the 2.7.0a1 service of ``env``'s store: under that
+    version's key, unable to prove itself. Returns once it has recorded itself."""
+    fileperms.makedirs_private(service.service_dir())
+    store = service.store_path(env)
+    legacy, token = service.legacy_keys(store)[0], "a1-token"
+    child = env | (extra or {}) | {
+        "STAND_IN_VERSION": "2.7.0a1",
+        "STAND_IN_PROVES": "0",
+        "CPERSONA_SERVICE_KEY": legacy,
+        "CPERSONA_SERVICE_TOKEN": token,
+        "CPERSONA_SERVICE_SALT": "s",
+        "CPERSONA_SERVICE_SETTINGS": "{}",
+    }
+    service._spawn(child, service.log_path(legacy))
+    deadline = time.monotonic() + 30
+    while (service._read_info(legacy) or {}).get("token") != token:
+        assert time.monotonic() < deadline, service._log_tail(legacy)
+        time.sleep(0.05)
+    return legacy
 
 
 def test_an_older_version_s_service_is_stopped_and_replaced(isolated, stand_in, monkeypatch):
@@ -1479,7 +1630,8 @@ def test_an_older_service_that_does_not_stop_gets_no_second_beside_it(isolated, 
     monkeypatch.setattr(service, "_liveness_held", lambda key: looks.append(key) or real_held(key))
     with pytest.raises(service.ServiceError, match="has not stopped yet"):
         service.ensure(isolated, patient=False)
-    assert looks.count(old.key) == 1
+    # Once to find that a service runs, once to see whether it has ended: no wait.
+    assert looks.count(old.key) == 2
     assert len(children) == 1 and children[0].alive()
 
 
@@ -1487,13 +1639,12 @@ def test_a_2_7_0a1_service_of_the_store_is_stopped_before_this_version_starts(is
     use, children = stand_in
     use(_VERSIONED_STAND_IN)
     monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
-    fileperms.makedirs_private(service.service_dir())
     store = service.store_path(isolated)
-    legacy = service.legacy_keys(store)[0]
-    old = service._start(legacy, store, service.store_settings(isolated), isolated | {"STAND_IN_VERSION": "2.7.0a1"}, None)
-    assert service._liveness_held(legacy) and os.path.exists(service._info_path(legacy))
+    legacy = _start_2_7_0a1(isolated)
+    old = service._read_info(legacy)
+    assert service._liveness_held(legacy) and not service._proves(old)
     new = service.ensure(isolated)
-    assert new.started and new.key == service.service_key(store) and new.pid != old.pid
+    assert new.started and new.key == service.service_key(store) and new.pid != old["pid"]
     assert _has_ended(children[0])
     assert not os.path.exists(service._info_path(legacy))
 
@@ -1522,12 +1673,7 @@ def test_a_relay_holds_the_2_7_0a1_start_lock_while_it_looks_and_starts(isolated
 def test_a_2_7_0a1_service_that_does_not_stop_gets_no_second_beside_it(isolated, stand_in, monkeypatch):
     use, children = stand_in
     use(_VERSIONED_STAND_IN)
-    fileperms.makedirs_private(service.service_dir())
-    store = service.store_path(isolated)
-    legacy = service.legacy_keys(store)[0]
-    service._start(
-        legacy, store, service.store_settings(isolated), isolated | {"STAND_IN_VERSION": "2.7.0a1", "STAND_IN_STOPS": "0"}, None
-    )
+    legacy = _start_2_7_0a1(isolated, {"STAND_IN_STOPS": "0"})
     monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.5)
     with pytest.raises(service.ServiceError, match="earlier version"):
         service.ensure(isolated)
@@ -1553,17 +1699,20 @@ def test_a_service_that_never_answers_is_ended_at_the_deadline(isolated, stand_i
     assert _has_ended(children[0])
 
 
-def test_a_service_that_could_not_be_recorded_is_ended(isolated, stand_in, monkeypatch):
-    use, children = stand_in
-    use(_STAND_IN)
-
-    def unwritable(key, info):
-        raise PermissionError(13, "Permission denied", service._info_path(key))
-
-    monkeypatch.setattr(service, "_write_info", unwritable)
-    with pytest.raises(service.ServiceError, match="could not use its directory"):
+def test_a_service_that_cannot_record_itself_does_not_serve(isolated, monkeypatch):
+    # No relay could find it: it would hold the store with nobody using it, and the
+    # next relay would start a second writer. A real service, whose record's name
+    # is taken by a directory it cannot replace.
+    key = service.service_key(service.store_path(isolated))
+    fileperms.makedirs_private(service.service_dir())
+    os.mkdir(service._info_path(key))
+    started = []
+    real_spawn = service._spawn
+    monkeypatch.setattr(service, "_spawn", lambda env, log: started.append(real_spawn(env, log)) or started[-1])
+    with pytest.raises(service.ServiceError, match="did not start"):
         service.ensure(isolated)
-    assert _has_ended(children[0])
+    assert len(started) == 1 and _has_ended(started[0], within=10.0)
+    assert not service._liveness_held(key)
 
 
 @pytest.fixture
@@ -1643,9 +1792,9 @@ def test_a_retry_looks_once_where_the_first_attempt_waits(isolated, no_spawn, mo
     probes, looks = [], []
     real_probe, real_held = service._probe, service._liveness_held
 
-    def probe(port, token, connection=None, timeout=None):
+    def probe(port, token, connection=None, timeout=None, proven=True):
         probes.append(timeout)
-        return real_probe(port, token, connection, timeout)
+        return real_probe(port, token, connection, timeout, proven)
 
     monkeypatch.setattr(service, "_probe", probe)
     monkeypatch.setattr(service, "_liveness_held", lambda key: looks.append(key) or real_held(key))
@@ -1661,24 +1810,30 @@ def test_a_retry_looks_once_where_the_first_attempt_waits(isolated, no_spawn, mo
     os.remove(service._info_path(key))
     with pytest.raises(service.ServiceError, match="has no record"):
         service.ensure(isolated, patient=patient)
-    # Looks at this store's lock; the relay also looks once at the lock a 2.7.0a1
-    # service of the store would hold (bug-1040), which is not a wait.
+    # Looks at this store's lock to find whether a service runs, and once more to
+    # see whether it has ended, with no wait between unless patient; the relay also
+    # looks once at the lock a 2.7.0a1 service of the store would hold (bug-1040),
+    # which is not a wait.
     looks = [k for k in looks if k == key]
-    assert len(looks) > 1 if patient else len(looks) == 1
+    assert len(looks) > 2 if patient else len(looks) == 2
     assert no_spawn == []
 
 
-def test_a_service_answering_with_another_key_is_not_used(isolated, no_spawn):
-    # A port can be taken by another service after the recorded one stopped.
+def test_a_service_answering_with_another_key_is_not_used(isolated, no_spawn, monkeypatch, alive):
+    # What proves itself on the recorded port but answers as the service of another
+    # store is not this store's: the client is not sent there, and no second
+    # service is started while this store's runs.
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.2)
+    alive()
     key = service.service_key(service.store_path(isolated))
     listener = _Listener(_answer_for(isolated, key) | {"key": "0" * 16})
     try:
         _record(isolated, listener.port)
-        with pytest.raises(service.ServiceError, match="could not be started"):
+        with pytest.raises(service.ServiceError, match="does not answer as this store's service"):
             service.ensure(isolated)
     finally:
         listener.close()
-    assert len(no_spawn) == 1
+    assert len(listener.proofs) == 1 and no_spawn == []
 
 
 @pytest.mark.parametrize("record", ["missing", "nothing listens", "another key"])
@@ -1823,13 +1978,16 @@ def test_loopback_calls_never_go_through_a_configured_proxy(isolated, proxied):
         assert found is not None and found["key"] == key
         _record(isolated, listener.port)
         assert service.stop() == [key]
-        local = proxy_stdio.Target(url=f"http://127.0.0.1:{listener.port}/mcp/", token="t", trust_env=False)
+        local = proxy_stdio.Target(url=f"http://127.0.0.1:{listener.port}/mcp/", token="t", trust_env=False, prove=True)
 
         async def post():
             async with proxy_stdio.http_client(local) as client:
                 return await client.post(local.url, content=b"{}")
 
         assert asyncio.run(post()).status_code == 200
+        # A service of a version that cannot prove itself is still reached directly.
+        _record(isolated, listener.port, proves=False)
+        assert service.stop() == [key]
     finally:
         listener.close()
     assert [request[:2] for request in listener.requests] == [
@@ -1837,7 +1995,12 @@ def test_loopback_calls_never_go_through_a_configured_proxy(isolated, proxied):
         ("GET", "/api/v1/instance"),
         ("POST", "/api/v1/stop"),
         ("POST", "/mcp/"),
+        ("GET", "/api/v1/instance"),
+        ("POST", "/api/v1/stop"),
     ]
+    # The first four each on a connection of its own, proven before the request was
+    # sent on it; the last two on connections that are not, as that version asks.
+    assert len(listener.proofs) == 4
     assert proxied.connections == 0
 
 
@@ -1971,38 +2134,97 @@ def test_a_service_directory_that_cannot_be_made_is_reported_to_the_client(isola
 # --- who answers on the recorded port -----------------------------------------------
 
 
-def test_a_reader_that_takes_any_settings_does_not_take_a_stranger_on_the_recorded_port(isolated, no_spawn):
+def test_a_stranger_on_the_recorded_port_is_sent_nothing_after_the_service_stopped(isolated, no_spawn):
+    # bug-1003: the service stopped and left its record; another program took its
+    # port and answers as the store's service would, with the key anyone can work
+    # out. No service holds the store, so the port is not even asked: a service of
+    # its own is started (refused here).
     key = service.service_key(service.store_path(isolated))
-    # The service stopped and left its record; another program took its port and
-    # answers as the store's service would, with the key anyone can work out.
-    stranger = _Listener({"service": "cpersona", "key": key, "settings": {}, "idle_minutes": 30})
+    stranger = _Listener({"service": "cpersona", "key": key, "settings": {}, "idle_minutes": 30}, token=None)
     try:
         _record(isolated, stranger.port)
-        with pytest.raises(service.ServiceError):
-            service.ensure(isolated, any_settings=True)
-        assert stranger.requests  # it was asked, and not taken: a service of its own was started
-        assert len(no_spawn) == 1
+        for any_settings in (True, False):
+            with pytest.raises(service.ServiceError, match="could not be started"):
+                service.ensure(isolated, any_settings=any_settings)
+        assert stranger.requests == [] and stranger.proofs == []
+        assert len(no_spawn) == 2
     finally:
         stranger.close()
-    # The service the record names answers with the digests the record holds, and
-    # is taken whatever its settings.
+
+
+def test_a_stranger_on_the_recorded_port_is_never_sent_the_token(isolated, no_spawn, monkeypatch, alive):
+    # A service holds the store but what answers on the recorded port does not prove
+    # it holds the record's token: it is sent the proof question and nothing else,
+    # and no second service is started beside the running one.
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.2)
+    alive()
+    key = service.service_key(service.store_path(isolated))
+    stranger = _Listener({"service": "cpersona", "key": key, "settings": {}, "idle_minutes": 30}, token=None)
+    try:
+        _record(isolated, stranger.port, token="the-token")
+        with pytest.raises(service.ServiceError, match="does not answer as this store's service"):
+            service.ensure(isolated, any_settings=True)
+    finally:
+        stranger.close()
+    assert [request[:2] for request in stranger.requests] == [("POST", service_proof.PATH)]
+    assert "the-token" not in json.dumps(stranger.requests) and no_spawn == []
+    # The service the record names proves itself, and is taken whatever its settings.
     digest = service.settings_digest({"CPERSONA_MAX_MEMORIES": "7"}, "s")
     own = _Listener({"service": "cpersona", "key": key, "settings": digest, "idle_minutes": 30})
     try:
-        service._write_info(key, {"key": key, "port": own.port, "pid": os.getpid(), "token": "t", "salt": "s", "settings": digest})
+        _record(isolated, own.port)
         found = service.ensure(isolated, any_settings=True)
         assert found.url == f"http://127.0.0.1:{own.port}/mcp/" and not found.started
-        assert len(no_spawn) == 1
+        assert len(own.proofs) == 1 and no_spawn == []
     finally:
         own.close()
 
 
-def test_a_start_does_not_take_what_answers_on_the_port_before_its_service_does(isolated, monkeypatch):
+def test_a_service_of_a_version_that_cannot_prove_itself_is_asked_to_stop(isolated, no_spawn, monkeypatch, alive):
+    # Its record was written by the relay of an earlier version, without the mark of
+    # a service that proves itself. It is replaced as an older version's service is:
+    # asked to stop with its own token, and nothing else is sent to it.
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    fd = alive()
+
+    def on_request(request):
+        if request[:2] == ("POST", "/api/v1/stop"):
+            os.close(fd)  # the service lets go of the store as it ends
+
+    old = _Listener({"stopping": True}, token=None, on_request=on_request)
+    try:
+        _record(isolated, old.port, token="old-token", proves=False)
+        with pytest.raises(service.ServiceError, match="could not be started"):
+            service.ensure(isolated)
+    finally:
+        old.close()
+    assert [request[:2] for request in old.requests] == [("POST", "/api/v1/stop")]
+    assert old.requests[0][2]["Authorization"] == "Bearer old-token"
+    assert len(no_spawn) == 1
+
+
+def test_a_service_of_a_version_that_cannot_prove_itself_and_does_not_stop_gets_no_second(isolated, no_spawn, monkeypatch, alive):
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.3)
+    alive()
+    old = _Listener({"stopping": True}, token=None)
+    try:
+        _record(isolated, old.port, token="old-token", proves=False)
+        with pytest.raises(service.ServiceError, match="has not stopped yet"):
+            service.ensure(isolated)
+    finally:
+        old.close()
+    assert no_spawn == []
+
+
+def test_a_start_sends_nothing_until_its_service_has_recorded_itself(isolated, monkeypatch):
+    # bug-964, bug-1019: the relay used to pick the port and ask it, with the new
+    # service's token, until the service answered; whatever bound the port first
+    # received the token. Now the relay talks to no port until a record carrying
+    # the token it gave appears -- not to the one a stale record names -- and ends
+    # a service that never records itself.
     key = service.service_key(service.store_path(isolated))
-    # The port was free when it was chosen; another program bound it before the
-    # service did, and answers with the store's key.
-    stranger = _Listener({"service": "cpersona", "key": key, "settings": {}, "idle_minutes": 30})
-    ended = []
+    stranger = _Listener({"service": "cpersona", "key": key, "settings": {}, "idle_minutes": 30}, token=None)
+    ended, given = [], {}
 
     class Child:
         pid = 4242
@@ -2013,25 +2235,32 @@ def test_a_start_does_not_take_what_answers_on_the_port_before_its_service_does(
         def end(self):
             ended.append(self.pid)
 
-    monkeypatch.setattr(service, "_free_port", lambda: stranger.port)
-    monkeypatch.setattr(service, "_spawn", lambda env, log: Child())
+    def spawn(env, log):
+        given.update(env)
+        return Child()
+
+    monkeypatch.setattr(service, "_spawn", spawn)
     monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.5)
     try:
+        _record(isolated, stranger.port, token="a-service-that-ended")
         with pytest.raises(service.ServiceError, match="did not start"):
-            service.ensure(isolated)
+            service.ensure(isolated | {"CPERSONA_HTTP_PORT": str(stranger.port), "CPERSONA_HTTP_HOST": "0.0.0.0"})
     finally:
         stranger.close()
-    assert stranger.requests and ended == [4242]
-    assert not os.path.exists(os.path.join(service.service_dir(), f"{key}.json"))
+    assert stranger.requests == [] and stranger.proofs == [] and ended == [4242]
+    # The service picks its own address; the client's HTTP settings are not passed.
+    assert "CPERSONA_HTTP_PORT" not in given and "CPERSONA_HTTP_HOST" not in given
+    assert given["CPERSONA_SERVICE_TOKEN"] != "a-service-that-ended" and given["CPERSONA_SERVICE_SALT"]
 
 
 def test_the_service_list_leaves_out_what_tells_a_service_apart(isolated):
     key = service.service_key(service.store_path(isolated))
     fileperms.makedirs_private(service.service_dir())
     digest = service.settings_digest({"CPERSONA_MAX_MEMORIES": "7"}, "s")
-    service._write_info(key, {"key": key, "port": 1, "pid": os.getpid(), "token": "t", "salt": "s", "settings": digest})
+    service._write_info(
+        key, {"key": key, "port": 1, "pid": os.getpid(), "token": "t", "salt": "s", "settings": digest, "proof": 1}
+    )
     rows = service.known_services()
     assert [row["key"] for row in rows] == [key] and rows[0]["running"] is False
-    # The digests prove the service to a reader that compares no settings; the
-    # token, the salt and they stay in the owner-only record.
+    # The token, the salt and the digests stay in the owner-only record.
     assert not {"token", "salt", "settings"} & set(rows[0])

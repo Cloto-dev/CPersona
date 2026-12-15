@@ -730,18 +730,17 @@ class ServiceStore:
         the service had stopped, or said it is stopping before reading it."""
         import httpx
 
-        from cpersona import service
+        from cpersona import service, service_proof
 
         def once():
             svc = self._reader.connect()
-            return httpx.request(
+            # On a proven connection, never through a proxy: either would otherwise
+            # receive the service's token and the records (cpersona/service_proof.py).
+            return service_proof.request(
                 method,
                 svc.url.rsplit("/mcp/", 1)[0] + "/api/v1/" + route,
-                headers={"Authorization": f"Bearer {svc.token}"},
+                svc.token,
                 timeout=REQUEST_TIMEOUT_SECS,
-                # The request goes to this machine; a proxy named in the environment
-                # would otherwise receive the service's token and the records.
-                trust_env=False,
                 **request,
             )
 

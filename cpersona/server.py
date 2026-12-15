@@ -66,6 +66,7 @@ from cpersona._vendored_mcp_common.mcp_utils import ToolRegistry, install_mgp_va
 from cpersona._vendored_mcp_common.validation import validate_int, validate_str
 
 from cpersona import service
+from cpersona import service_proof
 from cpersona import session
 from cpersona import tasks
 from cpersona import tool_surface
@@ -4742,20 +4743,26 @@ _CONNECTION_NAME = re.compile(r"[0-9a-f]{8,64}")
 class LocalServiceMiddleware:
     """The local service's door (docs/LOCAL_SERVICE_DESIGN.md, "What the service accepts").
 
-    Every request carries the service's token, which only the owner's relays can
-    read (the service directory is owner-only). The Host header must name the
-    loopback address, so a web page that rebinds a name of its own to 127.0.0.1
-    cannot reach the service through the person's browser, and an Origin header
-    must not name another site (the HTTP transport's check). The relay's connection
-    name becomes the bucket of callers that declare no session key, and with an
-    ACL configured every request is the reserved "local" principal, as the stdio
-    process it replaces was.
+    The Host header must name this service's loopback address and port, or the
+    request is refused (421) before anything else is looked at, so a web page that
+    rebinds a name of its own to 127.0.0.1 cannot reach the service through the
+    person's browser, not even its unauthenticated proof route. Every other request
+    carries the service's token, which only the owner's relays can read (the
+    service directory is owner-only), and an Origin header must not name another
+    site (the HTTP transport's check). The relay's connection name becomes the
+    bucket of callers that declare no session key, and with an ACL configured every
+    request is the reserved "local" principal, as the stdio process it replaces was.
+
+    The proof route (cpersona/service_proof.py) is the one path served without the
+    token: it is how a client tells this service from another program on its port
+    before it sends the token. It is not use, so it does not keep the service from
+    stopping when idle.
     """
 
     def __init__(self, app, token: str, port: int, activity: _Activity):
         self.app = app
         self.token = token.encode("utf-8")
-        self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
         self.activity = activity
 
     async def __call__(self, scope, receive, send):
@@ -4767,14 +4774,20 @@ class LocalServiceMiddleware:
                 await send({"type": "websocket.close", "code": 1008})
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
-        token = _bearer_credential(headers.get("authorization", ""))
-        if (
-            headers.get("host", "") not in self.hosts
-            or not token
-            or not hmac.compare_digest(token.encode("utf-8"), self.token)
-        ):
-            from starlette.responses import JSONResponse
+        from starlette.responses import JSONResponse
 
+        if headers.get("host", "").lower() not in self.hosts:
+            await JSONResponse(
+                {"error": "This service answers only requests addressed to its own loopback address."},
+                status_code=421,
+            )(scope, receive, send)
+            return
+        if scope.get("path") == service_proof.PATH:
+            refusal = _foreign_origin_refusal(headers)
+            await (refusal or self.app)(scope, receive, send)
+            return
+        token = _bearer_credential(headers.get("authorization", ""))
+        if not token or not hmac.compare_digest(token.encode("utf-8"), self.token):
             await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
             return
         # The Origin check the HTTP transport makes with credentials, as the MCP
@@ -4815,7 +4828,7 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
     """
     from starlette.applications import Starlette
     from starlette.middleware import Middleware
-    from starlette.responses import JSONResponse
+    from starlette.responses import JSONResponse, PlainTextResponse
     from starlette.routing import Mount, Route
 
     async def instance(_request):
@@ -4839,6 +4852,16 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
         stop()
         return JSONResponse({"stopping": True})
 
+    async def prove(request):
+        if stopping():
+            # A client that proves this connection would send its request to a
+            # service about to close it.
+            return JSONResponse({"service": "cpersona", "stopping": True}, status_code=503)
+        nonce = await request.body()
+        if len(nonce) != service_proof.NONCE_BYTES:
+            return JSONResponse({"error": f"the body is a nonce of {service_proof.NONCE_BYTES} bytes"}, status_code=400)
+        return PlainTextResponse(service_proof.answer(token, nonce, port))
+
     async def mcp(scope, receive, send):
         if stopping():
             # A service on its way out runs nothing more: the relay takes this
@@ -4852,7 +4875,7 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
         dashboard_api.caller_viewer,
         _dashboard_health,
         local=True,
-        beside={"instance": ("GET", "HEAD"), "stop": ("POST",)},
+        beside={"instance": ("GET", "HEAD"), "stop": ("POST",), "proof": ("POST",)},
         # Only here. An HTTP server mounts the same app without it, so a write
         # route on a public address waits for the review of how callers sign in.
         writes=_batch_writes,
@@ -4869,6 +4892,7 @@ def _build_local_service_app(token: str, port: int, mcp_endpoint, lifespan, acti
         routes=[
             Route("/api/v1/instance", instance, methods=["GET"]),
             Route("/api/v1/stop", stop_service, methods=["POST"]),
+            Route(service_proof.PATH, prove, methods=["POST"]),
             # After the two routes above, which it would otherwise answer 404 for.
             Mount(dashboard_api.PREFIX, app=api),
             Mount("/mcp", app=mcp),
@@ -4894,24 +4918,6 @@ async def _idle_watch(activity: _Activity, stop, limit: float, interval: float =
             logger.info("Local service idle for %.0f minute(s); stopping", limit / 60)
             stop()
             return
-
-
-async def _record_watch(key: str, token: str, stop, grace: float) -> None:
-    """Stop the service if, ``grace`` seconds after it started, its record does not
-    name it.
-
-    The relay that starts a service records it once it answers, and ends it if
-    starting fails. A relay killed by a signal while it waits does neither, and the
-    service would run unrecorded: no relay finds it, `cpersona service stop` does
-    not list it, and the next relay starts a second writer on the same store. Its
-    token is the service's own, so a record naming another token is another
-    service's.
-    """
-    await asyncio.sleep(grace)
-    info = service._read_info(key)
-    if info is None or info.get("token") != token:
-        logger.warning("Local service was never recorded as the service for its store; stopping")
-        stop()
 
 
 #: The local service's hold on its store's liveness lock (service.hold_liveness),
@@ -4959,7 +4965,14 @@ def _hold_service_liveness() -> None:
 
 
 async def _run_local_service():
-    """Run the local service that stdio clients relay to (cpersona/service.py)."""
+    """Run the local service that stdio clients relay to (cpersona/service.py).
+
+    It listens on a port it binds itself (service.listen_socket) and records
+    itself once it does (service.advertise), so no other process ever holds the
+    port between being told it and listening there. The record is removed as it
+    ends. A service that cannot record itself does not serve: no relay would
+    find it, and the next would start a second writer on the store.
+    """
     import contextlib
     from collections.abc import AsyncIterator
 
@@ -4967,7 +4980,11 @@ async def _run_local_service():
     from starlette.applications import Starlette
 
     token = os.environ.get("CPERSONA_SERVICE_TOKEN", "")
-    port = _resolve_http_port()
+    key = os.environ.get("CPERSONA_SERVICE_KEY", "")
+    # bug-1019: bound here, by the process that serves on it; never a port another
+    # process chose and let go of.
+    sock = service.listen_socket()
+    port = sock.getsockname()[1]
     session_manager = _http_session_manager()
     activity = _Activity()
     holder: dict = {}
@@ -4984,26 +5001,31 @@ async def _run_local_service():
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         async with session_manager.run():
             watch = asyncio.create_task(_idle_watch(activity, stop, config.SERVICE_IDLE_MINUTES * 60.0))
-            recorded = asyncio.create_task(
-                _record_watch(
-                    os.environ.get("CPERSONA_SERVICE_KEY", ""), token, stop, service.START_TIMEOUT_SECS + 30.0
-                )
-            )
-            logger.info("CPersona local service ready on 127.0.0.1:%d (pid %d)", port, os.getpid())
             try:
+                # The socket already listens: a relay that reads the record and
+                # connects at once waits in its backlog until serving begins.
+                service.advertise(
+                    key, port, token, os.environ.get("CPERSONA_SERVICE_SALT", ""), _local_service_settings()
+                )
+                logger.info("CPersona local service ready on 127.0.0.1:%d (pid %d)", port, os.getpid())
                 yield
             finally:
-                for task in (watch, recorded):
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
+                service.withdraw(key, token)
+                watch.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watch
 
     app = _build_local_service_app(
         token, port, mcp_endpoint, lifespan, activity, stop, lambda: holder.get("stopping", False)
     )
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
     holder["server"] = server
-    await server.serve()
+    try:
+        await server.serve(sockets=[sock])
+    finally:
+        sock.close()
+    if not server.started:
+        raise SystemExit("the CPersona local service did not start; the lines above say why")
 
 
 def _preflight_http_auth() -> None:

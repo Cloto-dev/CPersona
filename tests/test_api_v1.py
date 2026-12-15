@@ -275,7 +275,8 @@ async def test_the_local_service_refuses_a_page_that_rebinds_its_name(db):
         response = await client.get(
             "/api/v1/memories", headers={"host": f"attacker.example:{PORT}", "Authorization": f"Bearer {TOKEN}"}
         )
-    assert response.status_code == 401 and "alpha" not in response.text
+    # Refused for its Host before the token is looked at.
+    assert response.status_code == 421 and "alpha" not in response.text
 
 
 # ---- What a caller on an HTTP server may read

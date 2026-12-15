@@ -174,18 +174,19 @@ def test_each_read_finds_the_service_again_and_goes_through_no_proxy(monkeypatch
     monkeypatch.setattr(service, "ensure", lambda env, **kw: found.append(kw) or service.Service("k", "http://127.0.0.1:1/mcp/", "t", 1, False))
     calls = []
 
-    def get(url, **kw):
-        calls.append((url, kw))
+    def request(method, url, token, **kw):
+        calls.append((method, url, token))
         return httpx.Response(200, json={"ok": True})
 
-    monkeypatch.setattr(client.httpx, "get", get)
+    # Through the proving client (cpersona/service_proof.py), which proves each
+    # connection and never uses a proxy named in the environment: either would
+    # otherwise hand the service's token to another program.
+    monkeypatch.setattr(client.service_proof, "request", request)
     for _ in range(2):
         assert reader.answer("", "/api/overview", {}, "") == (200, {"ok": True})
     # Found again for each read: a port the service left may be another program's now.
     assert len(found) == 2
-    # A proxy named in the environment would otherwise receive the service's token.
-    assert all(kw["trust_env"] is False for _, kw in calls)
-    assert calls[0][0] == "http://127.0.0.1:1/api/v1/overview"
+    assert calls[0] == ("GET", "http://127.0.0.1:1/api/v1/overview", "t")
 
 
 def test_a_route_that_is_not_one_word_is_not_sent(monkeypatch, tmp_path):

@@ -92,6 +92,18 @@ stops an older version's service and starts its own, and an older client uses
 the newer service. A client still on 2.7.0a1 is refused while a later version's
 service runs, so update every client of a store past 2.7.0a1.
 
+**Clients make sure of the local service before they send it anything (2.7.0a2).**
+The service picks its own port, records itself once it listens there, and removes
+its record when it stops. Every client (the relay, `cpersona dashboard`,
+`cpersona import --write` and `cpersona service`) first has the port prove that it
+holds the service's token, and sends nothing else to a port that cannot: after a
+service stops, any program on the machine can take its port. A service started by
+2.7.0a1 cannot prove itself; a client of this version asks it to stop and starts
+its own, as it does for any older version's service. A request whose `Host` does
+not name the service's loopback address and port is refused with 421, not 401. A
+script that sends the token from the record keeps working: the service does not
+ask for a proof ([how](LOCAL_SERVICE_DESIGN.md#telling-the-service-from-another-program-on-its-port)).
+
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
