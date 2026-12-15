@@ -15937,9 +15937,9 @@
       "expected": "present",
       "status": "fixed",
       "category": "security",
-      "fix_sketch": "Accept plain http only at the loopback address the server listens on, written as one, which the browser does not look up.",
+      "fix_sketch": "Accept plain http only at the loopback address and port the server listens on, written as such, which the browser does not look up.",
       "note": "Found by an independent review of the dashboard's sign-in on 2026-12-15, from the code and a socket test on macOS (a second socket took [::1] at the port while 127.0.0.1 was held, and a connection to localhost reached it); the attack was not run end to end. Present from 2.6.15a1.",
-      "fix_note": "open_dashboard refuses a plain-http CPERSONA_DASHBOARD_PUBLIC_URL unless its host is the loopback address the server listens on: 127.0.0.1 when CPERSONA_HTTP_HOST is 127.0.0.1 (the default) or 0.0.0.0, ::1 when it is ::1 or ::. The other loopback address is refused for the same reason, since a program there could relay to the server and read the link and the session; so is an address with a user name or a backslash, which a browser reads as another host. Its error names the accepted forms. Accepting localhost again, or [::1] while the server listens on 127.0.0.1, makes tests/test_dashboard_remote.py::test_the_tool_refuses_a_public_address_a_browser_would_drop_the_cookie_from fail.",
+      "fix_note": "open_dashboard refuses a plain-http CPERSONA_DASHBOARD_PUBLIC_URL unless its host is the loopback address the server listens on (127.0.0.1 when CPERSONA_HTTP_HOST is 127.0.0.1, the default, or 0.0.0.0; ::1 when it is ::1 or ::) and its port is CPERSONA_HTTP_PORT. The other loopback address and any other port are refused for the same reason, since a program there could relay to the server and read the link and the session; so is an address with a user name or a backslash, which a browser reads as another host. Its error names the accepted forms. Accepting localhost again, [::1] while the server listens on 127.0.0.1, or another port makes tests/test_dashboard_remote.py::test_the_tool_refuses_a_public_address_a_browser_would_drop_the_cookie_from fail.",
       "fixed_in": "2.7.0a2"
     }
   ]

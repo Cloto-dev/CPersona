@@ -552,8 +552,24 @@ async def test_the_tool_refuses_a_public_address_a_browser_would_drop_the_cookie
         out = await server.do_open_dashboard()
         assert not out.get("ok") and "CPERSONA_HTTP_HOST" in json.dumps(out), (bind, refused)
     monkeypatch.delenv("CPERSONA_HTTP_HOST", raising=False)
-    # An address a browser reads as another host than the server does.
-    for misread in ("http://evil.example\\@127.0.0.1:8402", "https://evil.example@memory.example.com"):
+    # Nor at another port than the server's (80 when the address names none): a
+    # program of another account may hold any other and relay.
+    monkeypatch.delenv("CPERSONA_HTTP_PORT", raising=False)
+    for address in ("http://127.0.0.1", "http://127.0.0.1:80", "http://127.0.0.1:8080", "http://127.0.0.1:8402x"):
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", address)
+        out = await server.do_open_dashboard()
+        assert not out.get("ok") and "CPERSONA_HTTP_PORT" in json.dumps(out), address
+    monkeypatch.setenv("CPERSONA_HTTP_PORT", "9000")
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:9000")
+    assert (await server.do_open_dashboard())["ok"]
+    monkeypatch.delenv("CPERSONA_HTTP_PORT", raising=False)
+    # An address a browser reads as another host than the server does: a browser
+    # takes a backslash as a slash, so the last one opens evil.example.
+    for misread in (
+        "http://evil.example\\@127.0.0.1:8402",
+        "https://evil.example@memory.example.com",
+        "https://evil.example\\memory.example.com",
+    ):
         monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", misread)
         out = await server.do_open_dashboard()
         assert not out.get("ok") and "backslash" in json.dumps(out), misread
@@ -794,3 +810,13 @@ async def test_the_page_at_the_public_address_opens_a_session_behind_a_proxy(db,
         app, "/dashboard/api/session", headers=[("x-dashboard-code", remote.issue_link()), *other], method="POST"
     )
     assert status == 403
+
+
+def test_a_remote_session_has_one_spelling(db):
+    # The expiry is signed as a number, so int() would take a sign, spaces, "_" or
+    # leading zeros as the same session; only the spelling the server wrote opens.
+    value = remote.redeem(remote.issue_link(), database.DB_PATH)
+    assert remote.session(value, database.DB_PATH) is not None
+    version, owner, until, mac = value.split(".")
+    for spelled in (f"+{until}", f" {until}", f"{until} ", f"{until[:3]}_{until[3:]}", f"0{until}", "9" * 5000):
+        assert remote.session(".".join((version, owner, spelled, mac)), database.DB_PATH) is None, spelled[:20]

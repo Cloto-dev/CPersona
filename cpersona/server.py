@@ -3379,11 +3379,11 @@ def _open_remote_dashboard() -> dict:
         return error_response(
             "CPERSONA_DASHBOARD_PUBLIC_URL must start with https://, because the link and the "
             "session would otherwise cross the network unencrypted. Plain http works only at "
-            "the loopback address this server listens on (CPERSONA_HTTP_HOST), written as "
-            "one: http://127.0.0.1:<port> for 127.0.0.1 (the default) or 0.0.0.0, "
-            "http://[::1]:<port> for ::1 or ::. A browser looks the name localhost up on "
-            "both ::1 and 127.0.0.1, and a program of another account can listen at the "
-            "address this server does not hold."
+            "the loopback address and port this server listens on (CPERSONA_HTTP_HOST, "
+            "CPERSONA_HTTP_PORT), written as such: http://127.0.0.1:<port> for 127.0.0.1 "
+            "(the default) or 0.0.0.0, http://[::1]:<port> for ::1 or ::. A browser looks "
+            "the name localhost up on both ::1 and 127.0.0.1, and a program of another "
+            "account can listen at an address or port this server does not hold."
         )
     try:
         # Refuses a caller the dashboard cannot serve; the session reads the grants
@@ -3426,14 +3426,26 @@ def _secure_origin(url: str) -> bool:
     written as one. bug-1048: not the name localhost, nor the other loopback
     address: a browser looks localhost up on both ::1 and 127.0.0.1, trying ::1
     first, and a program of another account can listen at the one the server does
-    not hold, relay to it, and read the link and the session it opens."""
+    not hold, relay to it, and read the link and the session it opens; and at the
+    port the server listens on, for the same reason."""
     from urllib.parse import urlsplit
 
     parts = urlsplit(url)
     if parts.scheme == "https":
         return True
     bind = os.environ.get("CPERSONA_HTTP_HOST", "127.0.0.1")
+    if parts.scheme == "http" and not _listens_at_port(parts):
+        return False
     return parts.scheme == "http" and bind in _PLAIN_HTTP_BINDS.get(parts.hostname or "", ())
+
+
+def _listens_at_port(parts) -> bool:
+    """Whether the port of ``parts`` (80 when it names none) is the one this server
+    listens on: a program of another account may hold any other."""
+    try:
+        return (parts.port or 80) == _resolve_http_port()
+    except ValueError:
+        return False
 
 
 def _misread_address(url: str) -> bool:

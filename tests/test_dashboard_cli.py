@@ -467,7 +467,10 @@ def test_the_earlier_process_is_read_as_it_answers():
         conn, _ = listener.accept()
         with conn:
             conn.recv(4096)
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body + b"trailing")
+            # As the earlier dashboard did: more headers after Content-Length.
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nX-Frame-Options: DENY\r\n\r\n" % len(body) + body + b"trailing"
+            )
             time.sleep(3)
 
     threading.Thread(target=serve, daemon=True).start()
@@ -475,3 +478,25 @@ def test_the_earlier_process_is_read_as_it_answers():
     answer = dashboard_cli._earlier_ask(listener.getsockname()[1], "/api/instance", {})
     listener.close()
     assert answer == (200, {"app": "cpersona-dashboard"}) and time.monotonic() - started < 2
+
+
+def test_an_answer_nested_too_deep_is_read_as_no_answer():
+    # JSON nested deep enough makes the parser raise RecursionError, which the
+    # command's callers do not catch; it is read as an answer with nothing in it.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + b"[" * 60000)
+        except OSError:
+            pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    answer = dashboard_cli._earlier_ask(listener.getsockname()[1], "/api/instance", {})
+    listener.close()
+    assert answer == (200, {})

@@ -161,7 +161,7 @@ def _earlier_ask(port: int, path: str, headers: dict) -> tuple[int, dict]:
         while True:
             head, sep, body = raw.partition(b"\r\n\r\n")
             if sep and length is None:
-                found = re.search(rb"(?im)^content-length:[ \t]*(\d{1,9})[ \t]*$", head)
+                found = re.search(rb"(?im)^content-length:[ \t]*(\d{1,9})[ \t]*\r?$", head)
                 length = int(found.group(1)) if found else -1
             if length is not None and 0 <= length <= len(body):
                 break
@@ -184,7 +184,7 @@ def _earlier_ask(port: int, path: str, headers: dict) -> tuple[int, dict]:
         body = body[:length]
     try:
         value = json.loads(body or b"{}")
-    except ValueError:
+    except (ValueError, RecursionError):  # nesting deep enough raises the latter
         value = {}
     return int(status.group(1)), value if isinstance(value, dict) else {}
 
