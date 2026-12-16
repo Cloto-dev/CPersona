@@ -15458,6 +15458,16 @@ MUTATIONS += [
         breaks='an empty or non-text reason from the server would be printed instead of the status',
         expect='test_dashboard_sign_in.py::test_a_refusal_without_a_reason_in_words_is_named_by_its_status',
     ),
+    Mutation(
+        id='M1693',
+        tests=('tests/test_dashboard_sign_in.py',),
+        target="the sign-in tries the metadata's second address when the first is not JSON",
+        file='cpersona/dashboard/sign_in.py',
+        find="                doc = json.loads(body)\n            except ValueError:\n                continue\n            # RFC 8414 section 3.3: metadata that names another issuer is not this one's.\n",
+        replace="                doc = json.loads(body)\n            except ValueError:\n                continue\n            # RFC 8414 section 3.3: metadata that names another issuer is not this one's.\n",
+        breaks='a provider that answers the first address with a page, not metadata, could not be signed in through',
+        expect='test_dashboard_sign_in.py::test_a_first_spelling_that_does_not_serve_the_metadata_leaves_the_next_one_to_try',
+    ),
 ]
 
 

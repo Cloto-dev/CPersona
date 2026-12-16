@@ -678,6 +678,31 @@ async def test_metadata_that_is_not_this_issuers_or_not_usable_starts_no_sign_in
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["unreachable", "status", "too-large", "not-json", "other-issuer", "plain-http"])
+async def test_a_first_spelling_that_does_not_serve_the_metadata_leaves_the_next_one_to_try(signing, first):
+    # RFC 8414 and OpenID Connect name the metadata at two addresses; the second is
+    # asked whatever went wrong with the first.
+    good = json.dumps(signing.idp.metadata).encode()
+    bad = {
+        "status": (500, good),
+        "too-large": (200, b" " * (sign_in.MAX_ANSWER_BYTES + 1)),
+        "not-json": (200, b"<html>"),
+        "other-issuer": (200, json.dumps({**signing.idp.metadata, "issuer": "https://elsewhere.example"}).encode()),
+        "plain-http": (200, json.dumps({**signing.idp.metadata, "token_endpoint": "http://idp.example/token"}).encode()),
+    }
+
+    async def get(url):
+        if url == f"{ISSUER}/.well-known/oauth-authorization-server":
+            if first == "unreachable":
+                raise httpx.ConnectError("refused")
+            return bad[first]
+        return 200, good
+
+    signing.sign_in.provider._get = get
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 302
+
+
+@pytest.mark.asyncio
 async def test_metadata_that_could_not_be_read_is_not_asked_for_again_at_once(signing):
     asked = []
 
