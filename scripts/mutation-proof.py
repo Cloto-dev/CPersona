@@ -15468,6 +15468,16 @@ MUTATIONS += [
         breaks='a provider that answers the first address with a page, not metadata, could not be signed in through',
         expect='test_dashboard_sign_in.py::test_a_first_spelling_that_does_not_serve_the_metadata_leaves_the_next_one_to_try',
     ),
+    Mutation(
+        id='M1694',
+        tests=('tests/test_dashboard_sign_in.py',),
+        target='dashboard remote — a cookie is read by its exact name',
+        file='cpersona/dashboard/remote.py',
+        find='                if k == name:\n',
+        replace='                if k >= name:\n',
+        breaks='another cookie on the host would count as a second session cookie, and the session would be refused',
+        expect='test_dashboard_sign_in.py::test_only_the_named_cookie_is_read_whatever_else_the_browser_sends',
+    ),
 ]
 
 

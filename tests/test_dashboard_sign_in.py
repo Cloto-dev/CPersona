@@ -943,6 +943,14 @@ def test_dashboard_remote_reads_the_proxys_settings_and_opens_the_browser(monkey
     assert "https" in capsys.readouterr().err
 
 
+def test_only_the_named_cookie_is_read_whatever_else_the_browser_sends():
+    # Other cookies on the host, whatever their names sort as, are not this one.
+    header = f"a=1; {remote.COOKIE}=mine; {remote.COOKIE}x=2; zz=3; {sign_in.LOGIN_COOKIE}=state"
+    headers = [(b"cookie", header.encode())]
+    assert remote._cookie(headers) == "mine"
+    assert remote._cookie(headers, sign_in.LOGIN_COOKIE) == "state"
+
+
 def test_the_session_file_is_one_of_the_files_whose_permissions_are_checked(db, monkeypatch, tmp_path):
     from cpersona import fileperms
 
