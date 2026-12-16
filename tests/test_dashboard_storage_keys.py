@@ -129,14 +129,14 @@ def test_a_tabs_choice_left_under_the_old_key_is_carried_over():
 # reports what the browser was left holding.
 POINTS_RUNNER = r"""
 const vm = require("vm");
-const [block, storedJson] = process.argv.slice(1);
+const [block, storedJson, now] = process.argv.slice(1);
 const store = JSON.parse(storedJson);
 const localStorage = {
   getItem: k => (k in store ? store[k] : null),
   setItem: (k, v) => { store[k] = String(v); },
   removeItem: k => { delete store[k]; },
 };
-const ctx = { localStorage, Date, JSON, Math, Object, String };
+const ctx = { localStorage, Date: { now: () => Number(now) }, JSON, Math, Object, String };
 ctx.state = { around: null, cluster: null, entity: null, path: ["secret-agent", "secret-project"], month: "2026-11" };
 ctx.overviewData = { db: "private-store.db" };
 vm.createContext(ctx);
@@ -150,11 +150,18 @@ process.stdout.write(JSON.stringify({ held: store, kept: ctx.kept }));
 """
 
 
+# The clock the page reads when it stamps the points it keeps. The stamp is stored
+# with them in milliseconds, so with the real clock the check below that the
+# memory id 4242 is not held failed whenever the time's digits contained 4242.
+NOW_MS = 1_700_000_000_000
+
+
 def _points(stored: dict) -> dict:
     start = SCRIPT.index("const LAYOUT_KEY = ")
     block = SCRIPT[start : SCRIPT.index("function stopGraph()", start)]
     done = subprocess.run(
-        ["node", "-e", POINTS_RUNNER, block, json.dumps(stored)], capture_output=True, text=True, check=True, timeout=30
+        ["node", "-e", POINTS_RUNNER, block, json.dumps(stored), str(NOW_MS)],
+        capture_output=True, text=True, check=True, timeout=30,
     )
     return json.loads(done.stdout)
 
@@ -164,9 +171,13 @@ def test_bug_999_the_network_points_are_kept_under_digests_not_names():
     # A page another program serves later at the same address can read this
     # browser's storage there: what the network keeps must not name the store, its
     # folders, its agents or its memories.
+    names = ("secret-agent", "secret-project", "private-store", "2026-11", "4242", "old-agent")
+    assert not [name for name in names if name in str(NOW_MS)]  # the stamp cannot spell one
     out = _points({"cp.layout": json.dumps({"private-store.db|f:old": {"t": 1, "pos": {"a:old-agent": [0, 0]}}})})
+    # The points were stamped by the fixed clock, not the real one.
+    assert {picture["t"] for picture in json.loads(out["held"]["cp.points"]).values()} == {NOW_MS}
     held = json.dumps(out["held"])
-    for name in ("secret-agent", "secret-project", "private-store", "2026-11", "4242", "old-agent"):
+    for name in names:
         assert name not in held, (name, held)
     # What the earlier version kept under the old key, in plain text, is gone.
     assert list(out["held"]) == ["cp.points"]
