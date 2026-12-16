@@ -69,6 +69,15 @@ uv run --frozen pytest        # the test suite
 bash scripts/verify-issues.sh # the bug ledger must still verify
 ```
 
+`scripts/pre-push-checks.py` runs the fast ones before a push leaves: ruff at
+CI's version, the bug ledger, the facts the docs claim, and an anchor count over
+the mutation catalog, plus the catalog mutations the push itself added or
+altered. It does not run the suite. Use it as the clone's pre-push hook:
+
+```bash
+ln -s ../../scripts/pre-push-checks.py .git/hooks/pre-push
+```
+
 CI additionally builds the wheel and imports it from a clean environment, and
 runs a mutation proof over the seams that carry it. If one of those fails on
 your PR and you cannot reproduce it locally, say so in the PR — it is more
