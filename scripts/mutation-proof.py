@@ -15821,6 +15821,26 @@ MUTATIONS += [
         breaks='a pull request that moves the anchor of a mutation it does not select learns it only on master',
         expect='test_mutation_proof_scope.py::test_a_moved_anchor_stops_the_run_whatever_the_change_selects',
     ),
+    Mutation(
+        id='M1728',
+        tests=('tests/test_suite_order_and_leaks.py',),
+        target='suite guard — a test that leaves the shared writer inside a transaction is named',
+        file='tests/conftest.py',
+        find='        await db.rollback()\n        return True\n',
+        replace='        await db.rollback()\n        return False\n',
+        breaks='the transaction is still rolled back, but the test that left it open passes, so nothing points at the call that needs database.transaction() or a commit',
+        expect='test_suite_order_and_leaks.py::test_a_test_that_leaves_the_writer_inside_a_transaction_is_named_and_rolled_back',
+    ),
+    Mutation(
+        id='M1729',
+        tests=('tests/test_suite_order_and_leaks.py',),
+        target='suite guard — a transaction left on the shared writer is rolled back before the next test',
+        file='tests/conftest.py',
+        find='        await db.rollback()\n        return True\n',
+        replace='        return True\n',
+        breaks="the open transaction keeps SQLite's write lock into the next test, whose write from another connection waits out busy_timeout and fails 'database is locked'",
+        expect='test_suite_order_and_leaks.py::test_a_test_that_leaves_the_writer_inside_a_transaction_is_named_and_rolled_back',
+    ),
 ]
 
 
