@@ -271,10 +271,14 @@ def runner(monkeypatch):
 
     def fake_run(cmd, **kw):
         calls.append(list(cmd))
-        # A red baseline ends main() before any mutant is applied.
+        # Every run is red, so main() stops at the unmutated suite, the first
+        # time a verdict needs the whole suite.
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
 
     monkeypatch.setattr(H, "run", fake_run)
+    # A mutant goes in before its verdict; here it must never reach a real file.
+    monkeypatch.setattr(H, "apply_mutation", lambda m: "")
+    monkeypatch.setattr(H, "restore_mutation", lambda m, original: None)
     monkeypatch.setattr(H, "tree_is_clean", lambda files: True)
     monkeypatch.setattr(H, "missing_test_files", lambda selected: [])
     # The harness runs this file with a mutant applied, and every mutant moves its
@@ -295,11 +299,11 @@ def test_a_share_the_change_left_empty_passes_without_running_the_suite(monkeypa
     assert not any("pytest" in cmd for cmd in runner), "an empty share ran the suite"
 
 
-def test_a_share_with_work_runs_the_baseline_first(monkeypatch, runner):
+def test_a_share_with_work_runs_the_suite(monkeypatch, runner):
     first = H.MUTATIONS[0]
     base = {m.id: asdict(m) for m in H.MUTATIONS}
     monkeypatch.setattr(H, "change_scope", lambda ref: ([first.file], base, ""))
-    # The red fake baseline stops the run: what matters is that it was asked for.
+    # The red fake runs stop the run: what matters is that pytest was asked for.
     assert _main(monkeypatch, "--changed-since", "origin/master", "--shard", "1/8") == 2
     assert any("pytest" in cmd for cmd in runner)
 
@@ -317,10 +321,10 @@ def test_a_push_that_wrote_no_mutation_counts_the_anchors_and_runs_no_suite(monk
     assert not any("pytest" in cmd for cmd in runner), "a push that wrote no mutation ran the suite"
 
 
-def test_a_push_that_wrote_a_mutation_runs_the_baseline_first(monkeypatch, runner):
+def test_a_push_that_wrote_a_mutation_runs_the_suite(monkeypatch, runner):
     base = {m.id: asdict(m) for m in H.MUTATIONS[1:]}
     monkeypatch.setattr(H, "catalog_at", lambda ref: base)
-    # The red fake baseline stops the run: what matters is that it was asked for.
+    # The red fake runs stop the run: what matters is that pytest was asked for.
     assert _main(monkeypatch, "--written-since", "origin/master") == 2
     assert any("pytest" in cmd for cmd in runner)
 

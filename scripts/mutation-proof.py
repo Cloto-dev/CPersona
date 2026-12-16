@@ -15993,6 +15993,76 @@ MUTATIONS += [
         breaks='CI judges the catalog on another interpreter than the local proof, so a verdict that depends on the version differs between the two',
         expect='test_2611a2_x16.py::test_the_checkout_runs_the_python_of_every_single_version_job',
     ),
+    Mutation(
+        id="M1745",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — verdict checks the unmutated suite before the whole suite decides',
+        file="scripts/mutation-proof.py",
+        find='    if before_whole_suite is not None:\n        before_whole_suite()\n',
+        replace='',
+        breaks='a whole-suite verdict runs with no unmutated run behind it, so a test that already fails reads as catching the mutant',
+        expect='test_mutation_proof_verdict.py::test_main_runs_the_suite_unmutated_before_the_first_whole_suite_verdict',
+    ),
+    Mutation(
+        id="M1746",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — the unmutated suite runs with the mutant taken out',
+        file="scripts/mutation-proof.py",
+        find='                restore_mutation(m, original)\n                print("Baseline: running',
+        replace='                print("Baseline: running',
+        breaks="the 'unmutated' suite runs with the mutant applied, so a mutant the suite catches stops the run as a red baseline",
+        expect='test_mutation_proof_verdict.py::test_main_runs_the_suite_unmutated_before_the_first_whole_suite_verdict',
+    ),
+    Mutation(
+        id="M1747",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — the mutant goes back in after the unmutated suite',
+        file="scripts/mutation-proof.py",
+        find='                print("Baseline green.\\n")\n                apply_mutation(m)\n',
+        replace='                print("Baseline green.\\n")\n',
+        breaks='the first whole-suite verdict runs without the mutant, so that mutant survives whatever the tests pin',
+        expect='test_mutation_proof_verdict.py::test_main_runs_the_suite_unmutated_before_the_first_whole_suite_verdict',
+    ),
+    Mutation(
+        id="M1748",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — the unmutated suite runs once, not before every whole-suite verdict',
+        file="scripts/mutation-proof.py",
+        find='            if not baseline:\n                # Called with',
+        replace='            if True:\n                # Called with',
+        breaks='every whole-suite verdict pays for a second whole suite, which doubles the shards that hold equivalent mutants',
+        expect='test_mutation_proof_verdict.py::test_main_runs_the_unmutated_suite_once_for_every_whole_suite_verdict',
+    ),
+    Mutation(
+        id="M1749",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — a red unmutated suite stops the run before any whole-suite verdict',
+        file="scripts/mutation-proof.py",
+        find='                    print(base.stdout[-2000:])\n                    raise SuiteAlreadyRed\n',
+        replace='                    print(base.stdout[-2000:])\n',
+        breaks='the mutant is judged on a suite that already fails, and only the next whole-suite verdict notices',
+        expect='test_mutation_proof_verdict.py::test_main_stops_on_a_red_unmutated_suite_with_the_mutant_taken_out',
+    ),
+    Mutation(
+        id="M1750",
+        tests=("tests/test_mutation_proof_verdict.py", "tests/test_mutation_proof_scope.py"),
+        target='mutation-proof — a red unmutated suite ends main with exit code 2',
+        file="scripts/mutation-proof.py",
+        find='        except SuiteAlreadyRed:\n            return 2\n',
+        replace='',
+        breaks="a red suite escapes main as an exception, so the run ends with a traceback instead of the 'suite is already failing' exit code",
+        expect='test_mutation_proof_verdict.py::test_main_stops_on_a_red_unmutated_suite_with_the_mutant_taken_out',
+    ),
+    Mutation(
+        id="M1751",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — a shard its own test files decide runs no whole suite',
+        file="scripts/mutation-proof.py",
+        find='    baseline: list[bool] = []\n',
+        replace='    baseline: list[bool] = [run(["uv", "run", "pytest", "-q", "-x"]).returncode == 0]\n',
+        breaks='every shard runs the whole suite unmutated first again, about four minutes a shard on CI, though most decide each mutant by its own files',
+        expect='test_mutation_proof_verdict.py::test_main_runs_the_mutants_files_unmutated_before_it_applies_the_mutant',
+    ),
 ]
 
 
@@ -16090,6 +16160,10 @@ def _as_run(result) -> Run:
     return result if isinstance(result, Run) else Run(int(result))
 
 
+class SuiteAlreadyRed(Exception):
+    """The whole suite fails with no mutant applied, so no whole-suite verdict means anything."""
+
+
 @dataclass(frozen=True)
 class Unmutated:
     """A mutant's own test files run with NO mutant applied (see `unmutated_run`).
@@ -16103,7 +16177,14 @@ class Unmutated:
     rest: Run | None = None
 
 
-def verdict(m: Mutation, run_tests, report: list | None = None, *, alone: Unmutated | None = None) -> tuple[bool, str]:
+def verdict(
+    m: Mutation,
+    run_tests,
+    report: list | None = None,
+    *,
+    alone: Unmutated | None = None,
+    before_whole_suite=None,
+) -> tuple[bool, str]:
     """Whether the test suite catches the applied mutant, and which run decided.
 
     `run_tests(paths)` runs pytest over `paths` (all tests when empty) and returns
@@ -16123,7 +16204,9 @@ def verdict(m: Mutation, run_tests, report: list | None = None, *, alone: Unmuta
 
     A red full run is only a verdict when it reproduces (see `_full_verdict`).
     `report`, when given, collects ("failed" | "flaky" | "red-alone", node ids)
-    entries for the caller to print.
+    entries for the caller to print. `before_whole_suite`, when given, is called
+    once the whole suite is to decide, before it runs: the caller checks there
+    that the suite is green without the mutant.
     """
     if m.tests and not m.equivalent:
         if alone is None:
@@ -16138,6 +16221,8 @@ def verdict(m: Mutation, run_tests, report: list | None = None, *, alone: Unmuta
                 rest = _as_run(run_tests(list(m.tests), deselect=alone.run.failed))
                 if rest.code in TARGETED_CAUGHT_CODES:
                     return True, "targeted"
+    if before_whole_suite is not None:
+        before_whole_suite()
     return _full_verdict(run_tests, report), "full"
 
 
@@ -16423,13 +16508,34 @@ def main() -> int:
         return 2
 
     share = f" of {len(MUTATIONS)}{scoped}, shard {args.shard}" if args.shard else ""
-    print(f"Baseline: running the suite unmutated ({len(selected)} mutations queued{share})...")
-    base = run(["uv", "run", "pytest", "-q", "-x"])
-    if base.returncode != 0:
-        print("!! the suite is already failing — fix that first; mutation results would be meaningless")
-        print(base.stdout[-2000:])
-        return 2
-    print("Baseline green.\n")
+    print(f"Judging the mutations ({len(selected)} mutations queued{share}).\n")
+
+    # The unmutated suite runs once, the first time a verdict needs the whole
+    # suite, and not at all when every mutant is decided by its own test files:
+    # those runs have their own control, the same files without the mutant
+    # (`unmutated_run`). A red whole suite would read every failing test as
+    # catching the mutant, so a red baseline stops the run there.
+    baseline: list[bool] = []
+
+    def whole_suite_check(m: Mutation, original: str):
+        def check() -> None:
+            if not baseline:
+                # Called with the mutant applied: take it out for the baseline,
+                # then put it back for the verdict.
+                restore_mutation(m, original)
+                print("Baseline: running the suite unmutated, before the first verdict that needs it...")
+                base = run(["uv", "run", "pytest", "-q", "-x"])
+                baseline.append(base.returncode == 0)
+                if not baseline[0]:
+                    print("!! the suite is already failing — fix that first; mutation results would be meaningless")
+                    print(base.stdout[-2000:])
+                    raise SuiteAlreadyRed
+                print("Baseline green.\n")
+                apply_mutation(m)
+            if not baseline[0]:
+                raise SuiteAlreadyRed
+
+        return check
 
     survived: list[Mutation] = []
     flaky: list[tuple[str, str]] = []
@@ -16440,7 +16546,11 @@ def main() -> int:
         original = apply_mutation(m)
         report: list = []
         try:
-            caught, decided_by = verdict(m, run_pytest, report, alone=alone)
+            caught, decided_by = verdict(
+                m, run_pytest, report, alone=alone, before_whole_suite=whole_suite_check(m, original)
+            )
+        except SuiteAlreadyRed:
+            return 2
         finally:
             restore_mutation(m, original)
 
