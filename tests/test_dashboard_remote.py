@@ -648,15 +648,24 @@ async def test_the_servers_token_binds_the_session_through_the_app(db, monkeypat
     assert remote.session(value, database.DB_PATH, TOKEN) is not None
 
 
-def test_a_client_without_a_static_token_is_held_to_its_name_and_its_row(db):
-    # A client that signs in another way (OAuth) has no static token to bind to, so
-    # what keeps its session its own is the name in the signature and its ACL row.
+def test_a_client_without_a_static_token_gets_no_link_session(db):
+    # bug-961: a client that signs in another way (OAuth) has no static token to bind
+    # a link's session to, and such a session outlived the provider's refusal of the
+    # person. It signs in on the page instead (tests/test_dashboard_sign_in.py).
     acl.activate(acl.AclConfig(grants_by_client={"v": {"a": acl.PERM_READ}, "w": {"*": acl.PERM_READ}}, token_entries=()))
+    assert remote.redeem(remote.issue_link("v"), database.DB_PATH) is None
+
+
+def test_a_session_is_held_to_the_name_in_its_signature_and_its_row(db):
+    acl.activate(acl.AclConfig(
+        grants_by_client={"v": {"a": acl.PERM_READ}, "w": {"*": acl.PERM_READ}},
+        token_entries=(("tok-v", "v"), ("tok-w", "w")),
+    ))
     value = remote.redeem(remote.issue_link("v"), database.DB_PATH)
     assert remote.session(value, database.DB_PATH)[0].grants == {"a": acl.PERM_READ}
     version, _owner, until, mac = value.split(".")
     assert remote.session(".".join((version, remote._b64(b"w"), until, mac)), database.DB_PATH) is None
-    acl.activate(acl.AclConfig(grants_by_client={"w": {"*": acl.PERM_READ}}, token_entries=()))
+    acl.activate(acl.AclConfig(grants_by_client={"w": {"*": acl.PERM_READ}}, token_entries=(("tok-w", "w"),)))
     assert remote.session(value, database.DB_PATH) is None
 
 

@@ -348,6 +348,15 @@ def owned_paths() -> list[OwnedPath]:
     # bug-917: the dashboard's key signs its session cookies and the local
     # dashboard's sign-in proofs.
     out.append(OwnedPath(dashboard_remote.key_path(db), "file", "the key that signs dashboard sessions and sign-in proofs"))
+    # The sessions of people signed in on the remote dashboard's page, with the
+    # refresh tokens that renew them (dashboard/sign_in.py).
+    from cpersona.dashboard import sign_in as dashboard_sign_in
+
+    signed_in = dashboard_sign_in.path_for(db)
+    out += [
+        OwnedPath(signed_in, "file", "the dashboard's sign-in sessions and their refresh tokens"),
+        OwnedPath(f"{signed_in}-journal", "file", "the dashboard's sign-in sessions while they are written"),
+    ]
     # The recall log keeps each query's text beside the store (recall_log.py).
     log = recall_log.log_path()
     if log:

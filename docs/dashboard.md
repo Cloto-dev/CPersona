@@ -109,9 +109,45 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   makes when it starts, so a restart ends it; the page proves the server before
   each request, as the local one does, with a key of its own for each client of
   the server. A browser drops a Secure cookie from any other http address, so the
-  tool refuses one. Over HTTP the
-  deprecated `open_dashboard` is, for now, the only way to sign in; a way that
-  does not need it comes before 2.7.0, which removes the tool.
+  tool refuses one. Two ways sign a browser in without an agent, before 2.7.0
+  removes the tool: `cpersona dashboard --remote`, and signing in on the page
+  through an identity provider (both below).
+  - **From the command line**: `cpersona dashboard --remote` asks the server at
+    `CPERSONA_REMOTE_URL` (the stdio proxy's setting) for a link, with
+    `CPERSONA_AUTH_TOKEN`, through `POST /api/v1/dashboard/link`, and opens the
+    browser on it as the local one does. It sends the token only to an https
+    address and follows no redirect. The link is the one `open_dashboard` returns
+    to the same client.
+  - **Signing in on the page**: a client an identity provider signs in has no
+    static token on the person's machine, and a session a link opened for it would
+    be bound to nothing that ends when the provider stops letting the person in.
+    So a link opens no session for such a client. Instead, with a
+    `dashboard_sign_in` section in the access table
+    ([the ACL configuration](ACL_DESIGN.md#4-configuration)), the page offers
+    *Sign in*. The server is a confidential client of the provider, with a client
+    id and secret of its own, and runs the authorization code flow with PKCE (the
+    backend-for-frontend shape of RFC 10017). The person sees what the sign-in
+    client's row grants. The tokens stay on the server: the browser holds only an
+    opaque session id, in a cookie (HttpOnly, Secure, SameSite=Strict). When the
+    access token ends, the server asks the provider for another with the refresh
+    token, and a refusal ends the session, so a person the provider no longer lets
+    in loses the dashboard within the life of one access token. If the provider
+    cannot be reached then, the request is answered `503` and the session is kept.
+    A session also ends 8 hours after it was last used and 7 days after it began,
+    whatever the provider says, and *Sign out* ends it. Whatever ends a session
+    (these limits, signing out, a change to the client's row, or a person's 21st
+    session pushing out their oldest), the server revokes its refresh token at the
+    provider. The sessions are kept beside the store (`<db>.dashboard-sessions.db`,
+    owner-only, with SQLite's secure delete on, so an ended session's refresh token
+    does not stay in the file), as a hash of each session id. The sign-in needs an https
+    `CPERSONA_DASHBOARD_PUBLIC_URL` and OAuth token verification
+    (`CPERSONA_OAUTH_RESOURCE`, `CPERSONA_OAUTH_AUTHORIZATION_SERVERS`, with the
+    section's issuer among the servers); a section that cannot work is said in the
+    log at startup, and the page then offers no sign-in. Asked by such a client,
+    `open_dashboard` returns the address of the sign-in. To stop a person, remove
+    them, or their authorization of the client, at the provider in a way that
+    refuses their refresh token: with some providers, ending the person's session
+    there does not.
   - **Who sees what**: only the agents the client's grants let it read. Memories,
     episodes, entities and blocks of any other agent are left out, and so is a
     mention, relation, alias or node that names one of them, so no id of a hidden
@@ -119,8 +155,9 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     calibration values for every agent are shown only to a client that reads
     every agent; an agent's own calibration values to a client that reads it. Without an ACL the holder of the one token sees everything. A
     per-subject connection cannot open it yet.
-  - **What it answers**: GET and HEAD only, and the POST that opens a session; a
-    request to open one that another site's page makes is refused. Everything outside `/dashboard/`,
+  - **What it answers**: GET and HEAD only, the POST that opens a session, and
+    the sign-in's `/dashboard/login` and `/dashboard/callback` (GET); a request to
+    open a session that another site's page makes is refused. Everything outside `/dashboard/`,
     the bare `/dashboard` included, still needs the bearer token. The server's
     check runs one at a time: one asked meanwhile is answered `429`, and one that
     fails is reported without its reason, which goes to the server's log.
@@ -132,7 +169,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     when it ends, and its signature covers the client's current bearer token
     (the server's token without an ACL). A restart keeps it. Replacing the
     client's token, or removing the client from the ACL, ends every session it
-    opened; the grants are read from the ACL on every request. The settings'
+    opened; the grants are read from the ACL on every request. A client with no
+    static token gets no such session (it signs in on the page, above). The settings'
     *Sign out* drops the cookie in that browser. The signing key is
     `CPERSONA_DASHBOARD_SESSION_KEY` when set, else a file beside the store
     (`<name>-dashboard.key`, owner-only) made on first use; deleting it ends

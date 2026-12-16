@@ -155,6 +155,35 @@ schema also stays untouched, which is a 2.5.x line invariant.
     On a row that carries a static token, or on `local`, the flag is a startup
     error: those principals name a client or a transport, never a person, so
     the policy could never apply.
+- `"dashboard_sign_in"` (optional, beside `"clients"`) lets the remote
+  dashboard's page sign people in through an identity provider
+  ([the dashboard](dashboard.md)). It names the dashboard's own confidential
+  client at the provider, and the row whose grants a person signed in that way
+  reads:
+
+    ```jsonc
+    "dashboard_sign_in": {
+      "issuer": "https://idp.example.com",          // one of CPERSONA_OAUTH_AUTHORIZATION_SERVERS
+      "client_id": "dashboard-client",
+      "client_secret": "${CPERSONA_DASHBOARD_CLIENT_SECRET}"  // literal or ${ENV} reference
+    }
+    // with, in "clients":
+    // { "client_id": "oauth:https://idp.example.com:dashboard-client", "token": null, "grants": { "*": "read" } }
+    ```
+
+    The section needs exactly these three keys, and the secret follows the
+    rules of a token (an `${ENV}` reference, nothing a header could not carry).
+    The row `oauth:<issuer>:<client_id>` has to be there with `token: null`:
+    with a static token it would be opened another way, and a section without
+    its row is a startup error. A `per_subject` row is refused, since the
+    dashboard does not open for one yet. The row may grant at most `read`:
+    the dashboard only reads, and the provider's tokens for the client reach
+    the MCP endpoint with the same grants. The grants of that row apply to
+    everyone the provider signs in through the client, as they do for any
+    client's row. Without an https `CPERSONA_DASHBOARD_PUBLIC_URL` or OAuth
+    verification, or with an issuer the server does not list, the section is
+    not used, and the log says why at startup. A 2.6 server refuses a file
+    with this key, so remove it before going back to 2.6.
 - File permissions: the loader warns when the file is group- or world-readable
   (the same posture as the DB file). Only where permission bits are the access
   control: on Windows the file's ACL decides, the mode `os.stat` reports is

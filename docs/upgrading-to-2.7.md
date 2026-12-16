@@ -127,6 +127,18 @@ another port, use https. Such an address gets the
 same tab-held session; an https address keeps its cookie
 ([the dashboard](dashboard.md)).
 
+**A client an identity provider signs in signs in on the dashboard's page (2.7.0a2).**
+A remote dashboard session that a link opened for such a client (a row with
+`"token": null`) was bound to nothing the provider could end, so it went on after
+the provider stopped letting the person in. A link no longer opens one, and the
+sessions such links opened before end at the next request. With a
+`dashboard_sign_in` section in the access table, the page offers *Sign in*
+through the provider, and the session ends when the provider refuses to renew it
+([the dashboard](dashboard.md)); without one, such a client cannot open the
+remote dashboard. `open_dashboard` returns the sign-in's address to such a
+client. A client with a static token signs in as before, and also from the
+command line with `cpersona dashboard --remote`.
+
 **The stdio proxy sends only to an https address (2.7.0a2).** It used to send the
 bearer token to whatever listened at a plain-http `CPERSONA_REMOTE_URL`, and its
 default, `http://localhost:8402/mcp`, was one. While a server on the same machine
@@ -152,6 +164,7 @@ stdio, as the `cpersona` command does.
 | `cpersona service list` / `stop [KEY]` | Lists or stops the local services on this machine | 2.7.0a1 |
 | `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service | 2.7.0a2 |
 | `cpersona hook <event>` | Runs the agent plugin's hook with the package's own Python, for a host with no other Python | 2.7.0a2 |
+| `cpersona dashboard --remote` | Opens the dashboard of the remote server the stdio proxy reaches (`CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`), without an agent | 2.7.0a2 |
 
 The [Command line](cli.md) page lists every command.
 
@@ -165,4 +178,7 @@ The [Command line](cli.md) page lists every command.
    pip install --upgrade 'cpersona>=2.6,<2.7'
    ```
 
-The database needs nothing: 2.7 does not change the schema.
+The database needs nothing: 2.7 does not change the schema. A 2.6 server refuses
+an access table with a `dashboard_sign_in` section, so take the section out first.
+2.6 does not read the sign-in's sessions beside the store
+(`<db>.dashboard-sessions.db`).

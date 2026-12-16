@@ -3235,24 +3235,28 @@ _OPEN_DASHBOARD_DESCRIPTION = (
     "127.0.0.1 behind a per-start token and writes nothing. Give the returned url to "
     "the person; open_browser=true also opens it on this machine."
 )
-# Over HTTP nothing replaces the tool yet, so its notice says so instead of
-# pointing at `cpersona dashboard`, which listens on the person's own machine.
+# Over HTTP the person signs in from the command line that has this server's token
+# (the stdio proxy's settings), or on the page where the server offers a sign-in.
 _REMOTE_DEPRECATED = (
-    "Deprecated: open_dashboard is removed in CPersona 2.7. Over HTTP it is, for now, the "
-    "only way to sign in to the dashboard; a way that does not need it comes before 2.7."
+    "Deprecated: open_dashboard is removed in CPersona 2.7. The person can open this server's "
+    "dashboard without an agent: `cpersona dashboard --remote` on a machine set up with "
+    "CPERSONA_REMOTE_URL and CPERSONA_AUTH_TOKEN, or by signing in on the dashboard's page "
+    "where the server offers it."
 )
 # bug-977: the link signs a browser in, so neither text has the agent put it in a
 # command's arguments.
 _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
-    "Deprecated, removed in CPersona 2.7; over HTTP it is, for now, the only way to sign in "
-    "to the dashboard, and a way that does not need it comes before 2.7. "
+    "Deprecated, removed in CPersona 2.7: the person can open the dashboard without an agent "
+    "(the answer's deprecated note says how), or sign in on the dashboard's page where the "
+    "server offers it. "
     "Make a link to the read-only dashboard of this memory store, for the person to "
     "open in a browser: what is stored and when, the logical directory, and each "
     "memory in full with how it is split. It shows only the agents this connection "
     "can read and writes nothing. The link opens once, within ten minutes, and then "
     "the browser stays signed in for 30 days on an https address (so the person can "
     "bookmark the page) or for 8 hours in the tab on a plain-http one; "
-    "each call makes a new link. Do not pass it to a command such as `open`: other "
+    "each call makes a new link. A connection an identity provider signs in gets the "
+    "address of the page's sign-in instead. Do not pass it to a command such as `open`: other "
     "accounts on a machine can read a command's arguments. Give it to the person, or "
     "open it in their browser through a file only they can read that forwards to it. "
     "open_browser is ignored here."
@@ -3326,10 +3330,11 @@ async def do_open_dashboard(open_browser: bool = False) -> dict:
     }
 
 
-def _remote_dashboard_app(auth_token: str):
+def _remote_dashboard_app(auth_token: str, signing_in=None):
     """The dashboard an HTTP server serves at /dashboard. bug-994: on a plain-http
     public address (http://127.0.0.1, say) the session is a token the page holds for
-    its tab, not a cookie, since every program on that host would be sent a cookie."""
+    its tab, not a cookie, since every program on that host would be sent a cookie.
+    ``signing_in`` signs people in on the page through an identity provider."""
     plain = _public_scheme() == "http"
     return dashboard_remote.make_app(
         config.DB_PATH,
@@ -3337,6 +3342,48 @@ def _remote_dashboard_app(auth_token: str):
         bearer=auth_token,
         door=dashboard_remote.HeaderDoor(config.DB_PATH, auth_token) if plain else None,
         origins=frozenset({_origin_of(config.DASHBOARD_PUBLIC_URL)}) if config.DASHBOARD_PUBLIC_URL else frozenset(),
+        signing_in=signing_in,
+    )
+
+
+#: The sign-in on the remote dashboard's page, while this HTTP server offers it
+#: (set where the app is built).
+_dashboard_signing_in = None
+
+
+def _dashboard_sign_in(oauth, acl_config, verifier):
+    """The sign-in on the remote dashboard's page, or None when it is not offered.
+
+    Offered when the access table has a ``dashboard_sign_in`` section and the rest
+    is there for it to work: the remote dashboard on an https public address, and
+    token verification on, with the section's issuer among the configured ones. A
+    section that cannot work is said in the log, once, at startup.
+    """
+    section = acl_config.dashboard_sign_in if acl_config is not None else None
+    if section is None:
+        return None
+    missing = None
+    if not (config.DASHBOARD and config.DASHBOARD_REMOTE):
+        missing = "the remote dashboard is off (CPERSONA_DASHBOARD, CPERSONA_DASHBOARD_REMOTE)"
+    elif _public_scheme() != "https" or _misread_address(config.DASHBOARD_PUBLIC_URL):
+        missing = "CPERSONA_DASHBOARD_PUBLIC_URL is not an https address"
+    elif oauth is None or verifier is None:
+        missing = "OAuth token verification is off (CPERSONA_OAUTH_RESOURCE, CPERSONA_OAUTH_AUTHORIZATION_SERVERS)"
+    elif section.issuer not in oauth.authorization_servers:
+        missing = f"its issuer {section.issuer!r} is not one of CPERSONA_OAUTH_AUTHORIZATION_SERVERS"
+    if missing:
+        logger.warning("The access table's dashboard_sign_in is not used: %s.", missing)
+        return None
+    from cpersona.dashboard import sign_in
+
+    return sign_in.SignIn(
+        config.DB_PATH,
+        section,
+        verifier,
+        oauth.resource,
+        oauth.scopes,
+        config.DASHBOARD_PUBLIC_URL,
+        dashboard_remote.PREFIX,
     )
 
 
@@ -3394,7 +3441,30 @@ def _open_remote_dashboard() -> dict:
     except PermissionError as e:
         return error_response(str(e))
     principal = acl.current_principal()
-    code = dashboard_remote.issue_link(principal.client_id if principal is not None and acl.is_active() else "")
+    owner = principal.client_id if principal is not None and acl.is_active() else ""
+    if not dashboard_remote.link_opens(owner):
+        # bug-961: a connection an identity provider asserts has no static token to
+        # bind a link's session to; the person signs in on the page instead.
+        if _dashboard_signing_in is None:
+            return error_response(
+                "This connection signs in through an identity provider, so the dashboard opens "
+                "for it only by signing in on the dashboard's page, which this server does not "
+                "offer: its access table has no dashboard_sign_in section, or the server's log says "
+                "why the section is not used (docs/ACL_DESIGN.md)."
+            )
+        return {
+            "ok": True,
+            "url": f"{config.DASHBOARD_PUBLIC_URL}{dashboard_remote.PREFIX}/login",
+            "read_only": True,
+            "sign_in": True,
+            "hint": (
+                "This connection signs in through an identity provider, so the person signs in "
+                "on the dashboard's page: give them this address. The page shows what the "
+                "dashboard's own sign-in client may read."
+            ),
+            "deprecated": _REMOTE_DEPRECATED,
+        }
+    code = dashboard_remote.issue_link(owner)
     https = _public_scheme() == "https"
     return {
         "ok": True,
@@ -3415,6 +3485,20 @@ def _open_remote_dashboard() -> dict:
         ),
         "deprecated": _REMOTE_DEPRECATED,
     }
+
+
+async def _remote_dashboard_link(_request):
+    """``POST /api/v1/dashboard/link``: a one-time link to the dashboard, for the caller.
+
+    The command line asks with its connection's token (``cpersona dashboard
+    --remote``), so a person signs a browser in without an agent. The answer is
+    the one ``open_dashboard`` gives, for the same caller.
+    """
+    out = _open_remote_dashboard()
+    if not out.get("ok"):
+        return JSONResponse({"error": out.get("error", "The dashboard cannot be opened.")}, status_code=409)
+    keep = ("url", "expires_in_seconds", "sign_in")
+    return JSONResponse({k: out[k] for k in keep if k in out})
 
 
 #: The loopback address a plain-http public address may name, and the bind
@@ -4670,17 +4754,32 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
     from starlette.middleware.cors import CORSMiddleware
     from starlette.routing import Mount
 
+    global _dashboard_signing_in
+    from starlette.routing import Route
+
     oauth = _oauth_discovery()
+    verifier = _oauth_verifier(oauth, acl_config)
     routes = [Mount("/mcp", app=mcp_endpoint), Mount("/", app=mcp_endpoint)]
     remote_dashboard = config.DASHBOARD and config.DASHBOARD_REMOTE
+    _dashboard_signing_in = _dashboard_sign_in(oauth, acl_config, verifier)
     if remote_dashboard:
         # Ahead of Mount("/"), which matches every path. The dashboard checks its
         # own session cookie; the bearer check lets only this prefix through.
         # The read API goes with it (the same switch, the same reach rules), behind
         # the bearer check: a caller reads what the dashboard would show them.
+        # So does the link a command line signs a browser in with (`cpersona dashboard --remote`).
         routes = [
-            Mount(dashboard_remote.PREFIX, app=_remote_dashboard_app(auth_token)),
-            Mount(dashboard_api.PREFIX, app=dashboard_api.make_app(config.DB_PATH, dashboard_api.caller_viewer, _dashboard_health)),
+            Mount(dashboard_remote.PREFIX, app=_remote_dashboard_app(auth_token, _dashboard_signing_in)),
+            Route(f"{dashboard_api.PREFIX}/dashboard/link", _remote_dashboard_link, methods=["POST"]),
+            Mount(
+                dashboard_api.PREFIX,
+                app=dashboard_api.make_app(
+                    config.DB_PATH,
+                    dashboard_api.caller_viewer,
+                    _dashboard_health,
+                    beside={"dashboard/link": ("POST",)},
+                ),
+            ),
         ] + routes
     if oauth is not None:
         # RFC 9728 (docs/OAUTH_DESIGN.md §7). The SDK builds the route and the
@@ -4726,7 +4825,7 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
                 auth_token=auth_token,
                 acl_config=acl_config,
                 oauth=oauth,
-                oauth_verifier=_oauth_verifier(oauth, acl_config),
+                oauth_verifier=verifier,
                 passthrough_prefix=dashboard_remote.PREFIX if remote_dashboard else None,
             ),
         ],

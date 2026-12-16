@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/ACL_DESIGN.md@blob:6f2eca1fe675dc6ec11321cd6f1f9c836386145b -->
+<!-- i18n-source: docs/ACL_DESIGN.md@blob:06621f9ea79da66a59370236594e1e434d6c8b18 -->
 
 # クライアント別ケーパビリティ / ACL 設計
 
@@ -156,6 +156,36 @@ class IdentityResolver(Protocol):
     静的トークンを持つ行 (あるいは `local`) でこのフラグを立てると、起動時エラー
     です。それらの principal はクライアントかトランスポートを指すものであって、
     人を指すことは決してなく、このポリシーが適用され得ないからです。
+- `"dashboard_sign_in"` (任意。`"clients"` と並べて置きます) を設定すると、
+  リモートダッシュボードのページから identity provider を通じてサインインできる
+  ようになります ([ダッシュボード](dashboard.md))。プロバイダー側にある
+  ダッシュボード自身の confidential client と、その方法でサインインした人が
+  参照する grants の行を指定します。
+
+    ```jsonc
+    "dashboard_sign_in": {
+      "issuer": "https://idp.example.com",          // one of CPERSONA_OAUTH_AUTHORIZATION_SERVERS
+      "client_id": "dashboard-client",
+      "client_secret": "${CPERSONA_DASHBOARD_CLIENT_SECRET}"  // literal or ${ENV} reference
+    }
+    // with, in "clients":
+    // { "client_id": "oauth:https://idp.example.com:dashboard-client", "token": null, "grants": { "*": "read" } }
+    ```
+
+    このセクションにはこれら 3 つのキーが過不足なく必要です。シークレットは
+    トークンと同じ規則に従います (`${ENV}` 参照が使え、ヘッダーで運べない値は
+    使えません)。`oauth:<issuer>:<client_id>` の行が `token: null` で存在して
+    いる必要があります。静的トークンが付いていると別の方法で開けてしまい、
+    対応する行が無いセクションは起動時エラーです。`per_subject` の行は拒否され
+    ます。ダッシュボードはまだ `per_subject` の行では開けないためです。その行
+    が付与できる権限は最大でも `read` までです。ダッシュボードは読み取りのみを
+    行い、そのクライアントに対するプロバイダーのトークンは同じ grants で MCP
+    エンドポイントに到達するためです。他のクライアント行と同じく、その行の
+    grants はプロバイダーがそのクライアント経由でサインインさせた全員に適用
+    されます。https の `CPERSONA_DASHBOARD_PUBLIC_URL` や OAuth 検証が無い
+    場合、あるいはサーバーの一覧に無い issuer を指定した場合は、このセクション
+    は使われず、起動時のログにその理由が出力されます。2.6 のサーバーはこのキー
+    を含むファイルを拒否するため、2.6 へ戻す前に削除してください。
 - ファイルパーミッション: ファイルがグループや全体から読める場合、ローダーが警告
   します (DB ファイルと同じ構え)。対象はパーミッションビットがアクセス制御である
   プラットフォームだけです。Windows ではファイルの ACL が決め、`os.stat` が返す
