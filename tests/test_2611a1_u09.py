@@ -127,6 +127,7 @@ async def test_locked_covered_copy_counts_as_extra_but_not_repairable(clean_db):
     )
     await clean_db.commit()
     issues = await checks.check_duplicate_content(clean_db, agent, fix=True)
+    await clean_db.commit()  # a fix run leaves ending its transaction to the caller
     assert issues == [
         {"type": "duplicate_content", "groups": 1, "total_extra": 1, "repairable": 0}
     ], issues

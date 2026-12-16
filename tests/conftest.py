@@ -638,7 +638,9 @@ def _close_singleton_db():
 # dead connection is dropped: every later test would otherwise fail on it with
 # "write connection stopped answering", far from the test that broke it. When the
 # database path is put back, the connections opened on the other path are closed
-# too, so the next test's writer and readers are on the same file.
+# too, so the next test's writer and readers are on the same file. A test that leaves
+# the write connection inside a transaction is named too, and the transaction rolled
+# back, since its write lock would fail the next write from any other connection.
 #
 # A test module that changes the environment while it is imported is named too:
 # collection imports every module before any test runs, so such a write reaches
@@ -775,6 +777,37 @@ def _write_connection_is_dead() -> bool:
     return database._db is not None and not database._serving(database._db)
 
 
+def _roll_back_a_transaction_left_on_the_writer() -> bool:
+    """Whether the test left the shared write connection inside a transaction; if so, roll it back.
+
+    Every test shares that connection, so a transaction left open on it carries into
+    the next test, holding SQLite's write lock if anything was written. Tests on the
+    same connection never notice -- the next commit there ends it -- but a write from
+    any other connection waits out busy_timeout and fails with "database is locked".
+    In the usual order the next test rarely writes from another connection; with the
+    files spread over parallel workers, the integrity check that a health run sends
+    through a reader came straight after one, and failed. The server opens these
+    transactions inside database.transaction(), which ends them; the tests that left
+    them had called a fix run directly, which leaves the end to its caller.
+    """
+    from cpersona import database
+
+    db = database._db
+    if db is None or not database._serving(db):
+        return False
+
+    async def _check() -> bool:
+        # One round trip first, for the reason given in the queued-task cleanup above:
+        # in_transaction is read on this thread, so the worker has to be idle.
+        await db.execute_fetchall("SELECT 1")
+        if not db.in_transaction:
+            return False
+        await db.rollback()
+        return True
+
+    return _on_shared_connection(_check())
+
+
 def _reset_server_caches() -> None:
     """Put the caches the server changes as it works back to a fresh process's."""
     from cpersona import health, session, tool_surface, update_check, vector
@@ -802,12 +835,15 @@ def _no_shared_state_left_behind(request):
     changed = _what_changed(before, after)
     moved_database = bool(changed) and _put_back(originals, before, after)
     dead_writer = _write_connection_is_dead()
+    left_open = not dead_writer and _roll_back_a_transaction_left_on_the_writer()
     if dead_writer or moved_database:
         _close_shared_connections()
     _reset_server_caches()
     problems = list(changed)
     if dead_writer:
         problems.append("database._db: the write connection's worker thread ended")
+    if left_open:
+        problems.append("database._db: left inside a transaction")
     if not problems:
         return
     if mode == "warn":
@@ -824,6 +860,13 @@ def _no_shared_state_left_behind(request):
             "this test left the shared write connection without its worker thread (its event "
             "loop closed while a call was in flight); the connection was dropped so the next "
             "test opens a new one"
+        )
+    if left_open:
+        messages.append(
+            "this test left the shared write connection inside a transaction, which holds "
+            "SQLite's write lock into the next test once anything was written; it has been "
+            "rolled back. Write the way the server does, inside database.transaction(), or "
+            "commit or roll back before the test ends"
         )
     pytest.fail(" / ".join(messages), pytrace=False)
 

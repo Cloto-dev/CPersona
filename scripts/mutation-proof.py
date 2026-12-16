@@ -15825,6 +15825,26 @@ MUTATIONS += [
     ),
     Mutation(
         id='M1728',
+        tests=('tests/test_suite_order_and_leaks.py',),
+        target='suite guard — a test that leaves the shared writer inside a transaction is named',
+        file='tests/conftest.py',
+        find='        await db.rollback()\n        return True\n',
+        replace='        await db.rollback()\n        return False\n',
+        breaks='the transaction is still rolled back, but the test that left it open passes, so nothing points at the call that needs database.transaction() or a commit',
+        expect='test_suite_order_and_leaks.py::test_a_test_that_leaves_the_writer_inside_a_transaction_is_named_and_rolled_back',
+    ),
+    Mutation(
+        id='M1729',
+        tests=('tests/test_suite_order_and_leaks.py',),
+        target='suite guard — a transaction left on the shared writer is rolled back before the next test',
+        file='tests/conftest.py',
+        find='        await db.rollback()\n        return True\n',
+        replace='        return True\n',
+        breaks="the open transaction keeps SQLite's write lock into the next test, whose write from another connection waits out busy_timeout and fails 'database is locked'",
+        expect='test_suite_order_and_leaks.py::test_a_test_that_leaves_the_writer_inside_a_transaction_is_named_and_rolled_back',
+    ),
+    Mutation(
+        id='M1730',
         tests=('tests/test_mutation_proof_scope.py',),
         target='mutation proof push — a push judges the catalog entries it added or altered',
         file='scripts/mutation-proof.py',
@@ -15834,7 +15854,7 @@ MUTATIONS += [
         expect='test_mutation_proof_scope.py::test_a_push_judges_the_mutations_it_added_or_altered_equivalents_included',
     ),
     Mutation(
-        id='M1729',
+        id='M1731',
         tests=('tests/test_mutation_proof_scope.py',),
         target='mutation proof push — a push that wrote no mutation runs no suite',
         file='scripts/mutation-proof.py',
@@ -15844,7 +15864,7 @@ MUTATIONS += [
         expect='test_mutation_proof_scope.py::test_a_push_that_wrote_no_mutation_counts_the_anchors_and_runs_no_suite',
     ),
     Mutation(
-        id='M1730',
+        id='M1732',
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — a push to master runs none of the mutations its pull request wrote',
         file='scripts/pre-push-checks.py',
@@ -15854,7 +15874,7 @@ MUTATIONS += [
         expect='test_pre_push_checks.py::test_a_push_to_master_compares_the_catalog_with_itself',
     ),
     Mutation(
-        id='M1731',
+        id='M1733',
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — each push to a branch judges only what it adds',
         file='scripts/pre-push-checks.py',
@@ -15864,7 +15884,7 @@ MUTATIONS += [
         expect='test_pre_push_checks.py::test_a_branch_the_remote_has_compares_with_what_the_remote_has',
     ),
     Mutation(
-        id='M1732',
+        id='M1734',
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — a commit that is not checked out is not passed as checked',
         file='scripts/pre-push-checks.py',
@@ -15874,7 +15894,7 @@ MUTATIONS += [
         expect='test_pre_push_checks.py::test_a_push_of_a_commit_that_is_not_checked_out_is_refused_unchecked',
     ),
     Mutation(
-        id='M1733',
+        id='M1735',
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — uncommitted changes are not passed as checked',
         file='scripts/pre-push-checks.py',
@@ -15884,7 +15904,7 @@ MUTATIONS += [
         expect='test_pre_push_checks.py::test_uncommitted_changes_to_tracked_files_refuse_the_push_unchecked',
     ),
     Mutation(
-        id='M1734',
+        id='M1736',
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — one push names every failing check',
         file='scripts/pre-push-checks.py',
@@ -15894,7 +15914,7 @@ MUTATIONS += [
         expect='test_pre_push_checks.py::test_a_failing_check_is_reported_with_the_others_and_stops_the_push',
     ),
     Mutation(
-        id='M1735',
+        id='M1737',
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — lint runs the ruff version CI pins',
         file='scripts/pre-push-checks.py',
@@ -15904,7 +15924,7 @@ MUTATIONS += [
         expect='test_pre_push_checks.py::test_lint_runs_the_ruff_version_ci_pins',
     ),
     Mutation(
-        id='M1736',
+        id='M1738',
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — a mutation no test catches stops the push',
         file='scripts/pre-push-checks.py',
@@ -15914,7 +15934,7 @@ MUTATIONS += [
         expect='test_pre_push_checks.py::test_a_mutation_no_test_catches_stops_the_push',
     ),
     Mutation(
-        id='M1737',
+        id='M1739',
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — only branch updates carry a tree to check',
         file='scripts/pre-push-checks.py',

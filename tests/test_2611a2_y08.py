@@ -248,6 +248,7 @@ async def test_a_chmod_that_fails_on_one_file_does_not_cost_the_others(db, tmp_p
     monkeypatch.setattr(os, "chmod", chmod)
 
     issues, _ = await checks.run_health_checks(db, fix=True, checks=["file_permissions"])
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     assert [i["type"] for i in issues] == ["file_reachable_by_other_accounts"] * 2, issues
     by_path = {i["path"]: i for i in issues}

@@ -92,6 +92,7 @@ async def test_fixer_processes_exactly_the_rows_the_check_counted(db):
         await _insert(db, source, f"row {i}")
 
     found = await checks.check_invalid_source_type(db, AGENT, fix=True)
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     issue = found[0]
     assert issue["count"] == 1, "the two anonymous rows are not type defects"
@@ -158,6 +159,7 @@ async def test_fix_leaves_anonymous_rows_untouched(db):
     await _insert(db, '{"type":"assistant","id":"a1"}', "mappable legacy")
 
     await checks.check_invalid_source_type(db, AGENT, fix=True)
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     stored = {
         content: source
@@ -269,6 +271,7 @@ async def test_severity_is_warn_exactly_when_a_fix_would_change_something(db, co
 
     reported = await _verdict(db)
     repaired = (await checks.check_invalid_source_type(db, AGENT, fix=True))[0]
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     gates = reported["severity"] != "info"
     assert gates is (repaired["mapped"] > 0), (
@@ -310,6 +313,7 @@ async def test_locked_is_counted_not_inferred_from_the_sample(db, monkeypatch):
         await _insert(db, '{"type":"assistant"}', f"mappable {i}")
 
     found = (await checks.check_invalid_source_type(db, AGENT, fix=True))[0]
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     assert found["count"] == 2
     assert found["locked"] == 0, "no row here is locked; subtraction would say 1"
@@ -354,15 +358,18 @@ async def test_capped_fix_reports_remaining_and_says_to_run_again(db, monkeypatc
         await _insert(db, '{"type":"assistant"}', f"mappable {i}")
 
     first = (await checks.check_invalid_source_type(db, AGENT, fix=True))[0]
+    await db.commit()  # a fix run leaves ending its transaction to the caller
     assert first["mapped"] == 2
     assert first["remaining"] == 3, "the response must say the run did not converge"
     assert "run fix again" in first["hint"]
 
     second = (await checks.check_invalid_source_type(db, AGENT, fix=True))[0]
+    await db.commit()  # a fix run leaves ending its transaction to the caller
     assert second["mapped"] == 2
     assert second["remaining"] == 1
 
     third = (await checks.check_invalid_source_type(db, AGENT, fix=True))[0]
+    await db.commit()  # a fix run leaves ending its transaction to the caller
     assert third["mapped"] == 1
     assert third["remaining"] == 0
     assert "run fix again" not in third.get("hint", ""), (
@@ -385,6 +392,7 @@ async def test_uncapped_fix_remaining_equals_the_unmappable_rows(db):
     await _insert(db, '{"id":"discord:1","name":"bob"}', "unmappable")
 
     found = (await checks.check_invalid_source_type(db, AGENT, fix=True))[0]
+    await db.commit()  # a fix run leaves ending its transaction to the caller
     assert found["mapped"] == 2
     assert found["unmapped"] == 1
     assert found["remaining"] == 1

@@ -321,6 +321,7 @@ async def test_a_readable_index_file_is_reported_and_narrowed(db, tmp_path, monk
         os.chmod(path, 0o644)
 
     issues, _ = await checks.run_health_checks(db, fix=True, checks=["file_permissions"])
+    await db.commit()  # a fix run leaves ending its transaction to the caller
     reported = {os.path.basename(i["path"]) for i in issues}
     assert reported == {os.path.basename(p) for p in targets}
     for path in targets:
