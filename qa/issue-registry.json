@@ -16045,6 +16045,20 @@
       "category": "test-isolation",
       "fix_sketch": "Start each test in the file from an empty FTS index, not only an empty table.",
       "fix_note": "The fixture empties memories and then rebuilds memories_fts from the emptied table, so the index holds no segments when a test begins, whatever ran before. Pinned by test_each_test_starts_from_an_empty_index_whatever_earlier_tests_left, which leaves segments the way earlier tests do and fails if the rebuild is removed. The 130 files that ran before it on the failing worker, replayed in order, fail it before the change and pass it after."
+    },
+    {
+      "id": "bug-1063",
+      "summary": "(LOW) tests/test_dashboard_storage_keys.py::test_bug_999_the_network_points_are_kept_under_digests_not_names failed whenever the clock's digits contained 4242. It runs the page's layout keeping in node with the real Date, and the page stamps the points it keeps with Date.now() in milliseconds, so the stored text holds the time; the test then checks that the memory id 4242 does not appear in that text. From 2026-12-16T12:30:00Z to 12:31:40Z (1797424200000 to 1797424299999 ms) every run failed, and the master CI ran inside that window; at other digit positions the same match lasts 10 s about every 28 hours, 1 s about every 2.8 hours, and shorter windows more often.",
+      "severity": "LOW",
+      "discovered": "2026-12-16T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/test_dashboard_storage_keys.py",
+      "pattern": "NOW_MS = 1_700_000_000_000",
+      "expected": "present",
+      "status": "fixed",
+      "category": "determinism",
+      "fix_sketch": "Give the page a fixed clock in the test, one whose digits spell none of the names the test looks for.",
+      "fix_note": "The node runner hands the page a Date whose now() returns NOW_MS. The test asserts that NOW_MS spells none of the names it checks for, and that the points it reads back were stamped with NOW_MS, so going back to the real clock fails it. The original test given the clock of the failing CI run fails on '4242' as CI did; the changed test passes."
     }
   ]
 }
