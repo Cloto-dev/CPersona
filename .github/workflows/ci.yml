@@ -420,10 +420,11 @@ jobs:
     # adding signal.
     #
     # Split into shards that run side by side, because one job running every
-    # mutation in turn took 15 to 20 minutes and decided how long CI took. Every
-    # shard still runs the whole suite unmutated first, and together the shards
-    # run every mutation exactly once (tests/test_mutation_proof_shard.py), so
-    # what a green run proves is unchanged. The count of shards is the length of the
+    # mutation in turn took 15 to 20 minutes and decided how long CI took. A
+    # shard runs the whole suite unmutated once, the first time a verdict needs
+    # the whole suite, and together the shards run every mutation they are given
+    # exactly once (tests/test_mutation_proof_shard.py), so what a green run
+    # proves is unchanged. The count of shards is the length of the
     # `shard` list below; the job name and `--shard` read it from the matrix.
     # Eight, because with six the longest shard took about 26 minutes on a fast
     # runner and ran past the 30-minute limit on a slow one. The per-mutation
@@ -433,7 +434,10 @@ jobs:
     # A pull request runs only the mutations its change can have moved: those
     # whose file or test files it touched, and those it added or altered. Every
     # other verdict is the one the last push to master proved, and the push to
-    # master still runs them all, equivalent mutants included. A change to a file
+    # master still runs them all except the equivalent mutants. Each of those
+    # costs two whole-suite runs in its shard, and its verdict moves only when a
+    # test starts pinning the redundant layer it removes, so
+    # mutation-equivalents.yml judges them once a day instead. A change to a file
     # every mutation depends on (pyproject, uv.lock, a test helper) or to the
     # harness itself runs them all here too, and every run still counts the
     # anchors of the whole catalog. On the last 40 merges the scope would have run
@@ -471,7 +475,7 @@ jobs:
         run: uv sync --locked --dev --python 3.13
       - name: Mutation proof (2.5.2 refactor seams)
         env:
-          SCOPE: ${{ github.event_name == 'pull_request' && format('--changed-since=origin/{0}', github.base_ref) || '' }}
+          SCOPE: ${{ github.event_name == 'pull_request' && format('--changed-since=origin/{0}', github.base_ref) || '--equivalents=skip' }}
         run: uv run --frozen python scripts/mutation-proof.py --shard ${{ matrix.shard }}/${{ strategy.job-total }} $SCOPE
 
   mutation-proof:
