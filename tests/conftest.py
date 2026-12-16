@@ -605,6 +605,180 @@ def _close_singleton_db():
     _close_shared_connections()
 
 
+# ---------------------------------------------------------------------------
+# What a stuck test's event loops are waiting on.
+#
+# faulthandler_timeout prints every thread's stack when a test runs too long, and
+# CI's test job sets it, with faulthandler_exit_on_timeout, so that a test holding
+# its worker is named. For a test stuck inside an event loop, those stacks show
+# only the loop waiting in select(): what each of its tasks waits on is in no
+# thread's stack. So when faulthandler_timeout is set, a watch thread asks every
+# running event loop, at three quarters of that time into a test, to write each of
+# its tasks with the frame it is suspended in, and the state of the database
+# module's connections and locks. A loop waiting in select() still runs a callback
+# handed to it from another thread, so the answer comes from the stuck loop
+# itself. It is written where faulthandler writes. Without faulthandler_timeout
+# (a plain local run) no thread is started.
+# ---------------------------------------------------------------------------
+
+_STUCK_WATCH_SHARE = 0.75  # of faulthandler_timeout: after the 60 s timeout, before the exit
+
+
+def _write_to(fd: int, text: str) -> None:
+    try:
+        os.write(fd, text.encode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
+def _database_state(loop) -> str:
+    """The database module's connections and locks, as a stuck test left them."""
+    from cpersona import database
+
+    lines = []
+    for name in ("_db", "_read_db", "_bg_read_db", "_side_read_db"):
+        conn = getattr(database, name, None)
+        if conn is None:
+            lines.append(f"  {name}: None")
+            continue
+        thread = getattr(conn, "_thread", None)
+        lines.append(
+            f"  {name}: {id(conn):#x} serving={database._serving(conn)} "
+            f"thread_alive={thread.is_alive() if thread is not None else None} "
+            f"is_writer={conn is database._db}"
+        )
+    for name in ("_write_lock", "_init_lock", "_read_lock"):
+        lock = getattr(database, name)
+        lines.append(f"  {name}: locked={lock.locked()} waiters={len(getattr(lock, '_waiters', None) or ())}")
+    made_for = database._lock_loop() if database._lock_loop is not None else None
+    lines.append(
+        f"  locks made for this loop: {made_for is loop} "
+        f"(that loop closed: {made_for.is_closed() if made_for is not None else None})"
+    )
+    return "\n".join(lines)
+
+
+def _write_loop_tasks(loop, fd: int, nodeid: str) -> None:
+    """Runs on ``loop``: write its tasks and the database state."""
+    import asyncio
+    import io
+
+    parts = [f"--- tasks of the event loop running {nodeid}:"]
+    try:
+        for task in asyncio.all_tasks(loop):
+            stack = io.StringIO()
+            task.print_stack(limit=25, file=stack)
+            parts.append(f"{task!r}\n{stack.getvalue()}")
+        parts.append("--- database state:\n" + _database_state(loop))
+    except Exception as exc:  # a diagnostic must not raise into the loop it inspects
+        parts.append(f"--- could not finish: {exc!r}")
+    _write_to(fd, "\n".join(parts) + "\n")
+
+
+class _StuckWatch:
+    """A daemon thread that asks running event loops for their tasks once a test runs too long."""
+
+    def __init__(self, after: float, fd: int) -> None:
+        import threading
+
+        self.after = after
+        self.fd = fd
+        self._cond = threading.Condition()
+        self._item: tuple[str, float] | None = None  # (node id, when to ask)
+        self._stopped = False
+        self._thread = threading.Thread(target=self._run, name="cpersona-stuck-watch", daemon=True)
+        self._thread.start()
+
+    def begin(self, nodeid: str) -> None:
+        import time
+
+        with self._cond:
+            self._item = (nodeid, time.monotonic() + self.after)
+            self._cond.notify()
+
+    def end(self) -> None:
+        with self._cond:
+            self._item = None
+            self._cond.notify()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._stopped = True
+            self._cond.notify()
+        self._thread.join(timeout=5)
+
+    def _run(self) -> None:
+        import time
+
+        while True:
+            with self._cond:
+                while not self._stopped and (
+                    self._item is None or self._item[1] > time.monotonic()
+                ):
+                    self._cond.wait(None if self._item is None else self._item[1] - time.monotonic())
+                if self._stopped:
+                    return
+                nodeid = self._item[0]
+                self._item = None  # once per test
+            self._ask_running_loops(nodeid)
+
+    def _ask_running_loops(self, nodeid: str) -> None:
+        import asyncio
+        import gc
+
+        loops = [o for o in gc.get_objects() if isinstance(o, asyncio.AbstractEventLoop) and o.is_running()]
+        _write_to(
+            self.fd,
+            f"\n--- {nodeid} has run {self.after:g} s; asking {len(loops)} running event loop(s) for their tasks\n",
+        )
+        for loop in loops:
+            try:
+                loop.call_soon_threadsafe(_write_loop_tasks, loop, self.fd, nodeid)
+            except RuntimeError:  # closed since it was found
+                pass
+
+
+_STUCK_WATCH: _StuckWatch | None = None
+
+
+def pytest_configure(config):
+    import sys
+
+    global _STUCK_WATCH
+    timeout = float(config.getini("faulthandler_timeout") or 0.0)
+    if timeout <= 0:
+        return
+    # The same stream faulthandler writes to (pytest's faulthandler plugin): xdist
+    # replaces sys.stderr in a worker with an object that has no file descriptor.
+    try:
+        fileno = sys.stderr.fileno()
+        if fileno == -1:
+            raise AttributeError
+    except (AttributeError, ValueError):
+        fileno = sys.__stderr__.fileno()
+    _STUCK_WATCH = _StuckWatch(timeout * _STUCK_WATCH_SHARE, os.dup(fileno))
+
+
+def pytest_unconfigure(config):
+    global _STUCK_WATCH
+    watch, _STUCK_WATCH = _STUCK_WATCH, None
+    if watch is not None:
+        watch.stop()
+        os.close(watch.fd)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    watch = _STUCK_WATCH
+    if watch is None:
+        return (yield)
+    watch.begin(item.nodeid)
+    try:
+        return (yield)
+    finally:
+        watch.end()
+
+
 
 # ---------------------------------------------------------------------------
 # State a test must leave as it found it.
