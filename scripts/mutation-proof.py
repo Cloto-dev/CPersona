@@ -15858,8 +15858,8 @@ MUTATIONS += [
         tests=('tests/test_mutation_proof_scope.py',),
         target='mutation proof push — a push that wrote no mutation runs no suite',
         file='scripts/mutation-proof.py',
-        find='        if args.changed_since or args.written_since:\n',
-        replace='        if args.changed_since:\n',
+        find='        if args.changed_since or args.written_since or args.equivalents:\n',
+        replace='        if args.changed_since or args.equivalents:\n',
         breaks="every push that leaves the catalog alone fails with 'no mutation matches'",
         expect='test_mutation_proof_scope.py::test_a_push_that_wrote_no_mutation_counts_the_anchors_and_runs_no_suite',
     ),
@@ -16243,6 +16243,76 @@ MUTATIONS += [
         breaks='a mutant no test caught is also listed as caught by the whole suite',
         expect='test_mutation_proof_verdict.py::test_main_runs_the_suite_unmutated_before_the_first_whole_suite_verdict',
     ),
+    Mutation(
+        id="M1802",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — --equivalents keeps only the kind asked for',
+        file="scripts/mutation-proof.py",
+        find='        selected = [m for m in selected if m.equivalent == keep]\n',
+        replace='        selected = [m for m in selected if m.equivalent != keep]\n',
+        breaks='the push to master runs only the equivalent mutants and the daily run skips them, so nothing judges the behavioural ones',
+        expect='test_mutation_proof_scope.py::test_the_push_run_leaves_every_equivalent_mutant_out_and_nothing_else',
+    ),
+    Mutation(
+        id="M1803",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — --equivalents filters the selection',
+        file="scripts/mutation-proof.py",
+        find='        selected = [m for m in selected if m.equivalent == keep]\n',
+        replace='        selected = list(selected)\n',
+        breaks='the option is read but nothing is left out: the push to master keeps paying for the equivalent mutants',
+        expect='test_mutation_proof_scope.py::test_the_push_run_leaves_every_equivalent_mutant_out_and_nothing_else',
+    ),
+    Mutation(
+        id="M1804",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — --equivalents=skip leaves them out',
+        file="scripts/mutation-proof.py",
+        find='        keep = args.equivalents == "only"\n',
+        replace='        keep = True\n',
+        breaks='the push to master runs only the equivalent mutants',
+        expect='test_mutation_proof_scope.py::test_the_push_run_leaves_every_equivalent_mutant_out_and_nothing_else',
+    ),
+    Mutation(
+        id="M1805",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — a share with none of the kind asked for passes',
+        file="scripts/mutation-proof.py",
+        find='        if args.changed_since or args.written_since or args.equivalents:\n',
+        replace='        if args.changed_since or args.written_since:\n',
+        breaks='a daily shard that holds no equivalent mutant stops the run as if --id named no mutation',
+        expect='test_mutation_proof_scope.py::test_a_daily_run_with_no_equivalent_mutant_passes_without_a_suite',
+    ),
+    Mutation(
+        id="M1806",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='ci.yml — the push to master leaves the equivalent mutants out',
+        file=".github/workflows/ci.yml",
+        find="|| '--equivalents=skip' }}",
+        replace="|| '' }}",
+        breaks='every push to master runs the equivalent mutants again, two whole-suite runs in each of their shards',
+        expect='test_mutation_proof_scope.py::test_the_push_to_master_skips_the_equivalent_mutants_and_a_daily_run_judges_them',
+    ),
+    Mutation(
+        id="M1807",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-equivalents.yml — the run is daily',
+        file=".github/workflows/mutation-equivalents.yml",
+        find='    - cron: "23 19 * * *"\n',
+        replace='    - cron: "23 19 * * 1"\n',
+        breaks='the equivalent mutants are judged once a week, so a test that starts pinning one goes unseen for up to seven days',
+        expect='test_mutation_proof_scope.py::test_the_push_to_master_skips_the_equivalent_mutants_and_a_daily_run_judges_them',
+    ),
+    Mutation(
+        id="M1808",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-equivalents.yml — the daily run judges only the equivalent mutants',
+        file=".github/workflows/mutation-equivalents.yml",
+        find='scripts/mutation-proof.py --equivalents only --shard',
+        replace='scripts/mutation-proof.py --shard',
+        breaks='the daily run judges the whole catalog in three shards, past the 30-minute limit',
+        expect='test_mutation_proof_scope.py::test_the_push_to_master_skips_the_equivalent_mutants_and_a_daily_run_judges_them',
+    ),
 ]
 
 
@@ -16600,8 +16670,9 @@ def scope_to_change(mutations: list[Mutation], files: list[str], base: dict[str,
     A mutation runs when the change touches the file it mutates or one of its
     test files, or when the change added it or altered it. An equivalent mutant
     runs the whole suite, several minutes on a CI runner, and is the slowest
-    thing a shard does, so it waits for the push to master unless the change
-    added or altered it. With no base catalog every mutation runs."""
+    thing a shard does, so it waits for the daily run of the equivalent mutants
+    unless the change added or altered it. With no base catalog every mutation
+    runs."""
     if base is None:
         return list(mutations)
     changed = set(files)
@@ -16667,6 +16738,11 @@ def main() -> int:
         action="append",
         help="run only the mutations that differ from the catalog at REF (see `written_since`); repeated, from every REF",
     )
+    ap.add_argument(
+        "--equivalents",
+        choices=("skip", "only"),
+        help="leave the equivalent mutants out, or run only them: the push to master skips them and a daily run judges them",
+    )
     args = ap.parse_args()
     # One line per verdict as it is reached, so a CI log's timestamps say what
     # each mutation cost instead of when an 8 KB buffer happened to fill.
@@ -16695,11 +16771,21 @@ def main() -> int:
         since = " and ".join(args.written_since)
         scoped = f", {len(selected)} of them written since {since}"
         print(f"Catalog: {len(selected)} of {len(MUTATIONS)} mutations added or altered since {since}.")
+    if args.equivalents:
+        # An equivalent mutant is correct only if it survives the whole suite, so
+        # each costs a whole-suite run, and its shard runs the suite unmutated too.
+        # Its verdict moves only when a test starts pinning the redundant layer it
+        # removes, so the push to master leaves them to a daily run of their own.
+        keep = args.equivalents == "only"
+        selected = [m for m in selected if m.equivalent == keep]
+        scoped += ", equivalent mutants only" if keep else ", equivalent mutants left out"
+        print(f"Equivalent mutants: {'only these run' if keep else 'left out'}; {len(selected)} of {len(MUTATIONS)} mutations run.")
     if args.shard:
         selected = shard(selected, args.shard)
     if not selected:
-        if args.changed_since or args.written_since:
-            # Nothing in this share can have moved: the push to master runs it all.
+        if args.changed_since or args.written_since or args.equivalents:
+            # Nothing in this share can have moved, or it holds no mutation of the
+            # kind asked for; the push to master and the daily run judge the rest.
             print(f"No mutation in this share{scoped}.")
             return 0
         raise SystemExit(f"no mutation matches --id {args.id} --shard {args.shard}")

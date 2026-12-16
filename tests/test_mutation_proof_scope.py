@@ -12,6 +12,7 @@ the whole catalog are still counted on every run.
 from __future__ import annotations
 
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -389,6 +390,65 @@ def test_a_push_judges_what_differs_from_every_base(monkeypatch, runner, capsys)
     monkeypatch.setattr(H, "catalog_at", {"left": left, "remote": remote}.get)
     assert _main(monkeypatch, "--written-since", "left", "--written-since", "remote") == 2
     assert "Catalog: 1 of" in capsys.readouterr().out
+
+
+def _dealt(monkeypatch) -> list[list]:
+    """Record the list main() hands to `shard`: what a run selected, before sharing it out."""
+    seen: list[list] = []
+    real = H.shard
+
+    def recording(mutations, spec):
+        seen.append(list(mutations))
+        return real(mutations, spec)
+
+    monkeypatch.setattr(H, "shard", recording)
+    return seen
+
+
+def test_the_push_run_leaves_every_equivalent_mutant_out_and_nothing_else(monkeypatch, runner, capsys):
+    seen = _dealt(monkeypatch)
+    _main(monkeypatch, "--equivalents", "skip", "--shard", "1/8")
+    assert [m.id for m in seen[0]] == [m.id for m in H.MUTATIONS if not m.equivalent]
+    assert "Equivalent mutants: left out" in capsys.readouterr().out
+
+
+def test_the_daily_run_judges_the_equivalent_mutants_and_nothing_else(monkeypatch, runner, capsys):
+    seen = _dealt(monkeypatch)
+    _main(monkeypatch, "--equivalents", "only", "--shard", "1/3")
+    assert [m.id for m in seen[0]] == [m.id for m in H.MUTATIONS if m.equivalent]
+    assert seen[0], "the catalog has no equivalent mutant left for the daily run to judge"
+    assert "Equivalent mutants: only these run" in capsys.readouterr().out
+
+
+def test_a_daily_run_with_no_equivalent_mutant_passes_without_a_suite(monkeypatch, runner, capsys):
+    monkeypatch.setattr(H, "MUTATIONS", [m for m in H.MUTATIONS if not m.equivalent])
+    assert _main(monkeypatch, "--equivalents", "only", "--shard", "1/3") == 0
+    assert runner == []
+    assert "No mutation in this share" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# workflows
+# ---------------------------------------------------------------------------
+
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+def test_the_push_to_master_skips_the_equivalent_mutants_and_a_daily_run_judges_them():
+    ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    scope = re.search(r"^ +SCOPE: \$\{\{ (.*) \}\}$", ci, re.M)
+    assert scope, "ci.yml no longer sets SCOPE for the mutation proof"
+    # A pull request runs its scope; every other event that runs the job is a push.
+    assert scope.group(1) == (
+        "github.event_name == 'pull_request' && "
+        "format('--changed-since=origin/{0}', github.base_ref) || '--equivalents=skip'"
+    )
+    daily = (WORKFLOWS / "mutation-equivalents.yml").read_text(encoding="utf-8")
+    assert re.search(r'^  schedule:\n    - cron: "[0-9]+ [0-9]+ \* \* \*"$', daily, re.M), "the run is not daily"
+    assert (
+        "scripts/mutation-proof.py --equivalents only --shard ${{ matrix.shard }}/${{ strategy.job-total }}"
+        in daily
+    )
 
 
 def test_a_base_without_a_harness_stops_the_push(monkeypatch, runner):

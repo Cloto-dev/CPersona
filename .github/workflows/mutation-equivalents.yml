@@ -1,0 +1,54 @@
+name: Mutation equivalents
+
+# The equivalent mutants of scripts/mutation-proof.py, judged once a day instead
+# of on every push to master. An equivalent mutant is correct only if it
+# survives the whole suite, so each one costs a whole-suite run, and the shard
+# that holds it also runs the suite unmutated: two whole-suite runs, 8 to 12
+# minutes on a CI runner, in five of the eight shards of every push. What they
+# answer moves only when a test starts pinning the redundant layer a mutant
+# removes, and a pull request already judges any it adds or alters (the scope in
+# ci.yml). Moving them here means such a test is found up to a day after it
+# merges, instead of on the push that merged it.
+#
+# Its own workflow rather than a second schedule in ci.yml: the jobs ci.yml runs
+# on its weekly schedule would each need to tell the two schedules apart, and
+# the two scheduled runs would share one concurrency group and cancel each other.
+#
+# GitHub sends a failed scheduled run to whoever last changed the cron line, and
+# disables the schedule after 60 days without repository activity.
+
+on:
+  schedule:
+    - cron: "23 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-equivalents
+  cancel-in-progress: false
+
+jobs:
+  mutation-proof-equivalents:
+    runs-on: ubuntu-latest
+    name: mutation-proof equivalents (${{ matrix.shard }}/${{ strategy.job-total }})
+    strategy:
+      # Each shard reports its own mutants; a red one must not cancel the rest.
+      fail-fast: false
+      matrix:
+        # A shard runs the suite unmutated once, then once per equivalent mutant:
+        # 4 to 6 minutes a run. Three shards keep a shard under the 30-minute
+        # limit on a slow runner for up to about nine of them (five today).
+        shard: [1, 2, 3]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync dependencies (incl. test toolchain)
+        run: uv sync --locked --dev --python 3.13
+      - name: Mutation proof (equivalent mutants)
+        run: uv run --frozen python scripts/mutation-proof.py --equivalents only --shard ${{ matrix.shard }}/${{ strategy.job-total }}
