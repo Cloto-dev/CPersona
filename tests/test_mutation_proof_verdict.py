@@ -255,7 +255,9 @@ def test_main_runs_the_mutants_files_unmutated_before_it_applies_the_mutant(monk
     # Its own files decided it, against their own unmutated run, so the whole
     # suite never ran, unmutated or not.
     assert events == [("pytest", files, (), False), ("apply",), ("pytest", files, (), True), ("restore",)]
-    assert "[CAUGHT     ] MX" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "[CAUGHT     ] MX" in out
+    assert "Caught only by the whole suite" not in out
 
 
 def test_main_runs_the_suite_unmutated_before_the_first_whole_suite_verdict(monkeypatch, capsys):
@@ -274,7 +276,10 @@ def test_main_runs_the_suite_unmutated_before_the_first_whole_suite_verdict(monk
         ("pytest", (), (), True),
         ("restore",),
     ]
-    assert "[SURVIVED   ] MX" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "[SURVIVED   ] MX" in out
+    # Nothing caught it, so it is a survivor, not a catch its own files missed.
+    assert "Caught only by the whole suite" not in out
 
 
 def test_main_runs_the_unmutated_suite_once_for_every_whole_suite_verdict(monkeypatch):
@@ -327,6 +332,56 @@ def test_main_annotates_a_test_that_fails_on_its_own_on_ci(monkeypatch, capsys):
         f"::warning title=mutation-proof: test fails on its own::{BRITTLE} fails with no mutant "
         "when the files MX names run alone"
     ) in out
+
+
+OWN_FILES = "tests/test_mutation_proof_verdict.py"
+FELL_THROUGH = "its own test files did not catch it; the whole suite did"
+
+
+def test_main_names_a_mutant_its_own_files_missed_and_the_whole_suite_caught(monkeypatch, capsys):
+    # A red whole suite that names no test is caught without a rerun.
+    code, _ = _drive_main(monkeypatch, alone=H.Run(0), targeted=H.Run(0), full=H.Run(1))
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "[CAUGHT     ] MX" in out
+    assert FELL_THROUGH in out
+    assert "Caught only by the whole suite" in out
+    assert f"  MX  {OWN_FILES}" in out
+    assert "::warning" not in out
+
+
+def test_main_annotates_a_mutant_only_the_whole_suite_caught_on_ci(monkeypatch, capsys):
+    _drive_main(monkeypatch, alone=H.Run(0), targeted=H.Run(0), full=H.Run(1), ci=True)
+    assert (
+        f"::warning title=mutation-proof: caught only by the whole suite::MX was not caught by {OWN_FILES}; "
+        "the whole suite caught it."
+    ) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [
+        # An equivalent mutant never takes the shortcut: the whole suite is its verdict.
+        _mutant(tests=(OWN_FILES,), equivalent=True),
+        # With no files of its own, there were none to miss it.
+        _mutant(tests=()),
+    ],
+    ids=["equivalent", "no-own-files"],
+)
+def test_a_mutant_the_whole_suite_was_meant_to_decide_is_not_named(monkeypatch, capsys, stub):
+    _drive_main(monkeypatch, alone=H.Run(0), targeted=H.Run(0), full=H.Run(1), mutants=(stub,), ci=True)
+    out = capsys.readouterr().out
+    assert FELL_THROUGH not in out and "caught only by the whole suite" not in out
+
+
+def test_a_mutant_whose_files_fail_on_their_own_is_named_once_not_twice(monkeypatch, capsys):
+    # Its files failed with no mutant, so they could not decide; that is already
+    # reported as a test that fails on its own.
+    code, _ = _drive_main(monkeypatch, alone=H.Run(1, (BRITTLE,)), targeted=H.Run(0), full=H.Run(1))
+    assert code == 0
+    out = capsys.readouterr().out
+    assert f"red alone: {BRITTLE}" in out
+    assert FELL_THROUGH not in out
 
 
 def test_a_mutant_without_test_files_runs_the_full_suite_only():

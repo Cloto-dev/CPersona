@@ -16173,6 +16173,76 @@ MUTATIONS += [
         breaks='the check compiles the file as it is on disk, which always compiles, so no broken mutant is ever named',
         expect='test_mutation_proof_scope.py::test_a_deletion_that_leaves_an_indentation_behind_does_not_compile',
     ),
+    Mutation(
+        id="M1795",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — a catch its own test files missed is listed',
+        file="scripts/mutation-proof.py",
+        find='            fell_through.append(m)\n            print("           !! its own test files did not catch it; the whole suite did")\n',
+        replace='            print("           !! its own test files did not catch it; the whole suite did")\n',
+        breaks='the summary never lists the entries whose anchor or test files moved, so each keeps paying for a whole-suite run unseen',
+        expect='test_mutation_proof_verdict.py::test_main_names_a_mutant_its_own_files_missed_and_the_whole_suite_caught',
+    ),
+    Mutation(
+        id="M1796",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — only a whole-suite verdict is named as a missed catch',
+        file="scripts/mutation-proof.py",
+        find='            and decided_by == "full"\n            and not m.equivalent\n',
+        replace='            and not m.equivalent\n',
+        breaks='every mutant its own files caught is listed as missed by them, burying the ones that moved',
+        expect='test_mutation_proof_verdict.py::test_main_runs_the_mutants_files_unmutated_before_it_applies_the_mutant',
+    ),
+    Mutation(
+        id="M1797",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — an equivalent mutant is not named as a missed catch',
+        file="scripts/mutation-proof.py",
+        find='            and decided_by == "full"\n            and not m.equivalent\n',
+        replace='            and decided_by == "full"\n',
+        breaks='an over-pinned equivalent is also listed as a catch its files missed, though the whole suite is its only verdict',
+        expect='test_mutation_proof_verdict.py::test_a_mutant_the_whole_suite_was_meant_to_decide_is_not_named',
+    ),
+    Mutation(
+        id="M1798",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — a mutant with no test files of its own is not named as a missed catch',
+        file="scripts/mutation-proof.py",
+        find='            and not m.equivalent\n            and m.tests\n',
+        replace='            and not m.equivalent\n',
+        breaks='a mutant with no files of its own is said to have been missed by them',
+        expect='test_mutation_proof_verdict.py::test_a_mutant_the_whole_suite_was_meant_to_decide_is_not_named',
+    ),
+    Mutation(
+        id="M1799",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — a mutant whose files fail on their own is reported once',
+        file="scripts/mutation-proof.py",
+        find='            and not any(kind == "red-alone" for kind, _ in report)\n',
+        replace='            and True\n',
+        breaks='a mutant already reported for a test that fails on its own is listed again as a missed catch',
+        expect='test_mutation_proof_verdict.py::test_a_mutant_whose_files_fail_on_their_own_is_named_once_not_twice',
+    ),
+    Mutation(
+        id="M1800",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — a missed catch is annotated on CI',
+        file="scripts/mutation-proof.py",
+        find='                    f"::warning title=mutation-proof: caught only by the whole suite::{m.id} was not caught "\n',
+        replace='                    f"::notice title=mutation-proof: caught only by the whole suite::{m.id} was not caught "\n',
+        breaks='on CI the list stays in the log, where nobody reads a green run',
+        expect='test_mutation_proof_verdict.py::test_main_annotates_a_mutant_only_the_whole_suite_caught_on_ci',
+    ),
+    Mutation(
+        id="M1801",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof — a survivor is not named as a missed catch',
+        file="scripts/mutation-proof.py",
+        find='        if (\n            caught\n            and decided_by',
+        replace='        if (\n            True\n            and decided_by',
+        breaks='a mutant no test caught is also listed as caught by the whole suite',
+        expect='test_mutation_proof_verdict.py::test_main_runs_the_suite_unmutated_before_the_first_whole_suite_verdict',
+    ),
 ]
 
 
@@ -16684,6 +16754,7 @@ def main() -> int:
     survived: list[Mutation] = []
     flaky: list[tuple[str, str]] = []
     red_alone: list[tuple[str, str]] = []
+    fell_through: list[Mutation] = []
     unmutated: dict = {}
     for m in selected:
         alone = unmutated_run(m, run_pytest, unmutated)  # before the mutant goes in
@@ -16723,6 +16794,15 @@ def main() -> int:
                     flaky.append((m.id, node_id))
                     print(f"           !! flaky: {node_id} passed when run again with the mutant applied;")
                     print("              it was set aside and the rest of the suite decided")
+        if (
+            caught
+            and decided_by == "full"
+            and not m.equivalent
+            and m.tests
+            and not any(kind == "red-alone" for kind, _ in report)
+        ):
+            fell_through.append(m)
+            print("           !! its own test files did not catch it; the whole suite did")
         if not caught and not m.equivalent:
             survived.append(m)
             print(f"           !! no test failed. Expected pin: {m.expect}")
@@ -16762,6 +16842,21 @@ def main() -> int:
             print(f"  {node_id}  (named by {mid})")
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 print(f"::warning title=mutation-proof: test fails on its own::{node_id} fails with no mutant when the files {mid} names run alone")
+    if fell_through:
+        # Caught, so this does not fail the run. But the files the entry names no
+        # longer catch it: its anchor has moved to another line, or the test that
+        # pins it is in another file, or the mutant no longer loads. Each one costs
+        # a whole-suite run, and a run that cannot load the file reads as caught.
+        print("\nCaught only by the whole suite (their own test files did not catch them; check the anchor and `tests`):")
+        for m in fell_through:
+            files = ", ".join(m.tests)
+            print(f"  {m.id}  {files}")
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(
+                    f"::warning title=mutation-proof: caught only by the whole suite::{m.id} was not caught "
+                    f"by {files}; the whole suite caught it. Its anchor may have moved, or the test that "
+                    "catches it is in another file."
+                )
     if survived:
         print("\nUnresolved — address these BEFORE refactoring the named seam:")
         for m in survived:
