@@ -891,6 +891,14 @@ def test_the_command_opens_only_a_dashboard_link_it_was_given(monkeypatch, respo
     assert len(seen) == 1  # the redirect was not followed
 
 
+@pytest.mark.parametrize("body", [{"error": ""}, {"error": {"nested": "x"}}, {}])
+def test_a_refusal_without_a_reason_in_words_is_named_by_its_status(monkeypatch, body):
+    # The server's reason is shown only when it is text; otherwise the status is.
+    _cli_transport(monkeypatch, lambda r: httpx.Response(409, json=body))
+    with pytest.raises(RuntimeError, match=r"^HTTP 409$"):
+        dashboard_cli._remote_link("https://memory.example.com/mcp", "tok")
+
+
 def test_the_command_opens_the_sign_in_page_the_server_names(monkeypatch):
     _cli_transport(monkeypatch, lambda r: httpx.Response(200, json={"url": f"{PUBLIC}/dashboard/login", "sign_in": True}))
     assert dashboard_cli._remote_link("https://memory.example.com/mcp", "tok") == f"{PUBLIC}/dashboard/login"

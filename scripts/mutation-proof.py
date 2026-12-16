@@ -15448,6 +15448,16 @@ MUTATIONS += [
         breaks="a cookie of one client is relabelled as another's and reads its agents",
         expect='test_dashboard_remote.py::test_a_session_is_held_to_the_name_in_its_signature_and_its_row',
     ),
+    Mutation(
+        id='M1692',
+        tests=('tests/test_dashboard_sign_in.py',),
+        target='the command names a refusal by its reason only when the reason is text',
+        file='cpersona/dashboard/__main__.py',
+        find='        raise RuntimeError(why if isinstance(why, str) and why else f"HTTP {response.status_code}")\n',
+        replace='        raise RuntimeError(why if isinstance(why, str) or why else f"HTTP {response.status_code}")\n',
+        breaks='an empty or non-text reason from the server would be printed instead of the status',
+        expect='test_dashboard_sign_in.py::test_a_refusal_without_a_reason_in_words_is_named_by_its_status',
+    ),
 ]
 
 
