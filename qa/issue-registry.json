@@ -16031,6 +16031,20 @@
       "category": "test-isolation",
       "fix_sketch": "Give the random case a fixed id.",
       "fix_note": "The case has the fixed id s1.random; its value is still drawn on every run, so what the test sends is unchanged."
+    },
+    {
+      "id": "bug-1062",
+      "summary": "(LOW) tests/test_bug439_quick_check_stale_fts_cache.py::test_an_index_optimized_under_the_read_connections_cache_is_not_reported_corrupt relied on the FTS index that earlier tests left. Its fixture deleted the rows of memories but not the segments the index kept, and from some of those structures the test's 30 writes were merged into one segment as they were made; 'optimize' then had nothing to do, the read connection's cached structure stayed current, and the test's precondition (the read connection's quick_check reports the stale cache) failed. The usual order never produced such a structure. With the files spread over four parallel workers it did, and replaying that worker's 130 earlier files in order failed the same way in a serial run; alone, the file passed.",
+      "severity": "LOW",
+      "discovered": "2026-12-16T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/test_bug439_quick_check_stale_fts_cache.py",
+      "pattern": "def _start_from_an_empty_index",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Start each test in the file from an empty FTS index, not only an empty table.",
+      "fix_note": "The fixture empties memories and then rebuilds memories_fts from the emptied table, so the index holds no segments when a test begins, whatever ran before. Pinned by test_each_test_starts_from_an_empty_index_whatever_earlier_tests_left, which leaves segments the way earlier tests do and fails if the rebuild is removed. The 130 files that ran before it on the failing worker, replayed in order, fail it before the change and pass it after."
     }
   ]
 }
