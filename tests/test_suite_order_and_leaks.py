@@ -25,7 +25,7 @@ ORDER = [f"{PROBES}::test_order_{i}" for i in range(1, 7)]
 
 
 def _child(*node_ids: str, tmp_path: Path, order: str = "", leaks: str = "fail",
-           extra_env: dict | None = None, drop_env: tuple = (),
+           extra_env: dict | None = None, drop_env: tuple = (), options: tuple = (),
            timeout: float = 180) -> tuple[subprocess.CompletedProcess, list[str]]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     log = tmp_path / "order.log"
@@ -33,7 +33,7 @@ def _child(*node_ids: str, tmp_path: Path, order: str = "", leaks: str = "fail",
     env.update({"CPERSONA_TEST_ORDER": order, "CPERSONA_TEST_LEAKS": leaks, "CPERSONA_PROBE_LOG": str(log)})
     env.update(extra_env or {})
     cp = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-header", "-rfE", *node_ids],
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-header", "-rfE", *options, *node_ids],
         cwd=REPO, env=env, capture_output=True, text=True, timeout=timeout,
     )
     ran = log.read_text().split() if log.exists() else []
@@ -432,3 +432,44 @@ def test_the_developers_global_git_config_is_not_read(tmp_path):
     cp, _ = _child(f"{PROBES}::test_reads_no_global_git_config", tmp_path=tmp_path / "run",
                    extra_env={"HOME": str(home)}, drop_env=_PINNED_BY_PARENT)
     assert cp.returncode == 0, cp.stdout + cp.stderr
+
+
+# --------------------------------------------------------------------------
+# What a stuck test's event loops are waiting on
+# --------------------------------------------------------------------------
+
+_STUCK = f"{PROBES}::test_waits_on_a_future_nothing_resolves"
+_ONE_SECOND = [f"{PROBES}::test_runs_for_one_second_{n}" for n in ("first", "second", "third")]
+
+
+def test_a_test_stuck_in_an_event_loop_has_its_tasks_written_before_faulthandler_stops_it(tmp_path):
+    # Asked at 3 s (three quarters of 4 s); faulthandler stops the process at 4 s.
+    cp, _ = _child(_STUCK, tmp_path=tmp_path, timeout=60,
+                   options=("-o", "faulthandler_timeout=4", "-o", "faulthandler_exit_on_timeout=true"))
+    err = cp.stderr
+    assert cp.returncode != 0, cp.stdout + err
+    asked = err.find(f"--- {_STUCK} has run 3 s; asking 1 running event loop(s) for their tasks")
+    tasks = err.find(f"--- tasks of the event loop running {_STUCK}:")
+    stopped = err.find("Timeout (0:00:04)!")
+    assert -1 < asked < tasks < stopped, err
+    assert err.count("running event loop(s) for their tasks") == 1, err  # once per test
+    written = err[tasks:stopped]
+    # The task, what it waits on, and the frame it is suspended in.
+    assert "wait_for=<Future pending" in written, written
+    assert "in waits_on_a_future_nothing_resolves" in written, written
+    assert "--- database state:" in written and "_read_lock: locked=False" in written, written
+
+
+def test_tests_that_each_end_in_time_are_never_asked_for_their_tasks(tmp_path):
+    # Three one-second tests with the question at 2.4 s: together they pass it,
+    # each alone does not. The watch starts over with every test.
+    cp, ran = _child(*_ONE_SECOND, tmp_path=tmp_path, timeout=60,
+                     options=("-o", "faulthandler_timeout=3.2", "-o", "faulthandler_exit_on_timeout=true"))
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    assert "running event loop(s) for their tasks" not in cp.stderr, cp.stderr
+
+
+def test_without_faulthandler_timeout_no_test_is_asked_for_its_tasks(tmp_path):
+    cp, _ = _child(_ONE_SECOND[0], tmp_path=tmp_path, timeout=60)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    assert "running event loop(s) for their tasks" not in cp.stderr, cp.stderr

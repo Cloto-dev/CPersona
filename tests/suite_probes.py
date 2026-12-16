@@ -371,3 +371,28 @@ def test_reads_no_global_git_config():
 
     cp = subprocess.run(["git", "config", "--global", "--get", "probe.marker"], capture_output=True, text=True)
     assert cp.stdout.strip() == ""
+
+
+def test_waits_on_a_future_nothing_resolves():
+    async def waits_on_a_future_nothing_resolves():
+        await asyncio.get_running_loop().create_future()
+
+    asyncio.run(waits_on_a_future_nothing_resolves())
+
+
+def test_runs_for_one_second_first():
+    import time
+
+    time.sleep(1.0)
+
+
+def test_runs_for_one_second_second():
+    import time
+
+    time.sleep(1.0)
+
+
+def test_runs_for_one_second_third():
+    import time
+
+    time.sleep(1.0)
