@@ -56,11 +56,30 @@ needs_quick_check_over_fts5 = pytest.mark.skipif(
 )
 
 
+async def _segments(conn) -> int:
+    rows = await conn.execute_fetchall("SELECT count(DISTINCT segid) FROM memories_fts_idx")
+    return rows[0][0]
+
+
+async def _start_from_an_empty_index(conn) -> None:
+    """Empty memories and its FTS index, whatever earlier tests left in them.
+
+    Deleting the rows is not enough: the index keeps the segments that earlier
+    tests wrote. From some of those structures the 30 writes of a test below are
+    merged into a single segment as they are made, so 'optimize' has nothing to
+    do, the read connection's cache stays current, and the first test's
+    precondition fails. That happened with the test files spread over parallel
+    workers. 'rebuild' rewrites the index from the emptied table.
+    """
+    await conn.execute("DELETE FROM memories")
+    await conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
+    await conn.commit()
+
+
 @pytest_asyncio.fixture
 async def db():
     conn = await get_db()
-    await conn.execute("DELETE FROM memories")
-    await conn.commit()
+    await _start_from_an_empty_index(conn)
     yield conn
     await conn.execute("DELETE FROM memories")
     await conn.commit()
@@ -75,6 +94,24 @@ async def _index_rows_then_cache_the_structure_on_the_read_connection(db):
     await db.commit()
     async with connection() as rdb:
         await rdb.execute_fetchall("SELECT rowid FROM memories_fts WHERE memories_fts MATCH 'apples'")
+
+
+@pytest.mark.asyncio
+async def test_each_test_starts_from_an_empty_index_whatever_earlier_tests_left(db):
+    # What earlier tests leave behind: the segments of rows they wrote and deleted.
+    for i in range(3):
+        cur = await db.execute(
+            "INSERT INTO memories (agent_id, content, timestamp) VALUES ('left', ?, '')",
+            (f"left {i} pears",),
+        )
+        await db.commit()
+        await db.execute("DELETE FROM memories WHERE id = ?", (cur.lastrowid,))
+        await db.commit()
+    assert await _segments(db) > 0  # the leftover this test is about
+
+    await _start_from_an_empty_index(db)
+
+    assert await _segments(db) == 0
 
 
 @needs_quick_check_over_fts5
