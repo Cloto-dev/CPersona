@@ -15963,6 +15963,36 @@ MUTATIONS += [
         breaks='only the last base counts, so a push after a rebase judges again what master brought in',
         expect='test_mutation_proof_scope.py::test_a_push_judges_what_differs_from_every_base',
     ),
+    Mutation(
+        id='M1742',
+        tests=('tests/test_2611a2_x16.py',),
+        target='CI Python version — the 3.11 leg of the CI test matrix runs its uv commands on 3.11, not on the checkout\'s .python-version',
+        file='.github/workflows/ci.yml',
+        find='    env:\n      UV_PYTHON: ${{ matrix.python-version }}\n',
+        replace='',
+        breaks='`uv run` rebuilds the 3.11 environment on 3.13, so the job named test (3.11) tests 3.13 and reports green',
+        expect='test_2611a2_x16.py::test_a_job_that_syncs_another_python_runs_its_commands_on_that_one',
+    ),
+    Mutation(
+        id='M1743',
+        tests=('tests/test_2611a2_x16.py',),
+        target='CI Python version — the release workflow tests the tagged commit on 3.11 as well as on 3.13',
+        file='.github/workflows/publish.yml',
+        find='    env:\n      UV_PYTHON: ${{ matrix.python-version }}\n',
+        replace='',
+        breaks='both legs of the release test run on 3.13, so a release is never tested on the oldest Python it admits',
+        expect='test_2611a2_x16.py::test_a_job_that_syncs_another_python_runs_its_commands_on_that_one',
+    ),
+    Mutation(
+        id='M1744',
+        tests=('tests/test_2611a2_x16.py',),
+        target='CI Python version — the mutation proof in CI runs the Python a contributor\'s plain `uv run` runs',
+        file='.github/workflows/ci.yml',
+        find='run: uv sync --locked --dev --python 3.13\n      - name: Mutation proof (2.5.2 refactor seams)',
+        replace='run: uv sync --locked --dev --python 3.12\n      - name: Mutation proof (2.5.2 refactor seams)',
+        breaks='CI judges the catalog on another interpreter than the local proof, so a verdict that depends on the version differs between the two',
+        expect='test_2611a2_x16.py::test_the_checkout_runs_the_python_of_every_single_version_job',
+    ),
 ]
 
 

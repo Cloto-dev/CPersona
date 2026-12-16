@@ -7,7 +7,11 @@
   locked sync      Every ``uv sync`` in CI passes ``--locked``, so a lock that
                    disagrees with pyproject fails the job instead of being
                    re-resolved in the runner and merged stale.
-  docs trigger     Every mkdocs build hook is on the docs workflow's path
+  python version   A job that syncs a Python other than the checkout's
+                   .python-version sets UV_PYTHON to it, or ``uv run`` rebuilds
+                   the environment on the checkout's version; every job that
+                   runs one version runs the checkout's.
+  docs trigger    Every mkdocs build hook is on the docs workflow's path
                    filters, or editing a hook is the one change the strict
                    build never runs on.
   env defaults     docs-facts compares a documented default wherever the
@@ -116,6 +120,74 @@ def test_every_ci_dependency_sync_refuses_a_stale_lock():
         "these syncs re-resolve a lock that disagrees with pyproject instead of failing, "
         f"so a stale uv.lock merges green: {unlocked}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Python version: the checkout's .python-version and the version each job runs
+# ---------------------------------------------------------------------------
+
+
+def _checkout_python() -> str:
+    return (ROOT / ".python-version").read_text(encoding="utf-8").strip()
+
+
+def _jobs(path: Path) -> dict[str, str]:
+    text = path.read_text(encoding="utf-8")
+    body = re.search(r"^jobs:\n(?P<body>.*)", text, re.M | re.S)
+    assert body, f"{path.name} declares no jobs"
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):[ \t]*\n", body.group("body"), flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def _job_env(job: str) -> dict[str, str]:
+    # The job-level block only (four spaces in): a step's env covers that step,
+    # not the `uv run` steps after the sync.
+    block = re.search(r"^    env:[ \t]*\n(?P<body>(?:      .*\n)*)", job, re.M)
+    if not block:
+        return {}
+    return {
+        key: value.strip().strip("\"'")
+        for key, value in re.findall(r"^      ([A-Z_][A-Z0-9_]*):[ \t]*(.+)$", block.group("body"), re.M)
+    }
+
+
+def _synced_pythons() -> list[tuple[str, str, str]]:
+    """(workflow:job, the --python a `uv sync` in it names, that job's text)."""
+    return [
+        (f"{path.name}:{name}", version, job)
+        for path in sorted(WORKFLOWS.glob("*.yml"))
+        for name, job in _jobs(path).items()
+        for version in re.findall(r"\buv sync\b[^\n]*?--python[ =](\$\{\{.*?\}\}|\S+)", job)
+    ]
+
+
+def test_a_job_that_syncs_another_python_runs_its_commands_on_that_one():
+    # `uv run` asks for .python-version, not for the version the job synced:
+    # finding the environment on another version, it rebuilds it and runs there,
+    # so the 3.11 leg of a matrix would test 3.13 and still report green.
+    pinned = _checkout_python()
+    other = [(where, version, job) for where, version, job in _synced_pythons() if version != pinned]
+    subjects = {where for where, _, _ in other}
+    assert {"ci.yml:test", "publish.yml:test"} <= subjects, (
+        f"the matrix test jobs no longer sync a Python other than {pinned} — the check has no subject: {sorted(subjects)}"
+    )
+    unpinned = [
+        f"{where} syncs {version}" for where, version, job in other if _job_env(job).get("UV_PYTHON") != version
+    ]
+    assert not unpinned, (
+        f"these jobs sync one Python and then run on the checkout's {pinned}, because nothing in the "
+        f"job sets UV_PYTHON to the synced version: {unpinned}"
+    )
+
+
+def test_the_checkout_runs_the_python_of_every_single_version_job():
+    # A contributor's plain `uv run` and these jobs must run one interpreter, or
+    # a test that fails only on the CI version passes locally and fails in CI.
+    pinned = _checkout_python()
+    fixed = {where: version for where, version, _ in _synced_pythons() if re.fullmatch(r"\d+\.\d+", version)}
+    assert fixed, "no job syncs a fixed Python version — the check has no subject"
+    elsewhere = {where: version for where, version in fixed.items() if version != pinned}
+    assert not elsewhere, f".python-version names {pinned}, but these jobs run another version: {elsewhere}"
 
 
 # ---------------------------------------------------------------------------

@@ -136,6 +136,12 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.13"]
+    # The checkout's .python-version asks for 3.13, so a bare `uv run` would
+    # find the 3.11 environment the sync below builds, rebuild it on 3.13 and
+    # run the suite there, green under the 3.11 name. UV_PYTHON outranks the
+    # file for every uv command in the job.
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv

@@ -36,6 +36,13 @@ cd cpersona
 uv sync --frozen
 ```
 
+`.python-version` pins the checkout to Python 3.13, the version of every CI job
+that runs one version, so `uv sync` and `uv run` use it: uv downloads it when it
+is missing and rebuilds a `.venv` made with another version. A test that fails
+only on 3.13 then fails on your machine before it reaches CI. CI also runs the
+suite on 3.11; `UV_PYTHON=3.11 uv run --frozen pytest` does the same, rebuilding
+`.venv` on 3.11 until the next plain `uv run` rebuilds it on 3.13.
+
 No embedding server is needed to develop or to run the suite: the tests are
 hermetic and bounded, and the embedding path is exercised through fakes.
 
