@@ -136,7 +136,10 @@ const localStorage = {
   setItem: (k, v) => { store[k] = String(v); },
   removeItem: k => { delete store[k]; },
 };
-const ctx = { localStorage, Date, JSON, Math, Object, String };
+// A fixed clock: the time stamped on a saved picture is the one part of what
+// the browser keeps that the test does not choose, and its digits can spell an id.
+class FixedDate extends Date { static now() { return 2000; } }
+const ctx = { localStorage, Date: FixedDate, JSON, Math, Object, String };
 ctx.state = { around: null, cluster: null, entity: null, path: ["secret-agent", "secret-project"], month: "2026-11" };
 ctx.overviewData = { db: "private-store.db" };
 vm.createContext(ctx);
@@ -166,6 +169,9 @@ def test_bug_999_the_network_points_are_kept_under_digests_not_names():
     # folders, its agents or its memories.
     out = _points({"cp.layout": json.dumps({"private-store.db|f:old": {"t": 1, "pos": {"a:old-agent": [0, 0]}}})})
     held = json.dumps(out["held"])
+    # The picture is stamped by the runner's fixed clock: a real one read
+    # 1797424286260 once, and the memory id 4242 was found in its digits.
+    assert [entry["t"] for entry in json.loads(out["held"]["cp.points"]).values()] == [2000]
     for name in ("secret-agent", "secret-project", "private-store", "2026-11", "4242", "old-agent"):
         assert name not in held, (name, held)
     # What the earlier version kept under the old key, in plain text, is gone.

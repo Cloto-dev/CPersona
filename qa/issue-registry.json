@@ -16045,6 +16045,20 @@
       "category": "test-isolation",
       "fix_sketch": "Start each test in the file from an empty FTS index, not only an empty table.",
       "fix_note": "The fixture empties memories and then rebuilds memories_fts from the emptied table, so the index holds no segments when a test begins, whatever ran before. Pinned by test_each_test_starts_from_an_empty_index_whatever_earlier_tests_left, which leaves segments the way earlier tests do and fails if the rebuild is removed. The 130 files that ran before it on the failing worker, replayed in order, fail it before the change and pass it after."
+    },
+    {
+      "id": "bug-1052",
+      "summary": "(LOW) tests/test_dashboard_storage_keys.py::test_bug_999_the_network_points_are_kept_under_digests_not_names looked for the memory id 4242 anywhere in the JSON the browser keeps, and that JSON carries the time the picture was saved, read from the real clock. While the clock read 17974242xxxxx milliseconds, 100 seconds, the test failed, and it failed whenever else the digits of the time spelled 4242. A pull request's test, reverse-order and three mutation-proof jobs ran inside that window and failed together; nothing in the change was wrong.",
+      "severity": "LOW",
+      "discovered": "2026-12-16T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/test_dashboard_storage_keys.py",
+      "pattern": "class FixedDate extends Date",
+      "expected": "present",
+      "status": "fixed",
+      "category": "determinism",
+      "fix_sketch": "Give the page's layout code a fixed clock in the test runner, so everything the browser keeps is chosen by the test.",
+      "fix_note": "The node runner hands the page a Date whose now() returns 2000, and the test asserts the saved picture carries that time, so the check for the memory id still reads the whole JSON the browser keeps and no longer depends on when it runs. With the real clock back in the runner the test fails on that assertion every time, not only inside the window."
     }
   ]
 }
