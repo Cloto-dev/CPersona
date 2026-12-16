@@ -16090,6 +16090,10 @@ def _as_run(result) -> Run:
     return result if isinstance(result, Run) else Run(int(result))
 
 
+class SuiteAlreadyRed(Exception):
+    """The whole suite fails with no mutant applied, so no whole-suite verdict means anything."""
+
+
 @dataclass(frozen=True)
 class Unmutated:
     """A mutant's own test files run with NO mutant applied (see `unmutated_run`).
@@ -16103,7 +16107,14 @@ class Unmutated:
     rest: Run | None = None
 
 
-def verdict(m: Mutation, run_tests, report: list | None = None, *, alone: Unmutated | None = None) -> tuple[bool, str]:
+def verdict(
+    m: Mutation,
+    run_tests,
+    report: list | None = None,
+    *,
+    alone: Unmutated | None = None,
+    before_whole_suite=None,
+) -> tuple[bool, str]:
     """Whether the test suite catches the applied mutant, and which run decided.
 
     `run_tests(paths)` runs pytest over `paths` (all tests when empty) and returns
@@ -16123,7 +16134,9 @@ def verdict(m: Mutation, run_tests, report: list | None = None, *, alone: Unmuta
 
     A red full run is only a verdict when it reproduces (see `_full_verdict`).
     `report`, when given, collects ("failed" | "flaky" | "red-alone", node ids)
-    entries for the caller to print.
+    entries for the caller to print. `before_whole_suite`, when given, is called
+    once the whole suite is to decide, before it runs: the caller checks there
+    that the suite is green without the mutant.
     """
     if m.tests and not m.equivalent:
         if alone is None:
@@ -16138,6 +16151,8 @@ def verdict(m: Mutation, run_tests, report: list | None = None, *, alone: Unmuta
                 rest = _as_run(run_tests(list(m.tests), deselect=alone.run.failed))
                 if rest.code in TARGETED_CAUGHT_CODES:
                     return True, "targeted"
+    if before_whole_suite is not None:
+        before_whole_suite()
     return _full_verdict(run_tests, report), "full"
 
 
@@ -16423,13 +16438,34 @@ def main() -> int:
         return 2
 
     share = f" of {len(MUTATIONS)}{scoped}, shard {args.shard}" if args.shard else ""
-    print(f"Baseline: running the suite unmutated ({len(selected)} mutations queued{share})...")
-    base = run(["uv", "run", "pytest", "-q", "-x"])
-    if base.returncode != 0:
-        print("!! the suite is already failing — fix that first; mutation results would be meaningless")
-        print(base.stdout[-2000:])
-        return 2
-    print("Baseline green.\n")
+    print(f"Judging the mutations ({len(selected)} mutations queued{share}).\n")
+
+    # The unmutated suite runs once, the first time a verdict needs the whole
+    # suite, and not at all when every mutant is decided by its own test files:
+    # those runs have their own control, the same files without the mutant
+    # (`unmutated_run`). A red whole suite would read every failing test as
+    # catching the mutant, so a red baseline stops the run there.
+    baseline: list[bool] = []
+
+    def whole_suite_check(m: Mutation, original: str):
+        def check() -> None:
+            if not baseline:
+                # Called with the mutant applied: take it out for the baseline,
+                # then put it back for the verdict.
+                restore_mutation(m, original)
+                print("Baseline: running the suite unmutated, before the first verdict that needs it...")
+                base = run(["uv", "run", "pytest", "-q", "-x"])
+                baseline.append(base.returncode == 0)
+                if not baseline[0]:
+                    print("!! the suite is already failing — fix that first; mutation results would be meaningless")
+                    print(base.stdout[-2000:])
+                    raise SuiteAlreadyRed
+                print("Baseline green.\n")
+                apply_mutation(m)
+            if not baseline[0]:
+                raise SuiteAlreadyRed
+
+        return check
 
     survived: list[Mutation] = []
     flaky: list[tuple[str, str]] = []
@@ -16440,7 +16476,11 @@ def main() -> int:
         original = apply_mutation(m)
         report: list = []
         try:
-            caught, decided_by = verdict(m, run_pytest, report, alone=alone)
+            caught, decided_by = verdict(
+                m, run_pytest, report, alone=alone, before_whole_suite=whole_suite_check(m, original)
+            )
+        except SuiteAlreadyRed:
+            return 2
         finally:
             restore_mutation(m, original)
 

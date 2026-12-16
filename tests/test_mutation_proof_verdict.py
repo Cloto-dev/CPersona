@@ -184,15 +184,34 @@ def test_no_unmutated_run_for_a_mutant_that_takes_no_shortcut():
     assert calls == []
 
 
-def _drive_main(monkeypatch, *, alone: H.Run, targeted: H.Run, full: H.Run, ci: bool = False):
-    """Run main() over one stub mutant, recording what ran with the mutant in or out."""
+def _drive_main(
+    monkeypatch,
+    *,
+    alone: H.Run,
+    targeted: H.Run,
+    full: H.Run,
+    ci: bool = False,
+    baseline: int = 0,
+    mutants: tuple = (),
+):
+    """Run main() over stub mutants (one by default), recording what ran with a mutant in or out.
+
+    The unmutated whole suite is recorded as ("baseline", applied); `baseline` is its exit code.
+    """
     events: list[tuple] = []
     state = {"applied": False}
-    stub = _mutant(tests=("tests/test_mutation_proof_verdict.py",))
+    stubs = list(mutants) or [_mutant(tests=("tests/test_mutation_proof_verdict.py",))]
 
     class Done:
-        returncode = 0
-        stdout = ""
+        def __init__(self, returncode: int = 0):
+            self.returncode = returncode
+            self.stdout = ""
+
+    def fake_run(cmd, **kw):
+        if cmd == ["uv", "run", "pytest", "-q", "-x"]:
+            events.append(("baseline", state["applied"]))
+            return Done(baseline)
+        return Done()
 
     def fake_run_pytest(paths, deselect=(), stop_at_first=True):
         events.append(("pytest", tuple(paths), tuple(deselect), state["applied"]))
@@ -211,15 +230,15 @@ def _drive_main(monkeypatch, *, alone: H.Run, targeted: H.Run, full: H.Run, ci: 
         state["applied"] = False
         events.append(("restore",))
 
-    monkeypatch.setattr(H, "MUTATIONS", [stub])
+    monkeypatch.setattr(H, "MUTATIONS", stubs)
     # The stub names no real file: its anchors are as fake as its apply and restore.
     monkeypatch.setattr(H, "anchors_off", lambda mutations: [])
     monkeypatch.setattr(H, "tree_is_clean", lambda files: True)
-    monkeypatch.setattr(H, "run", lambda cmd, **kw: Done())
+    monkeypatch.setattr(H, "run", fake_run)
     monkeypatch.setattr(H, "run_pytest", fake_run_pytest)
     monkeypatch.setattr(H, "apply_mutation", fake_apply)
     monkeypatch.setattr(H, "restore_mutation", fake_restore)
-    monkeypatch.setattr(sys, "argv", ["mutation-proof.py", "--id", stub.id])
+    monkeypatch.setattr(sys, "argv", ["mutation-proof.py", *([] if mutants else ["--id", stubs[0].id])])
     if ci:
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
     else:
@@ -231,8 +250,53 @@ def test_main_runs_the_mutants_files_unmutated_before_it_applies_the_mutant(monk
     code, events = _drive_main(monkeypatch, alone=H.Run(0), targeted=H.Run(1, ("x",)), full=H.Run(0))
     assert code == 0
     files = ("tests/test_mutation_proof_verdict.py",)
+    # Its own files decided it, against their own unmutated run, so the whole
+    # suite never ran, unmutated or not.
     assert events == [("pytest", files, (), False), ("apply",), ("pytest", files, (), True), ("restore",)]
     assert "[CAUGHT     ] MX" in capsys.readouterr().out
+
+
+def test_main_runs_the_suite_unmutated_before_the_first_whole_suite_verdict(monkeypatch, capsys):
+    code, events = _drive_main(monkeypatch, alone=H.Run(0), targeted=H.Run(0), full=H.Run(0))
+    assert code == 1
+    files = ("tests/test_mutation_proof_verdict.py",)
+    assert events == [
+        ("pytest", files, (), False),
+        ("apply",),
+        ("pytest", files, (), True),
+        # The files did not catch it, so the whole suite decides: the mutant comes
+        # out for the unmutated run and goes back in for the verdict.
+        ("restore",),
+        ("baseline", False),
+        ("apply",),
+        ("pytest", (), (), True),
+        ("restore",),
+    ]
+    assert "[SURVIVED   ] MX" in capsys.readouterr().out
+
+
+def test_main_runs_the_unmutated_suite_once_for_every_whole_suite_verdict(monkeypatch):
+    equivalents = (_mutant(id="MX", tests=(), equivalent=True), _mutant(id="MY", tests=(), equivalent=True))
+    code, events = _drive_main(
+        monkeypatch, alone=H.Run(0), targeted=H.Run(0), full=H.Run(0), mutants=equivalents
+    )
+    assert code == 0
+    assert events.count(("baseline", False)) == 1
+    assert [e for e in events if e[0] in ("baseline", "pytest")] == [
+        ("baseline", False),
+        ("pytest", (), (), True),
+        ("pytest", (), (), True),
+    ]
+
+
+def test_main_stops_on_a_red_unmutated_suite_with_the_mutant_taken_out(monkeypatch, capsys):
+    code, events = _drive_main(monkeypatch, alone=H.Run(0), targeted=H.Run(0), full=H.Run(0), baseline=1)
+    assert code == 2
+    assert events[-3:] == [("restore",), ("baseline", False), ("restore",)]
+    assert not any(e[0] == "pytest" and e[1] == () for e in events), "a whole-suite verdict ran on a red suite"
+    out = capsys.readouterr().out
+    assert "the suite is already failing" in out
+    assert "MX" not in out.split("the suite is already failing")[1], "a verdict was printed after a red baseline"
 
 
 def test_main_names_the_test_that_fails_on_its_own(monkeypatch, capsys):
