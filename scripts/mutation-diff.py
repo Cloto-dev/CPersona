@@ -56,20 +56,25 @@ from __future__ import annotations
 
 import argparse
 import ast
+import difflib
 import hashlib
 import json
+import math
 import os
 import re
-import time
+import signal
 import sqlite3
 import subprocess
 import sys
+import time
 import tomllib
+import traceback
 from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mutation_waivers  # noqa: E402  — sibling script, not an installable package
+from mutation_lines import IMPORT as IMPORT_NODE  # noqa: E402  — the plugin's name for import time
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO / "cosmic-ray.toml"
@@ -114,6 +119,34 @@ DEFAULT_SEED = "cpersona-mutation-diff"
 # no noise: it is left in.
 UNEVALUATED_ANNOTATION_OUTPUT = "mutation-diff: inside an annotation that is never evaluated"
 
+# Some places in the code take generated mutants whose survival is nothing a test
+# should be written for. They are left out before anything runs and counted
+# apart, like the annotations above:
+#   initial_value  a number an __init__ gives an attribute before first use,
+#                  nudged by one; typically "never" for a timestamp, which the
+#                  first real write replaces.
+#   frozen_marker  the frozen= flag of a dataclass-style decorator. Only a test
+#                  that assigns to the instance can see it, and that would be a
+#                  test of the decorator.
+#   log_message    anything inside a logging call. The message is for a person
+#                  reading a log, not a behaviour: a survivor there is nothing a
+#                  test should pin, and a kill says only that the line ran (all
+#                  11 kills in the run below were a type error from swapping `+`
+#                  on a string).
+# Measured on a full run over one sign-in change (1,111 mutants, 80 survivors):
+# these kinds held 8 survivors and 11 kills, all of the kills of the last kind.
+# Module-level constants are NOT left out, though they looked like the same
+# case: nudging one by one was caught by the tests 12 times out of 32 in that
+# run (session lifetimes, which tests pin through behaviour), and no rule read
+# off the code told the two groups apart, not even whether tests name the
+# constant. A surviving constant can be a parameter nobody pinned.
+EQUIVALENCE_PRONE_OUTPUT = "mutation-diff: equivalence-prone: "
+EQUIVALENCE_PRONE_KINDS = ("initial_value", "frozen_marker", "log_message")
+LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exception", "critical", "log"})
+# The kinds that cover only a nudged number, and the operator that nudges it.
+NUMBER_ONLY_KINDS = frozenset({"initial_value"})
+NUMBER_OPERATOR = "core/NumberReplacer"
+
 # cosmic-ray records a test command it stopped at the timeout as KILLED, with this
 # as its output. A surviving mutant runs the whole command, so a survivor cut off
 # by the clock is counted as caught. The `timeout` in cosmic-ray.toml is
@@ -122,6 +155,19 @@ UNEVALUATED_ANNOTATION_OUTPUT = "mutation-diff: inside an annotation that is nev
 # suite growing into the limit.
 TIMEOUT_OUTPUT = "timeout"
 TIMEOUT_FACTOR = 3.0
+
+# The pytest plugin (scripts/mutation_lines.py) that maps changed lines to the
+# tests that can see them, the file the plan is written to, how much of a test
+# run's output a result keeps, and what start-up is assumed to cost when it
+# cannot be measured.
+LINES_PLUGIN = "mutation_lines"
+# What pytest prints when a test file fails to import, and what a mutant that
+# does not compile is recorded with.
+COLLECTION_ERROR = "ERROR collecting"
+NOT_CODE_OUTPUT = "mutation-diff: the mutated code does not compile"
+PLAN_FILE = "plan.json"
+OUTPUT_TAIL_CHARS = 4000
+DEFAULT_STARTUP_SECONDS = 3.0
 
 
 def run(cmd: list[str], *, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
@@ -154,14 +200,13 @@ def config_git_branch(config_path: Path) -> str:
     )
 
 
-def effective_config(config_path: Path, base: str, session_dir: Path, timeout: float | None = None) -> Path:
-    """cr-filter-git reads the base branch ONLY from the config, and `cosmic-ray
-    exec` reads the per-mutant timeout from it. When the runtime base differs
-    from the file's value, or a timeout is given, emit a copy with just those
-    lines rewritten so the filter diffs against the same ref this script scanned
-    and every mutant runs under the timeout this run derived. Each rewrite is a
-    single controlled substitution on our own file — not a TOML round-trip — so
-    it cannot perturb any other field."""
+def effective_config(config_path: Path, base: str, session_dir: Path) -> Path:
+    """cr-filter-git reads the base branch ONLY from the config. When the runtime
+    base differs from the file's value, emit a copy with just that line
+    rewritten so the filter diffs against the same ref this script scanned. The
+    rewrite is a single controlled substitution on our own file — not a TOML
+    round-trip — so it cannot perturb any other field. (The per-mutant timeout
+    is no longer cosmic-ray's: each mutant carries its own, see plan().)"""
     text = config_path.read_text()
     new_text = text
     if base != config_git_branch(config_path):
@@ -175,13 +220,6 @@ def effective_config(config_path: Path, base: str, session_dir: Path, timeout: f
             raise SystemExit(
                 f"could not rewrite git-filter branch in {config_path} "
                 f"(expected exactly one match, got {n})"
-            )
-    if timeout is not None:
-        new_text, n = re.subn(r"(?m)^(timeout\s*=\s*)[0-9]+(?:\.[0-9]+)?[ \t]*$", rf"\g<1>{timeout:.1f}", new_text)
-        if n != 1:
-            # Fail loud rather than run every mutant under a limit nobody chose.
-            raise SystemExit(
-                f"could not rewrite timeout in {config_path} (expected exactly one match, got {n})"
             )
     if new_text == text:
         return config_path
@@ -222,15 +260,6 @@ def _read_session(session: Path) -> list[tuple]:
         con.close()
 
 
-def config_test_command(config_path: Path) -> str:
-    """The command cosmic-ray runs once per mutant, read from its own config."""
-    for line in config_path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("test-command"):
-            return stripped.split("=", 1)[1].strip().strip('"')
-    raise SystemExit(f"{config_path}: no test-command; cannot price a mutant")
-
-
 def config_timeout(config_path: Path) -> float:
     """The per-mutant timeout cosmic-ray.toml names: the floor of the one a run uses."""
     with config_path.open("rb") as fh:
@@ -238,9 +267,9 @@ def config_timeout(config_path: Path) -> float:
 
 
 def mutant_timeout(floor: float, unit_seconds: float) -> float:
-    """The per-mutant timeout for a run whose unmutated command took `unit_seconds`.
+    """The per-mutant timeout for a mutant whose tests take `unit_seconds` unmutated.
 
-    It must sit well above what a surviving mutant takes, which is the whole
+    It must sit well above what a surviving mutant takes, which is its whole
     command: a survivor stopped by the clock is recorded as KILLED. The same
     command varies between runs (70-102 s on CI across two days), so the margin
     is a multiple rather than a constant. It never goes below the configured
@@ -249,50 +278,285 @@ def mutant_timeout(floor: float, unit_seconds: float) -> float:
     return max(floor, TIMEOUT_FACTOR * unit_seconds)
 
 
-def measure_mutant_cost(config_path: Path, limit_seconds: float | None = None) -> tuple[float | None, str]:
-    """Seconds one mutant can cost, measured rather than assumed.
+def pytest_command(node_ids: list[str] | None) -> list[str]:
+    """The command one mutant runs: the tests that can see it, or the whole suite.
 
-    cosmic-ray runs the test command once per mutant, and the command carries
-    `-x`, so a KILLED mutant returns at the first failing test while a SURVIVING
-    one pays for the whole suite. The worst case is therefore one full suite per
-    mutant, and the worst case is what a bound has to be built on: an estimate
-    that assumes mutants die early is an estimate that stops bounding exactly
-    when the diff is weakly tested, which is when this lane has something to say.
+    `-x` stops at the first failing test, so a killed mutant returns early; a
+    surviving one pays for every test it was given."""
+    return [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *(node_ids or [])]
 
-    This run is also the baseline: a mutation run over a suite that is red
-    without any mutant would count every mutant as killed.
 
-    Returns (seconds, note). Seconds is None when the baseline run does not pass,
-    because then the number would price a broken suite rather than a mutant, and
-    when it does not finish within `limit_seconds`, because no mutant that costs
-    more than the whole budget can be afforded anyway.
-    """
-    command = config_test_command(config_path)
+def draw_line_map(files: list[str], out: Path, limit_seconds: float | None) -> tuple[dict | None, float, str]:
+    """Run the whole suite once, unmutated, recording which tests can see each
+    changed file (scripts/mutation_lines.py). Returns (map, seconds, note).
+
+    This run is also the baseline: over a suite that is red without any mutant,
+    every mutant would read as killed. The map is None when the run does not
+    pass, or does not finish within `limit_seconds`."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(REPO / "scripts"), env.get("PYTHONPATH", "")) if p)
+    env["MUTATION_LINES_FILES"] = os.pathsep.join(files)
+    env["MUTATION_LINES_OUT"] = str(out)
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", LINES_PLUGIN]
+    shown = "the unmutated suite"
     start = time.monotonic()
     try:
-        proc = subprocess.run(command, shell=True, cwd=REPO, capture_output=True, text=True, timeout=limit_seconds)
+        proc = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True, timeout=limit_seconds)
     except subprocess.TimeoutExpired:
-        return None, f"baseline `{command}` did not finish within {limit_seconds:.0f}s"
+        return None, time.monotonic() - start, f"{shown} did not finish within {limit_seconds:.0f}s"
     elapsed = time.monotonic() - start
     if proc.returncode != 0:
-        return None, f"baseline `{command}` exited {proc.returncode} in {elapsed:.0f}s"
-    return elapsed, f"measured `{command}` at {elapsed:.0f}s"
+        tail = " | ".join(proc.stdout.strip().splitlines()[-3:])
+        return None, elapsed, f"{shown} exited {proc.returncode} in {elapsed:.0f}s ({tail})"
+    return json.loads(out.read_text(encoding="utf-8")), elapsed, f"measured {shown} at {elapsed:.0f}s"
 
 
-def count_pending(session: Path) -> int:
-    """In-scope mutants awaiting exec = mutants with no result row yet.
-    Filter-skipped mutants already carry a (SKIPPED) result row and so are
-    excluded here."""
+def _address(node_id: str) -> str:
+    """The test function a node id belongs to, without its parameters. Ids of
+    parametrized cases are not always valid on a command line; the function is,
+    and running all its cases only adds tests."""
+    return node_id.split("[", 1)[0]
+
+
+def names_defined_at(source: str, row: int) -> set[str]:
+    """The names the module-level statement covering ``row`` binds: assignment
+    targets, or the function or class a decorator or default value belongs to."""
+    names: set[str] = set()
+    for node in ast.parse(source).body:
+        first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+        if not first <= row <= node.end_lineno:
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+    return names
+
+
+class MentionIndex:
+    """Which test functions mention a name in their own body. Built lazily from
+    the test files the map ran, so only files that matter are parsed."""
+
+    def __init__(self, addresses: list[str]) -> None:
+        self.by_file: dict[str, list[str]] = {}
+        for address in addresses:
+            self.by_file.setdefault(address.split("::", 1)[0], []).append(address)
+        self._bodies: dict[str, dict[str, str]] = {}
+
+    def _functions(self, path: str) -> dict[str, str]:
+        if path not in self._bodies:
+            bodies: dict[str, str] = {}
+            try:
+                source = (REPO / path).read_text(encoding="utf-8")
+                tree = ast.parse(source)
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                tree, source = None, ""
+            lines = source.splitlines()
+
+            def visit(nodes, prefix: str) -> None:
+                for node in nodes:
+                    if isinstance(node, ast.ClassDef):
+                        visit(node.body, f"{prefix}{node.name}::")
+                    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        bodies[f"{path}::{prefix}{node.name}"] = "\n".join(lines[node.lineno - 1 : node.end_lineno])
+
+            if tree is not None:
+                visit(tree.body, "")
+            self._bodies[path] = bodies
+        return self._bodies[path]
+
+    def mentioning(self, names: set[str]) -> set[str]:
+        if not names:
+            return set()
+        pattern = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b")
+        found: set[str] = set()
+        for path, addresses in self.by_file.items():
+            bodies = self._functions(path)
+            found.update(a for a in addresses if pattern.search(bodies.get(a, "")))
+        return found
+
+
+def select_tests(
+    line_map: dict,
+    module_path: str,
+    first_row: int,
+    last_row: int,
+    index: MentionIndex | None = None,
+    source: str | None = None,
+) -> tuple[str, list[str] | None, list[str]]:
+    """How the tests for a mutant on rows first_row..last_row were chosen, the
+    test functions to run first (None = the whole suite), and the ones to run
+    only if the mutant survives those.
+
+    "line"   the tests that executed one of those rows.
+    "module" the row ran only when the module was imported (a constant, a
+             decorator, a default value). Its effect reaches whatever uses the
+             module, so: every test that executed any row of it, and every test
+             function that names what the row defines (a test can read
+             `module.LIMIT`, or call code elsewhere that reads it, without
+             executing a row of this module).
+    "suite"  no test executed the row; the whole suite runs, as it always did.
+    The second list is the tests that read the file's text without executing
+    it (structural checks, `inspect.getsource`). They see a mutant only through
+    its text, so they run only when the first list did not kill it: on a large
+    change they doubled the price of every mutant to decide a few."""
+    by_line = line_map.get("lines", {}).get(module_path, {})
+    durations = line_map.get("durations", {})
+    seen: set[str] = set()
+    imported = False
+    for row in range(first_row, last_row + 1):
+        for node_id in by_line.get(str(row), ()):
+            if node_id == IMPORT_NODE:
+                imported = True
+            else:
+                seen.add(node_id)
+    if seen:
+        how = "line"
+    elif imported:
+        how = "module"
+        for node_ids in by_line.values():
+            seen.update(n for n in node_ids if n != IMPORT_NODE)
+    else:
+        return "suite", None, []
+
+    def by_cost(node_ids) -> list[str]:
+        cost: dict[str, float] = {}
+        for node_id in node_ids:
+            cost[_address(node_id)] = cost.get(_address(node_id), 0.0) + durations.get(node_id, 0.0)
+        # Quickest first: under -x a killed mutant returns at its first failing test.
+        return sorted(cost, key=lambda f: (cost[f], f))
+
+    first = by_cost(seen)
+    if how == "module" and index is not None and source is not None:
+        named = index.mentioning(names_defined_at(source, first_row)) - set(first)
+        first = by_cost({n for n in durations if _address(n) in set(first) | named})
+    readers = [r for r in by_cost(line_map.get("readers", {}).get(module_path, ())) if r not in set(first)]
+    return how, first, readers
+
+
+def estimate_seconds(line_map: dict, node_ids: list[str] | None, startup: float) -> float:
+    """What a surviving mutant costs: start-up plus every test it runs."""
+    durations = line_map.get("durations", {})
+    if node_ids is None:
+        return startup + sum(durations.values())
+    wanted = set(node_ids)
+    return startup + sum(s for n, s in durations.items() if _address(n) in wanted)
+
+
+def run_tests(command: list[str], timeout: float) -> tuple[str, str]:
+    """Run one mutant's tests. Returns (test outcome name, output).
+
+    Unlike cosmic-ray's runner, which counts every non-zero exit as a kill, only
+    a test that failed counts: pytest's "tests failed" (1), "interrupted" (2, a
+    collection error over the whole suite), and a usage error (4) whose output
+    shows a test file failing to import, which is what a named test's module
+    does when the mutant breaks its import. An internal error (3), any other
+    usage error (4) or no tests collected (5) measured nothing, so they are
+    INCOMPETENT. A run cut off by the timeout is
+    KILLED, with TIMEOUT_OUTPUT as its output so the report can tell it apart.
+    The tests run in their own process group so a timeout also stops whatever
+    they started; otherwise a child holding the output pipe keeps this waiting."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    proc = subprocess.Popen(
+        command, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True
+    )
+    try:
+        output, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        return "KILLED", TIMEOUT_OUTPUT
+    tail = output[-OUTPUT_TAIL_CHARS:]
+    if proc.returncode == 0:
+        return "SURVIVED", tail
+    if proc.returncode in (1, 2) or (proc.returncode == 4 and COLLECTION_ERROR in output):
+        return "KILLED", tail
+    return "INCOMPETENT", tail
+
+
+def run_mutant(mutation, node_ids: list[str] | None, timeout: float, readers: list[str] | None = None) -> dict:
+    """Apply one cosmic-ray mutation to its file, run its tests (then, if it
+    survived them, the tests that read the file's text), put the file back."""
+    import cosmic_ray.plugins
+    from cosmic_ray.mutating import use_mutation
+
+    try:
+        operator = cosmic_ray.plugins.get_operator(mutation.operator_name)(**(mutation.operator_args or {}))
+        with use_mutation(Path(mutation.module_path), operator, mutation.occurrence) as (original, mutated):
+            if mutated is None:
+                return {"worker_outcome": "NO_TEST", "test_outcome": None, "output": None, "diff": None}
+            try:
+                compile(mutated, mutation.module_path, "exec")
+            except SyntaxError as exc:
+                # cosmic-ray can produce code that does not parse (8.4.6 reads the
+                # `**` of `{**d}` as the power operator). Such a mutant is no
+                # change to behaviour at all, so it is not a kill either.
+                return {"worker_outcome": "NORMAL", "test_outcome": "INCOMPETENT", "output": f"{NOT_CODE_OUTPUT}: {exc}", "diff": None}
+            outcome, output = run_tests(pytest_command(node_ids), timeout)
+            if outcome == "SURVIVED" and readers:
+                outcome, output = run_tests(pytest_command(readers), timeout)
+            diff = "".join(
+                difflib.unified_diff(
+                    original.splitlines(keepends=True),
+                    mutated.splitlines(keepends=True),
+                    fromfile=f"{mutation.module_path} [original]",
+                    tofile=f"{mutation.module_path} [mutated]",
+                    n=0,
+                )
+            )
+        return {"worker_outcome": "NORMAL", "test_outcome": outcome, "output": output, "diff": diff}
+    except Exception:  # noqa: BLE001 - one broken mutant must not end the shard
+        return {
+            "worker_outcome": "EXCEPTION",
+            "test_outcome": "INCOMPETENT",
+            "output": traceback.format_exc()[-OUTPUT_TAIL_CHARS:],
+            "diff": None,
+        }
+
+
+def assign_shards(items: list[dict], shard_seconds: float, max_shards: int) -> int:
+    """Spread the mutants over as few shards as keep each under `shard_seconds`
+    (at most `max_shards`), longest first onto the least loaded shard. Sets each
+    item's "shard" and returns the number of shards. Deterministic: ties go by
+    job id, then by shard number."""
+    total = sum(item["estimate"] for item in items)
+    shards = max(1, min(max_shards, math.ceil(total / shard_seconds) if shard_seconds > 0 else max_shards))
+    loads = [0.0] * shards
+    for item in sorted(items, key=lambda i: (-i["estimate"], i["job_id"])):
+        shard = min(range(shards), key=lambda s: (loads[s], s))
+        item["shard"] = shard
+        loads[shard] += item["estimate"]
+    return shards
+
+
+def pending_rows(session: Path) -> list[tuple[str, str, int, int]]:
+    """(job_id, module_path, first row, last row) for every work item with no result yet."""
     con = sqlite3.connect(str(session))
     try:
-        (n,) = con.execute(
-            "SELECT COUNT(*) FROM work_items wi "
-            "LEFT JOIN work_results wr ON wr.job_id = wi.job_id "
+        return con.execute(
+            "SELECT ms.job_id, ms.module_path, ms.start_pos_row, ms.end_pos_row "
+            "FROM mutation_specs ms "
+            "LEFT JOIN work_results wr ON wr.job_id = ms.job_id "
             "WHERE wr.job_id IS NULL"
-        ).fetchone()
-        return int(n)
+        ).fetchall()
     finally:
         con.close()
+
+
+def measure_startup(node_id: str | None) -> float:
+    """Seconds a mutant's command spends before its first test: interpreter,
+    conftest and collection. Timed on one quick test, unmutated."""
+    if node_id is None:
+        return DEFAULT_STARTUP_SECONDS
+    start = time.monotonic()
+    proc = subprocess.run(pytest_command([node_id]), cwd=REPO, capture_output=True, text=True)
+    elapsed = time.monotonic() - start
+    return elapsed if proc.returncode == 0 else DEFAULT_STARTUP_SECONDS
 
 
 def pending_specs(session: Path) -> list[tuple[str, str, int, str]]:
@@ -307,6 +571,12 @@ def pending_specs(session: Path) -> list[tuple[str, str, int, str]]:
         ).fetchall()
     finally:
         con.close()
+
+
+def char_column(lines: list[str], row: int, offset: int) -> int:
+    """The character column of a UTF-8 byte offset on ``row`` (from 1): ``ast``
+    counts columns in bytes, cosmic-ray in characters."""
+    return len(lines[row - 1].encode("utf-8")[:offset].decode("utf-8", errors="replace"))
 
 
 def unevaluated_annotations(source: str) -> list[tuple[tuple[int, int], tuple[int, int]]]:
@@ -324,7 +594,7 @@ def unevaluated_annotations(source: str) -> list[tuple[tuple[int, int], tuple[in
     lines = source.splitlines()
 
     def column(row: int, offset: int) -> int:
-        return len(lines[row - 1].encode("utf-8")[:offset].decode("utf-8", errors="replace"))
+        return char_column(lines, row, offset)
 
     spans: list[tuple[tuple[int, int], tuple[int, int]]] = []
 
@@ -392,6 +662,131 @@ def mark_unevaluated_annotations(session: Path, repo: Path) -> int:
         con.close()
 
 
+def _is_number_expression(node: ast.expr) -> bool:
+    """A literal number, or one built only from literal numbers: ``30``, ``-1.0``,
+    ``64 * 1024``, ``[0.0]``. Booleans are not numbers here (``True`` is a flag)."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        return _is_number_expression(node.operand)
+    if isinstance(node, ast.BinOp):
+        return _is_number_expression(node.left) and _is_number_expression(node.right)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return bool(node.elts) and all(_is_number_expression(e) for e in node.elts)
+    return False
+
+
+def _is_logging_call(node: ast.AST) -> bool:
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        return False
+    owner = node.func.value
+    return (
+        node.func.attr in LOG_METHODS
+        and isinstance(owner, ast.Name)
+        and (owner.id == "logging" or owner.id.lower().endswith("logger"))
+    )
+
+
+def equivalence_prone_spans(source: str) -> list[tuple[str, tuple[int, int], tuple[int, int]]]:
+    """The places in ``source`` where a generated mutant almost never changes what a
+    test can observe, as ``(kind, (row, col), (end_row, end_col))`` in the positions
+    cosmic-ray records (see ``unevaluated_annotations``). The kinds are in
+    EQUIVALENCE_PRONE_KINDS, with the reason each is left out."""
+    tree = ast.parse(source)
+    lines = source.splitlines()
+
+    def column(row: int, offset: int) -> int:
+        return char_column(lines, row, offset)
+
+    spans: list[tuple[str, tuple[int, int], tuple[int, int]]] = []
+
+    def add(kind: str, node: ast.AST) -> None:
+        spans.append(
+            (
+                kind,
+                (node.lineno, column(node.lineno, node.col_offset)),
+                (node.end_lineno, column(node.end_lineno, node.end_col_offset)),
+            )
+        )
+
+    def assigned_value(node: ast.AST) -> ast.expr | None:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            return node.value
+        return None
+
+    def walk(node: ast.AST, scope: str) -> None:
+        # scope: "module" / "class" for the bodies that run once at definition,
+        # "init" inside an __init__, "function" inside any other function.
+        value = assigned_value(node)
+        if value is not None and scope == "init" and _is_number_expression(value):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if all(
+                isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self"
+                for t in targets
+            ):
+                add("initial_value", value)
+        if isinstance(node, ast.ClassDef):
+            for decorator in node.decorator_list:
+                if isinstance(decorator, ast.Call):
+                    for keyword in decorator.keywords:
+                        if keyword.arg == "frozen":
+                            add("frozen_marker", keyword.value)
+        if _is_logging_call(node):
+            add("log_message", node)
+            return  # everything inside is the message
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inner = "init" if node.name == "__init__" and scope == "class" else "function"
+        elif isinstance(node, ast.ClassDef):
+            inner = "class"
+        else:
+            inner = scope
+        for child in ast.iter_child_nodes(node):
+            walk(child, inner)
+
+    walk(tree, "module")
+    return spans
+
+
+def mark_equivalence_prone(session: Path, repo: Path) -> dict[str, int]:
+    """Record each pending mutant that lies wholly inside an equivalence-prone place
+    as SKIPPED, with its kind in the output. Returns how many of each kind."""
+    con = sqlite3.connect(str(session))
+    try:
+        pending = con.execute(
+            "SELECT ms.job_id, ms.module_path, ms.start_pos_row, ms.start_pos_col, "
+            "       ms.end_pos_row, ms.end_pos_col, ms.operator_name "
+            "FROM mutation_specs ms "
+            "LEFT JOIN work_results wr ON wr.job_id = ms.job_id "
+            "WHERE wr.job_id IS NULL"
+        ).fetchall()
+        spans_of: dict[str, list] = {}
+        left_out: list[tuple[str, str]] = []
+        for job_id, module_path, row, col, end_row, end_col, operator in pending:
+            if module_path not in spans_of:
+                try:
+                    spans_of[module_path] = equivalence_prone_spans((repo / module_path).read_text(encoding="utf-8"))
+                except (OSError, SyntaxError, UnicodeDecodeError):
+                    spans_of[module_path] = []  # unreadable: leave its mutants to run
+            start, end = (row, col), (end_row, end_col)
+            for kind, first, last in spans_of[module_path]:
+                if kind in NUMBER_ONLY_KINDS and operator != NUMBER_OPERATOR:
+                    continue
+                if first <= start and end <= last:
+                    left_out.append((job_id, kind))
+                    break
+        con.executemany(
+            "INSERT INTO work_results (job_id, worker_outcome, output) VALUES (?, 'SKIPPED', ?)",
+            [(job_id, EQUIVALENCE_PRONE_OUTPUT + kind) for job_id, kind in left_out],
+        )
+        con.commit()
+        counts = {kind: 0 for kind in EQUIVALENCE_PRONE_KINDS}
+        for _, kind in left_out:
+            counts[kind] += 1
+        return counts
+    finally:
+        con.close()
+
+
 def _tiebreak(seed: str, *parts: object) -> str:
     return hashlib.sha256("\x1f".join([seed, *map(str, parts)]).encode("utf-8")).hexdigest()
 
@@ -410,13 +805,18 @@ def choose_sample(specs: list[tuple[str, str, int, str]], limit: int, seed: str)
         return []
     if len(specs) <= limit:
         return [job_id for job_id, *_ in specs]
+    return sample_order(specs, seed)[:limit]
+
+
+def sample_order(specs: list[tuple[str, str, int, str]], seed: str) -> list[str]:
+    """Every job id, in the order choose_sample takes them."""
     by_line: dict[tuple[str, int], list[tuple[str, str]]] = {}
     for job_id, module_path, line, operator in specs:
         by_line.setdefault((module_path, line), []).append((job_id, operator))
     lines = sorted(by_line, key=lambda key: _tiebreak(seed, *key))
     operator_use: dict[str, int] = {}
     chosen: list[str] = []
-    while len(chosen) < limit:
+    while True:
         progressed = False
         for key in lines:
             queue = by_line[key]
@@ -427,11 +827,8 @@ def choose_sample(specs: list[tuple[str, str, int, str]], limit: int, seed: str)
             operator_use[pick[1]] = operator_use.get(pick[1], 0) + 1
             chosen.append(pick[0])
             progressed = True
-            if len(chosen) == limit:
-                break
         if not progressed:
-            break
-    return chosen
+            return chosen
 
 
 def mark_not_sampled(session: Path, job_ids: list[str]) -> None:
@@ -447,20 +844,35 @@ def mark_not_sampled(session: Path, job_ids: list[str]) -> None:
         con.close()
 
 
-def apply_limit(session: Path, limit: int, seed: str) -> dict | None:
-    """Reduce the pending work to at most `limit` mutants. Returns the sampling
-    record when anything was left out, None when everything fits."""
+def apply_limit(session: Path, items: dict[str, dict], capacity: float, cap: int, seed: str) -> dict | None:
+    """Reduce the pending work to what `capacity` seconds (and `cap` mutants)
+    afford, taking mutants in sample order and passing over any that no longer
+    fit. Returns the sampling record (with the kept ids under "kept") when
+    anything was left out, None when everything fits."""
     specs = pending_specs(session)
-    if len(specs) <= limit:
+    total = sum(items[job_id]["estimate"] for job_id, *_ in specs)
+    if len(specs) <= cap and total <= capacity:
         return None
-    keep = set(choose_sample(specs, limit, seed))
+    kept: list[str] = []
+    spent = 0.0
+    for job_id in sample_order(specs, seed):
+        if len(kept) >= cap:
+            break
+        cost = items[job_id]["estimate"]
+        if spent + cost > capacity:
+            continue
+        kept.append(job_id)
+        spent += cost
+    keep = set(kept)
     mark_not_sampled(session, [job_id for job_id, *_ in specs if job_id not in keep])
     return {
         "in_scope_total": len(specs),
         "executed": len(keep),
         "mutable_lines": len({(module_path, line) for _, module_path, line, _ in specs}),
-        "rule": "one mutant per changed line first, least-used operator within a line, seeded hash for ties",
+        "rule": "one mutant per changed line first, least-used operator within a line, seeded hash for ties; "
+        "a mutant that no longer fits the budget is passed over",
         "seed": seed,
+        "kept": keep,
     }
 
 
@@ -468,6 +880,7 @@ def classify(session: Path, repo: Path, active: dict[str, dict]) -> dict:
     counts = {
         "skipped_by_filter": 0,
         "skipped_unevaluated_annotation": 0,
+        "skipped_equivalence_prone": 0,
         "not_sampled": 0,
         "killed": 0,
         "survived": 0,
@@ -499,6 +912,8 @@ def classify(session: Path, repo: Path, active: dict[str, dict]) -> dict:
             counts["not_sampled"] += 1
         elif w == "SKIPPED" and output == UNEVALUATED_ANNOTATION_OUTPUT:
             counts["skipped_unevaluated_annotation"] += 1
+        elif w == "SKIPPED" and (output or "").startswith(EQUIVALENCE_PRONE_OUTPUT):
+            counts["skipped_equivalence_prone"] += 1
         elif w == "SKIPPED":
             counts["skipped_by_filter"] += 1
         elif w != "NORMAL":
@@ -587,13 +1002,14 @@ def write_summary(report: dict, path: str | None) -> None:
         ]
     if report.get("changed_files"):
         lines += [f"**base:** `{report['base']}` · **changed files:** {len(report['changed_files'])}", ""]
-    if status == "capped" and report.get("mutant_seconds"):
+    selection = report.get("selection")
+    if selection:
         lines += [
-            f"**price:** {report['in_scope']} mutants × {report['mutant_seconds']}s measured = up to "
-            f"{report['in_scope'] * report['mutant_seconds'] / 60:.0f} min · **budget:** "
-            f"{report['budget_seconds'] / 60:.0f} min · **affords:** {report.get('affordable')} mutants",
-            "",
-            "_Not executed. A priced refusal is a measurement; a run killed by the job ceiling is not._",
+            f"**tests per mutant:** the tests that executed its line for {selection.get('line', 0)}, every test "
+            f"of its module for {selection.get('module', 0)} (lines that run only on import), the whole suite "
+            f"for {selection.get('suite', 0)} · **shards:** {report.get('shards', 0)} · **priced at:** "
+            f"{report.get('estimate_seconds', 0) / 60:.0f} min if every mutant survived "
+            f"(start-up {report.get('startup_seconds')}s each)",
             "",
         ]
     if status in ("ok", "sampled", "capped", "incomplete"):
@@ -610,9 +1026,16 @@ def write_summary(report: dict, path: str | None) -> None:
         ]
         if report.get("killed_by_timeout"):
             lines += [
-                f"**killed by the timeout:** {report['killed_by_timeout']} of the killed mutants were stopped at the "
-                f"{report.get('timeout_seconds')}s limit, not by a failing test — cosmic-ray counts them as killed, "
-                "but no test was seen to notice them.",
+                f"**killed by the timeout:** {report['killed_by_timeout']} of the killed mutants were stopped at "
+                "their time limit, not by a failing test — counted as killed, but no test was seen to notice them.",
+                "",
+            ]
+        prone = report.get("equivalence_prone") or {}
+        if any(prone.values()):
+            lines += [
+                "**left out as equivalence-prone:** "
+                + ", ".join(f"{n} {kind.replace('_', ' ')}" for kind, n in prone.items() if n)
+                + " (survivors there are nothing a test should pin).",
                 "",
             ]
         if c.get("skipped_unevaluated_annotation"):
@@ -655,15 +1078,22 @@ def emit(report: dict, json_out: str | None, summary_path: str | None) -> None:
     write_summary(report, summary_path)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "step",
+        nargs="?",
+        default="all",
+        choices=("all", "plan", "run", "report"),
+        help="plan, run one shard, or report; 'all' does the three in this process (one shard)",
+    )
     parser.add_argument("--base", help="Diff base ref (default: $MUTATION_DIFF_BASE or config git-filter branch)")
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
     parser.add_argument("--json-out", default=os.environ.get("MUTATION_DIFF_JSON"))
     parser.add_argument(
         "--cap",
         type=int,
-        default=int(os.environ.get("MUTATION_DIFF_CAP", "60")),
+        default=int(os.environ.get("MUTATION_DIFF_CAP", "5000")),
         help="Absolute ceiling on in-scope mutants, independent of timing. The budget below is the bound that normally binds.",
     )
     parser.add_argument(
@@ -671,11 +1101,18 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=int(os.environ.get("MUTATION_DIFF_BUDGET_SECONDS", "900")),
         help=(
-            "Wall-clock seconds the mutant execution may occupy. The run prices one mutant by timing an "
-            "unmutated suite, converts the budget into a mutant count, and reports 'capped' rather than "
-            "starting work it cannot finish. Default 900 leaves headroom under the job's 20-minute ceiling."
+            "Seconds one shard's mutants may take if every one survives (each mutant is priced at "
+            "start-up plus the measured time of the tests it runs). Also bounds the unmutated run. "
+            "Default 900 leaves headroom under a shard job's 30-minute ceiling."
         ),
     )
+    parser.add_argument(
+        "--max-shards",
+        type=int,
+        default=int(os.environ.get("MUTATION_DIFF_MAX_SHARDS", "8")),
+        help="How many shards the plan may spread the mutants over. Past that, a deterministic sample runs.",
+    )
+    parser.add_argument("--shard", type=int, default=0, help="The shard 'run' executes.")
     parser.add_argument(
         "--seed",
         default=os.environ.get("MUTATION_DIFF_SEED", DEFAULT_SEED),
@@ -684,47 +1121,57 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--session-dir",
         default=os.environ.get("MUTATION_DIFF_SESSION_DIR", str(REPO / ".mutation-diff")),
-        help="Scratch dir for the cosmic-ray session (kept off the *.sqlite name so a local db-guard hook does not flag it).",
+        help=(
+            "Where the plan, the cosmic-ray session and the shard results live (kept off the *.sqlite "
+            "name so a local db-guard hook does not flag it). The run and report steps read the plan from here."
+        ),
     )
     parser.add_argument("--waivers", default=str(mutation_waivers.DEFAULT_REGISTRY))
-    args = parser.parse_args(argv)
+    return parser
 
+
+def _active_waivers(path: Path) -> tuple[dict, dict]:
+    """The registry and its approved waivers, verified first (bug-419).
+
+    active_waivers indexes each entry by whatever fingerprint it declares, and
+    the check that a declared fingerprint matches the one the entry's own file /
+    definition / operator / line produce lives in verify(). An approved,
+    unexpired, code-present waiver carrying another survivor's fingerprint would
+    otherwise be applied to that other survivor, understating survived_unwaived
+    in the report that is read as the result. The hard problems are
+    malformed-registry findings that do not heal by waiting, so they stop the
+    lane; the soft ones (expiry, tool drift) stay advisory. A missing registry
+    means no waivers; this lane must never fall over because the file is absent."""
+    if not path.exists():
+        return {"waivers": []}, {}
+    registry = mutation_waivers.load_registry(path)
+    problems = mutation_waivers.verify(REPO, registry, date.today())
+    hard = [p for p in problems if p.get("severity") == "hard"]
+    if hard:
+        raise SystemExit(
+            "waiver registry is malformed; refusing to apply it:\n"
+            + "\n".join(f"  {p['id']}: {p['kind']} — {p['detail']}" for p in hard)
+        )
+    return registry, mutation_waivers.active_waivers(REPO, registry, date.today())
+
+
+def _write_github_output(name: str, value: str) -> None:
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{name}={value}\n")
+
+
+def plan(args, registry: dict, active: dict) -> dict:
+    """Build the session, draw the map, and decide each mutant's tests, timeout
+    and shard. Writes PLAN_FILE into the session dir and returns the plan. A plan
+    with a "status" ended the lane early (nothing to run, or nothing it could)."""
     config_path = Path(args.config)
     base = resolve_base(args.base, config_git_branch(config_path))
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-
-    # Approved waivers that currently suppress a survivor (L2, #295). Missing
-    # registry -> no waivers; this lane must never fall over because the file is
-    # absent.
-    waiver_path = Path(args.waivers)
-    if waiver_path.exists():
-        registry = mutation_waivers.load_registry(waiver_path)
-        # bug-419: active_waivers indexes each entry by whatever fingerprint it
-        # declares, and the check that a declared fingerprint matches the one the
-        # entry's own file / definition / operator / line produce lives in
-        # verify() -- which this lane never called. An approved, unexpired,
-        # code-present waiver carrying another survivor's fingerprint was
-        # therefore applied to that other survivor, understating
-        # survived_unwaived in the report that is read as the result. The hard
-        # problems are malformed-registry findings that do not heal by waiting,
-        # so they stop the lane; the soft ones (expiry, tool drift) stay
-        # advisory, which is what they were designed to be.
-        problems = mutation_waivers.verify(REPO, registry, date.today())
-        hard = [p for p in problems if p.get("severity") == "hard"]
-        if hard:
-            raise SystemExit(
-                "waiver registry is malformed; refusing to apply it:\n"
-                + "\n".join(f"  {p['id']}: {p['kind']} — {p['detail']}" for p in hard)
-            )
-        active = mutation_waivers.active_waivers(REPO, registry, date.today())
-    else:
-        registry, active = {"waivers": []}, {}
-
     session_dir = Path(args.session_dir)
     session_dir.mkdir(parents=True, exist_ok=True)
     session = session_dir / "session"
-
-    base_report = {
+    report = {
         "lane": "mutation-diff-advisory",
         "task": "advisory mutation-diff lane (L1)",
         "base": base,
@@ -734,42 +1181,44 @@ def main(argv: list[str] | None = None) -> int:
         "waivers": {"registry_waivers": len(registry.get("waivers", [])), "active": len(active)},
     }
 
+    def finish(result: dict) -> dict:
+        (session_dir / PLAN_FILE).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _write_github_output("shards", json.dumps(list(range(result.get("shards", 0)))))
+        return result
+
     changed = production_diff_files(base)
-    base_report["changed_files"] = changed
+    report["changed_files"] = changed
     if not changed:
-        emit(
-            {**base_report, "status": "skipped", "reason": "no production diff under cpersona/ (test-only or vendored changes are the L3 lane's job)"},
-            args.json_out,
-            summary_path,
-        )
-        return 0
-
-    # One unmutated run answers two questions: whether mutation results would be
-    # interpretable at all (a red suite counts every mutant as killed), and what
-    # one mutant can cost. It used to be two runs, and the first was
-    # `cosmic-ray baseline` under the fixed per-mutant timeout, so once the suite
-    # outgrew that limit every run stopped here and measured nothing. Flag a red
-    # suite loudly, but still exit 0 — this lane never blocks.
-    #
-    # bug-284: price the work before starting it. A count that fits a limit can
-    # still exceed the job's ceiling — on 2026-09-01 a run inside the count cap
-    # was killed at 20 minutes and reported nothing at all, so "the measurement
-    # did not happen" and "nothing to report" looked the same to the reader.
-    unit_seconds, unit_note = measure_mutant_cost(config_path, limit_seconds=args.budget_seconds)
-    if unit_seconds is None:
-        emit(
+        return finish(
             {
-                **base_report,
-                "status": "baseline-failed",
-                "reason": f"{unit_note}; without a passing unmutated suite, mutation results would be uninterpretable",
-            },
-            args.json_out,
-            summary_path,
+                "report": {
+                    **report,
+                    "status": "skipped",
+                    "reason": "no production diff under cpersona/ (test-only or vendored changes are the L3 lane's job)",
+                },
+                "items": {},
+                "shards": 0,
+            }
         )
-        return 0
-    timeout = mutant_timeout(config_timeout(config_path), unit_seconds)
-    run_config = effective_config(config_path, base, session_dir, timeout=timeout)
 
+    # bug-284: price the work before starting it, and run nothing over a suite
+    # that is red unmutated. One run does both, and draws the map besides.
+    line_map, suite_seconds, note = draw_line_map(changed, session_dir / "lines.json", args.budget_seconds)
+    if line_map is None:
+        return finish(
+            {
+                "report": {
+                    **report,
+                    "status": "baseline-failed",
+                    "reason": f"{note}; without a passing unmutated suite, mutation results would be uninterpretable",
+                },
+                "items": {},
+                "shards": 0,
+            }
+        )
+    report["suite_seconds"] = round(suite_seconds, 1)
+
+    run_config = effective_config(config_path, base, session_dir)
     run(["cosmic-ray", "init", "--force", str(run_config), str(session)])
     run(["cr-filter-git", "--config", str(run_config), str(session)])
     run(["cr-filter-pragma", str(session)])
@@ -779,68 +1228,158 @@ def main(argv: list[str] | None = None) -> int:
     run(["cr-filter-operators", str(session), str(run_config)], check=False)
     # Before the limit, so the sample is drawn from mutants a test could kill.
     mark_unevaluated_annotations(session, REPO)
+    report["equivalence_prone"] = mark_equivalence_prone(session, REPO)
 
-    pending = count_pending(session)
+    floor = config_timeout(config_path)
+    index = MentionIndex(sorted({_address(n) for n in line_map.get("durations", {})}))
+    sources: dict[str, str] = {}
+    chosen = {}
+    for job_id, module_path, first_row, last_row in pending_rows(session):
+        if module_path not in sources:
+            sources[module_path] = (REPO / module_path).read_text(encoding="utf-8")
+        chosen[job_id] = select_tests(line_map, module_path, first_row, last_row, index, sources[module_path])
+    # Each list starts with its quickest test; the quickest of those prices start-up.
+    firsts = [node_ids[0] for _, node_ids, _ in chosen.values() if node_ids]
+    quickest = min(firsts, key=lambda f: (estimate_seconds(line_map, [f], 0.0), f)) if firsts else None
+    startup = measure_startup(quickest) if chosen else 0.0
+    items: dict[str, dict] = {}
+    for job_id, (how, node_ids, readers) in chosen.items():
+        # Priced on the first list: the readers run only for the few the first
+        # list does not kill, and the shard job's ceiling is twice the budget.
+        estimate = estimate_seconds(line_map, node_ids, startup)
+        items[job_id] = {
+            "how": how,
+            "tests": node_ids,
+            "readers": readers,
+            "estimate": round(estimate, 2),
+            "timeout": round(mutant_timeout(floor, max(estimate, estimate_seconds(line_map, readers, startup))), 1),
+        }
 
-    affordable = int(args.budget_seconds // unit_seconds) if unit_seconds > 0 else pending
-    limit = min(args.cap, affordable)
-    base_report = {
-        **base_report,
-        "budget_seconds": args.budget_seconds,
-        "mutant_seconds": round(unit_seconds, 1),
-        "timeout_seconds": round(timeout, 1),
-        "affordable": affordable,
-    }
-    if pending and limit <= 0:
-        emit(
-            {
-                **base_report,
-                "status": "capped",
-                "reason": (
-                    f"{pending} in-scope mutants, but one mutant costs up to {unit_seconds / 60:.0f} min "
-                    f"({unit_note}) and the budget is {args.budget_seconds / 60:.0f} min. Not executed."
-                ),
-                "in_scope": pending,
-                "counts": {},
-                "survivors": [],
-            },
-            args.json_out,
-            summary_path,
-        )
-        return 0
-
-    # #383: over the limit, run a deterministic sample rather than nothing. The
-    # old behaviour skipped every mutant, so the larger the diff the less it was
-    # measured, while the check still read as green.
-    sampling = apply_limit(session, limit, args.seed)
+    capacity = args.budget_seconds * args.max_shards
+    sampling = apply_limit(session, items, capacity, args.cap, args.seed)
     if sampling:
-        base_report = {**base_report, "sampling": sampling}
+        report["sampling"] = sampling
+        items = {job_id: item for job_id, item in items.items() if job_id in sampling["kept"]}
+        del sampling["kept"]
+    listed = [{"job_id": job_id, **item} for job_id, item in items.items()]
+    shards = assign_shards(listed, args.budget_seconds, args.max_shards) if listed else 0
+    for item in listed:
+        items[item["job_id"]]["shard"] = item["shard"]
+    report.update(
+        {
+            "budget_seconds": args.budget_seconds,
+            "startup_seconds": round(startup, 2),
+            "selection": {how: sum(1 for i in items.values() if i["how"] == how) for how in ("line", "module", "suite")},
+            "estimate_seconds": round(sum(i["estimate"] for i in items.values()), 1),
+            "shards": shards,
+        }
+    )
+    if not items and sampling:
+        report.update(
+            {
+                "status": "capped",
+                "reason": f"the budget ({args.budget_seconds}s x {args.max_shards} shards) affords no mutant",
+            }
+        )
+    return finish({"report": report, "items": items, "shards": shards})
 
-    run(["cosmic-ray", "exec", str(run_config), str(session)])
+
+def run_shard(session_dir: Path, shard: int) -> int:
+    """Execute this shard's mutants, appending one JSON line per result as it goes,
+    so a shard stopped by the job's ceiling still leaves what it measured."""
+    from cosmic_ray.work_db import WorkDB, use_db
+
+    planned = json.loads((session_dir / PLAN_FILE).read_text(encoding="utf-8"))
+    mine = {job_id: item for job_id, item in planned["items"].items() if item.get("shard") == shard}
+    out = session_dir / f"results-{shard}.jsonl"
+    done = 0
+    os.chdir(REPO)  # cosmic-ray mutates module paths relative to the repo root
+    with use_db(str(session_dir / "session"), WorkDB.Mode.open) as db, out.open("a", encoding="utf-8") as fh:
+        for work_item in db.pending_work_items:
+            item = mine.get(work_item.job_id)
+            if item is None:
+                continue
+            (mutation,) = work_item.mutations
+            result = run_mutant(mutation, item["tests"], item["timeout"], item.get("readers"))
+            fh.write(json.dumps({"job_id": work_item.job_id, **result}) + "\n")
+            fh.flush()
+            done += 1
+    print(f"mutation-diff: shard {shard} ran {done} of {len(mine)} mutants")
+    return done
+
+
+def store_results(session: Path, session_dir: Path) -> int:
+    """Write every shard's results into the session. Returns how many."""
+    rows = []
+    for path in sorted(session_dir.glob("results-*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                rows.append((r["job_id"], r["worker_outcome"], r["test_outcome"], r["output"], r["diff"]))
+    con = sqlite3.connect(str(session))
+    try:
+        con.executemany(
+            "INSERT INTO work_results (job_id, worker_outcome, test_outcome, output, diff) VALUES (?, ?, ?, ?, ?)",
+            rows,
+        )
+        con.commit()
+    finally:
+        con.close()
+    return len(rows)
+
+
+def report(session_dir: Path, active: dict) -> dict:
+    planned = json.loads((session_dir / PLAN_FILE).read_text(encoding="utf-8"))
+    base_report = planned["report"]
+    if "status" in base_report:
+        return base_report
+    session = session_dir / "session"
+    store_results(session, session_dir)
     result = classify(session, REPO, active)
     # bug-415: "ok" over a run that left work items unexecuted reads as a
     # complete measurement. The counts table is still worth printing -- what is
     # wrong is only the word on top of it.
     unexecuted = result["counts"]["not_executed"]
+    sampling = base_report.get("sampling")
     if unexecuted:
         status = {
             "status": "incomplete",
             "reason": (
-                f"{unexecuted} mutant(s) produced no worker result, so this run measured "
-                "less than it took on; treat the figures below as a lower bound"
+                f"{unexecuted} mutant(s) produced no result (a shard did not finish), so this run "
+                "measured less than it took on; treat the figures below as a lower bound"
             ),
         }
     elif sampling:
         status = {
             "status": "sampled",
             "reason": (
-                f"{sampling['in_scope_total']} in-scope mutants exceed the limit of {limit} "
-                f"(cap={args.cap}, budget affords {affordable}); executed {sampling['executed']}"
+                f"{sampling['in_scope_total']} in-scope mutants exceed what {base_report['shards']} shard(s) "
+                f"of {base_report['budget_seconds']}s afford; executed {sampling['executed']}"
             ),
         }
     else:
         status = {"status": "ok"}
-    emit({**base_report, **status, **result}, args.json_out, summary_path)
+    return {**base_report, **status, **result}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    session_dir = Path(args.session_dir)
+    if args.step == "run":
+        run_shard(session_dir, args.shard)
+        return 0
+    registry, active = _active_waivers(Path(args.waivers))
+    if args.step in ("plan", "all"):
+        if args.step == "all":
+            args.max_shards = 1  # one process: there is one shard
+        planned = plan(args, registry, active)
+        print(f"mutation-diff: planned {len(planned['items'])} mutants over {planned['shards']} shard(s)")
+        if args.step == "plan":
+            return 0
+        if planned["items"]:
+            run_shard(session_dir, 0)
+    emit(report(session_dir, active), args.json_out, summary_path)
     return 0
 
 
