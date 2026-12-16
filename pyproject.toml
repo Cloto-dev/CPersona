@@ -128,6 +128,8 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "pytest-timeout>=2.3",
+    # CI splits the suite over worker processes (`pytest -n 4 --dist loadfile`).
+    "pytest-xdist>=3.9",
 ]
 # Mutation-testing engine for the advisory mutation-diff lane (L1).
 # A separate group so a bare `uv sync --dev` stays lean — only the

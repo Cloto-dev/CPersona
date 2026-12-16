@@ -39,8 +39,11 @@ uv sync --frozen
 No embedding server is needed to develop or to run the suite: the tests are
 hermetic and bounded, and the embedding path is exercised through fakes.
 
-The suite runs in one process, so a test must leave shared state as it found
-it. `tests/conftest.py` errors a test that changes the environment, the
+A test shares its process with the tests that run before it: locally that is
+the whole suite, and in CI's test job the files are split over four worker
+processes that each run their files one after another (`uv run --frozen pytest
+-n 4 --dist loadfile` does the same locally). So a test must leave shared state
+as it found it. `tests/conftest.py` errors a test that changes the environment, the
 `config` module, the database path or its flags, the task queue, the ACL
 configuration, the embedding client or the update check's test transport and
 does not put it back (use `monkeypatch`), then puts it back so the tests after
