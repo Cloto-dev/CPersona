@@ -487,7 +487,9 @@ def run_mutant(mutation, node_ids: list[str] | None, timeout: float, readers: li
 
     try:
         operator = cosmic_ray.plugins.get_operator(mutation.operator_name)(**(mutation.operator_args or {}))
-        with use_mutation(Path(mutation.module_path), operator, mutation.occurrence) as (original, mutated):
+        # cosmic-ray records module paths from the repository root; the tests run
+        # there too (run_tests), so nothing needs the process to change directory.
+        with use_mutation(REPO / mutation.module_path, operator, mutation.occurrence) as (original, mutated):
             if mutated is None:
                 return {"worker_outcome": "NO_TEST", "test_outcome": None, "output": None, "diff": None}
             try:
@@ -1293,7 +1295,6 @@ def run_shard(session_dir: Path, shard: int) -> int:
     mine = {job_id: item for job_id, item in planned["items"].items() if item.get("shard") == shard}
     out = session_dir / f"results-{shard}.jsonl"
     done = 0
-    os.chdir(REPO)  # cosmic-ray mutates module paths relative to the repo root
     with use_db(str(session_dir / "session"), WorkDB.Mode.open) as db, out.open("a", encoding="utf-8") as fh:
         for work_item in db.pending_work_items:
             item = mine.get(work_item.job_id)

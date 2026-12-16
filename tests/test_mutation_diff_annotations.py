@@ -112,7 +112,7 @@ def test_in_a_module_that_postpones_annotations_every_annotation_mutant_is_left_
     assert lane.mark_unevaluated_annotations(session, tmp_path) == 3
     # A default value and a dict union in the body are run: their mutants stay.
     assert _left_out(session) == {"x", "e", "returns"}
-    assert lane.count_pending(session) == 2
+    assert len(lane.pending_specs(session)) == 2
     counts = lane.classify(session, tmp_path, {})["counts"]
     assert counts["skipped_unevaluated_annotation"] == 3 and counts["skipped_by_filter"] == 0
 
@@ -148,7 +148,7 @@ def test_a_module_that_cannot_be_read_keeps_all_its_mutants(tmp_path):
     session = _session(tmp_path, POSTPONED, {"x": (4, 24)})
     (tmp_path / "cpersona" / "m.py").unlink()
     assert lane.mark_unevaluated_annotations(session, tmp_path) == 0
-    assert lane.count_pending(session) == 1
+    assert len(lane.pending_specs(session)) == 1
 
 
 def test_the_summary_says_how_many_were_left_out(tmp_path):

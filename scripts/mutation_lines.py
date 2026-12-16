@@ -48,6 +48,9 @@ COLLECTING = "<collecting>"
 _TOOL_NAME = "mutation-lines"
 
 
+_IMPORT_LOADER = "<frozen importlib._bootstrap_external>"
+
+
 class _Recorder:
     def __init__(self, files: set[str], out: Path, rootdir: Path) -> None:
         self.files = files
@@ -118,6 +121,14 @@ class _Recorder:
 
     def _on_audit(self, event, args):
         if event == "open" and self.active and args and not isinstance(args[0], int):
+            # The import system opening the source to compile it is the module
+            # being loaded, not a test reading its text: whatever runs from it is
+            # in `lines` already. Without this, a test file that imports the
+            # module made all its tests readers, but only when no bytecode was
+            # cached, as on a fresh checkout. The caller of the C-level open is
+            # the loader's get_data on every supported version.
+            if sys._getframe(1).f_code.co_filename == _IMPORT_LOADER:
+                return
             self._read(args[0])
 
     def _on_getlines(self, filename, module_globals=None):

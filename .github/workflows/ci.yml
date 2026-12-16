@@ -415,26 +415,32 @@ jobs:
       - name: Every shard passed
         run: test "${{ needs.mutation-proof-shard.result }}" = success
 
-  mutation-diff:
-    # Lane L1: ADVISORY, non-blocking mutation testing scoped
-    # to the PR's production diff (cosmic-ray + cr-filter-git). It NEVER fails the
-    # build — that is what continue-on-error below buys, and bug-303 is the
-    # reminder that it is the ONLY thing buying it: the script exits 0 for every
-    # measured outcome, but aborts non-zero on a config it cannot honour, so
-    # "the script always exits 0" was never true and must not be leaned on. The
-    # lane exists to MEASURE (survivor counts, noise rate, added CI time), not to
-    # gate. The blocking flip is a later, deliberate decision (#299
-    # / L6) fed by these numbers. Distinct from the mutation-proof job above,
-    # which runs hand-authored sentinel mutants and IS blocking.
+  mutation-diff-plan:
+    # Lane L1: ADVISORY, non-blocking mutation testing scoped to the PR's
+    # production diff (cosmic-ray + cr-filter-git). It NEVER fails the build:
+    # continue-on-error on its three jobs is what buys that (bug-303 is the
+    # reminder that the script itself aborts non-zero on a config it cannot
+    # honour). The lane exists to MEASURE; blocking is a later, deliberate
+    # decision fed by these numbers. Distinct from mutation-proof above, which
+    # runs hand-authored sentinel mutants and IS blocking.
+    #
+    # Three jobs, because one could not afford the diff. Each mutant used to run
+    # the whole suite, so a 15-minute budget bought two or three mutants. Now this
+    # job runs the suite once, unmutated, recording which tests execute each
+    # changed line and which read the file (scripts/mutation_lines.py); every
+    # mutant then runs only those tests. That run is also the baseline. The plan
+    # prices each mutant at start-up plus its tests' measured time and spreads
+    # them over as few shards as keep each under the budget (at most eight);
+    # past that a deterministic sample runs, and the report says so.
     #
     # PR-only: a push to master has no meaningful diff base here, and the git
     # filter needs the base branch to scope against.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     continue-on-error: true
-    # cosmic-ray runs the suite once per in-scope mutant; the diff scope + the
-    # --cap in the script bound that. 20 minutes is a generous hang ceiling.
     timeout-minutes: 20
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -448,16 +454,104 @@ jobs:
           enable-cache: true
       - name: Sync dependencies (test toolchain + cosmic-ray)
         run: uv sync --locked --group dev --group mutation --python 3.13
-      - name: Mutation-diff (advisory)
+      - name: Plan
+        id: plan
         env:
           MUTATION_DIFF_BASE: origin/${{ github.base_ref }}
-        run: uv run python scripts/mutation-diff.py --json-out mutation-diff-report.json
+        # Outside the checkout, so tests that walk the repository do not walk
+        # the session and the map.
+        run: uv run python scripts/mutation-diff.py plan --session-dir "$RUNNER_TEMP/mutation-diff"
+      - name: Upload the plan
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-diff-plan
+          path: |
+            ${{ runner.temp }}/mutation-diff/plan.json
+            ${{ runner.temp }}/mutation-diff/session
+          if-no-files-found: warn
+
+  mutation-diff-shard:
+    needs: mutation-diff-plan
+    if: needs.mutation-diff-plan.outputs.shards != '' && needs.mutation-diff-plan.outputs.shards != '[]'
+    runs-on: ubuntu-latest
+    name: mutation-diff shard (${{ matrix.shard }})
+    continue-on-error: true
+    strategy:
+      # Each shard reports its own mutants; a cancelled one would hide them.
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutation-diff-plan.outputs.shards) }}
+    # Twice the plan's per-shard budget: the budget prices the first list of
+    # tests only, and the tests that read a file's text run as well for the few
+    # mutants the first list does not kill. A shard stopped here still keeps
+    # the results it wrote, and the report counts the rest as not executed.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync dependencies (test toolchain + cosmic-ray)
+        run: uv sync --locked --group dev --group mutation --python 3.13
+      - name: Fetch the plan
+        uses: actions/download-artifact@v4
+        with:
+          name: mutation-diff-plan
+          path: ${{ runner.temp }}/mutation-diff
+      - name: Run this shard's mutants
+        run: uv run python scripts/mutation-diff.py run --shard ${{ matrix.shard }} --session-dir "$RUNNER_TEMP/mutation-diff"
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-diff-results-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mutation-diff/results-${{ matrix.shard }}.jsonl
+          if-no-files-found: warn
+
+  mutation-diff:
+    # The report, under the name the lane has always had, so whoever reads the
+    # PR's checks or downloads `mutation-diff-report` finds it where it was.
+    needs: [mutation-diff-plan, mutation-diff-shard]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync dependencies (test toolchain + cosmic-ray)
+        run: uv sync --locked --group dev --group mutation --python 3.13
+      - name: Fetch the plan
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: mutation-diff-plan
+          path: ${{ runner.temp }}/mutation-diff
+      - name: Fetch the shards' results
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mutation-diff-results-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/mutation-diff
+      - name: Mutation-diff report (advisory)
+        run: |
+          if [ -f "$RUNNER_TEMP/mutation-diff/plan.json" ]; then
+            uv run python scripts/mutation-diff.py report --session-dir "$RUNNER_TEMP/mutation-diff" --json-out mutation-diff-report.json
+          else
+            echo "mutation-diff: the plan job left no plan"
+          fi
       - name: Say so when the measurement did not happen
-        # The lane is advisory, so its step cannot fail the build — which is
-        # correct, and is also why a run killed by the ceiling above says nothing
-        # at all. Then "measured and found nothing" and "never measured" read the
-        # same on the PR. This step runs even when the previous one was cancelled
-        # and writes the distinction into the summary the reader actually sees.
+        # The lane is advisory, so its jobs cannot fail the build — which is
+        # correct, and is also why a run that died says nothing at all. Then
+        # "measured and found nothing" and "never measured" read the same on the
+        # PR. This step runs whatever happened before it and writes the
+        # distinction into the summary the reader actually sees.
         if: always()
         run: |
           if [ -f mutation-diff-report.json ]; then
@@ -468,8 +562,8 @@ jobs:
               echo "## Mutation-diff (advisory)"
               echo
               echo "**status:** \`did-not-complete\` — no report was written, so this lane measured"
-              echo "nothing on this commit. The usual cause is the job's timeout killing the run"
-              echo "mid-execution. Treat it as unmeasured, not as clean."
+              echo "nothing on this commit. The usual cause is the plan job failing or being cut off"
+              echo "by its timeout. Treat it as unmeasured, not as clean."
             } >> "$GITHUB_STEP_SUMMARY"
             echo "mutation-diff produced no report — unmeasured, not clean."
           fi
