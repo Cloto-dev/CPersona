@@ -33,14 +33,30 @@ async def db():
 
 
 def _corpus(tmp_path, monkeypatch, *, widened=(), dir_mode=0o700):
-    """Lay out one file per owned path, at modes this test chose."""
+    """Lay out one file per owned path, at modes this test chose.
+
+    Every owned path is moved under this test's directory first, not only the
+    database's. The dashboard's list of stores and the local services' records
+    are placed by settings of their own, which tests/conftest.py points at one
+    scratch location shared by the whole run; writing there left the list
+    behind at 0644, and a later test that runs the checkup with ``--strict``
+    failed on it whenever it ran after this file (bug-1051).
+    """
     root = tmp_path / "corpus"
     # exist_ok: a test may lay the corpus down twice to compare two runs from
     # the same starting state.
     root.mkdir(exist_ok=True)
     monkeypatch.setattr(config, "DB_PATH", str(root / "corpus.db"))
+    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(root / "stores.json"))
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(root / "services"))
+    owned_paths = fileperms.owned_paths()
+    # An owned path that a later version places by yet another setting would be
+    # written outside this directory again: name it here rather than leave it
+    # for a test elsewhere to trip over, in some orders only.
+    outside = [o.path for o in owned_paths if os.path.commonpath([str(root), o.path]) != str(root)]
+    assert not outside, f"owned paths outside this test's directory: {outside}"
     placed = {}
-    for owned in fileperms.owned_paths():
+    for owned in owned_paths:
         if owned.kind != "file":
             continue
         with open(owned.path, "w", encoding="utf-8") as fh:

@@ -15989,6 +15989,20 @@
       "note": "Found by a security scan of 2.7.0a1 on 2026-12-08, from the code; the attack was not run. Present from 2.6.15, which added the remote dashboard.",
       "fix_note": "remote._credential gives a client with no static token no credential, so a link opens no session for it and the cookies such links opened before are refused at the next request. With a dashboard_sign_in section in the access table (the provider's issuer, the dashboard's client id and secret, and a token-null row for that client), the page signs the person in with the authorization code flow and PKCE (cpersona/dashboard/sign_in.py). The access token is verified as every bearer token is and must name the sign-in client; the server keeps a hash of the session id, the subject and the refresh token beside the store, and not the access token. When the access token ends, a refusal from the provider ends the session, as does 8 hours unused, 7 days from the sign-in, the row's removal or change, and signing out; whatever ends a session revokes its refresh token at the provider, and the file deletes it with SQLite's secure delete on. open_dashboard returns the sign-in's address to such a client. Reverting the _credential check makes tests/test_dashboard_sign_in.py::test_a_link_opens_no_session_for_a_client_without_a_static_token and tests/test_dashboard_remote.py::test_a_client_without_a_static_token_gets_no_link_session fail; keeping a session the provider refused to renew makes test_an_ended_access_token_is_renewed_and_a_refusal_ends_the_session fail.",
       "fixed_in": "2.7.0a2"
+    },
+    {
+      "id": "bug-1051",
+      "summary": "(LOW) tests/test_file_permissions_check.py moved config.DB_PATH into each test's directory but then wrote every owned file, including the dashboard's list of stores and the local services' records, which tests/conftest.py places in one scratch location shared by the whole run. test_every_owned_file_is_reachable_by_the_check left that list at 0644, so in an order that ran it first (the weekly random order CPERSONA_TEST_ORDER=shuffle:1720.shuffle-2) tests/test_2611a2_w07.py::test_checkup_mode_none_still_reports_null_as_info failed: its checkup subprocess, run with --strict, found the widened list and exited 1. Every test in the file also rewrote the shared list, and any local service record already there, as '{}'.",
+      "severity": "LOW",
+      "discovered": "2026-12-15T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/test_file_permissions_check.py",
+      "pattern": "owned paths outside this test's directory",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Move every owned path under the test's directory, and fail the corpus helper when one is still outside it.",
+      "fix_note": "_corpus now also points CPERSONA_DASHBOARD_STORES_PATH and CPERSONA_SERVICE_DIR under the test's own directory, and asserts that every path fileperms.owned_paths() returns lies there, so an owned path that a later version places by another setting fails these tests by name instead of leaking into the shared location. Dropping either redirect fails 10 of the file's 16 tests on that assertion; the polluting test followed by the checkup test now passes."
     }
   ]
 }
