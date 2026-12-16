@@ -212,6 +212,8 @@ def _drive_main(monkeypatch, *, alone: H.Run, targeted: H.Run, full: H.Run, ci: 
         events.append(("restore",))
 
     monkeypatch.setattr(H, "MUTATIONS", [stub])
+    # The stub names no real file: its anchors are as fake as its apply and restore.
+    monkeypatch.setattr(H, "anchors_off", lambda mutations: [])
     monkeypatch.setattr(H, "tree_is_clean", lambda files: True)
     monkeypatch.setattr(H, "run", lambda cmd, **kw: Done())
     monkeypatch.setattr(H, "run_pytest", fake_run_pytest)

@@ -22,6 +22,8 @@ reading a green test report.
 Usage:
     uv run python scripts/mutation-proof.py            # all mutations
     uv run python scripts/mutation-proof.py --id M01   # one, for iterating
+    uv run python scripts/mutation-proof.py --changed-since origin/master
+                                                       # what a pull request runs
 
 Safety: the working tree must be clean for the target files, staged edits
 included — a mutant applied over a staged change describes a tree nobody is
@@ -40,7 +42,8 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+import tempfile
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -15748,6 +15751,76 @@ MUTATIONS += [
         breaks='a shard run from another directory mutates nothing and records every mutant as an error',
         expect='test_mutation_diff_selection.py::test_a_mutant_path_is_read_from_the_repository_root_wherever_the_process_runs',
     ),
+    Mutation(
+        id='M1721',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof scope — an equivalent mutant waits for master unless the change wrote it',
+        file='scripts/mutation-proof.py',
+        find='        elif not m.equivalent and (m.file in changed or changed.intersection(m.tests)):\n',
+        replace='        elif m.file in changed or changed.intersection(m.tests):\n',
+        breaks='every pull request touching a file with an equivalent mutant pays a whole-suite run for it',
+        expect='test_mutation_proof_scope.py::test_an_equivalent_mutant_waits_for_master_even_in_a_changed_file',
+    ),
+    Mutation(
+        id='M1722',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof scope — a mutation the change added or altered runs',
+        file='scripts/mutation-proof.py',
+        find='        if base.get(m.id) != asdict(m):\n',
+        replace='        if False:\n',
+        breaks='a new or rewritten catalog entry for an untouched file is first judged on master',
+        expect='test_mutation_proof_scope.py::test_a_mutation_the_change_added_or_altered_runs_wherever_it_points',
+    ),
+    Mutation(
+        id='M1723',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof scope — with no base catalog every mutation runs',
+        file='scripts/mutation-proof.py',
+        find='    if base is None:\n        return list(mutations)\n',
+        replace='    if base is None:\n        return []\n',
+        breaks='a change to a shared file or to the harness runs no mutation at all on the pull request',
+        expect='test_mutation_proof_scope.py::test_without_a_base_catalog_every_mutation_runs_equivalents_included',
+    ),
+    Mutation(
+        id='M1724',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof scope — a test helper or golden file moves every verdict',
+        file='scripts/mutation-proof.py',
+        find='        return not (name.startswith("test_") and name.endswith(".py"))\n',
+        replace='        return False\n',
+        breaks='a change to conftest or a shared helper runs only the mutations of the files it names',
+        expect='test_mutation_proof_scope.py::test_a_shared_file_moves_every_verdict',
+    ),
+    Mutation(
+        id='M1725',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof scope — a changed test file selects the mutations it pins',
+        file='scripts/mutation-proof.py',
+        find='        elif not m.equivalent and (m.file in changed or changed.intersection(m.tests)):\n',
+        replace='        elif not m.equivalent and m.file in changed:\n',
+        breaks='a pull request that weakens a test runs none of the mutations that test pins',
+        expect='test_mutation_proof_scope.py::test_a_change_runs_the_mutations_of_the_files_it_touched',
+    ),
+    Mutation(
+        id='M1726',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof scope — a change to the harness runs every mutation',
+        file='scripts/mutation-proof.py',
+        find='    if runner_text(base) is None or runner_text(base) != runner_text(head):\n',
+        replace='    if runner_text(base) is None:\n',
+        breaks='a change to how verdicts are reached is proved only on the mutations the change happens to touch',
+        expect='test_mutation_proof_scope.py::test_a_change_to_the_harness_runs_everything',
+    ),
+    Mutation(
+        id='M1727',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target="mutation proof — the whole catalog's anchors are counted on every run",
+        file='scripts/mutation-proof.py',
+        find='    off = anchors_off(MUTATIONS)\n',
+        replace='    off = []\n',
+        breaks='a pull request that moves the anchor of a mutation it does not select learns it only on master',
+        expect='test_mutation_proof_scope.py::test_a_moved_anchor_stops_the_run_whatever_the_change_selects',
+    ),
 ]
 
 
@@ -15987,19 +16060,151 @@ def shard(mutations: list[Mutation], spec: str) -> list[Mutation]:
     return dealt[i - 1 :: n]
 
 
+# A change to one of these can move the verdict of any mutation, whatever file
+# it names: the suite's configuration and lock, and whatever the test files
+# share that is not itself a test file (conftest, helpers, golden data).
+def touches_everything(path: str) -> bool:
+    if path in ("pyproject.toml", "uv.lock"):
+        return True
+    if path.startswith("tests/"):
+        name = path.rsplit("/", 1)[-1]
+        return not (name.startswith("test_") and name.endswith(".py"))
+    return False
+
+
+CATALOG_START = "MUTATIONS: list[Mutation] = ["
+RUNNER_RESUMES = "def run(cmd"
+
+
+def runner_text(source: str) -> str | None:
+    """The harness without its catalog: what decides how every mutation is judged.
+
+    The catalog runs from the first MUTATIONS line to the first runner function
+    after it. None when the file does not have that shape, which callers read as
+    "the harness changed"."""
+    lines = source.splitlines(keepends=True)
+    try:
+        start = next(i for i, line in enumerate(lines) if line.startswith(CATALOG_START))
+        end = next(i for i, line in enumerate(lines) if i > start and line.startswith(RUNNER_RESUMES))
+    except StopIteration:
+        return None
+    return "".join(lines[:start] + lines[end:])
+
+
+def load_catalog(source: str) -> dict[str, dict]:
+    """The mutations a version of this file declares, by id, as plain fields."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "mutation_proof_base.py"
+        path.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("mutation_proof_base", path)
+        module = importlib.util.module_from_spec(spec)
+        # Dataclass annotations are resolved through the module's registered name.
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            del sys.modules[spec.name]
+    return {m.id: asdict(m) for m in module.MUTATIONS}
+
+
+def change_scope(ref: str) -> tuple[list[str], dict[str, dict] | None, str]:
+    """What a change since `ref` touched: (files, the catalog at `ref` by id, why).
+
+    The catalog is None when every mutation has to run: the diff could not be
+    read, the harness itself changed, or a file every mutation depends on did.
+    Running all of them is the slow answer, never the wrong one."""
+    diff = run(["git", "diff", "--name-only", f"{ref}...HEAD"])
+    if diff.returncode != 0:
+        return [], None, f"could not diff against {ref} ({diff.stderr.strip()[:200]})"
+    files = diff.stdout.split()
+    everything = sorted(p for p in files if touches_everything(p))
+    if everything:
+        return files, None, f"the change touches {', '.join(everything)}"
+    head = (REPO / "scripts" / "mutation-proof.py").read_text(encoding="utf-8")
+    shown = run(["git", "show", f"{ref}:scripts/mutation-proof.py"])
+    if shown.returncode != 0:
+        return files, None, f"no harness at {ref}"
+    base = shown.stdout
+    if runner_text(base) is None or runner_text(base) != runner_text(head):
+        return files, None, "the harness itself changed"
+    return files, load_catalog(base), ""
+
+
+def scope_to_change(mutations: list[Mutation], files: list[str], base: dict[str, dict] | None) -> list[Mutation]:
+    """The mutations a change can have moved, in catalog order.
+
+    A mutation runs when the change touches the file it mutates or one of its
+    test files, or when the change added it or altered it. An equivalent mutant
+    runs the whole suite, several minutes on a CI runner, and is the slowest
+    thing a shard does, so it waits for the push to master unless the change
+    added or altered it. With no base catalog every mutation runs."""
+    if base is None:
+        return list(mutations)
+    changed = set(files)
+    picked = []
+    for m in mutations:
+        if base.get(m.id) != asdict(m):
+            picked.append(m)
+        elif not m.equivalent and (m.file in changed or changed.intersection(m.tests)):
+            picked.append(m)
+    return picked
+
+
+def anchors_off(mutations: list[Mutation]) -> list[str]:
+    """Every mutation whose anchors no longer occur exactly once in its file.
+
+    A seconds-long text count over the whole catalog, so a pull request learns
+    that it moved an anchor even when the mutation that names it is not one the
+    change selects."""
+    texts: dict[str, str | None] = {}
+    off = []
+    for m in mutations:
+        if m.file not in texts:
+            path = REPO / m.file
+            texts[m.file] = path.read_text() if path.is_file() else None
+        text = texts[m.file]
+        for find, _ in ((m.find, m.replace), *m.also):
+            count = 0 if text is None else text.count(find)
+            if count != 1:
+                off.append(f"{m.id}: {count} matches in {m.file} for {find[:80]!r}")
+    return off
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", help="run a single mutation by id")
     ap.add_argument("--shard", help="run the i/N share of the mutations (see `shard`)")
+    ap.add_argument(
+        "--changed-since",
+        metavar="REF",
+        help="run only the mutations a change since REF can have moved (see `scope_to_change`)",
+    )
     args = ap.parse_args()
     # One line per verdict as it is reached, so a CI log's timestamps say what
     # each mutation cost instead of when an 8 KB buffer happened to fill.
     sys.stdout.reconfigure(line_buffering=True)
 
+    off = anchors_off(MUTATIONS)
+    if off:
+        print("!! mutation anchors that no longer occur exactly once — the code moved, update the mutations:")
+        for line in off:
+            print(f"   {line}")
+        return 2
+
     selected = [m for m in MUTATIONS if not args.id or m.id == args.id]
+    scoped = ""
+    if args.changed_since:
+        files, base, why = change_scope(args.changed_since)
+        selected = scope_to_change(selected, files, base)
+        scoped = f", {len(selected)} of them moved by the change since {args.changed_since}"
+        print(f"Scope: {why or f'{len(files)} changed files'}; {len(selected)} of {len(MUTATIONS)} mutations run.")
     if args.shard:
         selected = shard(selected, args.shard)
     if not selected:
+        if args.changed_since:
+            # Nothing in this share can have moved: the push to master runs it all.
+            print(f"No mutation in this share{scoped}.")
+            return 0
         raise SystemExit(f"no mutation matches --id {args.id} --shard {args.shard}")
 
     if not tree_is_clean({m.file for m in selected}):
@@ -16012,7 +16217,7 @@ def main() -> int:
             print(f"   {line}")
         return 2
 
-    share = f" of {len(MUTATIONS)}, shard {args.shard}" if args.shard else ""
+    share = f" of {len(MUTATIONS)}{scoped}, shard {args.shard}" if args.shard else ""
     print(f"Baseline: running the suite unmutated ({len(selected)} mutations queued{share})...")
     base = run(["uv", "run", "pytest", "-q", "-x"])
     if base.returncode != 0:
