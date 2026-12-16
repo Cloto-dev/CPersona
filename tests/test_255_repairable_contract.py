@@ -64,7 +64,19 @@ SEEDERS: dict = {}
 
 def seeder(name):
     def deco(fn):
-        SEEDERS[name] = asynccontextmanager(fn)
+        seed = asynccontextmanager(fn)
+
+        @asynccontextmanager
+        async def seeded(conn):
+            async with seed(conn) as seeded_conn:
+                yield seeded_conn
+            # Some seeders write without committing, and a fix run leaves ending its
+            # transaction to the caller (the server runs one inside
+            # database.transaction()): end both, so the shared write connection does
+            # not carry them, and SQLite's write lock, into the next test.
+            await conn.commit()
+
+        SEEDERS[name] = seeded
         return fn
 
     return deco
@@ -663,6 +675,7 @@ async def test_normalized_counts_writes_not_attempts(db):
     issues, _ = await checks.run_health_checks(
         db, agent_id=AGENT, fix=True, checks=["timestamp_format_drift"]
     )
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     (issue,) = issues
     assert issue["aware"] == 1  # it was seen
@@ -685,6 +698,7 @@ async def test_normalized_counts_the_unlocked_row_it_wrote(db):
     issues, _ = await checks.run_health_checks(
         db, agent_id=AGENT, fix=True, checks=["timestamp_format_drift"]
     )
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     (issue,) = issues
     assert issue["repairable"] == 1

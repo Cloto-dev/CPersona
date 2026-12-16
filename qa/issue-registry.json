@@ -16003,6 +16003,34 @@
       "category": "test-isolation",
       "fix_sketch": "Move every owned path under the test's directory, and fail the corpus helper when one is still outside it.",
       "fix_note": "_corpus now also points CPERSONA_DASHBOARD_STORES_PATH and CPERSONA_SERVICE_DIR under the test's own directory, and asserts that every path fileperms.owned_paths() returns lies there, so an owned path that a later version places by another setting fails these tests by name instead of leaking into the shared location. Dropping either redirect fails 10 of the file's 16 tests on that assertion; the polluting test followed by the checkup test now passes."
+    },
+    {
+      "id": "bug-1060",
+      "summary": "(LOW) 82 tests in 14 files left the shared write connection (database._db) inside a transaction. Most called a fix run directly (checks.run_health_checks(conn, fix=True), or a check function with fix=True), which leaves ending its transaction to the caller -- the server runs one inside database.transaction() -- and some seeders wrote without committing; one ran the FTS integrity-check command, for which sqlite3 opens a transaction. Every test shares that connection, so the transaction, and SQLite's write lock once anything had been written, carried into the next test. Writes on the same connection never noticed, which is how the suite's usual order hid it; a write from any other connection waited out busy_timeout and failed. With the files spread over four parallel workers, tests/test_update_check.py::test_check_health_reports_an_available_update_as_info came straight after one and failed: the fts_integrity check of its health run, sent through a reader, crashed with 'database is locked'.",
+      "severity": "LOW",
+      "discovered": "2026-12-16T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/conftest.py",
+      "pattern": "def _roll_back_a_transaction_left_on_the_writer",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Name and roll back a transaction a test leaves on the shared write connection, and end the transactions the tests left.",
+      "fix_note": "After every test the shared-state guard in tests/conftest.py checks whether the shared write connection is inside a transaction; if it is, the guard rolls it back and, under CPERSONA_TEST_LEAKS=fail, errors the test with a message that points to database.transaction(). The 82 tests commit after their fix runs (the repairable-contract seeders commit when their block ends), and the FTS churn test rolls back after its integrity check. Pinned by tests/test_suite_order_and_leaks.py::test_a_test_that_leaves_the_writer_inside_a_transaction_is_named_and_rolled_back: removing the detection, or only the rollback, fails it. A lock-leaving test followed by the update-check test failed after 6 s before the change and passes now."
+    },
+    {
+      "id": "bug-1061",
+      "summary": "(LOW) tests/test_dashboard_sign_in.py parametrized test_a_value_this_server_did_not_make_opens_nothing with 's1.' + secrets.token_urlsafe(32), so one case's id held a value drawn anew by every process that collected the suite. pytest-xdist requires every worker to collect the same tests, and a parallel run stopped at collection with 'Different tests were collected between gw1 and gw0'.",
+      "severity": "LOW",
+      "discovered": "2026-12-16T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "tests/test_dashboard_sign_in.py",
+      "pattern": "s1\\.random",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-isolation",
+      "fix_sketch": "Give the random case a fixed id.",
+      "fix_note": "The case has the fixed id s1.random; its value is still drawn on every run, so what the test sends is unchanged."
     }
   ]
 }

@@ -151,6 +151,7 @@ async def test_detection_and_repair_read_one_number(db, monkeypatch):
     await _set_profile(db, "y" * 1_000)
 
     await checks.check_oversized_profile(db, AGENT, fix=True)
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     rows = await db.execute_fetchall(
         "SELECT length(content) FROM profiles WHERE agent_id = ?", (AGENT,)

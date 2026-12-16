@@ -82,6 +82,9 @@ async def test_content_update_still_reindexes():
     assert [r[0] for r in new] == [mid]
     # external-content self-check: index and content table agree
     await db.execute("INSERT INTO memories_fts(memories_fts, rank) VALUES ('integrity-check', 1)")
+    # The command is spelled as an INSERT, so sqlite3 opened a transaction for it,
+    # which would otherwise carry the write lock into the next test.
+    await db.rollback()
 
 
 @pytest.mark.asyncio

@@ -157,6 +157,24 @@ def test_a_dead_writer_inside_a_write_transaction_does_not_lock_out_the_next_tes
     assert "2 passed" in cp.stdout, cp.stdout
 
 
+def test_a_test_that_leaves_the_writer_inside_a_transaction_is_named_and_rolled_back(tmp_path):
+    # The writer is shared by every test, so its open transaction would hold SQLite's
+    # write lock into the next test, and a write from another connection there would
+    # wait out busy_timeout and fail "database is locked". Writes on the same
+    # connection never notice, which is why the suite's usual order hid it.
+    cp, _ = _child(
+        f"{PROBES}::test_leaves_the_writer_inside_a_write_transaction",
+        f"{PROBES}::test_writes_from_another_connection_after_the_writer_held_the_lock",
+        tmp_path=tmp_path,
+    )
+    assert f"ERROR {PROBES}::test_leaves_the_writer_inside_a_write_transaction" in cp.stdout, cp.stdout
+    assert "left the shared write connection inside a transaction" in cp.stdout, cp.stdout
+    assert (
+        f"FAILED {PROBES}::test_writes_from_another_connection_after_the_writer_held_the_lock" not in cp.stdout
+    ), cp.stdout
+    assert "2 passed" in cp.stdout, cp.stdout
+
+
 def test_a_writer_still_busy_for_a_closed_loop_is_charged_to_the_test_that_left_it(tmp_path):
     # Its worker is alive at the guard and ends after the cleanup has queued a call
     # behind the slow one; the bounded cleanup errors this test, not the next.
