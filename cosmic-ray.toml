@@ -27,9 +27,10 @@ module-path = "cpersona"
 # bounds any single hung test first, so the limit is only a coarse backstop
 # against a mutant that wedges the whole run.
 timeout = 120.0
-# Subtracted via glob.glob(pattern, recursive=True). The vendored mcp_common
-# snapshot is upstream-owned (changes belong in mgp-py, see AGENTS.md), and the
-# shipped agent skills are not runtime code — neither is ours to mutate here.
+# Subtracted via glob.glob(pattern, recursive=True). The shared mcp_common tree
+# was maintained in the mgp-py repository until 2026-12 and has not been brought
+# under this lane since it moved here; the shipped agent skills are not runtime
+# code. Mutating the shared tree here is separate work.
 excluded-modules = [
     "cpersona/_vendored_mcp_common/**/*.py",
     "cpersona/skills/**/*.py",

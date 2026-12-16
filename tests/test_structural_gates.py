@@ -1184,12 +1184,12 @@ def test_shipped_skill_frontmatter_is_within_the_documented_limits():
 # exactly how the outermost MCP dispatch answers) stayed invisible even to a
 # recursive scan. With both closed, five vendored sites surface.
 #
-# Those five are cross-consumer: _vendored_mcp_common/ is synced from
-# clotohub-servers by scripts/sync-vendored-mcp-common.sh and MUST NOT be edited
-# here, so they are waived by exact inventory rather than by narrowing the scan back
-# down. The inventory is deliberately strict — a new violation in cpersona's own
-# modules fails, and so does any CHANGE to the vendored counts, which is what should
-# happen when a re-vendor lands, because it means the upstream shape moved.
+# Those five are in the shared helpers that other servers copy from
+# _vendored_mcp_common/, so changing their error shape is a change for every copy,
+# not a local fix; they are waived by exact inventory rather than by narrowing the
+# scan back down. The inventory is deliberately strict — a new violation in
+# cpersona's own modules fails, and so does any CHANGE to the shared counts, which
+# should come with a deliberate update of this inventory.
 _VENDORED_ERROR_SHAPE_WAIVER = {
     # unknown tool name; escaped handler exception (the two bug-164 sites,
     # pinned behaviourally in tests/test_mcp_dispatch.py)

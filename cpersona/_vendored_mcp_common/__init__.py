@@ -1,5 +1,9 @@
 """Common utilities shared across Magic Gateway Protocol (MGP) Python servers.
 
+This tree is maintained here. It was synced in from the mgp-py repository until
+2026-12; that repository is no longer developed, so fixes land in this directory
+and the other servers that share these helpers copy them from it.
+
 Foundation layer (Phase 2 Step 2-α) ported from
 ``cloto-mcp-servers/servers/common/`` (the monorepo has since been
 renamed ``clotohub-servers``):

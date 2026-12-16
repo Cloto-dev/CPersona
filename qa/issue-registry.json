@@ -2232,10 +2232,11 @@
       "file": "scripts/sync-vendored-mcp-common.sh",
       "pattern": "Vendored-patch reconciliation passed",
       "expected": "present",
-      "status": "fixed",
+      "status": "obsolete",
       "category": "vendor-sync-reconciliation",
       "fixed_in": "2.5.2a2",
-      "fix_note": "Added a post-sync reconciliation gate to sync-vendored-mcp-common.sh that runs verify-issues.sh (hard gate over the fix markers) plus the two pinned regression tests, failing the sync nonzero on any red, and a CAUTION header stating the vendored copy carries patches not yet upstream. This is a redundancy and faster-local-signal layer: the correctness regression is already blocked from shipping by the CI gates. The root fix (pushing the three patches upstream to mgp-py) is a separate repo and out of scope. Demonstrated non-destructively because running the real rsync is destructive."
+      "fix_note": "Added a post-sync reconciliation gate to sync-vendored-mcp-common.sh that runs verify-issues.sh (hard gate over the fix markers) plus the two pinned regression tests, failing the sync nonzero on any red, and a CAUTION header stating the vendored copy carries patches not yet upstream. This is a redundancy and faster-local-signal layer: the correctness regression is already blocked from shipping by the CI gates. The root fix (pushing the three patches upstream to mgp-py) is a separate repo and out of scope. Demonstrated non-destructively because running the real rsync is destructive.",
+      "note": "Obsolete since scripts/sync-vendored-mcp-common.sh was removed: cpersona/_vendored_mcp_common/ is now maintained in this repository and other servers copy it from here, so nothing is synced into it and no upstream sync can revert a local fix."
     },
     {
       "id": "bug-154",
@@ -2994,11 +2995,12 @@
       "file": "scripts/sync-vendored-mcp-common.sh",
       "pattern": "DO NOT read __version__ as a freshness signal",
       "expected": "present",
-      "status": "fixed",
+      "status": "obsolete",
       "category": "doc-drift",
       "fix_sketch": "Rewrite the paragraph to the measured state and say what the string cannot be used for.",
       "fix_note": "v2.5.4: measured against the sibling checkout — mcp_common.__version__ is 0.5.1 both vendored and upstream, while upstream's own pyproject says 0.6.0 (a drift belonging to mgp-py). The header now records that the number went backwards across a strict improvement and that commits, not this string, answer which copy is newer. It also notes that the paragraph described the pre-sync state, so the same failure is recognisable next time.",
-      "fixed_in": "2.5.4"
+      "fixed_in": "2.5.4",
+      "note": "Obsolete since scripts/sync-vendored-mcp-common.sh, whose header this entry corrected, was removed: the shared tree is maintained here and no longer synced from another repository, so there is no vendored/upstream version pair to compare."
     },
     {
       "id": "bug-205",
