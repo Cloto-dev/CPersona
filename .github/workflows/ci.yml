@@ -149,7 +149,12 @@ jobs:
         # leave the committed lock stale for everyone installing with --frozen.
         run: uv sync --locked --dev --python ${{ matrix.python-version }}
       - name: Run tests
-        run: uv run pytest
+        # Four worker processes, one per core of the hosted runner. --dist loadfile
+        # keeps each file in one worker, so the tests of a file still run in turn
+        # and share what they set up. A worker that dies fails the run instead of
+        # being replaced. The order jobs below still run the whole suite in one
+        # process, which is how a test that leans on an earlier one shows up.
+        run: uv run pytest -n 4 --dist loadfile --max-worker-restart=0
 
   test-order:
     # Every other job runs the suite in one order, file by file and top to
