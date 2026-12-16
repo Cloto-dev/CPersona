@@ -1,0 +1,289 @@
+"""A pull request runs only the mutations its change can have moved.
+
+The whole catalog took eight shards about twenty minutes on every pull request,
+and decided how long CI took. Most of those mutations name files the change
+never touched, so their verdict could not have moved. A pull request now runs
+the mutations whose file or test files it touched, and the ones it added or
+altered; the push to master still runs them all. These tests pin which ones a
+change selects, when it must fall back to all of them, and that the anchors of
+the whole catalog are still counted on every run.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import shutil
+import subprocess
+import sys
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _harness():
+    path = ROOT / "scripts" / "mutation-proof.py"
+    spec = importlib.util.spec_from_file_location("mutation_proof_scope", path)
+    module = importlib.util.module_from_spec(spec)
+    # Dataclass annotations are resolved through the module's registered name.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+H = _harness()
+
+
+def _m(id_: str, file: str = "cpersona/a.py", tests: tuple[str, ...] = (), equivalent: bool = False):
+    return H.Mutation(
+        id=id_,
+        target="t",
+        file=file,
+        find="x = 1\n",
+        replace="x = 2\n",
+        breaks="b",
+        expect="e",
+        tests=tests,
+        equivalent=equivalent,
+    )
+
+
+# ---------------------------------------------------------------------------
+# touches_everything
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["pyproject.toml", "uv.lock", "tests/conftest.py", "tests/behaviour_252.py", "tests/golden/behaviour_252.json"],
+)
+def test_a_shared_file_moves_every_verdict(path):
+    assert H.touches_everything(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["tests/test_recall.py", "tests/sub/test_a.py", "cpersona/server.py", "scripts/mutation-proof.py", "docs/index.md"],
+)
+def test_a_test_file_or_package_file_moves_only_its_own(path):
+    assert not H.touches_everything(path)
+
+
+# ---------------------------------------------------------------------------
+# scope_to_change
+# ---------------------------------------------------------------------------
+
+BY_FILE = _m("M1", file="cpersona/a.py", tests=("tests/test_a.py",))
+BY_TEST = _m("M2", file="cpersona/b.py", tests=("tests/test_shared.py", "tests/test_b.py"))
+UNTOUCHED = _m("M3", file="cpersona/c.py", tests=("tests/test_c.py",))
+NO_TESTS = _m("M4", file="cpersona/a.py")
+EQUIVALENT = _m("M5", file="cpersona/a.py", tests=("tests/test_a.py",), equivalent=True)
+CATALOG = [BY_FILE, BY_TEST, UNTOUCHED, NO_TESTS, EQUIVALENT]
+BASE = {m.id: asdict(m) for m in CATALOG}
+CHANGE = ["cpersona/a.py", "tests/test_b.py", "docs/index.md"]
+
+
+def _ids(mutations):
+    return [m.id for m in mutations]
+
+
+def test_a_change_runs_the_mutations_of_the_files_it_touched():
+    # M1 and M4 mutate a changed file, M2 is pinned by a changed test file.
+    assert _ids(H.scope_to_change(CATALOG, CHANGE, BASE)) == ["M1", "M2", "M4"]
+
+
+def test_a_change_that_touches_neither_file_nor_tests_runs_nothing():
+    assert H.scope_to_change(CATALOG, ["docs/index.md", "README.md"], BASE) == []
+
+
+def test_an_equivalent_mutant_waits_for_master_even_in_a_changed_file():
+    """It runs the whole suite, the slowest thing a shard does."""
+    assert "M5" not in _ids(H.scope_to_change(CATALOG, CHANGE, BASE))
+
+
+def test_a_mutation_the_change_added_or_altered_runs_wherever_it_points():
+    added = _m("M6", file="cpersona/z.py", equivalent=True)
+    altered = replace(UNTOUCHED, find="x = 3\n")
+    head = [BY_FILE, BY_TEST, altered, NO_TESTS, EQUIVALENT, added]
+    # Neither names a changed file; the change wrote them, so they are its claims.
+    assert _ids(H.scope_to_change(head, ["docs/index.md"], BASE)) == ["M3", "M6"]
+
+
+def test_without_a_base_catalog_every_mutation_runs_equivalents_included():
+    assert H.scope_to_change(CATALOG, ["docs/index.md"], None) == CATALOG
+
+
+# ---------------------------------------------------------------------------
+# runner_text and load_catalog, on the real harness
+# ---------------------------------------------------------------------------
+
+SOURCE = (ROOT / "scripts" / "mutation-proof.py").read_text(encoding="utf-8")
+
+
+def test_the_runner_text_leaves_the_catalog_out():
+    runner = H.runner_text(SOURCE)
+    assert runner is not None
+    assert "def verdict(" in runner and "def main(" in runner and "class Mutation:" in runner
+    assert 'id="M01"' not in runner
+    # The constant that names the catalog's first line is runner code; the line is not.
+    assert "\n" + H.CATALOG_START + "\n" not in runner
+
+
+def test_editing_an_entry_leaves_the_runner_text_and_editing_the_harness_does_not():
+    entry = '        id="M01",\n'
+    assert SOURCE.count(entry) == 1
+    assert H.runner_text(SOURCE.replace(entry, '        id="M01x",\n')) == H.runner_text(SOURCE)
+    harness = "TARGETED_CAUGHT_CODES = frozenset({1, 2})\n"
+    assert SOURCE.count(harness) == 1
+    assert H.runner_text(SOURCE.replace(harness, "TARGETED_CAUGHT_CODES = frozenset({1})\n")) != H.runner_text(SOURCE)
+
+
+def test_a_file_without_the_catalog_shape_reads_as_a_changed_harness():
+    assert H.runner_text("def run(cmd):\n    pass\n") is None
+    assert H.runner_text(SOURCE.replace(H.CATALOG_START, "MUTATIONS = [", 1)) is None
+
+
+def test_a_catalog_loaded_from_text_is_the_catalog():
+    loaded = H.load_catalog(SOURCE)
+    assert list(loaded) == [m.id for m in H.MUTATIONS]
+    assert loaded == {m.id: asdict(m) for m in H.MUTATIONS}
+    assert "mutation_proof_base" not in sys.modules
+
+
+# ---------------------------------------------------------------------------
+# change_scope, against a real repository
+# ---------------------------------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A repository whose `base` branch holds the real harness and one package file."""
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts" / "mutation-proof.py", tmp_path / "scripts" / "mutation-proof.py")
+    (tmp_path / "cpersona").mkdir()
+    (tmp_path / "cpersona" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "conftest.py").write_text("", encoding="utf-8")
+    _git(tmp_path, "init", "-q", "-b", "base")
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+    _git(tmp_path, "switch", "-q", "-c", "change")
+    monkeypatch.setattr(H, "REPO", tmp_path)
+    return tmp_path
+
+
+def _commit(repo: Path, path: str, text: str) -> None:
+    (repo / path).write_text(text, encoding="utf-8")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "change")
+
+
+def test_a_package_change_is_scoped_against_the_catalog_at_the_base(repo):
+    _commit(repo, "cpersona/a.py", "x = 2\n")
+    files, base, why = H.change_scope("base")
+    assert files == ["cpersona/a.py"]
+    assert why == ""
+    assert base == {m.id: asdict(m) for m in H.MUTATIONS}
+
+
+def test_a_shared_file_in_the_change_runs_everything(repo):
+    _commit(repo, "tests/conftest.py", "import os\n")
+    files, base, why = H.change_scope("base")
+    assert base is None and "tests/conftest.py" in why
+
+
+def test_a_change_to_the_harness_runs_everything(repo):
+    harness = repo / "scripts" / "mutation-proof.py"
+    _commit(repo, "scripts/mutation-proof.py", harness.read_text().replace(
+        "TARGETED_CAUGHT_CODES = frozenset({1, 2})\n", "TARGETED_CAUGHT_CODES = frozenset({1})\n"
+    ))
+    assert H.change_scope("base")[1:] == (None, "the harness itself changed")
+
+
+def test_a_change_that_only_adds_to_the_catalog_keeps_the_scope(repo):
+    harness = repo / "scripts" / "mutation-proof.py"
+    _commit(repo, "scripts/mutation-proof.py", harness.read_text().replace('        id="M01",\n', '        id="M01x",\n'))
+    files, base, why = H.change_scope("base")
+    assert files == ["scripts/mutation-proof.py"] and base is not None and why == ""
+
+
+def test_a_base_that_cannot_be_read_runs_everything(repo):
+    files, base, why = H.change_scope("no-such-ref")
+    assert base is None and why.startswith("could not diff against no-such-ref")
+
+
+# ---------------------------------------------------------------------------
+# anchors_off
+# ---------------------------------------------------------------------------
+
+
+def test_every_anchor_of_the_catalog_is_counted(tmp_path, monkeypatch):
+    (tmp_path / "cpersona").mkdir()
+    (tmp_path / "cpersona" / "a.py").write_text("x = 1\ny = 1\ny = 1\n", encoding="utf-8")
+    monkeypatch.setattr(H, "REPO", tmp_path)
+    once = _m("M1")
+    missing = replace(_m("M2"), find="z = 1\n")
+    twice = replace(_m("M3"), find="y = 1\n")
+    second_pair = replace(_m("M4"), also=(("y = 1\n", "y = 2\n"),))
+    no_file = _m("M5", file="cpersona/gone.py")
+    off = H.anchors_off([once, missing, twice, second_pair, no_file])
+    assert [line.split(":")[0] for line in off] == ["M2", "M3", "M4", "M5"]
+    assert H.anchors_off([once]) == []
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def runner(monkeypatch):
+    """main() with git and pytest replaced: records each command it runs."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        # A red baseline ends main() before any mutant is applied.
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(H, "run", fake_run)
+    monkeypatch.setattr(H, "tree_is_clean", lambda files: True)
+    monkeypatch.setattr(H, "missing_test_files", lambda selected: [])
+    return calls
+
+
+def _main(monkeypatch, *argv: str) -> int:
+    monkeypatch.setattr(sys, "argv", ["mutation-proof.py", *argv])
+    return H.main()
+
+
+def test_a_share_the_change_left_empty_passes_without_running_the_suite(monkeypatch, runner):
+    monkeypatch.setattr(H, "change_scope", lambda ref: (["docs/index.md"], {m.id: asdict(m) for m in H.MUTATIONS}, ""))
+    assert _main(monkeypatch, "--changed-since", "origin/master", "--shard", "1/8") == 0
+    assert not any("pytest" in cmd for cmd in runner), "an empty share ran the suite"
+
+
+def test_a_share_with_work_runs_the_baseline_first(monkeypatch, runner):
+    first = H.MUTATIONS[0]
+    base = {m.id: asdict(m) for m in H.MUTATIONS}
+    monkeypatch.setattr(H, "change_scope", lambda ref: ([first.file], base, ""))
+    # The red fake baseline stops the run: what matters is that it was asked for.
+    assert _main(monkeypatch, "--changed-since", "origin/master", "--shard", "1/8") == 2
+    assert any("pytest" in cmd for cmd in runner)
+
+
+def test_a_moved_anchor_stops_the_run_whatever_the_change_selects(monkeypatch, runner):
+    monkeypatch.setattr(H, "anchors_off", lambda mutations: ["M01: 0 matches"])
+    monkeypatch.setattr(H, "change_scope", lambda ref: pytest.fail("the scope was read before the anchors"))
+    assert _main(monkeypatch, "--changed-since", "origin/master") == 2
+    assert runner == []
+
+
+def test_without_a_scope_every_mutation_is_queued(monkeypatch, runner, capsys):
+    assert _main(monkeypatch, "--shard", "1/1") == 2
+    assert f"({len(H.MUTATIONS)} mutations queued of {len(H.MUTATIONS)}, shard 1/1)" in capsys.readouterr().out

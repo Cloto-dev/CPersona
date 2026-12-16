@@ -377,6 +377,16 @@ jobs:
     # runner and ran past the 30-minute limit on a slow one. The per-mutation
     # times in those runs' logs put the longest of eight shards at about 18
     # minutes, which leaves room for a runner half again as slow.
+    #
+    # A pull request runs only the mutations its change can have moved: those
+    # whose file or test files it touched, and those it added or altered. Every
+    # other verdict is the one the last push to master proved, and the push to
+    # master still runs them all, equivalent mutants included. A change to a file
+    # every mutation depends on (pyproject, uv.lock, a test helper) or to the
+    # harness itself runs them all here too, and every run still counts the
+    # anchors of the whole catalog. On the last 40 merges the scope would have run
+    # a median of 144 mutations of about 1,300; the cost is that a mutation of an
+    # untouched file that a change broke goes red on master, not on the PR.
     if: github.event_name != 'schedule'  # locked/pinned — see lint
     runs-on: ubuntu-latest
     name: mutation-proof (${{ matrix.shard }}/${{ strategy.job-total }})
@@ -393,6 +403,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The scope diffs the change against its base and reads the catalog
+          # there, which needs the history of both. Unconditional: in an
+          # expression `cond && 0 || 1` is always 1, since 0 reads as false.
+          fetch-depth: 0
+      - name: Ensure base ref is present
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -400,7 +418,9 @@ jobs:
       - name: Sync dependencies (incl. test toolchain)
         run: uv sync --locked --dev --python 3.13
       - name: Mutation proof (2.5.2 refactor seams)
-        run: uv run --frozen python scripts/mutation-proof.py --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        env:
+          SCOPE: ${{ github.event_name == 'pull_request' && format('--changed-since=origin/{0}', github.base_ref) || '' }}
+        run: uv run --frozen python scripts/mutation-proof.py --shard ${{ matrix.shard }}/${{ strategy.job-total }} $SCOPE
 
   mutation-proof:
     # The one check that says whether every shard above passed, under the name
