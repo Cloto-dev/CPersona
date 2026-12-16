@@ -2579,8 +2579,8 @@ MUTATIONS += [
         tests=('tests/test_cue_coarse.py',),
         target='cue remainder — off is a guard',
         file='cpersona/memory_handlers.py',
-        find='        if mode != "off":\n',
-        replace='        if True:\n',
+        find='    if mode == "off":\n        return ranked, [], None\n',
+        replace='    if False:\n        return ranked, [], None\n',
         breaks='the coarse search runs on every cued recall with the setting off',
         expect='test_cue_coarse.py::test_off_the_remainder_is_not_searched',
     ),
@@ -4801,13 +4801,13 @@ MUTATIONS += [
     ),
     Mutation(
         id='M466',
-        tests=('tests/test_audit_2611_siblings.py',),
+        tests=('tests/test_audit_2611_siblings.py', 'tests/test_270a2_excerpt_walk.py'),
         target='excerpts.fill_ranges — a range overlapping a taken one is not taken (bug-790)',
         file='cpersona/excerpts.py',
         find='        if before and chosen[before - 1][1] > start:\n',
         replace='        if False:\n',
         breaks='an excerpt shows overlapping ranges',
-        expect='test_audit_2611_siblings.py::test_bug790_the_ranges_are_the_ones_the_old_scan_chose',
+        expect='test_270a2_excerpt_walk.py::test_bug_1031_walks_stop_at_sixteen_blocks_per_block[lands_on_it]',
     ),
     Mutation(
         id='M467',
@@ -8549,7 +8549,7 @@ MUTATIONS += [
         tests=("tests/test_suite_scratch_root.py",),
         target="suite scratch root — tempfile makes everything under the suite's own root",
         file="tests/conftest.py",
-        find='tempfile.tempdir = _SCRATCH_ROOT\n',
+        find='    tempfile.tempdir = _SCRATCH_ROOT\n',
         replace='',
         breaks="tempfile keeps the root it cached before the move, so every mkdtemp() in the suite lands in the system's temporary directory again and stays there",
         expect="test_suite_scratch_root.py::test_tempfile_writes_under_the_suites_own_root",
@@ -8559,7 +8559,7 @@ MUTATIONS += [
         tests=("tests/test_suite_scratch_root.py",),
         target="suite scratch root — child processes the suite starts find the same root",
         file="tests/conftest.py",
-        find='os.environ["TMPDIR"] = _SCRATCH_ROOT\n',
+        find='    os.environ["TMPDIR"] = _SCRATCH_ROOT\n',
         replace='',
         breaks="a process a test starts writes its scratch files to the system's temporary directory, outside the root that is removed",
         expect="test_suite_scratch_root.py::test_tempfile_writes_under_the_suites_own_root",
@@ -8579,7 +8579,7 @@ MUTATIONS += [
         tests=("tests/test_suite_scratch_root.py",),
         target="suite scratch root — pytest's tmp_path keeps its usual home",
         file="tests/conftest.py",
-        find='os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", _ORIGINAL_TEMP_ROOT)\n',
+        find='    os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", _ORIGINAL_TEMP_ROOT)\n',
         replace='',
         breaks="tmp_path moves under the scratch root and is removed at exit, so a failed run's tmp_path can no longer be inspected",
         expect="test_suite_scratch_root.py::test_pytests_own_temporary_directories_keep_their_home",
@@ -16123,6 +16123,56 @@ MUTATIONS += [
         breaks='a plain local run starts the watch with no time to wait, and every test is asked for its tasks as it starts',
         expect='test_suite_order_and_leaks.py::test_without_faulthandler_timeout_no_test_is_asked_for_its_tasks',
     ),
+    Mutation(
+        id="M1790",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — a mutation that leaves its file unable to compile is named',
+        file="scripts/mutation-proof.py",
+        find='            broken.append(f"{m.id}: {m.file}:{e.lineno}: {e.msg}")\n',
+        replace='            pass\n',
+        breaks='a mutant that breaks the syntax of its file is judged, and the run that cannot load the file reads as catching it',
+        expect='test_mutation_proof_scope.py::test_a_deletion_that_leaves_an_indentation_behind_does_not_compile',
+    ),
+    Mutation(
+        id="M1791",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — a mutation that does not compile stops the run before any suite',
+        file="scripts/mutation-proof.py",
+        find='    broken = uncompilable(selected)\n    if broken:\n',
+        replace='    broken = uncompilable(selected)\n    if False:\n',
+        breaks='the broken mutant is named and then judged anyway, so it is still reported as caught',
+        expect='test_mutation_proof_scope.py::test_a_mutation_that_does_not_compile_stops_the_run_before_any_suite',
+    ),
+    Mutation(
+        id="M1792",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — the compile check applies the second pair of a mutation too',
+        file="scripts/mutation-proof.py",
+        find='        for find, replace in ((m.find, m.replace), *m.also):\n            text = text.replace(find, replace)\n',
+        replace='        for find, replace in ((m.find, m.replace),):\n            text = text.replace(find, replace)\n',
+        breaks='a mutation whose second pair breaks the syntax passes the check',
+        expect='test_mutation_proof_scope.py::test_the_second_pair_of_a_mutation_is_compiled_with_the_first',
+    ),
+    Mutation(
+        id="M1793",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — only mutations of Python files are compiled',
+        file="scripts/mutation-proof.py",
+        find='        if not m.file.endswith(".py"):\n            continue\n        if m.file not in texts:\n',
+        replace='        if False:\n            continue\n        if m.file not in texts:\n',
+        breaks='every mutation of a workflow, a document or a script in another language is reported as not compiling and stops the run',
+        expect='test_mutation_proof_scope.py::test_a_mutation_of_a_file_that_is_not_python_is_not_compiled',
+    ),
+    Mutation(
+        id="M1794",
+        tests=("tests/test_mutation_proof_scope.py",),
+        target='mutation-proof — the text compiled is the mutated one',
+        file="scripts/mutation-proof.py",
+        find='            compile(text, m.file, "exec", dont_inherit=True)\n',
+        replace='            compile(texts[m.file], m.file, "exec", dont_inherit=True)\n',
+        breaks='the check compiles the file as it is on disk, which always compiles, so no broken mutant is ever named',
+        expect='test_mutation_proof_scope.py::test_a_deletion_that_leaves_an_indentation_behind_does_not_compile',
+    ),
 ]
 
 
@@ -16353,6 +16403,33 @@ def missing_test_files(selected: list[Mutation]) -> list[str]:
     return sorted({f"{m.id}: {t}" for m in selected for t in m.tests if not (REPO / t).is_file()})
 
 
+def uncompilable(selected: list[Mutation]) -> list[str]:
+    """Every selected mutation that leaves its Python file unable to compile.
+
+    Such a mutant tests nothing: the run that loads the file stops before any
+    test, with an exit code a verdict reads as caught. An anchor that still
+    occurs once can still have moved this way: a line indented later keeps
+    matching an anchor written without the indentation, and deleting it leaves
+    the indentation behind. Compiling costs milliseconds a mutant, so only the
+    mutations a run judges are checked, not the whole catalog.
+    """
+    texts: dict[str, str] = {}
+    broken = []
+    for m in selected:
+        if not m.file.endswith(".py"):
+            continue
+        if m.file not in texts:
+            texts[m.file] = (REPO / m.file).read_text()
+        text = texts[m.file]
+        for find, replace in ((m.find, m.replace), *m.also):
+            text = text.replace(find, replace)
+        try:
+            compile(text, m.file, "exec", dont_inherit=True)
+        except SyntaxError as e:
+            broken.append(f"{m.id}: {m.file}:{e.lineno}: {e.msg}")
+    return broken
+
+
 def shard(mutations: list[Mutation], spec: str) -> list[Mutation]:
     """The `i/N` share of `mutations`: every Nth one, from position i - 1, with
     the equivalent mutants dealt first.
@@ -16564,6 +16641,13 @@ def main() -> int:
     if missing:
         print("!! mutation test files do not exist — update the `tests` field:")
         for line in missing:
+            print(f"   {line}")
+        return 2
+
+    broken = uncompilable(selected)
+    if broken:
+        print("!! mutations that leave their file unable to compile test nothing — update the anchors:")
+        for line in broken:
             print(f"   {line}")
         return 2
 

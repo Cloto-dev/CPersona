@@ -260,6 +260,44 @@ def test_every_anchor_of_the_catalog_is_counted(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# uncompilable
+# ---------------------------------------------------------------------------
+
+# A block whose lines were indented after the anchors below were written: each
+# anchor still occurs once, at the end of an indented line.
+_INDENTED = "if x:\n    a = 1\n    b = 2\n    c = 3\n"
+
+
+def _repo_with(tmp_path, monkeypatch, files: dict[str, str]):
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(H, "REPO", tmp_path)
+
+
+def test_a_deletion_that_leaves_an_indentation_behind_does_not_compile(tmp_path, monkeypatch):
+    _repo_with(tmp_path, monkeypatch, {"cpersona/a.py": _INDENTED})
+    unindented = replace(_m("M1"), find="b = 2\n", replace="")
+    whole_line = replace(_m("M2"), find="    b = 2\n", replace="")
+    changed_value = replace(_m("M3"), find="b = 2\n", replace="b = 3\n")
+    broken = H.uncompilable([unindented, whole_line, changed_value])
+    assert [line.split(":")[0] for line in broken] == ["M1"]
+    assert "cpersona/a.py:" in broken[0]
+
+
+def test_the_second_pair_of_a_mutation_is_compiled_with_the_first(tmp_path, monkeypatch):
+    _repo_with(tmp_path, monkeypatch, {"cpersona/a.py": _INDENTED})
+    pair = replace(_m("M1"), find="    a = 1\n", replace="    a = 2\n", also=(("b = 2\n", ""),))
+    assert [line.split(":")[0] for line in H.uncompilable([pair])] == ["M1"]
+
+
+def test_a_mutation_of_a_file_that_is_not_python_is_not_compiled(tmp_path, monkeypatch):
+    _repo_with(tmp_path, monkeypatch, {".github/workflows/ci.yml": "jobs:\n  test:\n    env:\n      A: 1\n"})
+    workflow = replace(_m("M1", file=".github/workflows/ci.yml"), find="    env:\n", replace="")
+    assert H.uncompilable([workflow]) == []
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 
@@ -285,6 +323,9 @@ def runner(monkeypatch):
     # own anchor: counting the real tree here would fail under every mutant and
     # report each equivalent one as caught.
     monkeypatch.setattr(H, "anchors_off", lambda mutations: [])
+    # Compiling every mutant of the catalog takes seconds; these tests are about
+    # which mutations a run selects, so whether they compile is answered here.
+    monkeypatch.setattr(H, "uncompilable", lambda selected: [])
     return calls
 
 
@@ -306,6 +347,15 @@ def test_a_share_with_work_runs_the_suite(monkeypatch, runner):
     # The red fake runs stop the run: what matters is that pytest was asked for.
     assert _main(monkeypatch, "--changed-since", "origin/master", "--shard", "1/8") == 2
     assert any("pytest" in cmd for cmd in runner)
+
+
+def test_a_mutation_that_does_not_compile_stops_the_run_before_any_suite(monkeypatch, runner, capsys):
+    first = H.MUTATIONS[0]
+    monkeypatch.setattr(H, "uncompilable", lambda selected: [f"{m.id}: f.py:1: invalid syntax" for m in selected])
+    assert _main(monkeypatch, "--id", first.id) == 2
+    assert runner == []
+    out = capsys.readouterr().out
+    assert "unable to compile" in out and f"{first.id}: f.py:1: invalid syntax" in out
 
 
 def test_a_moved_anchor_stops_the_run_whatever_the_change_selects(monkeypatch, runner):

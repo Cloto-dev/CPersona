@@ -231,8 +231,10 @@ def _drive_main(
         events.append(("restore",))
 
     monkeypatch.setattr(H, "MUTATIONS", stubs)
-    # The stub names no real file: its anchors are as fake as its apply and restore.
+    # The stub names no real file: its anchors, and whether the mutant compiles, are
+    # as fake as its apply and restore.
     monkeypatch.setattr(H, "anchors_off", lambda mutations: [])
+    monkeypatch.setattr(H, "uncompilable", lambda selected: [])
     monkeypatch.setattr(H, "tree_is_clean", lambda files: True)
     monkeypatch.setattr(H, "run", fake_run)
     monkeypatch.setattr(H, "run_pytest", fake_run_pytest)
