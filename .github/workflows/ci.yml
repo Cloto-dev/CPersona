@@ -166,15 +166,18 @@ jobs:
     # the log prints so a failure reproduces locally with the same
     # CPERSONA_TEST_ORDER (tests/conftest.py). Random orders find dependences that
     # reversing misses: of the first four found, reversing caught one and random
-    # orders all four. A job of its own rather than a dimension of `test`: adding
-    # one to that matrix would rename its checks.
+    # orders all four. Weekly it also runs each test file alone, in a process of
+    # its own: a test that passes only because another file ran first passes in
+    # every order where that file comes first, but never alone. A job of its own
+    # rather than a dimension of `test`: adding one to that matrix would rename
+    # its checks.
     if: github.event_name == 'schedule' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        order: ${{ fromJSON(github.event_name == 'schedule' && '["reverse", "shuffle-1", "shuffle-2", "shuffle-3"]' || '["reverse"]') }}
+        order: ${{ fromJSON(github.event_name == 'schedule' && '["reverse", "shuffle-1", "shuffle-2", "shuffle-3", "isolated"]' || '["reverse"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -184,6 +187,7 @@ jobs:
       - name: Sync dependencies (incl. test toolchain)
         run: uv sync --locked --dev --python 3.13
       - name: Run tests in another order
+        if: matrix.order != 'isolated'
         run: |
           case "${{ matrix.order }}" in
             reverse) order=reverse ;;
@@ -191,6 +195,33 @@ jobs:
           esac
           echo "CPERSONA_TEST_ORDER=$order"
           CPERSONA_TEST_ORDER="$order" uv run pytest
+      - name: Run each test file alone
+        if: matrix.order == 'isolated'
+        # Four files at a time, one pytest process each. Exit 5 (nothing
+        # collected) passes: a file whose tests all skip on this platform at
+        # import has nothing to run alone either. A failed file's log is printed
+        # with the command that reproduces it.
+        run: |
+          find tests -name 'test_*.py' | sort > "$RUNNER_TEMP/files"
+          echo "$(wc -l < "$RUNNER_TEMP/files") test files, each in a process of its own"
+          mkdir -p "$RUNNER_TEMP/logs"
+          xargs -P 4 -n 1 sh -c '
+            .venv/bin/python -m pytest -q -p no:cacheprovider "$1" \
+              > "$RUNNER_TEMP/logs/$(basename "$1").log" 2>&1
+            ec=$?
+            [ "$ec" -eq 0 ] || [ "$ec" -eq 5 ] || echo "$1"
+          ' _ < "$RUNNER_TEMP/files" | sort > "$RUNNER_TEMP/failed"
+          if [ -s "$RUNNER_TEMP/failed" ]; then
+            while read -r f; do
+              echo "::group::$f fails alone (uv run pytest $f)"
+              tail -n 60 "$RUNNER_TEMP/logs/$(basename "$f").log"
+              echo "::endgroup::"
+            done < "$RUNNER_TEMP/failed"
+            echo "$(wc -l < "$RUNNER_TEMP/failed") file(s) fail when run alone:"
+            cat "$RUNNER_TEMP/failed"
+            exit 1
+          fi
+          echo "every file passes alone"
 
   windows-index:
     # Windows refuses to replace a file another handle still maps, which POSIX

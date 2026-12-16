@@ -53,12 +53,14 @@ reset before and after every test instead. It also errors a test that leaves
 the shared write connection without its worker thread, and stops the run when a
 test module writes the environment while it is imported. To check that your
 tests do not depend on the order they run in, run the suite backwards or
-shuffled; CI runs it backwards on every pull request, and backwards and in
-three shuffled orders weekly:
+shuffled, and run your test file alone. CI runs the suite backwards on every
+pull request; weekly it runs it backwards, in three shuffled orders, and file by
+file with each file in a process of its own:
 
 ```bash
 CPERSONA_TEST_ORDER=reverse uv run --frozen pytest
 CPERSONA_TEST_ORDER=shuffle:42 uv run --frozen pytest   # any seed; the same seed gives the same order
+uv run --frozen pytest tests/test_<your_file>.py          # one file alone
 ```
 
 ## The gates
