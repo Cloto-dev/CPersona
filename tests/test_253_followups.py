@@ -155,6 +155,7 @@ async def test_fix_truncates_to_the_cap(db):
     await _set_profile(db, "y" * (MAX_PROFILE_LENGTH + 5_000))
 
     await checks.check_oversized_profile(db, AGENT, fix=True)
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     rows = await db.execute_fetchall(
         "SELECT length(content) FROM profiles WHERE agent_id = ?", (AGENT,)
@@ -170,6 +171,7 @@ async def test_fix_leaves_another_agents_profile_alone(db):
     await _set_profile(db, "b" * (MAX_PROFILE_LENGTH + 100), agent_id="other-agent")
 
     await checks.check_oversized_profile(db, AGENT, fix=True)
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     rows = dict(
         await db.execute_fetchall("SELECT agent_id, length(content) FROM profiles")

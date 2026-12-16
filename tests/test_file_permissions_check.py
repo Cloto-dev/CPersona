@@ -69,6 +69,7 @@ def _corpus(tmp_path, monkeypatch, *, widened=(), dir_mode=0o700):
 
 async def _run(db, fix=False):
     issues, _ = await checks.run_health_checks(db, fix=fix, checks=["file_permissions"])
+    await db.commit()  # a fix run leaves ending its transaction to the caller
     return issues
 
 

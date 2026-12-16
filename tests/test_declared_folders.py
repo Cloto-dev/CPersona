@@ -351,6 +351,7 @@ async def test_integrity_removes_only_mechanical_faults(clean_db, monkeypatch):
         and issues["folder_empty"]["severity"] == "info"
     )
     await checks.check_folder_integrity(clean_db, "fa", True)
+    await clean_db.commit()  # a fix run leaves ending its transaction to the caller
     left = await clean_db.execute_fetchall("SELECT ref FROM folder_members")
     assert left == [(f"mem:{mem}",)]
     assert await clean_db.execute_fetchall("SELECT COUNT(*) FROM folders") == [(3,)]

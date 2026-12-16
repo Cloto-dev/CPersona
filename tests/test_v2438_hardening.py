@@ -513,6 +513,7 @@ async def test_content_rewrite_nulls_stale_embedding(clean_db):
     await db.commit()
 
     await checks.check_memory_annotation(db, A, fix=True)
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     row = (await db.execute_fetchall("SELECT content, embedding FROM memories WHERE id=?", (mid,)))[0]
     assert "[Memory from" not in row[0], "annotation not stripped"

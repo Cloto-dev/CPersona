@@ -977,7 +977,12 @@ async def test_signing_out_deletes_the_session_and_revokes_its_refresh_token(sig
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", ["s1.", "s1." + "A" * 39, "s1." + "!" * 43, "s1." + secrets.token_urlsafe(32), "v1.x.y.z"])
+# The random value gets a fixed id: an id made from it differs in every process that
+# collects the suite, and parallel workers must all collect the same tests.
+@pytest.mark.parametrize(
+    "value",
+    ["s1.", "s1." + "A" * 39, "s1." + "!" * 43, pytest.param("s1." + secrets.token_urlsafe(32), id="s1.random"), "v1.x.y.z"],
+)
 async def test_a_value_this_server_did_not_make_opens_nothing(signing, value):
     status, body = await _overview(signing, f"{remote.COOKIE}={value}")
     assert status == 401 and body["sign_in"] == "login"

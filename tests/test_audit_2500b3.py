@@ -139,6 +139,7 @@ async def test_memory_annotation_collision_deletes_rewritten_duplicate(clean_db)
     )
 
     await checks.check_memory_annotation(clean_db, agent_id, fix=True)
+    await clean_db.commit()  # a fix run leaves ending its transaction to the caller
 
     rows = await clean_db.execute_fetchall(
         "SELECT id, content, embedding FROM memories WHERE agent_id = ? ORDER BY id",
@@ -155,6 +156,7 @@ async def test_discord_mention_collision_deletes_rewritten_duplicate(clean_db):
     )
 
     await checks.check_discord_mention(clean_db, agent_id, fix=True)
+    await clean_db.commit()  # a fix run leaves ending its transaction to the caller
 
     rows = await clean_db.execute_fetchall(
         "SELECT id, content, embedding FROM memories WHERE agent_id = ? ORDER BY id",
@@ -180,6 +182,7 @@ async def test_duplicate_content_prefers_shared_channel_survivor(clean_db):
     await clean_db.commit()
 
     await checks.check_duplicate_content(clean_db, agent_id, fix=True)
+    await clean_db.commit()  # a fix run leaves ending its transaction to the caller
 
     rows = await clean_db.execute_fetchall(
         "SELECT id, channel FROM memories WHERE agent_id = ?", (agent_id,)

@@ -159,6 +159,29 @@ def test_writes_after_a_dead_writer_held_the_lock():
     asyncio.run(asyncio.wait_for(write(), 4))  # busy_timeout is 5 s: a held lock fails here
 
 
+def test_leaves_the_writer_inside_a_write_transaction():
+    from cpersona import database
+
+    async def begin() -> None:
+        db = await database.get_db()
+        await db.execute("BEGIN IMMEDIATE")  # SQLite's write lock, on a connection that still answers
+
+    asyncio.run(begin())
+
+
+def test_writes_from_another_connection_after_the_writer_held_the_lock():
+    import sqlite3
+
+    from cpersona import database
+
+    other = sqlite3.connect(database.DB_PATH, timeout=4, isolation_level=None)  # under busy_timeout's 5 s
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        other.execute("ROLLBACK")
+    finally:
+        other.close()
+
+
 def test_leaves_a_writer_busy_for_a_closed_loop():
     import time
 

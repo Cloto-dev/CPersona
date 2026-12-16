@@ -146,6 +146,7 @@ async def test_the_fix_nulls_the_vector_and_keeps_the_content(db):
     await _mem(db, "a poisoned memory", _vec(bad=float("inf")))
 
     await checks.run_health_checks(db, agent_id=AGENT, fix=True, checks=["nonfinite_embedding"])
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     rows = await db.execute_fetchall(
         "SELECT content, embedding FROM memories WHERE agent_id = ?", (AGENT,)
@@ -163,6 +164,7 @@ async def test_the_fix_leaves_the_healthy_vectors_alone(db):
     await _mem(db, "poisoned", _vec(bad=float("nan")))
 
     await checks.run_health_checks(db, agent_id=AGENT, fix=True, checks=["nonfinite_embedding"])
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     surviving = sorted(
         (r[0], r[1] is None)
@@ -182,6 +184,7 @@ async def test_episodes_are_repaired_too(db):
     issues, _ = await checks.run_health_checks(
         db, agent_id=AGENT, fix=True, checks=["nonfinite_embedding"]
     )
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     assert [i["table"] for i in issues] == ["episodes"]
     assert await _blobs(db, "episodes") == [None]
@@ -201,6 +204,7 @@ async def test_a_scope_reports_only_its_own_rows(db):
     issues, _ = await checks.run_health_checks(
         db, agent_id=AGENT, fix=True, checks=["nonfinite_embedding"]
     )
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     assert issues[0]["count"] == 1
     other = await db.execute_fetchall(
@@ -226,6 +230,7 @@ async def test_a_corpus_larger_than_one_parameter_batch_is_repaired_whole(db):
     issues, _ = await checks.run_health_checks(
         db, agent_id=AGENT, fix=True, checks=["nonfinite_embedding"]
     )
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     assert issues[0]["count"] == n
     remaining = await db.execute_fetchall(

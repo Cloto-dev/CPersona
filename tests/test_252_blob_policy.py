@@ -341,6 +341,7 @@ async def test_fix_still_repairs_when_the_policy_stores_blobs(monkeypatch):
 
     _local_blobs(monkeypatch)
     await checks.check_null_embedding(db, AGENT, fix=True)
+    await db.commit()  # a fix run leaves ending its transaction to the caller
 
     row = await db.execute_fetchall("SELECT embedding FROM memories WHERE id = ?", (mem_id,))
     assert row[0][0] is not None
