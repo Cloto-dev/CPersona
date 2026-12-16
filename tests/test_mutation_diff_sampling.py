@@ -102,10 +102,15 @@ def _session(tmp_path, n: int, filtered: int = 0) -> Path:
     return path
 
 
+def _priced(n: int, seconds: float = 1.0) -> dict[str, dict]:
+    """Every mutant of ``_session`` priced alike, so only the count binds."""
+    return {str(i): {"estimate": seconds} for i in range(n)}
+
+
 def test_over_the_limit_the_left_out_mutants_are_recorded_and_counted_apart(tmp_path):
     session = _session(tmp_path, n=5, filtered=2)
 
-    sampling = lane.apply_limit(session, 2, SEED)
+    sampling = lane.apply_limit(session, _priced(5), capacity=1000.0, cap=2, seed=SEED)
 
     assert sampling["in_scope_total"] == 5
     assert sampling["executed"] == 2
@@ -117,7 +122,7 @@ def test_over_the_limit_the_left_out_mutants_are_recorded_and_counted_apart(tmp_
 
 def test_under_the_limit_nothing_is_left_out(tmp_path):
     session = _session(tmp_path, n=3)
-    assert lane.apply_limit(session, 3, SEED) is None
+    assert lane.apply_limit(session, _priced(3), capacity=1000.0, cap=3, seed=SEED) is None
     assert len(lane.pending_specs(session)) == 3
 
 

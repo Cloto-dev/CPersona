@@ -330,15 +330,22 @@ def test_a_fully_executed_run_counts_the_same_as_before(tmp_path):
 
 
 def test_the_lane_verifies_the_registry_before_applying_it():
-    """The wiring, asserted where it is: verify() must run before active_waivers()."""
+    """The wiring, asserted where it is: verify() must run before active_waivers(),
+    and main() must take the waivers from there before it plans or reports."""
     import inspect
 
-    source = inspect.getsource(lane.main)
+    source = inspect.getsource(lane._active_waivers)
     verify_at = source.find("mutation_waivers.verify(")
     active_at = source.find("mutation_waivers.active_waivers(")
 
     assert verify_at != -1, "the lane applies the registry without verifying it"
     assert verify_at < active_at, "the registry is applied before it is verified"
+
+    main = inspect.getsource(lane.main)
+    gate_at = main.find("_active_waivers(")
+    assert gate_at != -1, "main() does not go through the verified registry"
+    assert "mutation_waivers.active_waivers(" not in main, "main() applies the registry around the gate"
+    assert gate_at < main.find("plan(") and gate_at < main.find("report("), "the registry is used before it is verified"
 
 
 def test_a_hard_registry_problem_stops_the_lane(tmp_path, monkeypatch):
@@ -383,12 +390,12 @@ def test_a_soft_registry_problem_stays_advisory(tmp_path, monkeypatch):
         lane.mutation_waivers, "active_waivers", lambda *a, **k: reached.append(1) or {}
     )
 
-    # The lane goes on to want a git tree and a cosmic-ray config, neither of
-    # which this test provides; what is being asserted is only that it got past
-    # the registry gate, so however it ends afterwards is not the subject.
-    try:
-        lane.main(["--waivers", str(registry)])
-    except BaseException:  # noqa: BLE001 - see above
-        pass
+    # Past the gate the lane diffs the branch and would run the whole suite for a
+    # change to the package. Faking an empty diff ends it at once, and the session
+    # and report go to tmp_path instead of the checkout.
+    monkeypatch.setattr(lane, "production_diff_files", lambda base: [])
+    for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "MUTATION_DIFF_JSON"):
+        monkeypatch.delenv(name, raising=False)
+    assert lane.main(["--waivers", str(registry), "--session-dir", str(tmp_path / "session")]) == 0
 
     assert reached == [1], "a soft problem stopped the lane before it applied the registry"
