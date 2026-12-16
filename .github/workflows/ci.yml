@@ -154,7 +154,15 @@ jobs:
         # and share what they set up. A worker that dies fails the run instead of
         # being replaced. The order jobs below still run the whole suite in one
         # process, which is how a test that leans on an earlier one shows up.
-        run: uv run pytest -n 4 --dist loadfile --max-worker-restart=0
+        #
+        # A test still running 120 s after it started gets every thread's stack
+        # printed and its worker stopped, which fails the run with the test's name.
+        # The 60 s per-test timeout normally ends a stuck test first, but it raises
+        # in Python code, so a test blocked where that cannot reach it used to hold
+        # its worker, and the run waited for the job limit without naming anything.
+        run: >-
+          uv run pytest -n 4 --dist loadfile --max-worker-restart=0
+          -o faulthandler_timeout=120 -o faulthandler_exit_on_timeout=true
 
   test-order:
     # Every other job runs the suite in one order, file by file and top to
