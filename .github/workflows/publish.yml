@@ -91,6 +91,11 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.13"]
+    # As in ci.yml: without it, a bare `uv run` follows the checkout's
+    # .python-version (3.13) and rebuilds the 3.11 environment on 3.13, so the
+    # release would never be tested on 3.11.
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v4
         with:
