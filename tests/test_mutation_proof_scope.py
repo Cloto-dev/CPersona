@@ -218,6 +218,29 @@ def test_a_base_that_cannot_be_read_runs_everything(repo):
 
 
 # ---------------------------------------------------------------------------
+# written_since and catalog_at: what a push judges before it leaves
+# ---------------------------------------------------------------------------
+
+
+def test_a_push_judges_the_mutations_it_added_or_altered_equivalents_included():
+    added = _m("M6", file="cpersona/z.py", equivalent=True)
+    altered = replace(UNTOUCHED, find="x = 3\n")
+    head = [BY_FILE, BY_TEST, altered, NO_TESTS, EQUIVALENT, added]
+    # Unlike a pull request's scope, a touched file selects nothing here.
+    assert _ids(H.written_since(head, BASE)) == ["M3", "M6"]
+    assert H.written_since(CATALOG, BASE) == []
+
+
+def test_the_catalog_at_a_ref_is_read_from_that_commit(repo):
+    harness = repo / "scripts" / "mutation-proof.py"
+    _commit(repo, "scripts/mutation-proof.py", harness.read_text().replace('        id="M01",\n', '        id="M01x",\n'))
+    at_base = H.catalog_at("base")
+    assert "M01" in at_base and "M01x" not in at_base
+    assert "M01x" in H.catalog_at("HEAD")
+    assert H.catalog_at("no-such-ref") is None
+
+
+# ---------------------------------------------------------------------------
 # anchors_off
 # ---------------------------------------------------------------------------
 
@@ -286,6 +309,38 @@ def test_a_moved_anchor_stops_the_run_whatever_the_change_selects(monkeypatch, r
     monkeypatch.setattr(H, "change_scope", lambda ref: pytest.fail("the scope was read before the anchors"))
     assert _main(monkeypatch, "--changed-since", "origin/master") == 2
     assert runner == []
+
+
+def test_a_push_that_wrote_no_mutation_counts_the_anchors_and_runs_no_suite(monkeypatch, runner):
+    monkeypatch.setattr(H, "catalog_at", lambda ref: {m.id: asdict(m) for m in H.MUTATIONS})
+    assert _main(monkeypatch, "--written-since", "origin/master") == 0
+    assert not any("pytest" in cmd for cmd in runner), "a push that wrote no mutation ran the suite"
+
+
+def test_a_push_that_wrote_a_mutation_runs_the_baseline_first(monkeypatch, runner):
+    base = {m.id: asdict(m) for m in H.MUTATIONS[1:]}
+    monkeypatch.setattr(H, "catalog_at", lambda ref: base)
+    # The red fake baseline stops the run: what matters is that it was asked for.
+    assert _main(monkeypatch, "--written-since", "origin/master") == 2
+    assert any("pytest" in cmd for cmd in runner)
+
+
+def test_a_push_judges_what_differs_from_every_base(monkeypatch, runner, capsys):
+    full = {m.id: asdict(m) for m in H.MUTATIONS}
+    new, from_master, judged_before = (m.id for m in H.MUTATIONS[:3])
+    # Where the branch left master lacks what the branch wrote; the remote branch,
+    # pushed before a rebase, lacks what master brought in since.
+    left = {k: v for k, v in full.items() if k not in (new, judged_before)}
+    remote = {k: v for k, v in full.items() if k not in (new, from_master)}
+    monkeypatch.setattr(H, "catalog_at", {"left": left, "remote": remote}.get)
+    assert _main(monkeypatch, "--written-since", "left", "--written-since", "remote") == 2
+    assert "Catalog: 1 of" in capsys.readouterr().out
+
+
+def test_a_base_without_a_harness_stops_the_push(monkeypatch, runner):
+    monkeypatch.setattr(H, "catalog_at", lambda ref: None)
+    with pytest.raises(SystemExit):
+        _main(monkeypatch, "--written-since", "no-such-ref")
 
 
 def test_without_a_scope_every_mutation_is_queued(monkeypatch, runner, capsys):

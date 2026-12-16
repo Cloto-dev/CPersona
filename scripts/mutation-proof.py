@@ -24,6 +24,8 @@ Usage:
     uv run python scripts/mutation-proof.py --id M01   # one, for iterating
     uv run python scripts/mutation-proof.py --changed-since origin/master
                                                        # what a pull request runs
+    uv run python scripts/mutation-proof.py --written-since origin/master
+                                                       # what a push runs before it leaves
 
 Safety: the working tree must be clean for the target files, staged edits
 included — a mutant applied over a staged change describes a tree nobody is
@@ -15841,6 +15843,126 @@ MUTATIONS += [
         breaks="the open transaction keeps SQLite's write lock into the next test, whose write from another connection waits out busy_timeout and fails 'database is locked'",
         expect='test_suite_order_and_leaks.py::test_a_test_that_leaves_the_writer_inside_a_transaction_is_named_and_rolled_back',
     ),
+    Mutation(
+        id='M1730',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof push — a push judges the catalog entries it added or altered',
+        file='scripts/mutation-proof.py',
+        find='    return [m for m in mutations if base.get(m.id) != asdict(m)]\n',
+        replace='    return []\n',
+        breaks='a new catalog entry that no test catches leaves on the push and is first judged on CI',
+        expect='test_mutation_proof_scope.py::test_a_push_judges_the_mutations_it_added_or_altered_equivalents_included',
+    ),
+    Mutation(
+        id='M1731',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof push — a push that wrote no mutation runs no suite',
+        file='scripts/mutation-proof.py',
+        find='        if args.changed_since or args.written_since:\n',
+        replace='        if args.changed_since:\n',
+        breaks="every push that leaves the catalog alone fails with 'no mutation matches'",
+        expect='test_mutation_proof_scope.py::test_a_push_that_wrote_no_mutation_counts_the_anchors_and_runs_no_suite',
+    ),
+    Mutation(
+        id='M1732',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — a push to master runs none of the mutations its pull request wrote',
+        file='scripts/pre-push-checks.py',
+        find='    if branch == DEFAULT_BRANCH:\n        return [local_sha]\n',
+        replace='    if False:\n        return [local_sha]\n',
+        breaks='merging a pull request reruns its mutations and the whole suite before the push leaves',
+        expect='test_pre_push_checks.py::test_a_push_to_master_compares_the_catalog_with_itself',
+    ),
+    Mutation(
+        id='M1733',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — each push to a branch judges only what it adds',
+        file='scripts/pre-push-checks.py',
+        find='    if remote_sha != ZERO and git(',
+        replace='    if False and git(',
+        breaks='every push to a branch rejudges every mutation the branch wrote since it left master',
+        expect='test_pre_push_checks.py::test_a_branch_the_remote_has_compares_with_what_the_remote_has',
+    ),
+    Mutation(
+        id='M1734',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — a commit that is not checked out is not passed as checked',
+        file='scripts/pre-push-checks.py',
+        find='    if elsewhere:\n',
+        replace='    if False:\n',
+        breaks='a push of another branch passes on the checks of the working tree, which is not what it sends',
+        expect='test_pre_push_checks.py::test_a_push_of_a_commit_that_is_not_checked_out_is_refused_unchecked',
+    ),
+    Mutation(
+        id='M1735',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — uncommitted changes are not passed as checked',
+        file='scripts/pre-push-checks.py',
+        find='    if dirty:\n',
+        replace='    if False:\n',
+        breaks='a push passes on uncommitted edits that fix what the pushed commit still breaks',
+        expect='test_pre_push_checks.py::test_uncommitted_changes_to_tracked_files_refuse_the_push_unchecked',
+    ),
+    Mutation(
+        id='M1736',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — one push names every failing check',
+        file='scripts/pre-push-checks.py',
+        find='    passed = [run_check(name, cmd, repo) for name, cmd in fast_checks(repo)]\n    if not all(passed):\n',
+        replace='    if not all(run_check(name, cmd, repo) for name, cmd in fast_checks(repo)):\n',
+        breaks='a push names only its first failing check, and the next push finds the second',
+        expect='test_pre_push_checks.py::test_a_failing_check_is_reported_with_the_others_and_stops_the_push',
+    ),
+    Mutation(
+        id='M1737',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — lint runs the ruff version CI pins',
+        file='scripts/pre-push-checks.py',
+        find='("lint", ["uvx", f"ruff@{ruff_version(ci)}", "check", "."]),',
+        replace='("lint", ["uvx", "ruff", "check", "."]),',
+        breaks='the push lints with whatever ruff is newest, which flags rules CI does not and misses ones it does',
+        expect='test_pre_push_checks.py::test_lint_runs_the_ruff_version_ci_pins',
+    ),
+    Mutation(
+        id='M1738',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — a mutation no test catches stops the push',
+        file='scripts/pre-push-checks.py',
+        find='    return 0 if run_mutations(catalog_bases(*updates[0], repo), repo) == 0 else 1\n',
+        replace='    run_mutations(catalog_bases(*updates[0], repo), repo)\n    return 0\n',
+        breaks='a new catalog entry that survives is printed and the push leaves anyway',
+        expect='test_pre_push_checks.py::test_a_mutation_no_test_catches_stops_the_push',
+    ),
+    Mutation(
+        id='M1739',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — only branch updates carry a tree to check',
+        file='scripts/pre-push-checks.py',
+        find='if not remote_ref.startswith("refs/heads/") or local_sha == ZERO:',
+        replace='if local_sha == ZERO:',
+        breaks='pushing a release tag runs the checks against whatever commit is checked out',
+        expect='test_pre_push_checks.py::test_only_branch_updates_carry_a_tree_to_check',
+    ),
+    Mutation(
+        id='M1740',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — a push to a branch does not judge what master brought in',
+        file='scripts/pre-push-checks.py',
+        find='    bases = [left.stdout.strip()]\n',
+        replace='    bases = []\n',
+        breaks='after a rebase or a merge of master, a push to a branch judges again every catalog mutation master brought in, minutes of suite for nothing it wrote',
+        expect='test_pre_push_checks.py::test_a_branch_the_remote_has_compares_with_where_it_left_master_and_what_the_remote_has',
+    ),
+    Mutation(
+        id='M1741',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof push — a mutation is judged when it differs from every base',
+        file='scripts/mutation-proof.py',
+        find='            selected = written_since(selected, catalog)\n',
+        replace='            selected = written_since([m for m in MUTATIONS if not args.id or m.id == args.id], catalog)\n',
+        breaks='only the last base counts, so a push after a rebase judges again what master brought in',
+        expect='test_mutation_proof_scope.py::test_a_push_judges_what_differs_from_every_base',
+    ),
 ]
 
 
@@ -16170,6 +16292,23 @@ def scope_to_change(mutations: list[Mutation], files: list[str], base: dict[str,
     return picked
 
 
+def catalog_at(ref: str) -> dict[str, dict] | None:
+    """The catalog as `ref` declares it, by id; None when `ref` has no harness to read."""
+    shown = run(["git", "show", f"{ref}:scripts/mutation-proof.py"])
+    if shown.returncode != 0:
+        return None
+    return load_catalog(shown.stdout)
+
+
+def written_since(mutations: list[Mutation], base: dict[str, dict]) -> list[Mutation]:
+    """The mutations a change added to the catalog or altered, in catalog order.
+
+    What a push checks before it leaves: a new mutation that no test catches is
+    found in minutes instead of on CI. Equivalent ones count too, since the
+    change wrote them."""
+    return [m for m in mutations if base.get(m.id) != asdict(m)]
+
+
 def anchors_off(mutations: list[Mutation]) -> list[str]:
     """Every mutation whose anchors no longer occur exactly once in its file.
 
@@ -16194,10 +16333,17 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", help="run a single mutation by id")
     ap.add_argument("--shard", help="run the i/N share of the mutations (see `shard`)")
-    ap.add_argument(
+    scope = ap.add_mutually_exclusive_group()
+    scope.add_argument(
         "--changed-since",
         metavar="REF",
         help="run only the mutations a change since REF can have moved (see `scope_to_change`)",
+    )
+    scope.add_argument(
+        "--written-since",
+        metavar="REF",
+        action="append",
+        help="run only the mutations that differ from the catalog at REF (see `written_since`); repeated, from every REF",
     )
     args = ap.parse_args()
     # One line per verdict as it is reached, so a CI log's timestamps say what
@@ -16218,10 +16364,19 @@ def main() -> int:
         selected = scope_to_change(selected, files, base)
         scoped = f", {len(selected)} of them moved by the change since {args.changed_since}"
         print(f"Scope: {why or f'{len(files)} changed files'}; {len(selected)} of {len(MUTATIONS)} mutations run.")
+    elif args.written_since:
+        for ref in args.written_since:
+            catalog = catalog_at(ref)
+            if catalog is None:
+                raise SystemExit(f"no harness at {ref} to compare the catalog with")
+            selected = written_since(selected, catalog)
+        since = " and ".join(args.written_since)
+        scoped = f", {len(selected)} of them written since {since}"
+        print(f"Catalog: {len(selected)} of {len(MUTATIONS)} mutations added or altered since {since}.")
     if args.shard:
         selected = shard(selected, args.shard)
     if not selected:
-        if args.changed_since:
+        if args.changed_since or args.written_since:
             # Nothing in this share can have moved: the push to master runs it all.
             print(f"No mutation in this share{scoped}.")
             return 0
