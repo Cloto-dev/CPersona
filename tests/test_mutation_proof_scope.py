@@ -254,6 +254,10 @@ def runner(monkeypatch):
     monkeypatch.setattr(H, "run", fake_run)
     monkeypatch.setattr(H, "tree_is_clean", lambda files: True)
     monkeypatch.setattr(H, "missing_test_files", lambda selected: [])
+    # The harness runs this file with a mutant applied, and every mutant moves its
+    # own anchor: counting the real tree here would fail under every mutant and
+    # report each equivalent one as caught.
+    monkeypatch.setattr(H, "anchors_off", lambda mutations: [])
     return calls
 
 
