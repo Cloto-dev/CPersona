@@ -4,8 +4,8 @@ would otherwise be the first to fail.
 
 Every push runs ruff at the version CI pins, the bug ledger, the facts the docs
 claim, and an anchor count over the whole mutation catalog. A push to a branch
-also runs the catalog mutations it added or altered: since what the remote
-branch already has, or, for a new branch, since it left master. A new mutation
+also runs the catalog mutations it wrote: those that differ both from where the
+branch left master and from what the remote branch already has. A new mutation
 that no test catches is found here, in minutes, instead of on CI. The mutations
 the push did not write are judged by the pull request's CI, and the test suite
 and the diff mutation lane stay there too: a hook that takes many minutes on
@@ -64,23 +64,26 @@ def branch_updates(lines: list[str]) -> list[tuple[str, str, str]]:
     return updates
 
 
-def catalog_base(local_sha: str, branch: str, remote_sha: str, repo: Path) -> str:
-    """The commit whose mutation catalog the pushed one is compared with.
+def catalog_bases(local_sha: str, branch: str, remote_sha: str, repo: Path) -> list[str]:
+    """The commits whose mutation catalogs the pushed one is compared with.
 
-    A push to the default branch is a merge whose pull request's CI judged the
-    mutations it wrote, so it compares with itself and runs none. A branch the
-    remote already has compares with what the remote has, so each push judges
-    only what it adds. A new branch compares with where it left master."""
+    A catalog mutation is judged when it differs from every one of them. A push
+    to the default branch is a merge whose pull request's CI judged what it
+    wrote, so it compares with itself and judges none. A push to a branch
+    compares with where the branch left master, so what master brought in by a
+    rebase or a merge is not judged again, and with what the remote branch has,
+    when that commit is here, so each push judges only what it changed."""
     if branch == DEFAULT_BRANCH:
-        return local_sha
-    if remote_sha != ZERO and git("cat-file", "-e", f"{remote_sha}^{{commit}}", cwd=repo).returncode == 0:
-        return remote_sha
+        return [local_sha]
     left = git("merge-base", local_sha, f"origin/{DEFAULT_BRANCH}", cwd=repo)
     if left.returncode != 0:
         raise SystemExit(
             f"pre-push-checks: cannot tell where {local_sha[:12]} left origin/{DEFAULT_BRANCH}; fetch it first"
         )
-    return left.stdout.strip()
+    bases = [left.stdout.strip()]
+    if remote_sha != ZERO and git("cat-file", "-e", f"{remote_sha}^{{commit}}", cwd=repo).returncode == 0:
+        bases.append(remote_sha)
+    return bases
 
 
 def fast_checks(repo: Path) -> list[tuple[str, list[str]]]:
@@ -104,10 +107,12 @@ def run_check(name: str, cmd: list[str], repo: Path) -> bool:
     return False
 
 
-def run_mutations(base: str, repo: Path) -> int:
-    """Count every anchor, then judge the catalog mutations written since `base`."""
-    say(f"mutation anchors, and the catalog mutations written since {base[:12]}")
-    cmd = ["uv", "run", "--frozen", "python", "scripts/mutation-proof.py", "--written-since", base]
+def run_mutations(bases: list[str], repo: Path) -> int:
+    """Count every anchor, then judge the catalog mutations that differ from every base."""
+    say(f"mutation anchors, and the catalog mutations this push wrote (against {', '.join(b[:12] for b in bases)})")
+    cmd = ["uv", "run", "--frozen", "python", "scripts/mutation-proof.py"]
+    for base in bases:
+        cmd += ["--written-since", base]
     return subprocess.run(cmd, cwd=repo).returncode
 
 
@@ -138,7 +143,7 @@ def main(stdin=sys.stdin) -> int:
     passed = [run_check(name, cmd, repo) for name, cmd in fast_checks(repo)]
     if not all(passed):
         return 1
-    return 0 if run_mutations(catalog_base(*updates[0], repo), repo) == 0 else 1
+    return 0 if run_mutations(catalog_bases(*updates[0], repo), repo) == 0 else 1
 
 
 if __name__ == "__main__":

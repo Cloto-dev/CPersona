@@ -15868,8 +15868,8 @@ MUTATIONS += [
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — a push to master runs none of the mutations its pull request wrote',
         file='scripts/pre-push-checks.py',
-        find='    if branch == DEFAULT_BRANCH:\n        return local_sha\n',
-        replace='    if False:\n        return local_sha\n',
+        find='    if branch == DEFAULT_BRANCH:\n        return [local_sha]\n',
+        replace='    if False:\n        return [local_sha]\n',
         breaks='merging a pull request reruns its mutations and the whole suite before the push leaves',
         expect='test_pre_push_checks.py::test_a_push_to_master_compares_the_catalog_with_itself',
     ),
@@ -15928,8 +15928,8 @@ MUTATIONS += [
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — a mutation no test catches stops the push',
         file='scripts/pre-push-checks.py',
-        find='    return 0 if run_mutations(catalog_base(*updates[0], repo), repo) == 0 else 1\n',
-        replace='    run_mutations(catalog_base(*updates[0], repo), repo)\n    return 0\n',
+        find='    return 0 if run_mutations(catalog_bases(*updates[0], repo), repo) == 0 else 1\n',
+        replace='    run_mutations(catalog_bases(*updates[0], repo), repo)\n    return 0\n',
         breaks='a new catalog entry that survives is printed and the push leaves anyway',
         expect='test_pre_push_checks.py::test_a_mutation_no_test_catches_stops_the_push',
     ),
@@ -15942,6 +15942,26 @@ MUTATIONS += [
         replace='if local_sha == ZERO:',
         breaks='pushing a release tag runs the checks against whatever commit is checked out',
         expect='test_pre_push_checks.py::test_only_branch_updates_carry_a_tree_to_check',
+    ),
+    Mutation(
+        id='M1740',
+        tests=('tests/test_pre_push_checks.py',),
+        target='pre-push checks — a push to a branch does not judge what master brought in',
+        file='scripts/pre-push-checks.py',
+        find='    bases = [left.stdout.strip()]\n',
+        replace='    bases = []\n',
+        breaks='after a rebase or a merge of master, a push to a branch judges again every catalog mutation master brought in, minutes of suite for nothing it wrote',
+        expect='test_pre_push_checks.py::test_a_branch_the_remote_has_compares_with_where_it_left_master_and_what_the_remote_has',
+    ),
+    Mutation(
+        id='M1741',
+        tests=('tests/test_mutation_proof_scope.py',),
+        target='mutation proof push — a mutation is judged when it differs from every base',
+        file='scripts/mutation-proof.py',
+        find='            selected = written_since(selected, catalog)\n',
+        replace='            selected = written_since([m for m in MUTATIONS if not args.id or m.id == args.id], catalog)\n',
+        breaks='only the last base counts, so a push after a rebase judges again what master brought in',
+        expect='test_mutation_proof_scope.py::test_a_push_judges_what_differs_from_every_base',
     ),
 ]
 
@@ -16322,7 +16342,8 @@ def main() -> int:
     scope.add_argument(
         "--written-since",
         metavar="REF",
-        help="run only the mutations a change since REF added to the catalog or altered (see `written_since`)",
+        action="append",
+        help="run only the mutations that differ from the catalog at REF (see `written_since`); repeated, from every REF",
     )
     args = ap.parse_args()
     # One line per verdict as it is reached, so a CI log's timestamps say what
@@ -16344,12 +16365,14 @@ def main() -> int:
         scoped = f", {len(selected)} of them moved by the change since {args.changed_since}"
         print(f"Scope: {why or f'{len(files)} changed files'}; {len(selected)} of {len(MUTATIONS)} mutations run.")
     elif args.written_since:
-        catalog = catalog_at(args.written_since)
-        if catalog is None:
-            raise SystemExit(f"no harness at {args.written_since} to compare the catalog with")
-        selected = written_since(selected, catalog)
-        scoped = f", {len(selected)} of them written since {args.written_since}"
-        print(f"Catalog: {len(selected)} of {len(MUTATIONS)} mutations added or altered since {args.written_since}.")
+        for ref in args.written_since:
+            catalog = catalog_at(ref)
+            if catalog is None:
+                raise SystemExit(f"no harness at {ref} to compare the catalog with")
+            selected = written_since(selected, catalog)
+        since = " and ".join(args.written_since)
+        scoped = f", {len(selected)} of them written since {since}"
+        print(f"Catalog: {len(selected)} of {len(MUTATIONS)} mutations added or altered since {since}.")
     if args.shard:
         selected = shard(selected, args.shard)
     if not selected:

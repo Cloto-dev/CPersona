@@ -325,6 +325,18 @@ def test_a_push_that_wrote_a_mutation_runs_the_baseline_first(monkeypatch, runne
     assert any("pytest" in cmd for cmd in runner)
 
 
+def test_a_push_judges_what_differs_from_every_base(monkeypatch, runner, capsys):
+    full = {m.id: asdict(m) for m in H.MUTATIONS}
+    new, from_master, judged_before = (m.id for m in H.MUTATIONS[:3])
+    # Where the branch left master lacks what the branch wrote; the remote branch,
+    # pushed before a rebase, lacks what master brought in since.
+    left = {k: v for k, v in full.items() if k not in (new, judged_before)}
+    remote = {k: v for k, v in full.items() if k not in (new, from_master)}
+    monkeypatch.setattr(H, "catalog_at", {"left": left, "remote": remote}.get)
+    assert _main(monkeypatch, "--written-since", "left", "--written-since", "remote") == 2
+    assert "Catalog: 1 of" in capsys.readouterr().out
+
+
 def test_a_base_without_a_harness_stops_the_push(monkeypatch, runner):
     monkeypatch.setattr(H, "catalog_at", lambda ref: None)
     with pytest.raises(SystemExit):

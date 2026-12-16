@@ -71,7 +71,7 @@ def test_only_branch_updates_carry_a_tree_to_check():
 
 
 # ---------------------------------------------------------------------------
-# catalog_base, against a real repository
+# catalog_bases, against a real repository
 # ---------------------------------------------------------------------------
 
 
@@ -101,29 +101,31 @@ def repo(tmp_path):
 
 def test_a_push_to_master_compares_the_catalog_with_itself(repo):
     path, (c1, c2, c3) = repo
-    assert P.catalog_base(c3, "master", c1, path) == c3
+    assert P.catalog_bases(c3, "master", c1, path) == [c3]
 
 
-def test_a_branch_the_remote_has_compares_with_what_the_remote_has(repo):
+def test_a_branch_the_remote_has_compares_with_where_it_left_master_and_what_the_remote_has(repo):
     path, (c1, c2, c3) = repo
-    assert P.catalog_base(c3, "fix", c2, path) == c2
+    # Where it left master keeps out what a rebase brought in; the remote keeps
+    # out what an earlier push already judged.
+    assert P.catalog_bases(c3, "fix", c2, path) == [c1, c2]
 
 
 def test_a_new_branch_compares_with_where_it_left_master(repo):
     path, (c1, c2, c3) = repo
-    assert P.catalog_base(c3, "fix", ZERO, path) == c1
+    assert P.catalog_bases(c3, "fix", ZERO, path) == [c1]
 
 
-def test_a_remote_commit_not_fetched_falls_back_to_where_the_branch_left_master(repo):
+def test_a_remote_commit_not_fetched_is_left_out(repo):
     path, (c1, c2, c3) = repo
-    assert P.catalog_base(c3, "fix", "e" * 40, path) == c1
+    assert P.catalog_bases(c3, "fix", "e" * 40, path) == [c1]
 
 
 def test_without_origin_master_the_push_stops(repo):
     path, (c1, c2, c3) = repo
     _git(path, "update-ref", "-d", "refs/remotes/origin/master")
     with pytest.raises(SystemExit):
-        P.catalog_base(c3, "fix", ZERO, path)
+        P.catalog_bases(c3, "fix", ZERO, path)
 
 
 # ---------------------------------------------------------------------------
@@ -142,8 +144,8 @@ def hook(repo, monkeypatch):
         ran.append(name)
         return outcome[name]
 
-    def fake_mutations(base, where):
-        ran.append(("mutations", base))
+    def fake_mutations(bases, where):
+        ran.append(("mutations", bases))
         return outcome["mutations"]
 
     monkeypatch.chdir(path)
@@ -161,7 +163,7 @@ def _push(local_sha: str, branch: str = "fix", remote_sha: str = ZERO) -> io.Str
 def test_a_clean_push_runs_every_check_then_the_mutations_it_wrote(hook):
     path, (c1, c2, c3), ran, _ = hook
     assert P.main(_push(c3, remote_sha=c2)) == 0
-    assert ran == ["lint", "bug ledger", "docs facts", ("mutations", c2)]
+    assert ran == ["lint", "bug ledger", "docs facts", ("mutations", [c1, c2])]
 
 
 def test_a_failing_check_is_reported_with_the_others_and_stops_the_push(hook):
