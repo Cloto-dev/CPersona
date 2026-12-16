@@ -552,8 +552,9 @@ async def test_renewals_of_one_session_never_overlap(signing):
     second = asyncio.create_task(_overview(signing, cookie))
     await until(lambda: len(gates) == 1 and signing.sign_in._renewing.get(id_hash, [None, 0])[1] == 2)
     gates[0].set()
-    # The first is done and the second renews; a third that comes now waits for it.
-    await until(lambda: first.done() and len(gates) == 2)
+    # One is done and the other renews (which one goes first is the event loop's
+    # choice); a third that comes now waits for it.
+    await until(lambda: (first.done() or second.done()) and len(gates) == 2)
     third = asyncio.create_task(_overview(signing, cookie))
     await until(lambda: len(gates) == 3 or signing.sign_in._renewing.get(id_hash, [None, 0])[1] == 2)
     assert most[0] == 1
