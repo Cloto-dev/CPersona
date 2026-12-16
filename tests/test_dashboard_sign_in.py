@@ -11,6 +11,7 @@ session for a client an identity provider asserts.
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import hashlib
 import json
 import logging
@@ -24,7 +25,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from cpersona import acl, config, database, server
+from cpersona import acl, config, database, fileperms, server
 from cpersona.dashboard import __main__ as dashboard_cli
 from cpersona.dashboard import remote, sign_in
 from cpersona.database import get_db
@@ -225,6 +226,8 @@ def test_the_section_names_the_client_and_takes_its_secret_from_the_environment(
         ({"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": ""}, None, "non-empty"),
         ({"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": SECRET + "\n"}, None, "whitespace"),
         ({"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": SECRET}, [{"client_id": OWNER, "token": None, "grants": {"a": "read", "*": "read-write"}}], "more than read on ['*']"),
+        ({"issuer": 5, "client_id": CLIENT_ID, "client_secret": SECRET}, None, "issuer must be a non-empty string"),
+        ({"issuer": "  ", "client_id": CLIENT_ID, "client_secret": SECRET}, None, "issuer must be a non-empty string"),
     ],
 )
 def test_a_section_that_cannot_sign_anyone_in_stops_the_start(tmp_path, section, rows, said):
@@ -239,6 +242,20 @@ def test_another_top_level_key_is_still_refused(tmp_path):
     path.write_text(json.dumps({"clients": [{"client_id": "s", "token": "tok-s-0123456789abcd", "grants": {}}], "other": {}}))
     with pytest.raises(acl.AclConfigError):
         acl.load_config(str(path))
+
+
+def test_a_table_with_the_section_and_no_clients_is_refused(tmp_path):
+    path = tmp_path / "acl.json"
+    path.write_text(json.dumps({"dashboard_sign_in": {"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": SECRET}}))
+    with pytest.raises(acl.AclConfigError):
+        acl.load_config(str(path))
+
+
+def test_a_sign_in_row_may_also_name_agents_it_does_not_read(tmp_path):
+    # "none" is below read: only grants above read are refused.
+    rows = [{"client_id": OWNER, "token": None, "grants": {"a": "read", "b": "none"}}]
+    loaded = acl.load_config(_write_table(tmp_path, {"issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": SECRET}, rows))
+    assert loaded.dashboard_sign_in.owner == OWNER
 
 
 # ---- Signing in
@@ -326,7 +343,11 @@ async def test_a_sign_in_the_provider_refused_or_that_took_too_long_opens_nothin
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("client_id, subject", [("oauth:https://idp.example:another-client", "alice"), (OWNER, "")])
+@pytest.mark.parametrize(
+    "client_id, subject",
+    # Clients whose names sort before and after the sign-in client's.
+    [("oauth:https://idp.example:another-client", "alice"), ("oauth:https://idp.example:zz-client", "alice"), (OWNER, "")],
+)
 async def test_a_token_for_another_client_opens_no_session(signing, client_id, subject):
     signing.idp.answer = lambda form: signing.idp.grant(form, client_id=client_id, subject=subject)
     _, state, _ = await _begin(signing)
@@ -339,6 +360,64 @@ async def test_a_token_for_another_client_opens_no_session(signing, client_id, s
         return
     assert headers["location"] == f"{PUBLIC}/dashboard/#signin=failed"
     assert signing.sign_in.sessions.count() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_finishes_only_within_its_time(signing):
+    async def finish_after(seconds):
+        started = signing.clock[0]
+        _, state, _ = await _begin(signing)
+        signing.clock[0] = started + seconds
+        _, headers, _, _ = await _call(
+            signing.app, "/dashboard/callback", query=f"code=c&state={state}".encode(), headers=[("cookie", f"{sign_in.LOGIN_COOKIE}={state}")]
+        )
+        return headers["location"]
+
+    assert await finish_after(sign_in.LOGIN_SECONDS - 1) == f"{PUBLIC}/dashboard/"
+    assert (await finish_after(sign_in.LOGIN_SECONDS)).endswith("#signin=failed")
+    assert (await finish_after(sign_in.LOGIN_SECONDS + 100)).endswith("#signin=failed")
+
+
+@pytest.mark.asyncio
+async def test_used_states_are_forgotten_once_their_sign_in_would_have_ended(signing):
+    started = signing.clock[0]
+    first = (await signing.sign_in.begin())[1]
+    signing.clock[0] = started + 1
+    second = (await signing.sign_in.begin())[1]
+    assert signing.sign_in._spend(first) and signing.sign_in._spend(second)
+    # The first ends exactly now; the second a second later.
+    signing.clock[0] = started + sign_in.LOGIN_SECONDS
+    assert signing.sign_in._spend((await signing.sign_in.begin())[1])
+    assert first not in signing.sign_in._spent and len(signing.sign_in._spent) == 2
+    signing.clock[0] = started + sign_in.LOGIN_SECONDS + 100
+    assert signing.sign_in._spend((await signing.sign_in.begin())[1])
+    assert second not in signing.sign_in._spent and len(signing.sign_in._spent) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/dashboard/login", "/dashboard/callback"])
+@pytest.mark.parametrize("method", ["POST", "HEAD", "DELETE"])
+async def test_the_sign_in_pages_answer_only_get(signing, path, method):
+    status, headers, _, cookies = await _call(signing.app, path, method=method)
+    assert status == 405 and headers["allow"] == "GET"
+    assert cookies == [] and signing.idp.posts == []
+
+
+@pytest.mark.asyncio
+async def test_a_get_whose_method_was_read_from_the_request_is_served(signing):
+    # A server decodes the method from the request line: equal to "GET", not the
+    # same object as the literal.
+    method = "".join(("G", "E", "T"))
+    assert (await _call(signing.app, "/dashboard/login", method=method))[0] == 302
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scopes, said", [(["openid", "offline_access"], "openid offline_access"), ([], None)])
+async def test_the_scopes_asked_for_are_the_ones_configured(signing, scopes, said):
+    provider = sign_in.Provider(signing.sign_in.client, RESOURCE, scopes, get=signing.idp.get, post=signing.idp.post, now=lambda: signing.clock[0])
+    url = await provider.authorize_url("st", "ch", f"{PUBLIC}/dashboard/callback")
+    q = {k: v[0] for k, v in parse_qs(urlsplit(url).query, keep_blank_values=True).items()}
+    assert q.get("scope") == said
 
 
 @pytest.mark.asyncio
@@ -391,7 +470,11 @@ async def test_a_provider_out_of_reach_refuses_the_request_and_keeps_the_session
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("client_id, subject", [(OWNER, "mallory"), ("oauth:https://idp.example:another-client", "alice")])
+@pytest.mark.parametrize(
+    "client_id, subject",
+    # People whose names sort after and before the one signed in.
+    [(OWNER, "mallory"), (OWNER, "aaron"), ("oauth:https://idp.example:another-client", "alice")],
+)
 async def test_a_renewal_that_names_another_person_or_client_ends_the_session(signing, client_id, subject):
     cookie = await _sign_in(signing)
     signing.clock[0] += 300
@@ -422,6 +505,64 @@ async def test_two_requests_at_once_renew_once(signing):
     assert [r[0] for r in results] == [200] * 5
     assert len(signing.idp.token_posts()) == 2
     assert signing.sign_in._renewing == {}
+
+
+@pytest.mark.asyncio
+async def test_an_access_token_is_renewed_from_the_margin_before_it_ends(signing):
+    cookie = await _sign_in(signing)
+    access_until = signing.clock[0] + signing.idp.lifetime
+    signing.clock[0] = access_until - sign_in.RENEW_MARGIN_SECONDS - 1
+    assert (await _overview(signing, cookie))[0] == 200
+    assert len(signing.idp.token_posts()) == 1
+    signing.clock[0] = access_until - sign_in.RENEW_MARGIN_SECONDS
+    assert (await _overview(signing, cookie))[0] == 200
+    assert len(signing.idp.token_posts()) == 2
+    # A renewal alone leaves no lock behind it.
+    assert signing.sign_in._renewing == {}
+
+
+@pytest.mark.asyncio
+async def test_renewals_of_one_session_never_overlap(signing):
+    cookie = await _sign_in(signing)
+    signing.idp.lifetime = sign_in.RENEW_MARGIN_SECONDS  # every renewal is due again at once
+    signing.clock[0] += 300
+    [id_hash] = [h for (h,) in signing.sign_in.sessions._db().execute("SELECT id_hash FROM sessions")]
+    gates, in_flight, most = [], [0], [0]
+    real = signing.idp.post
+
+    async def held_post(url, form, headers):
+        if url == METADATA["token_endpoint"]:
+            gate = asyncio.Event()
+            gates.append(gate)
+            in_flight[0] += 1
+            most[0] = max(most[0], in_flight[0])
+            await gate.wait()
+            in_flight[0] -= 1
+        return await real(url, form, headers)
+
+    async def until(done):
+        for _ in range(2000):
+            if done():
+                return
+            await asyncio.sleep(0.001)
+        raise AssertionError("the requests did not get there")
+
+    signing.sign_in.provider._post = held_post
+    first = asyncio.create_task(_overview(signing, cookie))
+    second = asyncio.create_task(_overview(signing, cookie))
+    await until(lambda: len(gates) == 1 and signing.sign_in._renewing.get(id_hash, [None, 0])[1] == 2)
+    gates[0].set()
+    # The first is done and the second renews; a third that comes now waits for it.
+    await until(lambda: first.done() and len(gates) == 2)
+    third = asyncio.create_task(_overview(signing, cookie))
+    await until(lambda: len(gates) == 3 or signing.sign_in._renewing.get(id_hash, [None, 0])[1] == 2)
+    assert most[0] == 1
+    while not third.done():
+        for gate in gates:
+            gate.set()
+        await asyncio.sleep(0.001)
+    assert [(await t)[0] for t in (first, second, third)] == [200] * 3
+    assert most[0] == 1 and signing.sign_in._renewing == {}
 
 
 # ---- The session's own limits
@@ -455,6 +596,208 @@ async def test_a_session_used_all_along_still_ends_at_the_absolute_time(signing)
         assert (await _overview(signing, cookie))[0] == 200
     await _swept_just_before(signing, started + sign_in.ABSOLUTE_SECONDS)
     assert (await _overview(signing, cookie))[0] == 401
+
+
+def test_the_limits_are_the_documented_ones():
+    # The docs say a session ends after eight hours unused and seven days in all, a
+    # sign-in has ten minutes, and a person's 21st session pushes out their oldest.
+    assert sign_in.IDLE_SECONDS == 8 * 3600
+    assert sign_in.ABSOLUTE_SECONDS == 7 * 86400
+    assert sign_in.LOGIN_SECONDS == 600
+    assert sign_in.MAX_PER_SUBJECT == 20
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["idle", "absolute"])
+async def test_a_session_past_its_limit_ends_between_sweeps_not_only_at_the_limit(signing, limit):
+    signing.idp.lifetime = 30 * 86400
+    cookie = await _sign_in(signing)
+    started = signing.clock[0]
+    if limit == "idle":
+        boundary = started + sign_in.IDLE_SECONDS
+    else:
+        while signing.clock[0] + 3600 < started + sign_in.ABSOLUTE_SECONDS:
+            signing.clock[0] += 3600
+            assert (await _overview(signing, cookie))[0] == 200
+        boundary = started + sign_in.ABSOLUTE_SECONDS
+    await _swept_just_before(signing, boundary + 10)
+    assert (await _overview(signing, cookie))[0] == 401
+
+
+def _used(t):
+    [(used,)] = t.sign_in.sessions._db().execute("SELECT used FROM sessions").fetchall()
+    return used
+
+
+@pytest.mark.asyncio
+async def test_when_a_session_was_used_is_written_at_most_once_a_minute(signing):
+    signing.idp.lifetime = 30 * 86400
+    cookie = await _sign_in(signing)
+    started = signing.clock[0]
+    signing.clock[0] = started + sign_in.TOUCH_SECONDS - 1
+    assert (await _overview(signing, cookie))[0] == 200
+    assert _used(signing) == started
+    signing.clock[0] = started + sign_in.TOUCH_SECONDS
+    assert (await _overview(signing, cookie))[0] == 200
+    assert _used(signing) == started + sign_in.TOUCH_SECONDS
+
+
+def test_a_session_used_all_along_that_no_one_comes_back_to_is_swept_at_the_absolute_time(tmp_path):
+    sessions = sign_in.Sessions(str(tmp_path / "store.db"))
+    try:
+        t0 = 1_800_000_000.0
+        value = sessions.create(OWNER, "alice", t0 + 1, "the-refresh", t0)
+        sid = value[len(sign_in.SESSION_PREFIX):]
+        held = sign_in.Held(sign_in._hash(sid), OWNER, "alice", t0, t0, t0 + 1, "the-refresh")
+        sessions.touch(held, t0 + sign_in.ABSOLUTE_SECONDS - 100)  # not idle when the sweep comes
+        # Another session's lookup sweeps the store.
+        assert sessions.get(sign_in.SESSION_PREFIX + "b" * 43, t0 + sign_in.ABSOLUTE_SECONDS + 1) is None
+        assert sessions.count() == 0
+        assert sessions.take_ended() == ["the-refresh"]
+    finally:
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_an_in_memory_store_serves_requests_on_any_thread():
+    sessions = sign_in.Sessions(":memory:")
+    try:
+        value = sessions.create(OWNER, "alice", 2.0, "r", 1.0)
+        held = await asyncio.to_thread(sessions.get, value, 1.0)
+        assert held is not None and held.subject == "alice"
+    finally:
+        sessions.close()
+
+
+def test_the_refresh_and_access_tokens_are_not_in_a_representation():
+    held = sign_in.Held("h", OWNER, "alice", 1.0, 1.0, 2.0, "the-refresh-token")
+    tokens = sign_in.Tokens("the-access-token", "the-other-refresh-token")
+    assert "the-refresh-token" not in repr(held)
+    assert "the-access-token" not in repr(tokens) and "the-other-refresh-token" not in repr(tokens)
+
+
+_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+
+@pytest.mark.parametrize(
+    "value, sid",
+    [
+        ("s1." + "a" * 39, None),
+        ("s1." + "a" * 40, "a" * 40),
+        ("s1." + "a" * 64, "a" * 64),
+        ("s1." + "a" * 65, None),
+        ("s1." + "a" * 42 + "!", None),
+        ("s1." + _ALPHABET, _ALPHABET),  # every character it may hold
+        ("s2." + "a" * 43, None),
+    ],
+)
+def test_a_session_id_is_40_to_64_characters_of_its_alphabet(value, sid):
+    assert sign_in._session_id(value) == sid
+
+
+def test_the_sessions_file_is_beside_the_store_and_none_for_one_in_memory(tmp_path):
+    # A path read from the environment is equal to ":memory:", not the same object.
+    assert sign_in.path_for("".join((":memory", ":"))) is None
+    assert sign_in.path_for(":memory:") is None and sign_in.path_for("") is None
+    assert sign_in.path_for(str(tmp_path / "store.db")) == f"{tmp_path / 'store.db'}.dashboard-sessions.db"
+    # A relative path sorts after ":memory:"; it is still a file.
+    assert sign_in.path_for("store.db") == "store.db.dashboard-sessions.db"
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="posix modes only")
+@pytest.mark.parametrize("mode, private", [(0o600, True), (0o400, True), (0o601, False), (0o610, False), (0o604, False), (0o640, False)])
+def test_a_file_any_other_account_can_reach_is_not_private(tmp_path, mode, private):
+    path = tmp_path / "f"
+    path.write_bytes(b"")
+    os.chmod(path, mode)
+    if private:
+        sign_in._require_private(str(path))
+    else:
+        with pytest.raises(PermissionError):
+            sign_in._require_private(str(path))
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="posix modes only")
+@pytest.mark.parametrize("other", [1, -1])
+def test_a_file_another_account_owns_is_not_private(tmp_path, monkeypatch, other):
+    path = tmp_path / "f"
+    path.write_bytes(b"")
+    os.chmod(path, 0o600)
+    # This process runs as an account whose id sorts either side of the owner's.
+    owner = os.lstat(path).st_uid
+    monkeypatch.setattr(sign_in.os, "geteuid", lambda: owner + other)
+    with pytest.raises(PermissionError):
+        sign_in._require_private(str(path))
+
+
+@pytest.mark.parametrize(
+    "url, https",
+    [(None, False), ("", False), (5, False), ("http://h", False), ("wss://h", False), ("https://", False), ("https://[bad", False), ("https://h", True)],
+)
+def test_only_an_https_address_with_a_host_is_https(url, https):
+    assert sign_in._https(url) is https
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_id", ["aa-client", "zz-client"])
+async def test_a_table_whose_sign_in_names_another_client_ends_the_session(signing, client_id):
+    cookie = await _sign_in(signing)
+    acl.activate(_table_for(client_id))
+    assert (await _overview(signing, cookie))[0] == 401
+    assert signing.sign_in.sessions.count() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["none", "no-section"])
+async def test_a_table_without_the_sign_in_ends_the_session(signing, table):
+    cookie = await _sign_in(signing)
+    acl.activate(None if table == "none" else dataclasses.replace(_table(), dashboard_sign_in=None))
+    assert (await _overview(signing, cookie))[0] == 401
+    assert signing.sign_in.sessions.count() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_static_token_of_another_client_does_not_end_the_session(signing):
+    # Client "a" sorts before the sign-in client.
+    cookie = await _sign_in(signing)
+    base = _table()
+    acl.activate(
+        dataclasses.replace(
+            base,
+            grants_by_client={**base.grants_by_client, "a": {"a": acl.PERM_READ}},
+            token_entries=(("tok-a-0123456789abcdef", "a"), *base.token_entries),
+        )
+    )
+    assert (await _overview(signing, cookie))[0] == 200
+
+
+def _table_for(client_id):
+    """The access table, with its sign-in section naming ``client_id`` and a row for it."""
+    base = _table()
+    owner = f"oauth:{ISSUER}:{client_id}"
+    return dataclasses.replace(
+        base,
+        grants_by_client={**base.grants_by_client, owner: {"a": acl.PERM_READ}},
+        dashboard_sign_in=acl.DashboardSignIn(issuer=ISSUER, client_id=client_id, secret=SECRET),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_id", ["aa-client", "zz-client"])
+async def test_a_session_another_sign_in_client_opened_ends_when_this_one_reads_it(signing, client_id):
+    cookie = await _sign_in(signing)
+    acl.activate(_table_for(client_id))
+    client = acl.active_config().dashboard_sign_in
+    provider = sign_in.Provider(client, RESOURCE, [], get=signing.idp.get, post=signing.idp.post, now=lambda: signing.clock[0])
+    other = sign_in.SignIn(signing.path, client, signing.verifier, RESOURCE, [], PUBLIC, remote.PREFIX, provider=provider)
+    try:
+        assert await other.session(cookie.split("=", 1)[1]) is None
+        assert other.sessions.count() == 0
+        while other._revoking:
+            await asyncio.gather(*list(other._revoking))
+    finally:
+        other.sessions.close()
+    assert [p[1]["token"] for p in signing.idp.posts if p[0] == METADATA["revocation_endpoint"]] == ["ref-1"]
 
 
 @pytest.mark.asyncio
@@ -649,6 +992,14 @@ async def test_without_a_sign_in_the_refusal_offers_none(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_without_a_sign_in_a_session_value_of_its_shape_is_refused(db, monkeypatch):
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", PUBLIC)
+    app = remote.make_app(database.DB_PATH, origins=frozenset({PUBLIC}))
+    status, _, body, _ = await _call(app, "/dashboard/api/overview", headers=[("cookie", f"{remote.COOKIE}={sign_in.SESSION_PREFIX}{'a' * 43}")])
+    assert status == 401 and "sign_in" not in json.loads(body)
+
+
+@pytest.mark.asyncio
 async def test_a_plain_http_page_offers_no_sign_in(signing):
     door = remote.HeaderDoor(database.DB_PATH)
     app = remote.make_app(database.DB_PATH, door=door, signing_in=signing.sign_in)
@@ -678,17 +1029,24 @@ async def test_metadata_that_is_not_this_issuers_or_not_usable_starts_no_sign_in
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first", ["unreachable", "status", "too-large", "not-json", "other-issuer", "plain-http"])
+@pytest.mark.parametrize(
+    "first", ["unreachable", "status", "not-found", "too-large", "not-json", "other-issuer", "later-issuer", "plain-http"]
+)
 async def test_a_first_spelling_that_does_not_serve_the_metadata_leaves_the_next_one_to_try(signing, first):
     # RFC 8414 and OpenID Connect name the metadata at two addresses; the second is
-    # asked whatever went wrong with the first.
+    # asked whatever went wrong with the first. What the first answers names another
+    # authorization endpoint, so a sign-in that used it would go there.
     good = json.dumps(signing.idp.metadata).encode()
+    elsewhere = {**signing.idp.metadata, "authorization_endpoint": f"{ISSUER}/first/authorize"}
+    usable = json.dumps(elsewhere).encode()
     bad = {
-        "status": (500, good),
-        "too-large": (200, b" " * (sign_in.MAX_ANSWER_BYTES + 1)),
+        "status": (500, usable),
+        "not-found": (404, usable),
+        "too-large": (200, usable + b" " * (sign_in.MAX_ANSWER_BYTES + 1 - len(usable))),
         "not-json": (200, b"<html>"),
-        "other-issuer": (200, json.dumps({**signing.idp.metadata, "issuer": "https://elsewhere.example"}).encode()),
-        "plain-http": (200, json.dumps({**signing.idp.metadata, "token_endpoint": "http://idp.example/token"}).encode()),
+        "other-issuer": (200, json.dumps({**elsewhere, "issuer": "https://elsewhere.example"}).encode()),
+        "later-issuer": (200, json.dumps({**elsewhere, "issuer": "https://zz.example"}).encode()),
+        "plain-http": (200, json.dumps({**elsewhere, "token_endpoint": "http://idp.example/token"}).encode()),
     }
 
     async def get(url):
@@ -699,7 +1057,21 @@ async def test_a_first_spelling_that_does_not_serve_the_metadata_leaves_the_next
         return 200, good
 
     signing.sign_in.provider._get = get
-    assert (await _call(signing.app, "/dashboard/login"))[0] == 302
+    status, headers, _, _ = await _call(signing.app, "/dashboard/login")
+    assert status == 302 and headers["location"].startswith(METADATA["authorization_endpoint"] + "?")
+
+
+@pytest.mark.asyncio
+async def test_metadata_of_exactly_the_size_read_is_used(signing):
+    elsewhere = json.dumps({**signing.idp.metadata, "authorization_endpoint": f"{ISSUER}/first/authorize"}).encode()
+    exact = elsewhere + b" " * (sign_in.MAX_ANSWER_BYTES - len(elsewhere))
+
+    async def get(url):
+        return (200, exact) if url == f"{ISSUER}/.well-known/oauth-authorization-server" else await signing.idp.get(url)
+
+    signing.sign_in.provider._get = get
+    status, headers, _, _ = await _call(signing.app, "/dashboard/login")
+    assert status == 302 and headers["location"].startswith(f"{ISSUER}/first/authorize?")
 
 
 @pytest.mark.asyncio
@@ -722,6 +1094,43 @@ async def test_metadata_that_could_not_be_read_is_not_asked_for_again_at_once(si
 
 
 @pytest.mark.asyncio
+async def test_metadata_that_could_not_be_read_is_asked_for_again_only_after_the_wait(signing):
+    failed_at = signing.clock[0]
+
+    async def down(url):
+        return 503, b""
+
+    signing.sign_in.provider._get = down
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 303
+    signing.sign_in.provider._get = signing.idp.get
+    signing.clock[0] = failed_at + sign_in.METADATA_RETRY_SECONDS - 1
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 303
+    signing.clock[0] = failed_at + sign_in.METADATA_RETRY_SECONDS + 1
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 302
+
+
+@pytest.mark.asyncio
+async def test_the_metadata_is_read_once_for_requests_at_once_and_again_when_it_is_old(signing):
+    asked = []
+
+    async def get(url):
+        asked.append(url)
+        await asyncio.sleep(0)  # the other requests come while this one reads
+        return await signing.idp.get(url)
+
+    signing.sign_in.provider._get = get
+    read_at = signing.clock[0]
+    answers = await asyncio.gather(*(_call(signing.app, "/dashboard/login") for _ in range(3)))
+    assert [a[0] for a in answers] == [302] * 3 and len(asked) == 1
+    signing.clock[0] = read_at + sign_in.METADATA_SECONDS - 1
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 302 and len(asked) == 1
+    signing.clock[0] = read_at + sign_in.METADATA_SECONDS
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 302 and len(asked) == 2
+    signing.clock[0] += sign_in.METADATA_SECONDS + 100
+    assert (await _call(signing.app, "/dashboard/login"))[0] == 302 and len(asked) == 3
+
+
+@pytest.mark.asyncio
 async def test_a_provider_that_takes_only_the_secret_in_the_form_gets_it_there(signing):
     signing.idp.metadata["token_endpoint_auth_methods_supported"] = ["client_secret_post"]
     await _sign_in(signing)
@@ -734,6 +1143,117 @@ def test_the_basic_credentials_are_form_encoded_first():
     provider = sign_in.Provider(client, RESOURCE, [])
     _, headers = provider._signed(sign_in.Endpoints("https://x/a", "https://x/t", "", "client_secret_basic"), {})
     assert base64.b64decode(headers["Authorization"].split()[1]).decode() == "a%3Ab:p+w%26%2B"
+
+
+def _provider_answering(clock, status, body: bytes):
+    """A provider whose token endpoint answers ``status`` with ``body`` as it is."""
+    idp = Idp(Verifier(), clock)
+
+    async def post(url, form, headers):
+        return status, body
+
+    return sign_in.Provider(acl.DashboardSignIn(issuer=ISSUER, client_id=CLIENT_ID, secret=SECRET), RESOURCE, [], get=idp.get, post=post, now=lambda: clock[0])
+
+
+def _exactly(doc: dict, size: int) -> bytes:
+    raw = json.dumps(doc).encode()
+    return raw + b" " * (size - len(raw))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, body",
+    [
+        (401, json.dumps({"error": 5}).encode()),  # an error that is not a code
+        (403, json.dumps({"error": "invalid_grant"}).encode()),  # not a status RFC 6749 refuses with
+        (400, _exactly({"error": "invalid_grant"}, sign_in.MAX_ANSWER_BYTES + 1)),
+        (400, b"<html>"),
+        (200, json.dumps([{"access_token": "a"}]).encode()),
+        (200, json.dumps({"access_token": "", "refresh_token": "r"}).encode()),
+        (200, json.dumps({"access_token": 5, "refresh_token": "r"}).encode()),
+        (200, json.dumps({"access_token": "a", "refresh_token": 5}).encode()),
+        (201, json.dumps({"access_token": "a", "refresh_token": "r"}).encode()),
+    ],
+)
+async def test_an_answer_that_is_not_a_grant_or_a_refusal_leaves_the_provider_unavailable(clock, status, body):
+    with pytest.raises(sign_in.ProviderUnavailable):
+        await _provider_answering(clock, status, body).token({"grant_type": "refresh_token", "refresh_token": "r"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, body, said",
+    [
+        (400, json.dumps({"error": "invalid_grant"}).encode(), "invalid_grant"),
+        (401, json.dumps({"error": "invalid_client"}).encode(), "invalid_client"),
+        (400, _exactly({"error": "invalid_grant"}, sign_in.MAX_ANSWER_BYTES), "invalid_grant"),
+        (400, json.dumps({"error": "x" * 100}).encode(), "x" * 64),  # held to 64 characters
+    ],
+)
+async def test_an_error_the_protocol_defines_is_a_refusal(clock, status, body, said):
+    with pytest.raises(sign_in.Refused) as raised:
+        await _provider_answering(clock, status, body).token({"grant_type": "refresh_token", "refresh_token": "r"})
+    assert str(raised.value) == said
+
+
+@pytest.mark.asyncio
+async def test_a_grant_is_read_from_a_good_answer(clock):
+    body = json.dumps({"access_token": "the-access", "refresh_token": "the-refresh"}).encode()
+    tokens = await _provider_answering(clock, 200, body).token({"grant_type": "refresh_token", "refresh_token": "r"})
+    assert (tokens.access, tokens.refresh) == ("the-access", "the-refresh")
+
+
+@pytest.mark.asyncio
+async def test_revoking_a_token_at_a_provider_out_of_reach_raises_nothing(clock):
+    idp = Idp(Verifier(), clock)
+
+    async def down(url, form, headers):
+        raise httpx.ConnectError("down")
+
+    provider = sign_in.Provider(acl.DashboardSignIn(issuer=ISSUER, client_id=CLIENT_ID, secret=SECRET), RESOURCE, [], get=idp.get, post=down, now=lambda: clock[0])
+    assert await provider.revoke("r") is None
+
+
+def _post_transport(monkeypatch, handler):
+    seen = []
+
+    def wrapped(request):
+        seen.append(request)
+        return handler(request)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(wrapped), **kw))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_post_to_the_provider_does_not_follow_a_redirect(monkeypatch):
+    seen = _post_transport(
+        monkeypatch,
+        lambda r: httpx.Response(307, headers={"location": "https://elsewhere.example/token"})
+        if r.url.host == "idp.example"
+        else httpx.Response(200, content=b"followed"),
+    )
+    status, body = await sign_in._http_post(METADATA["token_endpoint"], {"a": "b"}, {})
+    assert status == 307 and body != b"followed" and len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_post_reads_the_answer_until_it_is_past_the_cap(monkeypatch):
+    chunk, chunks = 1024, 100
+
+    async def stream():
+        for _ in range(chunks):
+            yield b"x" * chunk
+
+    _post_transport(
+        monkeypatch,
+        lambda r: httpx.Response(200, content=stream()) if r.url.path == "/large" else httpx.Response(200, content=b'{"access_token": "a"}'),
+    )
+    status, body = await sign_in._http_post(f"{ISSUER}/large", {}, {})
+    # Read just far enough to know the answer is too large, not all of it.
+    assert status == 200 and sign_in.MAX_ANSWER_BYTES < len(body) < chunk * chunks
+    assert await sign_in._http_post(f"{ISSUER}/small", {}, {}) == (200, b'{"access_token": "a"}')
 
 
 # ---- bug-961: a link no longer opens a session for a client a provider asserts
@@ -767,6 +1287,7 @@ def test_open_dashboard_sends_a_provider_signed_caller_to_the_sign_in_page(db, m
         monkeypatch.setattr(server, "_dashboard_signing_in", object())
         out = server._open_remote_dashboard()
         assert out["ok"] is True and out["sign_in"] is True and out["url"] == f"{PUBLIC}/dashboard/login"
+        assert out["read_only"] is True
         assert remote._links == {}  # no link was made
     finally:
         acl.reset_principal(token)
@@ -775,6 +1296,27 @@ def test_open_dashboard_sends_a_provider_signed_caller_to_the_sign_in_page(db, m
         assert "#c=" in server._open_remote_dashboard()["url"]
     finally:
         acl.reset_principal(token)
+
+
+def test_without_an_access_table_any_caller_gets_the_servers_link(db, monkeypatch):
+    # Without an ACL the server serves one operator, whoever the connection says it is.
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", PUBLIC)
+    acl.activate(None)
+    token = _as(OWNER)
+    try:
+        out = server._open_remote_dashboard()
+    finally:
+        acl.reset_principal(token)
+    assert out["ok"] is True and "#c=" in out["url"]
+    code = out["url"].rsplit("#c=", 1)[1]
+    assert remote._links[code][1] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_link_the_server_cannot_give_is_refused_as_a_conflict(db, monkeypatch):
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "")
+    answer = await server._remote_dashboard_link(None)
+    assert answer.status_code == 409 and json.loads(answer.body)["error"]
 
 
 # ---- Wiring through the server's app
@@ -821,6 +1363,7 @@ async def test_the_server_offers_the_sign_in_when_everything_it_needs_is_there(d
     [
         ("DASHBOARD_REMOTE", False, "remote dashboard is off"),
         ("DASHBOARD_PUBLIC_URL", "http://127.0.0.1:8402", "not an https address"),
+        ("DASHBOARD_PUBLIC_URL", "wss://memory.example.com", "not an https address"),  # a scheme that sorts after https
         ("OAUTH_RESOURCE", "", "verification is off"),
         ("OAUTH_AUTHORIZATION_SERVERS", "https://other-idp.example", "is not one of"),
     ],
@@ -835,6 +1378,17 @@ def test_a_sign_in_that_cannot_work_is_not_offered_and_the_log_says_why(db, monk
     caplog.clear()
     build(acl.AclConfig(grants_by_client={"s": {}}, token_entries=(("tok-s", "s"),)))
     assert not any("dashboard_sign_in" in r.getMessage() for r in caplog.records)
+
+
+def test_a_sign_in_without_a_token_verifier_is_not_offered(db, monkeypatch, caplog):
+    # Discovery can be on while verification is off (the access table can turn it
+    # off); a sign-in then has nothing to check the provider's tokens with.
+    build = _oauth_server(monkeypatch)
+    monkeypatch.setattr(server, "_oauth_verifier", lambda *a: None)
+    with caplog.at_level(logging.WARNING):
+        build(_table())
+    assert server._dashboard_signing_in is None
+    assert any("dashboard_sign_in is not used" in r.getMessage() and "verification is off" in r.getMessage() for r in caplog.records)
 
 
 # ---- The command line's sign-in to a remote server (`cpersona dashboard --remote`)
@@ -924,6 +1478,29 @@ def test_a_refusal_without_a_reason_in_words_is_named_by_its_status(monkeypatch,
         dashboard_cli._remote_link("https://memory.example.com/mcp", "tok")
 
 
+@pytest.mark.parametrize("remote_url", ["https://memory.example.com:x/mcp", "wss://memory.example.com/mcp"])
+def test_the_command_sends_nothing_to_an_address_that_is_not_https(monkeypatch, remote_url):
+    seen = _cli_transport(monkeypatch, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(RuntimeError, match="https"):
+        dashboard_cli._remote_link(remote_url, "tok")
+    assert seen == []
+
+
+def test_a_server_out_of_reach_is_said_as_such(monkeypatch):
+    def down(request):
+        raise httpx.ConnectError("refused")
+
+    _cli_transport(monkeypatch, down)
+    with pytest.raises(RuntimeError, match="did not answer"):
+        dashboard_cli._remote_link("https://memory.example.com/mcp", "tok")
+
+
+def test_a_server_without_the_dashboard_is_named_by_the_setting_it_lacks(monkeypatch):
+    _cli_transport(monkeypatch, lambda r: httpx.Response(404, json={"error": "not found"}))
+    with pytest.raises(RuntimeError, match="CPERSONA_DASHBOARD_REMOTE"):
+        dashboard_cli._remote_link("https://memory.example.com/mcp", "tok")
+
+
 def test_the_command_opens_the_sign_in_page_the_server_names(monkeypatch):
     _cli_transport(monkeypatch, lambda r: httpx.Response(200, json={"url": f"{PUBLIC}/dashboard/login", "sign_in": True}))
     assert dashboard_cli._remote_link("https://memory.example.com/mcp", "tok") == f"{PUBLIC}/dashboard/login"
@@ -949,6 +1526,10 @@ def test_only_the_named_cookie_is_read_whatever_else_the_browser_sends():
     headers = [(b"cookie", header.encode())]
     assert remote._cookie(headers) == "mine"
     assert remote._cookie(headers, sign_in.LOGIN_COOKIE) == "state"
+    # Only the cookie header carries cookies, whatever other headers sort as.
+    others = [(b"accept", f"{remote.COOKIE}=evil".encode()), *headers, (b"user-agent", f"{remote.COOKIE}=evil".encode())]
+    assert remote._cookie(others) == "mine"
+    assert remote._cookie([(b"user-agent", f"{remote.COOKIE}=evil".encode())]) == ""
 
 
 def test_the_session_file_is_one_of_the_files_whose_permissions_are_checked(db, monkeypatch, tmp_path):
