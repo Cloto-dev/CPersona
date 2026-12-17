@@ -24,7 +24,7 @@ Usage:
     uv run python scripts/mutation-proof.py --id M01   # one, for iterating
     uv run python scripts/mutation-proof.py --changed-since origin/master
                                                        # what a pull request runs
-    uv run python scripts/mutation-proof.py --written-since origin/master
+    uv run python scripts/mutation-proof.py --written-since origin/master --time-limit 90
                                                        # what a push runs before it leaves
 
 Safety: the working tree must be clean for the target files, staged edits
@@ -42,9 +42,11 @@ import argparse
 import importlib.util
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -15928,8 +15930,8 @@ MUTATIONS += [
         tests=('tests/test_pre_push_checks.py',),
         target='pre-push checks — a mutation no test catches stops the push',
         file='scripts/pre-push-checks.py',
-        find='    return 0 if run_mutations(catalog_bases(*updates[0], repo), repo) == 0 else 1\n',
-        replace='    run_mutations(catalog_bases(*updates[0], repo), repo)\n    return 0\n',
+        find='    return 0 if judged == 0 else 1\n',
+        replace='    return 0\n',
         breaks='a new catalog entry that survives is printed and the push leaves anyway',
         expect='test_pre_push_checks.py::test_a_mutation_no_test_catches_stops_the_push',
     ),
@@ -16313,6 +16315,126 @@ MUTATIONS += [
         breaks='the daily run judges the whole catalog in three shards, past the 30-minute limit',
         expect='test_mutation_proof_scope.py::test_the_push_to_master_skips_the_equivalent_mutants_and_a_daily_run_judges_them',
     ),
+    Mutation(
+        id="M1809",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof --time-limit — a verdict that needs the whole suite stops the run',
+        file="scripts/mutation-proof.py",
+        find='                before_whole_suite=refuse_whole_suite if args.time_limit is not None else whole_suite_check(m, original),\n',
+        replace='                before_whole_suite=whole_suite_check(m, original),\n',
+        breaks="the push gate runs the whole suite for an equivalent mutant or one its files miss, minutes while the push's connection sits silent",
+        expect='test_mutation_proof_verdict.py::test_a_time_limited_run_stops_where_a_verdict_needs_the_whole_suite',
+    ),
+    Mutation(
+        id="M1810",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof --time-limit — no mutation starts once the limit has passed',
+        file="scripts/mutation-proof.py",
+        find='        if args.time_limit is not None and time.monotonic() - started > args.time_limit:\n',
+        replace='        if False:\n',
+        breaks='a push that wrote many mutations judges them all in the hook, however long that takes',
+        expect='test_mutation_proof_verdict.py::test_a_time_limited_run_starts_no_mutation_once_the_limit_has_passed',
+    ),
+    Mutation(
+        id="M1811",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof --time-limit — a run that left mutations unjudged does not pass',
+        file="scripts/mutation-proof.py",
+        find='    if not_judged:\n        return NOT_ALL_JUDGED\n',
+        replace='    if not_judged:\n        return 0\n',
+        breaks='the push leaves with mutations nobody judged, as if every one had been caught',
+        expect='test_mutation_proof_verdict.py::test_a_time_limited_run_stops_where_a_verdict_needs_the_whole_suite',
+    ),
+    Mutation(
+        id="M1812",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof --time-limit — the summary counts what was judged',
+        file="scripts/mutation-proof.py",
+        find='    real = [m for m in selected if not m.equivalent and m.id not in left]\n',
+        replace='    real = [m for m in selected if not m.equivalent]\n',
+        breaks='a stopped run reports the mutations it never reached as not caught',
+        expect='test_mutation_proof_verdict.py::test_a_time_limited_run_starts_no_mutation_once_the_limit_has_passed',
+    ),
+    Mutation(
+        id="M1813",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target="mutation-proof --time-limit — the command for what is left drops the limit's value",
+        file="scripts/mutation-proof.py",
+        find='        elif arg == "--time-limit":\n            value_next = True\n',
+        replace='        elif arg == "--time-limit":\n            value_next = False\n',
+        breaks='the printed command keeps a bare 90 among its arguments and does not run',
+        expect='test_mutation_proof_verdict.py::test_the_command_for_what_a_limited_run_left_drops_only_the_limit',
+    ),
+    Mutation(
+        id="M1814",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof --time-limit — the command for what is left drops --time-limit=N',
+        file="scripts/mutation-proof.py",
+        find='        elif not arg.startswith("--time-limit="):\n',
+        replace='        else:\n',
+        breaks='the printed command is limited again and stops where the push did',
+        expect='test_mutation_proof_verdict.py::test_the_command_for_what_a_limited_run_left_drops_only_the_limit',
+    ),
+    Mutation(
+        id="M1815",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof --time-limit — the mutation that needed the whole suite is named',
+        file="scripts/mutation-proof.py",
+        find='            not_judged = selected[i:]\n            stopped_because = f"{m.id} needs',
+        replace='            not_judged = selected[i + 1:]\n            stopped_because = f"{m.id} needs',
+        breaks='the mutation the run stopped at is left off the list of what to judge',
+        expect='test_mutation_proof_verdict.py::test_a_time_limited_run_stops_where_a_verdict_needs_the_whole_suite',
+    ),
+    Mutation(
+        id="M1816",
+        tests=("tests/test_mutation_proof_verdict.py",),
+        target='mutation-proof --time-limit — a stopped run prints the command that finishes it',
+        file="scripts/mutation-proof.py",
+        find='        print(f"  uv run --frozen python scripts/mutation-proof.py {rerun}")\n',
+        replace='',
+        breaks='a stopped push names what was left but not how to judge it',
+        expect='test_mutation_proof_verdict.py::test_a_time_limited_run_starts_no_mutation_once_the_limit_has_passed',
+    ),
+    Mutation(
+        id="M1817",
+        tests=("tests/test_pre_push_checks.py",),
+        target='pre-push checks — the mutations are judged against the time limit',
+        file="scripts/pre-push-checks.py",
+        find='"scripts/mutation-proof.py", "--time-limit", str(JUDGING_SECONDS)]',
+        replace='"scripts/mutation-proof.py"]',
+        breaks='the hook judges without a limit, and a long run drops the push with exit 141 after every check passed',
+        expect='test_pre_push_checks.py::test_the_mutations_are_judged_against_the_time_limit',
+    ),
+    Mutation(
+        id="M1818",
+        tests=("tests/test_pre_push_checks.py",),
+        target='pre-push checks — a run that stopped says how to finish the push',
+        file="scripts/pre-push-checks.py",
+        find='    if judged == NOT_ALL_JUDGED:\n',
+        replace='    if False:\n',
+        breaks='a stopped push fails with no word on how to judge what was left and push the commit',
+        expect='test_pre_push_checks.py::test_a_push_that_stopped_before_judging_every_mutation_says_how_to_finish',
+    ),
+    Mutation(
+        id="M1819",
+        tests=("tests/test_pre_push_checks.py",),
+        target='pre-push checks — the limit is below the longest hook known to have pushed',
+        file="scripts/pre-push-checks.py",
+        find='JUDGING_SECONDS = 90\n',
+        replace='JUDGING_SECONDS = 300\n',
+        breaks='the hook judges for as long as the push that was dropped did',
+        expect='test_pre_push_checks.py::test_the_limit_is_below_the_longest_hook_known_to_have_pushed',
+    ),
+    Mutation(
+        id="M1820",
+        tests=("tests/test_pre_push_checks.py",),
+        target="pre-push checks — the hook reads the harness's code for mutations left unjudged",
+        file="scripts/pre-push-checks.py",
+        find='NOT_ALL_JUDGED = 3\n',
+        replace='NOT_ALL_JUDGED = 4\n',
+        breaks='a stopped run reads as a mutation that survived, and the hook gives the wrong advice',
+        expect='test_pre_push_checks.py::test_the_hook_reads_the_harness_exit_code_for_mutations_left_unjudged',
+    ),
 ]
 
 
@@ -16412,6 +16534,28 @@ def _as_run(result) -> Run:
 
 class SuiteAlreadyRed(Exception):
     """The whole suite fails with no mutant applied, so no whole-suite verdict means anything."""
+
+
+class WholeSuiteNeeded(Exception):
+    """A verdict needs the whole suite, which a run with --time-limit does not run."""
+
+
+# The exit code of a run that stopped with mutations it did not judge (see --time-limit).
+NOT_ALL_JUDGED = 3
+
+
+def without_time_limit(argv: list[str]) -> list[str]:
+    """`argv` without --time-limit and its value: the run that judges what a limited one left."""
+    kept: list[str] = []
+    value_next = False
+    for arg in argv:
+        if value_next:
+            value_next = False
+        elif arg == "--time-limit":
+            value_next = True
+        elif not arg.startswith("--time-limit="):
+            kept.append(arg)
+    return kept
 
 
 @dataclass(frozen=True)
@@ -16743,7 +16887,15 @@ def main() -> int:
         choices=("skip", "only"),
         help="leave the equivalent mutants out, or run only them: the push to master skips them and a daily run judges them",
     )
+    ap.add_argument(
+        "--time-limit",
+        type=float,
+        metavar="SECONDS",
+        help="for the push gate: run no whole suite, and start no mutation after SECONDS; "
+        "what is left is named, with the command that judges it",
+    )
     args = ap.parse_args()
+    started = time.monotonic()
     # One line per verdict as it is reached, so a CI log's timestamps say what
     # each mutation cost instead of when an 8 KB buffer happened to fill.
     sys.stdout.reconfigure(line_buffering=True)
@@ -16837,21 +16989,43 @@ def main() -> int:
 
         return check
 
+    # With --time-limit (the push gate) a run stops instead of running anything
+    # that takes minutes. The connection git opens to the remote stays silent
+    # while the hook runs, and a push whose hook ran for about five minutes was
+    # dropped. A whole-suite run takes minutes, so a verdict that needs one stops
+    # the run; and no mutation starts once the limit has passed.
+    def refuse_whole_suite() -> None:
+        raise WholeSuiteNeeded
+
     survived: list[Mutation] = []
     flaky: list[tuple[str, str]] = []
     red_alone: list[tuple[str, str]] = []
     fell_through: list[Mutation] = []
+    not_judged: list[Mutation] = []
+    stopped_because = ""
     unmutated: dict = {}
-    for m in selected:
+    for i, m in enumerate(selected):
+        if args.time_limit is not None and time.monotonic() - started > args.time_limit:
+            not_judged = selected[i:]
+            stopped_because = f"{args.time_limit:g} seconds have passed"
+            break
         alone = unmutated_run(m, run_pytest, unmutated)  # before the mutant goes in
         original = apply_mutation(m)
         report: list = []
         try:
             caught, decided_by = verdict(
-                m, run_pytest, report, alone=alone, before_whole_suite=whole_suite_check(m, original)
+                m,
+                run_pytest,
+                report,
+                alone=alone,
+                before_whole_suite=refuse_whole_suite if args.time_limit is not None else whole_suite_check(m, original),
             )
         except SuiteAlreadyRed:
             return 2
+        except WholeSuiteNeeded:
+            not_judged = selected[i:]
+            stopped_because = f"{m.id} needs the whole suite, which takes minutes"
+            break
         finally:
             restore_mutation(m, original)
 
@@ -16908,8 +17082,9 @@ def main() -> int:
         return 2
 
     print("=" * 70)
-    real = [m for m in selected if not m.equivalent]
-    equiv = [m for m in selected if m.equivalent]
+    left = {m.id for m in not_judged}
+    real = [m for m in selected if not m.equivalent and m.id not in left]
+    equiv = [m for m in selected if m.equivalent and m.id not in left]
     print(f"{len(real) - len([m for m in survived if not m.equivalent])}/{len(real)} behavioural mutations caught")
     print(f"{len(equiv)} equivalent mutants (expected to survive; they document redundant defences)")
     if flaky:
@@ -16943,11 +17118,19 @@ def main() -> int:
                     f"by {files}; the whole suite caught it. Its anchor may have moved, or the test that "
                     "catches it is in another file."
                 )
+    if not_judged:
+        rerun = " ".join(shlex.quote(arg) for arg in without_time_limit(sys.argv[1:]))
+        print(f"\nStopped before judging every mutation: {stopped_because}.")
+        print(f"  Not judged: {', '.join(m.id for m in not_judged)}")
+        print("  Judge them where a run may take minutes:")
+        print(f"  uv run --frozen python scripts/mutation-proof.py {rerun}")
     if survived:
         print("\nUnresolved — address these BEFORE refactoring the named seam:")
         for m in survived:
             print(f"  {m.id}  {m.target}\n       {m.breaks}")
         return 1
+    if not_judged:
+        return NOT_ALL_JUDGED
     print("\nEvery seam is pinned. The refactor has a real safety net.")
     return 0
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -193,6 +194,7 @@ def _drive_main(
     ci: bool = False,
     baseline: int = 0,
     mutants: tuple = (),
+    argv: tuple = (),
 ):
     """Run main() over stub mutants (one by default), recording what ran with a mutant in or out.
 
@@ -240,7 +242,7 @@ def _drive_main(
     monkeypatch.setattr(H, "run_pytest", fake_run_pytest)
     monkeypatch.setattr(H, "apply_mutation", fake_apply)
     monkeypatch.setattr(H, "restore_mutation", fake_restore)
-    monkeypatch.setattr(sys, "argv", ["mutation-proof.py", *([] if mutants else ["--id", stubs[0].id])])
+    monkeypatch.setattr(sys, "argv", ["mutation-proof.py", *([] if mutants else ["--id", stubs[0].id]), *argv])
     if ci:
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
     else:
@@ -524,3 +526,84 @@ def test_an_unmutated_run_does_not_stop_at_the_first_failure(monkeypatch):
     monkeypatch.setattr(H, "run", lambda cmd, **kw: seen.append(cmd) or Done())
     H.run_pytest(["tests/test_one.py"], stop_at_first=False)
     assert seen[0] == ["uv", "run", "pytest", "-q", "-rfE", "tests/test_one.py"]
+
+
+# ---------------------------------------------------------------------------
+# --time-limit: what the push gate runs
+# ---------------------------------------------------------------------------
+
+LIMIT = ("--time-limit", "90")
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [
+        _mutant(tests=(OWN_FILES,)),  # its own files do not catch it
+        _mutant(tests=(OWN_FILES,), equivalent=True),
+        _mutant(tests=()),
+    ],
+    ids=["its-files-miss-it", "equivalent", "no-own-files"],
+)
+def test_a_time_limited_run_stops_where_a_verdict_needs_the_whole_suite(monkeypatch, capsys, stub):
+    code, events = _drive_main(
+        monkeypatch, alone=H.Run(0), targeted=H.Run(0), full=H.Run(1), mutants=(stub,), argv=LIMIT
+    )
+    assert code == H.NOT_ALL_JUDGED == 3
+    # The whole suite never ran, with the mutant in or out.
+    assert not [e for e in events if e[0] == "baseline" or (e[0] == "pytest" and e[1] == ())]
+    # The mutant went in once and came out again.
+    assert events.count(("apply",)) == events.count(("restore",)) == 1
+    assert events[-1] == ("restore",)
+    out = capsys.readouterr().out
+    assert "Stopped before judging every mutation: MX needs the whole suite, which takes minutes." in out
+    assert "  Not judged: MX\n" in out
+    assert "Every seam is pinned" not in out
+
+
+def test_a_time_limited_run_starts_no_mutation_once_the_limit_has_passed(monkeypatch, capsys):
+    first = _mutant(id="M1", tests=(OWN_FILES,))
+    second = _mutant(id="M2", tests=(OWN_FILES,))
+    ticks = iter([0.0, 10.0, 91.0])  # the start, before M1, before M2
+    monkeypatch.setattr(H, "time", types.SimpleNamespace(monotonic=lambda: next(ticks)))
+    code, events = _drive_main(
+        monkeypatch,
+        alone=H.Run(0),
+        targeted=H.Run(1, ("x",)),
+        full=H.Run(0),
+        mutants=(first, second),
+        argv=LIMIT,
+    )
+    assert code == 3
+    assert events.count(("apply",)) == 1  # M2 never went in
+    out = capsys.readouterr().out
+    assert "[CAUGHT     ] M1" in out
+    assert "M2  " not in out.split("Stopped before")[0]
+    assert "Stopped before judging every mutation: 90 seconds have passed." in out
+    assert "  Not judged: M2\n" in out
+    # The summary counts what was judged, not what was queued.
+    assert "1/1 behavioural mutations caught" in out
+    assert "  uv run --frozen python scripts/mutation-proof.py \n" in out
+
+
+def test_without_a_time_limit_a_verdict_that_needs_the_whole_suite_runs_it(monkeypatch, capsys):
+    code, events = _drive_main(
+        monkeypatch, alone=H.Run(0), targeted=H.Run(0), full=H.Run(1), mutants=(_mutant(tests=(OWN_FILES,)),)
+    )
+    assert code == 0
+    assert ("pytest", (), (), True) in events
+    assert "Stopped before" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv, kept",
+    [
+        (
+            ["--written-since", "abc", "--time-limit", "90", "--written-since", "def"],
+            ["--written-since", "abc", "--written-since", "def"],
+        ),
+        (["--time-limit=90", "--id", "M1"], ["--id", "M1"]),
+        (["--id", "M1"], ["--id", "M1"]),
+    ],
+)
+def test_the_command_for_what_a_limited_run_left_drops_only_the_limit(argv, kept):
+    assert H.without_time_limit(argv) == kept

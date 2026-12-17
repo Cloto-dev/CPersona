@@ -210,3 +210,53 @@ def test_push_checks_off_runs_nothing(hook, monkeypatch):
     monkeypatch.setenv("PUSH_CHECKS", "off")
     assert P.main(_push(c2)) == 0
     assert ran == []
+
+
+# ---------------------------------------------------------------------------
+# the time limit on judging
+# ---------------------------------------------------------------------------
+
+
+def test_the_mutations_are_judged_against_the_time_limit(monkeypatch, tmp_path):
+    seen: list = []
+
+    def fake_run(cmd, cwd=None, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(P.subprocess, "run", fake_run)
+    assert P.run_mutations(["b1", "b2"], tmp_path) == 0
+    assert seen == [
+        [
+            "uv", "run", "--frozen", "python", "scripts/mutation-proof.py",
+            "--time-limit", str(P.JUDGING_SECONDS),
+            "--written-since", "b1", "--written-since", "b2",
+        ]
+    ]
+
+
+def test_the_limit_is_below_the_longest_hook_known_to_have_pushed():
+    # A hook that took 98 seconds went through; one of about five minutes was
+    # dropped. The last mutation starts at the limit and still runs its files.
+    assert P.JUDGING_SECONDS < 98
+
+
+def test_the_hook_reads_the_harness_exit_code_for_mutations_left_unjudged():
+    harness = (ROOT / "scripts" / "mutation-proof.py").read_text(encoding="utf-8")
+    assert f"\nNOT_ALL_JUDGED = {P.NOT_ALL_JUDGED}\n" in harness
+
+
+def test_a_push_that_stopped_before_judging_every_mutation_says_how_to_finish(hook, capsys):
+    path, (c1, c2, c3), ran, outcome = hook
+    outcome["mutations"] = P.NOT_ALL_JUDGED
+    assert P.main(_push(c3)) == 1
+    err = capsys.readouterr().err
+    assert "stopped before judging every mutation it wrote" in err
+    assert "push this same commit again with PUSH_CHECKS=off" in err
+
+
+def test_a_mutation_that_fails_is_not_read_as_one_left_unjudged(hook, capsys):
+    path, (c1, c2, c3), ran, outcome = hook
+    outcome["mutations"] = 1
+    assert P.main(_push(c3)) == 1
+    assert "PUSH_CHECKS=off" not in capsys.readouterr().err
