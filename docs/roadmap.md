@@ -205,8 +205,9 @@ question in each, and what "done" means — is
 
 The line's first pre-release, 2.7.0a1, shipped the local service on
 2026-12-01. The second, 2.7.0a2, adds the versioned read API the dashboard
-uses and the sign-in on the dashboard's page. None of the Memory Intelligence
-items is released yet.
+uses, the sign-in on the dashboard's page, and a write route for bringing in
+memories, which an HTTP server opens only with its own setting. None of the
+Memory Intelligence items is released yet.
 
 ### 2.8 — a candidate, not a line
 
