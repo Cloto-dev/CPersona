@@ -117,7 +117,8 @@ async def test_bug_918_open_dashboard_keeps_the_token_off_the_command_line(monke
 
 @pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX")
 def test_bug_918_the_command_line_keeps_the_sign_in_code_off_the_command_line(tmp_path, monkeypatch, capsys):
-    from cpersona import service, service_proof
+    from cpersona import service
+    from cpersona._vendored_mcp_common import service_proof
     from cpersona.dashboard import client
 
     db = _db(tmp_path)

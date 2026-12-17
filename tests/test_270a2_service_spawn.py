@@ -27,7 +27,8 @@ import types
 
 import pytest
 
-from cpersona import detach, fileperms, service, update_check
+from cpersona import detach, service, update_check
+from cpersona._vendored_mcp_common import fileperms
 
 
 def _without_safe_path(env) -> dict:

@@ -150,7 +150,7 @@ another user's included, can take the port it had, and a client that sends first
 would hand that program the token and the message, and take its answer as the
 service's. So every client of the service (the relay, `cpersona dashboard`,
 `cpersona import --write` and `cpersona service`) proves each new TCP connection
-before it sends anything else on it (`cpersona/service_proof.py`):
+before it sends anything else on it (`cpersona/_vendored_mcp_common/service_proof.py`):
 
 1. The client sends `POST /api/v1/proof` with a 32-byte random nonce as the body,
    and no token.

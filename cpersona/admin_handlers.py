@@ -32,7 +32,7 @@ from cpersona import associations
 from cpersona import blocks
 from cpersona import folders
 from cpersona import config
-from cpersona import fileperms
+from cpersona._vendored_mcp_common import fileperms
 from cpersona import generation
 from cpersona import nodes
 from cpersona import recall_log

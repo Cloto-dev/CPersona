@@ -55,7 +55,7 @@ import numpy as np
 
 from cpersona import blocks
 from cpersona import config
-from cpersona import fileperms
+from cpersona._vendored_mcp_common import fileperms
 from cpersona import recall_trace
 from cpersona import vector_index
 from cpersona.isolation import isolation_where

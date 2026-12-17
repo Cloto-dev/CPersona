@@ -40,7 +40,6 @@ from cpersona import (  # noqa: E402
     admin_handlers,
     aliases,
     checks,
-    fileperms,
     maintenance_handlers,
     memory_handlers,
     operating_context,
@@ -48,6 +47,7 @@ from cpersona import (  # noqa: E402
     session,
     vector_index,
 )
+from cpersona._vendored_mcp_common import fileperms  # noqa: E402
 from cpersona.database import get_db  # noqa: E402
 from cpersona.isolation import source_id_where  # noqa: E402
 
@@ -550,9 +550,9 @@ def exposed_file(tmp_path, monkeypatch):
     os.chmod(target, 0o666)
     monkeypatch.setattr(fileperms, "mode_bits_are_enforced", lambda *a, **k: True)
     monkeypatch.setattr(
-        fileperms,
+        checks,
         "owned_paths",
-        lambda: [fileperms.OwnedPath(str(target), "file", "which memory space each caller reaches")],
+        lambda: [checks.OwnedPath(str(target), "file", "which memory space each caller reaches")],
     )
     return target
 

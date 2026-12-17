@@ -29,7 +29,8 @@ import os
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from cpersona import config, fileperms, service
+from cpersona import config, service
+from cpersona._vendored_mcp_common import fileperms
 
 logger = logging.getLogger(__name__)
 

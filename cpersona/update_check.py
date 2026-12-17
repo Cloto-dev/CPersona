@@ -64,7 +64,7 @@ import httpx
 from cpersona import __version__
 from cpersona import acl
 from cpersona import config
-from cpersona import fileperms
+from cpersona._vendored_mcp_common import fileperms
 
 logger = logging.getLogger(__name__)
 

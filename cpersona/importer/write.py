@@ -730,12 +730,13 @@ class ServiceStore:
         the service had stopped, or said it is stopping before reading it."""
         import httpx
 
-        from cpersona import service, service_proof
+        from cpersona import service
+        from cpersona._vendored_mcp_common import service_proof
 
         def once():
             svc = self._reader.connect()
             # On a proven connection, never through a proxy: either would otherwise
-            # receive the service's token and the records (cpersona/service_proof.py).
+            # receive the service's token and the records (cpersona/_vendored_mcp_common/service_proof.py).
             return service_proof.request(
                 method,
                 svc.url.rsplit("/mcp/", 1)[0] + "/api/v1/" + route,
@@ -749,7 +750,7 @@ class ServiceStore:
                 response = once()
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 # Nothing was sent: no connection, or one whose proof failed or
-                # was not answered in time (cpersona/service_proof.py).
+                # was not answered in time (cpersona/_vendored_mcp_common/service_proof.py).
                 response = None
             if response is None or response.status_code == 503:
                 response = once()

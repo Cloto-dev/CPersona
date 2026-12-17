@@ -31,7 +31,7 @@ import logging
 import os
 from datetime import datetime, timezone
 
-from cpersona import fileperms
+from cpersona._vendored_mcp_common import fileperms
 
 logger = logging.getLogger(__name__)
 

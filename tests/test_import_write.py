@@ -16,7 +16,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from cpersona import acl, config, database, known_stores, server, service, service_proof, session
+from cpersona import acl, config, database, known_stores, server, service, session
+from cpersona._vendored_mcp_common import service_proof
 from cpersona.dashboard import client, graph, overall, remote
 from cpersona.database import get_db
 from cpersona.importer import cli, plan, write
@@ -768,7 +769,7 @@ def test_a_request_goes_to_the_stores_service_with_its_token_and_no_proxy(monkey
         seen.append((method, url, token, kwargs))
         return httpx.Response(200, json={"ok": True, "dry_run": True, "results": [{"ok": True}]})
 
-    # Through the proving client (cpersona/service_proof.py), which proves each
+    # Through the proving client (cpersona/_vendored_mcp_common/service_proof.py), which proves each
     # connection and never uses a proxy named in the environment: either would
     # otherwise hand the service's token and the records to another program.
     monkeypatch.setattr(service_proof, "request", request)

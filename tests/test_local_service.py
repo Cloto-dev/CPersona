@@ -26,7 +26,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cpersona import config, detach, entry, fileperms, health, listen, proxy_stdio, server, service, service_proof, session
+from cpersona import checks, config, detach, entry, health, listen, proxy_stdio, server, service, session
+from cpersona._vendored_mcp_common import fileperms, resident, service_proof
 
 # --- which service a client uses ---------------------------------------------------
 
@@ -277,7 +278,7 @@ async def test_a_request_from_a_web_page_on_another_site_is_refused():
     assert response.status_code == 200
 
 
-# The proof for a nonce, computed here apart from cpersona/service_proof.py, so that a
+# The proof for a nonce, computed here apart from cpersona/_vendored_mcp_common/service_proof.py, so that a
 # change to what the service's answer covers fails here rather than moving both sides.
 def _proof_by_hand(token: str, nonce: bytes, port: int) -> str:
     key = hmac.new(token.encode(), b"cpersona-proof-key-v1", hashlib.sha256).digest()
@@ -1047,7 +1048,7 @@ def test_a_record_is_written_while_a_reader_briefly_holds_it(monkeypatch, tmp_pa
     monkeypatch.setattr(service.os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError(13, "in use")))
     started = time.monotonic()
     with pytest.raises(PermissionError):
-        service._replace_file(str(tmp_path / "x"), str(tmp_path / "y"), wait=0.2)
+        resident.replace_file(str(tmp_path / "x"), str(tmp_path / "y"), wait=0.2)
     assert time.monotonic() - started < 2.0
     assert not [name for name in os.listdir(tmp_path) if ".tmp." in name]
 
@@ -1302,7 +1303,7 @@ def test_the_permissions_check_covers_the_service_records(isolated, monkeypatch)
     with open(service.log_path(key), "w") as fh:
         fh.write("started\n")
     monkeypatch.setattr(config, "DB_PATH", isolated["CPERSONA_DB_PATH"])
-    owned = {p.path: p.kind for p in fileperms.owned_paths()}
+    owned = {p.path: p.kind for p in checks.owned_paths()}
     assert owned[service._info_path(key)] == "file"
     assert owned[service.log_path(key)] == "file"
     assert owned[service.service_dir()] == "dir"
@@ -1310,9 +1311,9 @@ def test_the_permissions_check_covers_the_service_records(isolated, monkeypatch)
 
 # --- the liveness lock --------------------------------------------------------------
 
-_TRY_LOCK = "import sys; from cpersona import fileperms; print(fileperms.try_lock_file(fileperms.open_lock(sys.argv[1])))"
+_TRY_LOCK = "import sys; from cpersona._vendored_mcp_common import fileperms; print(fileperms.try_lock_file(fileperms.open_lock(sys.argv[1])))"
 _HOLD_LOCK = (
-    "import sys, time; from cpersona import fileperms; fd = fileperms.open_lock(sys.argv[1]); "
+    "import sys, time; from cpersona._vendored_mcp_common import fileperms; fd = fileperms.open_lock(sys.argv[1]); "
     "print(fileperms.try_lock_file(fd), flush=True); time.sleep(60)"
 )
 
@@ -1472,7 +1473,7 @@ def test_a_process_number_that_names_a_group_is_never_alive():
 class _Listener:
     """A loopback HTTP server answering every request with ``body``; it records them.
 
-    It proves itself as the service holding ``token`` (cpersona/service_proof.py),
+    It proves itself as the service holding ``token`` (cpersona/_vendored_mcp_common/service_proof.py),
     recording each proof it gives in ``proofs`` apart from ``requests``; with
     ``token=None`` it cannot, and answers the proof request as any other, as a
     program that took a service's port would. ``delay_first`` holds the first
@@ -1621,7 +1622,8 @@ def stand_in(monkeypatch):
 # makes it answer with other settings than it was started with.
 _STAND_IN = r"""
 import http.server, json, os, sys, threading
-from cpersona import service, service_proof
+from cpersona import service
+from cpersona._vendored_mcp_common import service_proof
 key, token = os.environ["CPERSONA_SERVICE_KEY"], os.environ["CPERSONA_SERVICE_TOKEN"]
 held = service.hold_liveness(key)
 if held is None:

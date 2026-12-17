@@ -39,7 +39,8 @@ import os
 import pytest
 import pytest_asyncio
 
-from cpersona import admin_handlers, config, fileperms, vector
+from cpersona import admin_handlers, config, vector
+from cpersona._vendored_mcp_common import fileperms
 from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient
 from cpersona.database import get_db
 from cpersona.utils import SCORING_VERSION

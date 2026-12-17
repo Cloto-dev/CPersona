@@ -1,0 +1,157 @@
+"""The files through which processes find a local service that one user shares.
+
+A resident service is a long-lived process that serves loopback HTTP to every
+client of one user on one machine; clients that find none start it. CPersona's
+local service (cpersona/service.py) is one. These are the parts of finding and
+running one that do not depend on what it serves, kept here so that another
+server can copy them.
+
+Files
+-----
+All in a directory only this user can enter (``fileperms.makedirs_private``):
+
+``<name>.json``   the record: at least the port the service bound, its process id
+                  and the token clients send. The service writes it once it is
+                  listening (:func:`write_record`) and removes it as it ends.
+``<name>.lock``   held while a client finds or starts the service
+                  (:func:`start_lock`), so two clients do not start two services.
+``<name>.alive``  held by the service for as long as it runs
+                  (:func:`hold_liveness`).
+
+Whether a service is running is asked of ``<name>.alive``, never of the record:
+the system drops the lock when the process ends, however it ends, while a
+recorded process id and port outlive it (after a restart of the machine they can
+belong to anything).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import tempfile
+import time
+
+from cpersona._vendored_mcp_common import fileperms
+
+
+class UnusableRecord(Exception):
+    """The record exists but cannot be used; the message says why."""
+
+
+def load_record(path: str) -> dict | None:
+    """The record at ``path``; None when there is none.
+
+    The record carries the token a client sends its requests with, so it is used
+    only when it is this user's own private regular file
+    (``fileperms.read_private``): one that is not would choose for whoever placed
+    it where the requests go. Such a record, or one that is not a record, raises
+    :class:`UnusableRecord`.
+    """
+    try:
+        info = json.loads(fileperms.read_private(path))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise UnusableRecord(str(e)) from None
+    # bug-1033: the port, process id and token, checked as their readers use
+    # them. A bool passes isinstance(_, int): a port of True made the relay and
+    # `cpersona service list` and `stop` fail with an invalid URL.
+    if not (
+        isinstance(info, dict)
+        and type(info.get("port")) is int
+        and 1 <= info["port"] <= 65535
+        and type(info.get("pid")) is int
+        and isinstance(info.get("token"), str)
+    ):
+        raise UnusableRecord(f"{path} does not hold a service record")
+    return info
+
+
+def write_record(path: str, info: dict) -> None:
+    """Write ``info`` as the record at ``path``, replacing any record there at once."""
+    # bug-1004: written through a file this call creates (mkstemp: O_EXCL, owner-only,
+    # a name no one can know in advance), never one that already exists, so a file
+    # placed in the directory beforehand cannot receive the token.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".tmp.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(info, fh)
+        replace_file(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def replace_file(src: str, dst: str, wait: float = 1.0) -> None:
+    """``os.replace``, tried again for up to ``wait`` seconds while it is refused.
+
+    On Windows a file that another process has open cannot be replaced, and the
+    service writes its record while the client that started it reads the directory
+    every 50 ms for it: a refusal there would end the service it was waiting for.
+    """
+    give_up = time.monotonic() + wait
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() > give_up:
+                raise
+            time.sleep(0.02)
+
+
+@contextlib.contextmanager
+def start_lock(path: str, timeout: float):
+    """Hold the lock file at ``path``, waiting up to ``timeout`` seconds for it."""
+    fileperms.makedirs_private(os.path.dirname(path))
+    fd = fileperms.open_lock(path)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fileperms.lock_file(fd)
+                break
+            except OSError:
+                # Windows gives up after ten seconds; another client may be waiting
+                # on a first start that takes longer.
+                if time.monotonic() > deadline:
+                    raise
+        try:
+            yield
+        finally:
+            fileperms.unlock_file(fd)
+    finally:
+        os.close(fd)
+
+
+def hold_liveness(path: str) -> int | None:
+    """Take the liveness lock at ``path`` for this process; None when another
+    process holds it.
+
+    The service calls this at startup and keeps the descriptor open for as long
+    as it runs; the system releases the lock when the process ends.
+    """
+    fileperms.makedirs_private(os.path.dirname(path))
+    fd = fileperms.open_lock(path)
+    if fileperms.try_lock_file(fd):
+        return fd
+    os.close(fd)
+    return None
+
+
+def liveness_held(path: str) -> bool:
+    """Whether a running service holds the liveness lock at ``path``.
+
+    Asked by taking the lock and letting it go at once, so only under the start
+    lock, where no client is starting a service at the same time.
+    """
+    fd = hold_liveness(path)
+    if fd is None:
+        return True
+    try:
+        fileperms.unlock_file(fd)
+    finally:
+        os.close(fd)
+    return False

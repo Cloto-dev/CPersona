@@ -44,7 +44,7 @@ itself and is only ever asked to stop (:func:`_replace`). A relay never picks th
 process and bound by another is free in between for any program to take, and the
 relay, waiting for the service to answer there, sent its token to whatever did.
 Everything that reaches the service proves each new connection first
-(cpersona/service_proof.py), so a program that takes the port after the service
+(cpersona/_vendored_mcp_common/service_proof.py), so a program that takes the port after the service
 has stopped receives neither the token nor a message.
 
 Whether a service is running for a store is asked of ``<key>.alive``, never of
@@ -66,14 +66,14 @@ import secrets
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from dataclasses import dataclass
 
 import httpx
 
-from cpersona import __version__, detach, fileperms, service_proof
+from cpersona import __version__, detach
+from cpersona._vendored_mcp_common import fileperms, resident, service_proof
 
 logger = logging.getLogger("cpersona-relay")
 
@@ -292,37 +292,19 @@ def alive_path(key: str) -> str:
     return os.path.join(service_dir(), f"{key}.alive")
 
 
-class _UnusableRecord(Exception):
-    """The record exists but cannot be used; the message says why."""
+_UnusableRecord = resident.UnusableRecord
 
 
 def _load_info(key: str) -> dict | None:
     """The record of the service for ``key``; None when there is none.
 
-    The record carries the token a relay sends its client's messages with, so it
-    is used only when it is this user's own private regular file
-    (``fileperms.read_private``): one that is not would choose for whoever placed
-    it where the messages go. Such a record, or one that is not a record, raises
-    :class:`_UnusableRecord`.
+    Read as :func:`resident.load_record` reads any record, which raises
+    :class:`_UnusableRecord` for one that is not this user's private file or not a
+    record; one written for another key is not this service's record either.
     """
     path = _info_path(key)
-    try:
-        info = json.loads(fileperms.read_private(path))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as e:
-        raise _UnusableRecord(str(e)) from None
-    # bug-1033: the key, port, process id and token, checked as their readers use
-    # them. A bool passes isinstance(_, int): a port of True made the relay and
-    # `cpersona service list` and `stop` fail with an invalid URL.
-    if not (
-        isinstance(info, dict)
-        and info.get("key") == key
-        and type(info.get("port")) is int
-        and 1 <= info["port"] <= 65535
-        and type(info.get("pid")) is int
-        and isinstance(info.get("token"), str)
-    ):
+    info = resident.load_record(path)
+    if info is not None and info.get("key") != key:
         raise _UnusableRecord(f"{path} does not hold a service record")
     return info
 
@@ -337,19 +319,7 @@ def _read_info(key: str) -> dict | None:
 
 
 def _write_info(key: str, info: dict) -> None:
-    path = _info_path(key)
-    # bug-1004: written through a file this call creates (mkstemp: O_EXCL, owner-only,
-    # a name no one can know in advance), never one that already exists, so a file
-    # placed in the directory beforehand cannot receive the token.
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".tmp.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(info, fh)
-        _replace_file(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(tmp)
-        raise
+    resident.write_record(_info_path(key), info)
 
 
 #: What :func:`_probe` found on a port.
@@ -359,7 +329,7 @@ ANSWERED, ABSENT, BUSY = "answered", "absent", "busy"
 def _send(method: str, port: int, route: str, token: str, *, proven: bool = True, **kwargs) -> httpx.Response:
     """One request to the service on ``port``, never through a proxy.
 
-    On a proven connection (cpersona/service_proof.py), unless ``proven`` is False:
+    On a proven connection (cpersona/_vendored_mcp_common/service_proof.py), unless ``proven`` is False:
     only to ask a service of an earlier version to stop, as such a service cannot
     prove itself (:func:`_replace`).
     """
@@ -401,24 +371,6 @@ def _probe(
     except ValueError:
         return ABSENT, None
     return (ANSWERED, body) if isinstance(body, dict) and body.get("service") == "cpersona" else (ABSENT, None)
-
-
-def _replace_file(src: str, dst: str, wait: float = 1.0) -> None:
-    """``os.replace``, tried again for up to ``wait`` seconds while it is refused.
-
-    On Windows a file that another process has open cannot be replaced, and the
-    service writes its record while the relay that started it reads the directory
-    every 50 ms for it: a refusal there would end the service it was waiting for.
-    """
-    give_up = time.monotonic() + wait
-    while True:
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if time.monotonic() > give_up:
-                raise
-            time.sleep(0.02)
 
 
 def instance(port: int, token: str, connection: str | None = None, timeout: float | None = None) -> dict | None:
@@ -475,58 +427,21 @@ def withdraw(key: str, token: str) -> None:
         logger.warning("the service record %s was not removed: %s", _info_path(key), e)
 
 
-@contextlib.contextmanager
 def _locked(key: str):
-    fileperms.makedirs_private(service_dir())
-    fd = fileperms.open_lock(os.path.join(service_dir(), f"{key}.lock"))
-    try:
-        deadline = time.monotonic() + START_TIMEOUT_SECS * 2
-        while True:
-            try:
-                fileperms.lock_file(fd)
-                break
-            except OSError:
-                # Windows gives up after ten seconds; another relay may be waiting
-                # on a first start that takes longer.
-                if time.monotonic() > deadline:
-                    raise
-        try:
-            yield
-        finally:
-            fileperms.unlock_file(fd)
-    finally:
-        os.close(fd)
+    """Held while a relay finds or starts the service for ``key``."""
+    return resident.start_lock(os.path.join(service_dir(), f"{key}.lock"), START_TIMEOUT_SECS * 2)
 
 
 def hold_liveness(key: str) -> int | None:
     """Take the liveness lock of ``key``'s store for this process; None when another
-    process holds it.
-
-    The service calls this at startup and keeps the descriptor open for as long
-    as it runs; the system releases the lock when the process ends.
-    """
-    fileperms.makedirs_private(service_dir())
-    fd = fileperms.open_lock(alive_path(key))
-    if fileperms.try_lock_file(fd):
-        return fd
-    os.close(fd)
-    return None
+    process holds it. The service holds it for as long as it runs."""
+    return resident.hold_liveness(alive_path(key))
 
 
 def _liveness_held(key: str) -> bool:
-    """Whether a running service holds the liveness lock of ``key``'s store.
-
-    Asked by taking the lock and letting it go at once. Only under ``_locked``,
-    where no relay is starting a service for this store at the same time.
-    """
-    fd = hold_liveness(key)
-    if fd is None:
-        return True
-    try:
-        fileperms.unlock_file(fd)
-    finally:
-        os.close(fd)
-    return False
+    """Whether a running service holds the liveness lock of ``key``'s store. Only
+    under ``_locked``, where no relay is starting a service for this store."""
+    return resident.liveness_held(alive_path(key))
 
 
 def _ended(key: str, wait: float) -> bool:
@@ -884,7 +799,7 @@ def _running(
                 "was not started: two would both write the store. Try again once it answers; if it never "
                 f"does, {_how_to_end(key)}."
             )
-    # What answered proved it holds the record's token (cpersona/service_proof.py).
+    # What answered proved it holds the record's token (cpersona/_vendored_mcp_common/service_proof.py).
     if state != ANSWERED or seen is None or seen.get("key") != key:
         if _ended(key, end_wait):
             return None

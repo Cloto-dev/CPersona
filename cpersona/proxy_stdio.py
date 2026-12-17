@@ -64,7 +64,7 @@ class Target:
     its token and every message.
 
     ``prove`` is whether each new connection is proven before a message is sent on
-    it (cpersona/service_proof.py), against the token current when it is opened:
+    it (cpersona/_vendored_mcp_common/service_proof.py), against the token current when it is opened:
     for the local service, whose port another program may hold once it has stopped.
     A proof that fails is a connection that failed, which ``recover`` handles.
     """
@@ -359,7 +359,7 @@ async def _forward(
                 unread = target.recover is not None and response.status_code in UNREAD_STATUSES
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 # Nothing was sent: no connection, or one whose proof failed or
-                # was not answered in time (cpersona/service_proof.py).
+                # was not answered in time (cpersona/_vendored_mcp_common/service_proof.py).
                 if target.recover is None:
                     raise
                 unread = True
@@ -442,7 +442,7 @@ def http_client(target: Target) -> httpx.AsyncClient:
     # that took its port after it stopped gets neither the token nor a message,
     # and its answers are not passed on as the service's.
     if target.prove:
-        from cpersona import service_proof
+        from cpersona._vendored_mcp_common import service_proof
 
         return httpx.AsyncClient(
             transport=service_proof.AsyncProvingTransport(lambda: target.token),

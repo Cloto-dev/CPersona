@@ -34,7 +34,8 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 
-from cpersona import admin_handlers, checks, config, fileperms, session, vector  # noqa: E402
+from cpersona import admin_handlers, checks, config, session, vector  # noqa: E402
+from cpersona._vendored_mcp_common import fileperms  # noqa: E402
 from cpersona.database import get_db  # noqa: E402
 
 AGENT = "u12-agent"

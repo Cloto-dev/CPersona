@@ -25,7 +25,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from cpersona import acl, config, database, fileperms, server
+from cpersona import acl, checks, config, database, server
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.dashboard import __main__ as dashboard_cli
 from cpersona.dashboard import remote, sign_in
 from cpersona.database import get_db
@@ -1539,10 +1540,9 @@ def test_only_the_named_cookie_is_read_whatever_else_the_browser_sends():
 
 
 def test_the_session_file_is_one_of_the_files_whose_permissions_are_checked(db, monkeypatch, tmp_path):
-    from cpersona import fileperms
 
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "store.db"))
-    owned = {p.path for p in fileperms.owned_paths()}
+    owned = {p.path for p in checks.owned_paths()}
     assert sign_in.path_for(str(tmp_path / "store.db")) in owned
 
 

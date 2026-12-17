@@ -1,4 +1,4 @@
-"""Proving each connection to the local service (cpersona/service_proof.py).
+"""Proving each connection to the local service (cpersona/_vendored_mcp_common/service_proof.py).
 
 Each new TCP connection to the service is proven before anything else is sent on it,
 so a program that holds the service's port -- most often one that took it after the
@@ -15,7 +15,8 @@ import threading
 import httpx
 import pytest
 
-from cpersona import proxy_stdio, service_proof
+from cpersona import proxy_stdio
+from cpersona._vendored_mcp_common import service_proof
 
 TOKEN = "the-service-token"
 

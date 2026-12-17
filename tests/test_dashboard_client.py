@@ -16,7 +16,8 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from cpersona import fileperms, known_stores, service
+from cpersona import checks, known_stores, service
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.dashboard import __main__ as dashboard_cli
 from cpersona.dashboard import client, store, web
 from tests.conftest import page_proof
@@ -113,7 +114,7 @@ def test_a_store_named_another_way_finds_its_clients_note(stores_file, tmp_path)
 
 
 def test_the_list_is_among_the_files_the_permission_check_reads(stores_file):
-    assert str(stores_file) in {p.path for p in fileperms.owned_paths()}
+    assert str(stores_file) in {p.path for p in checks.owned_paths()}
 
 
 def test_the_service_is_found_with_the_noted_settings_in_place_of_its_own(stores_file, tmp_path):

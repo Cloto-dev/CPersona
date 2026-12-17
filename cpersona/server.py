@@ -68,7 +68,7 @@ from cpersona._vendored_mcp_common.validation import validate_int, validate_str
 
 from cpersona import listen
 from cpersona import service
-from cpersona import service_proof
+from cpersona._vendored_mcp_common import service_proof
 from cpersona import session
 from cpersona import tasks
 from cpersona import tool_surface
@@ -4959,7 +4959,7 @@ class LocalServiceMiddleware:
     bucket of callers that declare no session key, and with an ACL configured every
     request is the reserved "local" principal, as the stdio process it replaces was.
 
-    The proof route (cpersona/service_proof.py) is the one path served without the
+    The proof route (cpersona/_vendored_mcp_common/service_proof.py) is the one path served without the
     token: it is how a client tells this service from another program on its port
     before it sends the token. It is not use, so it does not keep the service from
     stopping when idle.

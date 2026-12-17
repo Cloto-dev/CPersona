@@ -22,7 +22,8 @@ import stat
 import pytest
 import pytest_asyncio
 
-from cpersona import admin_handlers, config, database, fileperms
+from cpersona import admin_handlers, config, database
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.database import get_db
 
 # POSIX modes are what this whole module is about. Windows has no fchmod and

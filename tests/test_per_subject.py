@@ -14,7 +14,8 @@ import os
 
 import pytest
 
-from cpersona import acl, aliases, fileperms
+from cpersona import acl, aliases
+from cpersona._vendored_mcp_common import fileperms
 
 ISSUER = "https://auth.example.com"
 OAUTH_CLIENT = f"oauth:{ISSUER}:https://claude.ai/mcp-client"

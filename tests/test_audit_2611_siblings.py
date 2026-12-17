@@ -69,7 +69,6 @@ from cpersona import (
     coverage,
     database,
     excerpts,
-    fileperms,
     maintenance_handlers,
     nodes,
     server,
@@ -80,6 +79,7 @@ from cpersona import (
     vector,
     vector_index,
 )
+from cpersona._vendored_mcp_common import fileperms
 
 AGENT = "siblings.agent"
 OTHER = "siblings.other"
