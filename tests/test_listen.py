@@ -1,4 +1,4 @@
-"""The sockets the local service and the dashboard listen on (cpersona/listen.py):
+"""The sockets the local service and the dashboard listen on (cpersona/_vendored_mcp_common/listen.py):
 one port, held on 127.0.0.1 and on ::1, since a browser looks a ``*.localhost``
 name up on ::1 first and would send the page's sign-in to whatever listens there."""
 
@@ -9,7 +9,7 @@ import socket
 
 import pytest
 
-from cpersona import listen
+from cpersona._vendored_mcp_common import listen
 
 
 def _has_v6_loopback() -> bool:

@@ -54,7 +54,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from cpersona import listen
+from cpersona._vendored_mcp_common import listen
 from cpersona.dashboard import graph, overall, store
 
 HOST = "127.0.0.1"
@@ -388,7 +388,7 @@ def page_label() -> str:
 
 
 class _Server(ThreadingHTTPServer):
-    """The dashboard's server, on a socket ``cpersona.listen`` bound: on Windows
+    """The dashboard's server, on a socket ``cpersona._vendored_mcp_common.listen`` bound: on Windows
     that socket takes its port for itself (bug-985). Its partner serves the same
     port on ::1, which a browser tries first for the page's name."""
 
@@ -484,7 +484,7 @@ def make_server(
 ) -> tuple[ThreadingHTTPServer, str]:
     """Bind the dashboard; returns the server and the address to open (with its token).
 
-    It listens on a port the system picks, on 127.0.0.1 and on ::1 (cpersona/listen.py):
+    It listens on a port the system picks, on 127.0.0.1 and on ::1 (cpersona/_vendored_mcp_common/listen.py):
     the page's name, ``<label>.localhost``, is looked up on ::1 first. Raises OSError
     when that port cannot be held on ::1."""
     token = token or secrets.token_urlsafe(32)

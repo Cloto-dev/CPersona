@@ -26,8 +26,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cpersona import checks, config, detach, entry, health, listen, proxy_stdio, server, service, session
-from cpersona._vendored_mcp_common import fileperms, resident, service_proof
+from cpersona import checks, config, detach, entry, health, proxy_stdio, server, service, session
+from cpersona._vendored_mcp_common import fileperms, listen, resident, service_proof
 
 # --- which service a client uses ---------------------------------------------------
 

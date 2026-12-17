@@ -66,7 +66,7 @@ from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient  # no
 from cpersona._vendored_mcp_common.mcp_utils import ToolRegistry, install_mgp_validation_filter
 from cpersona._vendored_mcp_common.validation import validate_int, validate_str
 
-from cpersona import listen
+from cpersona._vendored_mcp_common import listen
 from cpersona import service
 from cpersona._vendored_mcp_common import service_proof
 from cpersona import session
@@ -5278,7 +5278,7 @@ def _hold_service_liveness() -> None:
 async def _run_local_service():
     """Run the local service that stdio clients relay to (cpersona/service.py).
 
-    It listens on a port it binds itself, on 127.0.0.1 and ::1 (cpersona/listen.py),
+    It listens on a port it binds itself, on 127.0.0.1 and ::1 (cpersona/_vendored_mcp_common/listen.py),
     and records itself once it does (service.advertise), so no other process ever
     holds the port between being told it and listening there. The record is removed as it
     ends. A service that cannot record itself does not serve: no relay would
