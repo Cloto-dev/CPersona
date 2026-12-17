@@ -27,13 +27,20 @@ module-path = "cpersona"
 # bounds any single hung test first, so the limit is only a coarse backstop
 # against a mutant that wedges the whole run.
 timeout = 120.0
-# Subtracted via glob.glob(pattern, recursive=True). The shared mcp_common tree
-# was maintained in the mgp-py repository until 2026-12 and has not been brought
-# under this lane since it moved here; the shipped agent skills are not runtime
-# code. Mutating the shared tree here is separate work.
+# Subtracted via glob.glob(pattern, recursive=True). The shared helpers in
+# cpersona/_vendored_mcp_common/ are maintained in this repository and mutated like
+# the rest of cpersona/, except the five modules the wheel leaves out
+# (pyproject.toml, [tool.hatch.build.targets.wheel] exclude): nothing in CPersona
+# runs them, so no test here can kill their mutants. scripts/mutation-diff.py
+# mirrors this list, and tests/test_mutation_lane_scope.py keeps the three lists
+# in agreement. (An earlier entry, cpersona/skills/, named a folder that never
+# existed: the agent skills are in plugin/skills/, outside module-path.)
 excluded-modules = [
-    "cpersona/_vendored_mcp_common/**/*.py",
-    "cpersona/skills/**/*.py",
+    "cpersona/_vendored_mcp_common/llm_provider.py",
+    "cpersona/_vendored_mcp_common/mcp_stream_interceptor.py",
+    "cpersona/_vendored_mcp_common/mgp_utils.py",
+    "cpersona/_vendored_mcp_common/search.py",
+    "cpersona/_vendored_mcp_common/semantic_cache.py",
 ]
 # --frozen keeps uv from re-resolving on every mutant (deterministic + fast);
 # -x aborts at the first failing test so a killed mutant returns quickly.
