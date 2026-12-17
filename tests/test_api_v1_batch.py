@@ -37,6 +37,7 @@ async def db(monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", database.DB_PATH)
     monkeypatch.setattr(config, "DASHBOARD", True)
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", True)
+    monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", True)
     session.reset_pauses_for_tests()
     yield conn
     acl.activate(None)
@@ -325,11 +326,62 @@ async def test_an_http_server_writes_as_the_local_service_does(db):
 
 @pytest.mark.asyncio
 async def test_an_http_server_without_the_api_has_no_write_route(db, monkeypatch):
-    # The API goes with the remote dashboard: without it the path is the MCP endpoint's.
+    # Without the dashboard and the write route there is no API: the path is the MCP endpoint's.
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", False)
+    monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", False)
     response = await _send(_apps()["remote"], _request({"op": "add", "content": "sent to a server"}))
     assert response.text == "mcp"
     assert await _rows(db) == []
+
+
+async def _read(app, row_id):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{LOCAL_HOST}") as client:
+        return await client.get(
+            "/api/v1/memory", params={"id": row_id}, headers={"host": LOCAL_HOST, "Authorization": f"Bearer {TOKEN}"}
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_the_remote_dashboard_opens_no_write_route_unless_asked(db, monkeypatch):
+    # The read API the dashboard brings is served; the write route is its own setting, off unless set.
+    row = await _seed(db, "already there")
+    monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", False)
+    app = _apps()["remote"]
+    response = await _send(app, _request({"op": "add", "content": "sent to a server"}))
+    assert response.status_code == 404 and response.json()["ok"] is False
+    assert (await _read(app, row)).json()["content"] == "already there"
+    assert [r["content"] for r in await _rows(db)] == ["already there"]
+
+
+def test_the_write_route_is_off_unless_set():
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k != "CPERSONA_HTTP_WRITE_ROUTE"}
+    read = [sys.executable, "-c", "from cpersona import config; print(config.HTTP_WRITE_ROUTE)"]
+    assert subprocess.run(read, env=env, capture_output=True, text=True, check=True).stdout.strip() == "False"
+    env["CPERSONA_HTTP_WRITE_ROUTE"] = "true"
+    assert subprocess.run(read, env=env, capture_output=True, text=True, check=True).stdout.strip() == "True"
+
+
+@pytest.mark.asyncio
+async def test_the_write_route_brings_the_read_api_without_the_dashboard(db, monkeypatch):
+    # An import reads back the rows it wrote, so the read API comes with the route;
+    # the dashboard does not.
+    monkeypatch.setattr(config, "DASHBOARD_REMOTE", False)
+    app = _apps()["remote"]
+    response = await _send(app, _request({"op": "add", "content": "sent to a server"}))
+    assert response.status_code == 200
+    (written,) = response.json()["results"]
+    assert (await _read(app, written["id"])).json()["content"] == "sent to a server"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{LOCAL_HOST}") as client:
+        # No dashboard: its path is the MCP endpoint's, behind the bearer check.
+        assert (await client.get("/dashboard/", headers={"host": LOCAL_HOST})).status_code == 401
+        page = await client.get("/dashboard/", headers={"host": LOCAL_HOST, "Authorization": f"Bearer {TOKEN}"})
+        assert page.text == "mcp"
+        link = await client.post("/api/v1/dashboard/link", headers={"host": LOCAL_HOST, "Authorization": f"Bearer {TOKEN}"})
+    assert link.status_code == 404
 
 
 @pytest.mark.asyncio

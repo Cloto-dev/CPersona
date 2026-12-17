@@ -4764,30 +4764,37 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
     verifier = _oauth_verifier(oauth, acl_config)
     routes = [Mount("/mcp", app=mcp_endpoint), Mount("/", app=mcp_endpoint)]
     remote_dashboard = config.DASHBOARD and config.DASHBOARD_REMOTE
+    write_route = config.HTTP_WRITE_ROUTE
     _dashboard_signing_in = _dashboard_sign_in(oauth, acl_config, verifier)
+    ahead = []
     if remote_dashboard:
         # Ahead of Mount("/"), which matches every path. The dashboard checks its
         # own session cookie; the bearer check lets only this prefix through.
-        # The read API goes with it (the same switch, the same reach rules), behind
-        # the bearer check: a caller reads what the dashboard would show them.
-        # So does the link a command line signs a browser in with (`cpersona dashboard --remote`),
-        # and the write route (`cpersona import --write --remote`): each of its
-        # operations is the tool call the MCP endpoint would take from the same
-        # caller, under the same access check, and no cookie reaches it.
-        routes = [
+        # So does the link a command line signs a browser in with (`cpersona dashboard --remote`).
+        ahead += [
             Mount(dashboard_remote.PREFIX, app=_remote_dashboard_app(auth_token, _dashboard_signing_in)),
             Route(f"{dashboard_api.PREFIX}/dashboard/link", _remote_dashboard_link, methods=["POST"]),
+        ]
+    if remote_dashboard or write_route:
+        # The read API, behind the bearer check: a caller reads what the dashboard
+        # would show them. It goes with the dashboard, and with the write route
+        # (`cpersona import --write --remote`), which reads back the rows it wrote.
+        # The write route is its own setting: each of its operations is the tool
+        # call the MCP endpoint would take from the same caller, under the same
+        # access check, but a request carries up to 100 of them. No cookie reaches it.
+        ahead.append(
             Mount(
                 dashboard_api.PREFIX,
                 app=dashboard_api.make_app(
                     config.DB_PATH,
                     dashboard_api.caller_viewer,
                     _dashboard_health,
-                    beside={"dashboard/link": ("POST",)},
-                    writes=_batch_writes,
+                    beside={"dashboard/link": ("POST",)} if remote_dashboard else None,
+                    writes=_batch_writes if write_route else None,
                 ),
-            ),
-        ] + routes
+            )
+        )
+    routes = ahead + routes
     if oauth is not None:
         # RFC 9728 (docs/OAUTH_DESIGN.md §7). The SDK builds the route and the
         # document; writing either by hand would be a second implementation of

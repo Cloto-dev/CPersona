@@ -859,8 +859,8 @@ class RemoteStore(ApiStore):
 
     ANSWERER = TAKER = "the server"
     NO_ROUTE = (
-        "a server takes writes here from CPersona 2.7.0a2, along with its remote dashboard "
-        "(CPERSONA_DASHBOARD_REMOTE). Check the server's version and settings, and that CPERSONA_REMOTE_URL "
+        "a server takes writes here from CPersona 2.7.0a2, when CPERSONA_HTTP_WRITE_ROUTE is on there "
+        "(it is off unless set). Check the server's version and settings, and that CPERSONA_REMOTE_URL "
         "is the server's MCP address."
     )
 

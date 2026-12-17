@@ -950,7 +950,7 @@ def test_an_answer_that_is_not_the_remote_routes_stops_the_run_with_what_to_chec
         store.send([{"op": "delete", "memory_id": 1}], False)
     # Not taken for the route's refusal of the request, which would send it again in halves.
     assert not isinstance(raised.value, write.NotRun)
-    assert "CPERSONA_DASHBOARD_REMOTE" in str(raised.value)
+    assert "CPERSONA_HTTP_WRITE_ROUTE" in str(raised.value)
 
 
 @pytest.mark.parametrize("kind", ["local", "remote"])
@@ -1025,7 +1025,7 @@ def test_a_remote_answer_of_the_route_that_is_not_a_success_stops_the_run(answer
     with pytest.raises(write.WriteError, match=said) as raised:
         _remote_store(answer).send([{"op": "delete", "memory_id": 1}], False)
     assert not isinstance(raised.value, write.NotRun)
-    assert "CPERSONA_DASHBOARD_REMOTE" not in str(raised.value)
+    assert "CPERSONA_HTTP_WRITE_ROUTE" not in str(raised.value)
 
 
 @pytest.mark.parametrize("status", [502, 503, 504])
@@ -1035,7 +1035,7 @@ def test_a_remote_request_a_proxy_stopped_waiting_for_is_not_taken_for_a_missing
     with pytest.raises(write.WriteError, match=f"answered {status}: it, or a proxy in front of it, did not finish") as raised:
         _remote_store(httpx.Response(status, content=b"<html>Gateway Timeout</html>")).send([{"op": "delete", "memory_id": 1}], False)
     assert not isinstance(raised.value, write.NotRun)
-    assert "may have run" in str(raised.value) and "CPERSONA_DASHBOARD_REMOTE" not in str(raised.value)
+    assert "may have run" in str(raised.value) and "CPERSONA_HTTP_WRITE_ROUTE" not in str(raised.value)
     with pytest.raises(write.WriteError, match=f"answered {status}: it, or a proxy in front of it, did not finish the request$"):
         _remote_store(httpx.Response(status, content=b"<html>Bad Gateway</html>")).row(7)
     # The route's own answer with that status says what it says.
@@ -1092,8 +1092,9 @@ class _AppTransport(httpx.BaseTransport):
 
 @pytest.mark.asyncio
 async def test_the_command_writes_to_a_remote_server_and_rebuilds_from_it(stage, monkeypatch):
-    monkeypatch.setattr(config, "DASHBOARD", True)
-    monkeypatch.setattr(config, "DASHBOARD_REMOTE", True)
+    # The server opens the write route, and serves no dashboard: the command needs none.
+    monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", True)
+    monkeypatch.setattr(config, "DASHBOARD_REMOTE", False)
 
     async def endpoint(scope, receive, send):  # pragma: no cover - never reached
         raise AssertionError("the import command reached the MCP endpoint")
