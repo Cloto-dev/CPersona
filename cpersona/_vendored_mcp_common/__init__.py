@@ -4,6 +4,19 @@ This tree is maintained here. It was synced in from the mgp-py repository until
 2026-12; that repository is no longer developed, so fixes land in this directory
 and the other servers that share these helpers copy them from it.
 
+Local service files and connections (moved here from cpersona/ in 2026-12, so
+that another server started on demand can keep the same files and answer the
+same proof):
+
+- :mod:`mcp_common.fileperms` — owner-only files, directories and lock files
+  (``open_private`` / ``makedirs_private`` / ``open_lock`` / ``read_private``).
+- :mod:`mcp_common.resident` — the record, the start lock and the liveness lock
+  through which processes find a local service (``load_record`` /
+  ``write_record`` / ``start_lock`` / ``hold_liveness`` / ``liveness_held``).
+- :mod:`mcp_common.service_proof` — proving each connection to a local service
+  before the token is sent on it (``answer`` / ``ProvingTransport`` /
+  ``AsyncProvingTransport`` / ``request``).
+
 Foundation layer (Phase 2 Step 2-α) ported from
 ``cloto-mcp-servers/servers/common/`` (the monorepo has since been
 renamed ``clotohub-servers``):

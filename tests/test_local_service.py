@@ -27,8 +27,7 @@ import httpx
 import pytest
 
 from cpersona import checks, config, detach, entry, health, listen, proxy_stdio, server, service, session
-from cpersona._vendored_mcp_common import service_proof
-from cpersona._vendored_mcp_common import fileperms
+from cpersona._vendored_mcp_common import fileperms, resident, service_proof
 
 # --- which service a client uses ---------------------------------------------------
 
@@ -1049,7 +1048,7 @@ def test_a_record_is_written_while_a_reader_briefly_holds_it(monkeypatch, tmp_pa
     monkeypatch.setattr(service.os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError(13, "in use")))
     started = time.monotonic()
     with pytest.raises(PermissionError):
-        service._replace_file(str(tmp_path / "x"), str(tmp_path / "y"), wait=0.2)
+        resident.replace_file(str(tmp_path / "x"), str(tmp_path / "y"), wait=0.2)
     assert time.monotonic() - started < 2.0
     assert not [name for name in os.listdir(tmp_path) if ".tmp." in name]
 
