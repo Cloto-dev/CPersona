@@ -83,12 +83,16 @@ DEFAULT_CONFIG = REPO / "cosmic-ray.toml"
 # syntax `*` matches across `/`, so `cpersona/*.py` is recursive and reaches
 # top-level modules too — `cpersona/**/*.py` would (wrongly) require a
 # subdirectory and miss cpersona/isolation.py while matching vendored files.
-# The excludes mirror cosmic-ray.toml so a vendored-only PR reads as "no
-# production diff" instead of scoping mutants cosmic-ray would then skip.
+# The excludes mirror cosmic-ray.toml so a PR that changes only excluded files
+# reads as "no production diff" instead of scoping mutants cosmic-ray would then
+# skip. The shared helpers are mutated except the modules the wheel leaves out.
 INCLUDE_PATHSPEC = "cpersona/*.py"
 EXCLUDED_PATHSPECS = (
-    ":(exclude)cpersona/_vendored_mcp_common/*",
-    ":(exclude)cpersona/skills/*",
+    ":(exclude)cpersona/_vendored_mcp_common/llm_provider.py",
+    ":(exclude)cpersona/_vendored_mcp_common/mcp_stream_interceptor.py",
+    ":(exclude)cpersona/_vendored_mcp_common/mgp_utils.py",
+    ":(exclude)cpersona/_vendored_mcp_common/search.py",
+    ":(exclude)cpersona/_vendored_mcp_common/semantic_cache.py",
 )
 
 # Triage vocabulary for survivors — single source in mutation_waivers so the
@@ -229,7 +233,7 @@ def effective_config(config_path: Path, base: str, session_dir: Path) -> Path:
 
 
 def production_diff_files(base: str) -> list[str]:
-    """Changed *.py under cpersona/, minus the vendored/skills exclusions."""
+    """Changed *.py under cpersona/, minus the files in EXCLUDED_PATHSPECS."""
     cp = run(
         ["git", "diff", "--name-only", base, "--", INCLUDE_PATHSPEC, *EXCLUDED_PATHSPECS],
         capture=True,
@@ -1196,7 +1200,7 @@ def plan(args, registry: dict, active: dict) -> dict:
                 "report": {
                     **report,
                     "status": "skipped",
-                    "reason": "no production diff under cpersona/ (test-only or vendored changes are the L3 lane's job)",
+                    "reason": "no production diff under cpersona/ (test-only changes, and changes to modules the wheel leaves out, are the L3 lane's job)",
                 },
                 "items": {},
                 "shards": 0,
