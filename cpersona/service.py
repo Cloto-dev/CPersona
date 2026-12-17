@@ -73,7 +73,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from cpersona import __version__, fileperms, service_proof
+from cpersona import __version__, detach, fileperms, service_proof
 
 logger = logging.getLogger("cpersona-relay")
 
@@ -141,10 +141,10 @@ HEARTBEAT_SECS = 300.0
 LOG_MAX_BYTES = 5 * 1024 * 1024
 
 # Windows: start the service detached, in a group of its own and outside the job
-# the client runs in. Breaking away from the job alone was not enough: a client
-# that ends its process tree reaches the service through the parent link, so the
-# service is started by an intermediate process that exits at once.
-_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+# the client runs in (cpersona/detach.py, which also covers a job that does not let
+# a process leave). Breaking away from the job alone was not enough: a client that
+# ends its process tree reaches the service through the parent link, so the service
+# is started by an intermediate process that exits at once.
 
 
 class ServiceError(RuntimeError):
@@ -695,17 +695,19 @@ def _spawn(env: dict[str, str], log: str) -> _Child:
                 start_new_session=True,
             )
             return _Child(proc.pid, proc)
-        flags = (
-            subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_BREAKAWAY_FROM_JOB
-        )
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        # The launcher leaves the job the same way the relay does: when the relay
+        # could not leave, the launcher is in the same job and is refused too.
         launcher = (
-            "import subprocess,sys;"
-            f"p=subprocess.Popen({_service_argv()!r},stdin=subprocess.DEVNULL,"
-            f"stdout=open({log!r},'a',encoding='utf-8'),stderr=subprocess.STDOUT,creationflags={flags});"
+            "import subprocess\n"
+            "from cpersona.detach import start_outside_job\n"
+            f"p,_=start_outside_job(lambda f:subprocess.Popen({_service_argv()!r},stdin=subprocess.DEVNULL,"
+            f"stdout=open({log!r},'a',encoding='utf-8'),stderr=subprocess.STDOUT,creationflags=f),{flags})\n"
             "print(p.pid)"
         )
-        try:
-            done = subprocess.run(
+
+        def launch(creationflags: int) -> subprocess.CompletedProcess:
+            return subprocess.run(
                 # bug-951: -c, like -m, puts the working directory first on the path.
                 [sys.executable, "-P", "-c", launcher],
                 cwd=cwd,
@@ -717,12 +719,20 @@ def _spawn(env: dict[str, str], log: str) -> _Child:
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
-                creationflags=_CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW,
+                creationflags=creationflags,
                 timeout=START_TIMEOUT_SECS,
                 check=False,
             )
+
+        try:
+            done, left_job = detach.start_outside_job(launch, subprocess.CREATE_NO_WINDOW)
         except (OSError, subprocess.SubprocessError) as e:
             raise ServiceError(f"the service launcher failed: {type(e).__name__}: {e}") from None
+        if not left_job:
+            logger.warning(
+                "this client's job does not let a process leave it, so the CPersona service "
+                "was started inside it and stops when the job closes; the next use starts it again"
+            )
         try:
             return _Child(int(done.stdout.strip()))
         except ValueError:
