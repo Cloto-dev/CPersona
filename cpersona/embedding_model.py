@@ -126,16 +126,19 @@ def _read_record() -> dict | None:
     return record if isinstance(record, dict) else None
 
 
+def _agreement() -> dict:
+    """What a record must hold to be an agreement to the files this version fetches."""
+    return {
+        "format": RECORD_FORMAT,
+        "model": MODEL,
+        "revision": REVISION,
+        "files": {f.name: {"size": f.size, "sha256": f.sha256} for f in FILES},
+    }
+
+
 def _agreed_to_these(record: dict) -> bool:
-    """Whether ``record`` is an agreement to the files this version fetches."""
-    files = record.get("files")
-    return (
-        record.get("format") == RECORD_FORMAT
-        and record.get("model") == MODEL
-        and record.get("revision") == REVISION
-        and isinstance(files, dict)
-        and all(files.get(f.name) == {"size": f.size, "sha256": f.sha256} for f in FILES)
-    )
+    wanted = _agreement()
+    return {key: record.get(key) for key in wanted} == wanted
 
 
 def status(verify: bool = False) -> dict:
@@ -177,7 +180,7 @@ def _fetch(client, f: ModelFile, part: str, say) -> None:
         have = os.path.getsize(part)
     except OSError:
         have = 0
-    if have > f.size:
+    if have >= f.size:  # not a part of this file: as long and wrong, or longer
         os.remove(part)
         have = 0
     headers = {"Range": f"bytes={have}-"} if have else {}
@@ -185,13 +188,10 @@ def _fetch(client, f: ModelFile, part: str, say) -> None:
         say(f"  continuing {f.name} from {_mib(have)}")
     try:
         with client.stream("GET", url(f), headers=headers) as response:
-            if response.status_code == 416 and have == f.size:
-                return  # all of it was there already
-            if response.status_code == 200:
-                mode = "wb"  # the whole file: the server did not take the range
-            elif response.status_code == 206 and have:
-                mode = "ab"
-            else:
+            # 200 is the whole file, from a host that may have ignored the range;
+            # 206 is the rest of it, and only when the rest was asked for.
+            mode = {200: "wb", 206: "ab" if have else None}.get(response.status_code)
+            if mode is None:
                 raise InstallError(
                     f"{response.url.host} answered HTTP {response.status_code} for {f.path} "
                     f"of {REPOSITORY} at {REVISION[:12]}"
@@ -252,7 +252,7 @@ def install(source_dir: str | None = None, say=print, client=None) -> None:
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(part)
                 shutil.copyfile(_source_file(source_dir, f), part)
-            else:
+            elif not _complete(part, f):  # else an earlier install fetched it all and stopped
                 if client is None:
                     import httpx
 
@@ -273,13 +273,10 @@ def install(source_dir: str | None = None, say=print, client=None) -> None:
     resident.write_record(
         record_path(),
         {
-            "format": RECORD_FORMAT,
-            "model": MODEL,
+            **_agreement(),
             "source": SOURCE,
             "repository": REPOSITORY,
-            "revision": REVISION,
             "license": LICENSE,
-            "files": {f.name: {"size": f.size, "sha256": f.sha256} for f in FILES},
             "agreed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "fetched": "copied" if source_dir is not None else "downloaded",
         },
@@ -309,38 +306,28 @@ def _agree(prompt: str) -> bool:
         return False
 
 
-def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="cpersona embedding", description="The embedding model a local service runs.")
-    commands = parser.add_subparsers(dest="command", required=True)
-    add = commands.add_parser("install", help="agree to and fetch the embedding model")
-    add.add_argument("--yes", action="store_true", help="agree without being asked")
-    add.add_argument("--from", dest="source_dir", metavar="DIR", help="take the files from DIR, not the network")
-    look = commands.add_parser("status", help="say whether the model is in place")
-    look.add_argument("--verify", action="store_true", help="also read each file's SHA-256")
-    look.add_argument("--json", action="store_true", help="print the state as JSON")
-    drop = commands.add_parser("remove", help="delete the model and the agreement")
-    drop.add_argument("--yes", action="store_true", help="delete without being asked")
-    args = parser.parse_args(argv)
+def _status_command(args) -> int:
+    found = status(verify=args.verify)
+    if args.json:
+        print(json.dumps(found))
+    else:
+        print(f"{MODEL}: {found['state']} ({found['dir']})")
+        for key in ("missing", "damaged"):
+            if found.get(key):
+                print(f"  {key}: {', '.join(found[key])}")
+    return 0 if found["state"] == "ready" else 1
 
-    if args.command == "status":
-        found = status(verify=args.verify)
-        if args.json:
-            print(json.dumps(found, indent=1))
-        else:
-            print(f"{MODEL}: {found['state']} ({found['dir']})")
-            for key in ("missing", "damaged"):
-                if found.get(key):
-                    print(f"  {key}: {', '.join(found[key])}")
-        return 0 if found["state"] == "ready" else 1
 
-    if args.command == "remove":
-        if not args.yes and not _agree(f"Delete the embedding model in {model_dir()}? [y/N] "):
-            print("Nothing was deleted. Add --yes to delete without being asked.", file=sys.stderr)
-            return 2
-        removed = remove()
-        print(f"Deleted {len(removed)} file(s)." if removed else "There was nothing to delete.")
-        return 0
+def _remove_command(args) -> int:
+    if not args.yes and not _agree(f"Delete the embedding model in {model_dir()}? [y/N] "):
+        print("Nothing was deleted. Add --yes to delete without being asked.", file=sys.stderr)
+        return 2
+    removed = remove()
+    print(f"Deleted {len(removed)} file(s)." if removed else "There was nothing to delete.")
+    return 0
 
+
+def _install_command(args) -> int:
     if args.source_dir is None:
         what = (
             f"This fetches the embedding model {MODEL} (BAAI/bge-m3 as int8 ONNX, {LICENSE} license), "
@@ -360,3 +347,21 @@ def main(argv: list[str]) -> int:
         return 1
     print(f"The embedding model is in place in {model_dir()}.")
     return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="cpersona embedding", description="The embedding model a local service runs.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("install", help="agree to and fetch the embedding model")
+    add.add_argument("--yes", action="store_true", help="agree without being asked")
+    add.add_argument("--from", dest="source_dir", metavar="DIR", help="take the files from DIR, not the network")
+    add.set_defaults(run=_install_command)
+    look = commands.add_parser("status", help="say whether the model is in place")
+    look.add_argument("--verify", action="store_true", help="also read each file's SHA-256")
+    look.add_argument("--json", action="store_true", help="print the state as JSON")
+    look.set_defaults(run=_status_command)
+    drop = commands.add_parser("remove", help="delete the model and the agreement")
+    drop.add_argument("--yes", action="store_true", help="delete without being asked")
+    drop.set_defaults(run=_remove_command)
+    args = parser.parse_args(argv)
+    return args.run(args)

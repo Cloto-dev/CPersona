@@ -141,24 +141,75 @@ def _quiet(*_):
 # --- the pinned files -------------------------------------------------------------
 
 
-def test_the_files_are_pinned_to_a_commit_and_a_digest_each():
-    assert re.fullmatch(r"[0-9a-f]{40}", em.REVISION)
-    assert {f.name for f in em.FILES} == {"model.onnx", "tokenizer.json", "sentencepiece.bpe.model"}
-    for f in em.FILES:
-        assert re.fullmatch(r"[0-9a-f]{64}", f.sha256) and f.size > 0
+def test_the_pin_is_the_one_the_model_host_lists_for_the_revision():
+    # Each size and SHA-256 is the LFS object the host's API lists for this revision
+    # (/api/models/Xenova/bge-m3/tree/<revision>); the two small files were also fetched
+    # and hashed. A new pin is read the same way and changes both places.
+    assert em.REVISION == "4de13258303883538bd53b696b452bf8099f0858"
+    assert [(f.name, f.path, f.size, f.sha256) for f in em.FILES] == [
+        (
+            "model.onnx",
+            "onnx/model_int8.onnx",
+            568_456_694,
+            "a206e10e995aa2a833924bcd725ba5dd6c3425cd34bac3cf2b5677cd2a1c51d6",
+        ),
+        (
+            "tokenizer.json",
+            "tokenizer.json",
+            17_082_821,
+            "6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790",
+        ),
+        (
+            "sentencepiece.bpe.model",
+            "sentencepiece.bpe.model",
+            5_069_051,
+            "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+        ),
+    ]
     assert em.url(em.FILES[0]) == (
         f"https://huggingface.co/Xenova/bge-m3/resolve/{em.REVISION}/onnx/model_int8.onnx"
     )
+
+
+def test_sizes_are_shown_in_whole_mebibytes():
+    assert em._mib(em.total_size()) == "563 MiB"
+    assert em._mib(7 << 18) == "2 MiB"  # 1.75 MiB rounds up
+    assert em._mib(1 << 20) == "1 MiB"
+
+
+def test_only_a_file_of_the_pinned_size_and_digest_is_complete(tmp_path):
+    path = tmp_path / "f"
+    path.write_bytes(b"abc")
+    digest = hashlib.sha256(b"abc").hexdigest()
+    assert em._complete(str(path), em.ModelFile("f", "f", 3, digest)) is True
+    for other in ("0" * 64, "f" * 64):
+        assert em._complete(str(path), em.ModelFile("f", "f", 3, other)) is False
+    assert em._complete(str(tmp_path / "absent"), em.ModelFile("f", "f", 3, digest)) is False
+
+
+def test_a_file_of_another_size_is_not_read_to_check_it(tmp_path, monkeypatch):
+    # A part of 100 MB is not hashed to learn that it is not the 568 MB file.
+    f = em.ModelFile("f", "f", 10, "0" * 64)
+    read = []
+    monkeypatch.setattr(em, "_digest", lambda path: read.append(path) or f.sha256)
+    for size in (9, 11):
+        (tmp_path / str(size)).write_bytes(b"x" * size)
+        assert em._complete(str(tmp_path / str(size)), f) is False
+    assert read == []
 
 
 # --- installing -------------------------------------------------------------------
 
 
 def test_install_fetches_each_file_and_records_the_agreement(model, host):
-    em.install(say=_quiet)
+    said = []
+    em.install(say=said.append)
+    assert not [line for line in said if "continuing" in line]
     for name, data in CONTENT.items():
         assert _placed(name) == data
     record = json.load(open(em.record_path(), encoding="utf-8"))
+    # The record's layout is read by other programs that start the service.
+    assert record["format"] == 1
     assert record["revision"] == REVISION and record["model"] == em.MODEL and record["fetched"] == "downloaded"
     assert record["files"] == {f.name: {"size": f.size, "sha256": f.sha256} for f in em.FILES}
     assert em.status(verify=True)["state"] == "ready"
@@ -182,7 +233,9 @@ def test_a_cut_fetch_is_kept_and_continued_from_where_it_stopped(model, host):
     assert os.path.getsize(os.path.join(em.model_dir(), "model.onnx.part")) == 100_000
     assert em.status()["state"] == "absent"
     host.requests.clear()
-    em.install(say=_quiet)
+    said = []
+    em.install(say=said.append)
+    assert "  continuing model.onnx from 0 MiB" in said
     assert ("/cdn/onnx/model_int8.onnx", "bytes=100000-") in host.requests
     assert _placed("model.onnx") == CONTENT["model.onnx"] and em.status(verify=True)["state"] == "ready"
 
@@ -206,12 +259,21 @@ def test_a_part_longer_than_the_file_is_started_over(model, host):
 
 
 def test_a_whole_part_left_by_a_stopped_install_is_put_in_place(model, host):
-    # Fetched to the end, then stopped before it was moved: the host has nothing more.
+    # Fetched to the end, then stopped before it was moved: nothing is asked for it.
     os.makedirs(em.model_dir())
     with open(os.path.join(em.model_dir(), "model.onnx.part"), "wb") as fh:
         fh.write(CONTENT["model.onnx"])
     em.install(say=_quiet)
-    assert (f"/test/model/resolve/{REVISION}/onnx/model_int8.onnx", "bytes=300000-") in host.requests
+    assert [p for p, _ in host.requests if p.endswith("model_int8.onnx")] == []
+    assert _placed("model.onnx") == CONTENT["model.onnx"]
+
+
+def test_a_part_as_long_as_the_file_but_wrong_is_fetched_again_whole(model, host):
+    os.makedirs(em.model_dir())
+    with open(os.path.join(em.model_dir(), "model.onnx.part"), "wb") as fh:
+        fh.write(b"w" * len(CONTENT["model.onnx"]))
+    em.install(say=_quiet)
+    assert (f"/test/model/resolve/{REVISION}/onnx/model_int8.onnx", None) in host.requests
     assert _placed("model.onnx") == CONTENT["model.onnx"]
 
 
@@ -228,6 +290,19 @@ def test_the_fetch_uses_the_users_proxy_and_certificate_settings(model, monkeypa
     monkeypatch.setattr(httpx, "Client", Client)
     em.install(say=_quiet)
     assert made and made[0]["trust_env"] is True and made[0]["follow_redirects"] is True
+    # Thirty seconds to connect, and two minutes for a read on a slow link.
+    assert made[0]["timeout"] == httpx.Timeout(30.0, read=120.0)
+
+
+def test_an_error_before_any_request_names_the_model_host(model):
+    import httpx
+
+    class Client:
+        def stream(self, *args, **kwargs):
+            raise httpx.TransportError("no route")  # raised with no request attached
+
+    with pytest.raises(em.InstallError, match=r"from 127\.0\.0\.1 failed: TransportError: no route"):
+        em.install(say=_quiet, client=Client())
 
 
 def test_a_body_that_ends_early_is_kept_and_continued(model, host):
@@ -259,8 +334,9 @@ def test_install_fetches_again_a_placed_file_that_is_damaged(model, host):
 
 def test_a_file_that_does_not_match_its_digest_is_not_put_in_place(model, host):
     host.files["tokenizer.json"] = b"y" * len(CONTENT["tokenizer.json"])
-    with pytest.raises(em.InstallError, match="did not match its SHA-256"):
+    with pytest.raises(em.InstallError, match="did not match its SHA-256") as wrong:
         em.install(say=_quiet)
+    assert f"({em.FILES[1].sha256[:12]}…); it was deleted" in str(wrong.value)
     names = os.listdir(em.model_dir())
     assert "tokenizer.json" not in names and "tokenizer.json.part" not in names
     assert em.RECORD not in names and em.status()["state"] == "absent"
@@ -269,8 +345,16 @@ def test_a_file_that_does_not_match_its_digest_is_not_put_in_place(model, host):
 def test_an_error_status_names_the_host_that_answered_it(model, host):
     host.redirect_to = f"http://localhost:{host.port}"
     host.status["sp.model"] = 503
-    with pytest.raises(em.InstallError, match=r"localhost answered HTTP 503 for sp.model"):
+    with pytest.raises(em.InstallError, match=r"localhost answered HTTP 503 for sp.model") as refused:
         em.install(say=_quiet)
+    assert str(refused.value).endswith(f"of test/model at {REVISION[:12]}")
+
+
+def test_a_body_longer_than_the_file_is_deleted_not_continued(model, host):
+    host.files["sp.model"] = CONTENT["sentencepiece.bpe.model"] + b"more"
+    with pytest.raises(em.InstallError, match="did not match its SHA-256"):
+        em.install(say=_quiet)
+    assert "sentencepiece.bpe.model.part" not in os.listdir(em.model_dir())
 
 
 def test_install_copies_and_checks_files_from_a_directory(model, host, tmp_path):
@@ -321,14 +405,21 @@ def test_the_state_tells_agreement_from_files(model, host):
     with open(os.path.join(em.model_dir(), "model.onnx"), "r+b") as fh:
         fh.truncate(10)
     assert em.status()["missing"] == ["model.onnx", "tokenizer.json"]
+    with open(os.path.join(em.model_dir(), "sentencepiece.bpe.model"), "ab") as fh:
+        fh.write(b"+")
+    assert em.status()["missing"] == ["model.onnx", "tokenizer.json", "sentencepiece.bpe.model"]
 
 
 @pytest.mark.parametrize(
     "change",
     [
+        lambda r: r.update(revision="0" * 40),
         lambda r: r.update(revision="f" * 40),
+        lambda r: r.update(model="bge-m3"),
         lambda r: r.update(model="other"),
+        lambda r: r.update(format=0),
         lambda r: r.update(format=2),
+        lambda r: r.pop("format"),
         lambda r: r["files"]["model.onnx"].update(sha256="0" * 64),
         lambda r: r["files"].pop("tokenizer.json"),
     ],
@@ -373,7 +464,7 @@ def test_install_asks_first_and_fetches_nothing_unless_agreed(model, host, monke
     # A "y" piped in is not someone agreeing at a terminal.
     code, _, _ = _run(monkeypatch, capsys, ["install"], answer="y\n", tty=False)
     assert code == 2 and host.requests == []
-    assert f"from http://127.0.0.1:{host.port}/test/model at revision {REVISION[:12]}" in out
+    assert f"from http://127.0.0.1:{host.port}/test/model at revision {REVISION[:12]}, into" in out
     code, _, _ = _run(monkeypatch, capsys, ["install"], answer="n\n")
     assert code == 2 and host.requests == [] and not os.path.exists(em.model_dir())
     code, out, _ = _run(monkeypatch, capsys, ["install"], answer="y\n")
@@ -395,6 +486,17 @@ def test_status_exits_0_only_when_ready(model, host, monkeypatch, capsys):
     os.remove(os.path.join(em.model_dir(), "model.onnx"))
     code, out, _ = _run(monkeypatch, capsys, ["status"])
     assert code == 1 and "incomplete" in out and "missing: model.onnx" in out
+
+
+def test_an_answer_that_never_comes_is_not_an_agreement(model, host, monkeypatch, capsys):
+    code, _, err = _run(monkeypatch, capsys, ["install"], answer="", tty=True)  # input() meets EOF
+    assert code == 2 and "Nothing was fetched" in err and host.requests == []
+
+
+def test_the_command_needs_a_subcommand(capsys):
+    with pytest.raises(SystemExit) as ended:
+        em.main([])
+    assert ended.value.code == 2 and "required" in capsys.readouterr().err
 
 
 def test_remove_asks_first(model, host, monkeypatch, capsys):
