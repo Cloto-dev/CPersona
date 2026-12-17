@@ -817,6 +817,9 @@ def test_a_request_none_of_which_was_run_is_sent_once_more(monkeypatch, first):
     [
         ([httpx.ConnectError("refused"), httpx.ConnectError("refused")], "did not answer"),
         ([httpx.ReadTimeout("slow")], "did not answer"),
+        ([httpx.ReadTimeout("slow")], "did not answer: slow$"),
+        # An exception without text is named by its kind, not left as a sentence that stops.
+        ([httpx.ConnectError(""), httpx.ConnectError("")], "did not answer: ConnectError$"),
         ([httpx.Response(503, json={}), httpx.Response(503, json={"error": "stopping"})], "answered 503: stopping"),
         ([httpx.Response(401, json={"error": "unauthorized"})], "answered 401: unauthorized"),
         ([httpx.Response(200, json={"results": []})], "answered 200: not as the write route answers"),
@@ -937,6 +940,8 @@ def test_a_remote_servers_redirect_is_not_followed():
         (httpx.Response(400, json={"jsonrpc": "2.0", "error": {"code": -32700}}), "answered 400, not as its write route answers"),
         (httpx.Response(200, content=b"<html>"), "answered 200, not as its write route answers"),
         (httpx.Response(401, json={"error": "unauthorized"}), "answered 401, not as its write route answers"),
+        # The route refuses with "ok": false and nothing else that is false.
+        (httpx.Response(400, json={"ok": 0, "error": "x"}), "answered 400, not as its write route answers"),
     ],
 )
 def test_an_answer_that_is_not_the_remote_routes_stops_the_run_with_what_to_check(answer, said):
@@ -974,15 +979,25 @@ def test_only_the_routes_own_refusal_is_a_request_to_send_in_halves(monkeypatch,
 def test_reading_a_row_on_a_remote_server():
     answers = {
         7: httpx.Response(200, json={"id": 7, "agent_id": AGENT, "content": "mine"}),
+        # Another agent's row, whichever way its name sorts against this one's.
+        8: httpx.Response(200, json={"id": 8, "agent_id": "another-agent", "content": "theirs"}),
         9: httpx.Response(404, json={"ok": False, "error": "No memory with that id."}),
         10: httpx.Response(403, json={"ok": False, "error": "This connection is scoped per user."}),
         11: httpx.Response(406, json={"jsonrpc": "2.0", "error": {"code": -32600}}),
         # A proxy in front of the server that has nothing at the path.
         12: httpx.Response(404, content=b"<html>Not Found</html>"),
+        13: httpx.Response(404, json={"ok": 0}),
+        # The route's own failure is not a row that is gone.
+        14: httpx.Response(500, json={"ok": False, "error": "the store is locked"}),
     }
     seen = []
     store = _remote_store(lambda request: answers[int(request.url.params["id"])], seen)
-    assert store.row(7)["content"] == "mine" and store.row(9) is None
+    assert "another-agent" < AGENT
+    assert store.row(7)["content"] == "mine" and store.row(8) is None and store.row(9) is None
+    with pytest.raises(write.WriteError, match="answered 404, not as its read API answers"):
+        store.row(13)
+    with pytest.raises(write.WriteError, match="answered 500: the store is locked$"):
+        store.row(14)
     with pytest.raises(write.WriteError, match="answered 403: This connection is scoped per user"):
         store.row(10)
     # Not a row that is gone: a server without the read API says nothing about the row.
@@ -991,6 +1006,56 @@ def test_reading_a_row_on_a_remote_server():
     with pytest.raises(write.WriteError, match="answered 404, not as its read API answers"):
         store.row(12)
     assert {(request.method, request.url.path) for request in seen} == {("GET", "/team/api/v1/memory")}
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        # The route's own failure: what it said, not the advice for a server without the route.
+        (httpx.Response(500, json={"ok": False, "error": "the store is locked"}), "answered 500: the store is locked$"),
+        # Results are taken from an answer that is a success and has one for each operation.
+        (httpx.Response(500, json={"results": [{"ok": True}]}), "answered 500: not as the write route answers$"),
+        (httpx.Response(200, json={"results": [{"ok": True}, {"ok": True}]}), "answered 200: not as the write route answers$"),
+        (httpx.Response(200, json={"results": []}), "answered 200: not as the write route answers$"),
+        # A reason that is not text is not quoted.
+        (httpx.Response(500, json={"ok": False, "error": {"code": 5}}), "answered 500: not as the write route answers$"),
+    ],
+)
+def test_a_remote_answer_of_the_route_that_is_not_a_success_stops_the_run(answer, said):
+    with pytest.raises(write.WriteError, match=said) as raised:
+        _remote_store(answer).send([{"op": "delete", "memory_id": 1}], False)
+    assert not isinstance(raised.value, write.NotRun)
+    assert "CPERSONA_DASHBOARD_REMOTE" not in str(raised.value)
+
+
+def test_a_remote_refusal_whose_reason_is_not_text_is_sent_in_halves_without_quoting_it():
+    with pytest.raises(write.NotRun, match="does not take it: bad request$"):
+        _remote_store(httpx.Response(400, json={"ok": False, "error": {"code": 5}})).send([{"op": "delete", "memory_id": 1}], False)
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (httpx.ConnectError("connection refused"), "the server did not answer: connection refused$"),
+        (httpx.ReadTimeout(""), "the server did not answer: ReadTimeout$"),
+    ],
+)
+def test_a_remote_server_that_does_not_answer_stops_the_run(error, said):
+    def handle(request):
+        raise error
+
+    with pytest.raises(write.WriteError, match=said):
+        _remote_store(handle).send([{"op": "delete", "memory_id": 1}], False)
+
+
+@pytest.mark.asyncio
+async def test_a_remote_server_that_is_not_named_ends_the_command_before_anything_is_read(stage, monkeypatch):
+    monkeypatch.setattr(cli, "_store", _COMMANDS_STORE)
+    monkeypatch.delenv("CPERSONA_REMOTE_URL", raising=False)
+    monkeypatch.setenv("CPERSONA_AUTH_TOKEN", TOKEN)
+    stage.files(a=_note("A."))
+    code, printed = await stage.run("--remote")
+    assert code == 2 and "not the server's https address" in printed and "Traceback" not in printed
 
 
 class _AppTransport(httpx.BaseTransport):

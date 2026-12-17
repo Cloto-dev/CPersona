@@ -760,6 +760,11 @@ def _said(answer) -> str | None:
     return said if isinstance(said, str) and said else None
 
 
+def _reason(error: Exception) -> str:
+    """What went wrong, in words: an exception is always true, its text may be empty."""
+    return str(error) or type(error).__name__
+
+
 class ServiceStore(ApiStore):
     """``db_path``'s local service, for ``agent_id``'s records.
 
@@ -819,7 +824,7 @@ class ServiceStore(ApiStore):
         except service.ServiceError as error:
             raise WriteError(f"the CPersona service for {self.db_path} could not be used: {error}") from None
         except httpx.HTTPError as error:
-            raise WriteError(f"the CPersona service did not answer: {error or type(error).__name__}") from None
+            raise WriteError(f"the CPersona service did not answer: {_reason(error)}") from None
         try:
             return response.status_code, response.json()
         except ValueError:
@@ -870,7 +875,7 @@ class RemoteStore(ApiStore):
             with httpx.Client(timeout=REQUEST_TIMEOUT_SECS, follow_redirects=False, transport=self._transport) as http:
                 response = http.request(method, url, headers={"Authorization": f"Bearer {self._token}"}, **request)
         except httpx.HTTPError as error:
-            raise WriteError(f"the server did not answer: {error or type(error).__name__}") from None
+            raise WriteError(f"the server did not answer: {_reason(error)}") from None
         if response.is_redirect:
             raise WriteError(
                 f"the server answered {response.status_code} with another address, which is not followed: the token "
