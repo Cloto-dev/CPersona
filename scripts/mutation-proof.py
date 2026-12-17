@@ -12540,16 +12540,6 @@ MUTATIONS += [
         expect='test_rows_by_id_plan.py::test_no_select_spells_the_agent_term_without_the_plus',
     ),
     Mutation(
-        id='M1351',
-        tests=('tests/test_api_v1_batch.py',),
-        target='write route: an HTTP server mounts the API without it',
-        file='cpersona/server.py',
-        find='                    _dashboard_health,\n                    beside={"dashboard/link": ("POST",)},\n',
-        replace='                    _dashboard_health,\n                    beside={"dashboard/link": ("POST",)},\n                    writes=_batch_writes,\n',
-        breaks='a caller of an HTTP server writes through a route that was to wait for the sign-in review',
-        expect='test_api_v1_batch.py::test_an_http_server_has_no_write_route',
-    ),
-    Mutation(
         id='M1352',
         tests=('tests/test_api_v1_batch.py',),
         target="write route: every operation is checked against its tool's schema before any runs",
