@@ -187,7 +187,14 @@ def test_bug_951_the_windows_launcher_opens_the_log_the_relay_named(monkeypatch,
 # leave, so a relay run from such a job could not start the service at all.
 
 
-def _refused(winerror=detach.ERROR_ACCESS_DENIED):
+# The values Windows defines: CREATE_BREAKAWAY_FROM_JOB in the process creation
+# flags, ERROR_ACCESS_DENIED in the system error codes. Written out here, so that a
+# wrong constant in cpersona/detach.py fails these tests instead of agreeing with them.
+BREAKAWAY = 0x01000000
+ACCESS_DENIED = 5
+
+
+def _refused(winerror=ACCESS_DENIED):
     e = PermissionError(13, "Access is denied")
     e.winerror = winerror  # set by Windows itself; absent on other systems
     return e
@@ -196,7 +203,7 @@ def _refused(winerror=detach.ERROR_ACCESS_DENIED):
 def test_bug_1064_start_outside_job_asks_to_leave_first():
     seen = []
     assert detach.start_outside_job(lambda f: seen.append(f) or "started", 0x8) == ("started", True)
-    assert seen == [0x8 | detach.CREATE_BREAKAWAY_FROM_JOB]
+    assert seen == [0x8 | BREAKAWAY]
 
 
 def test_bug_1064_start_outside_job_starts_inside_a_job_that_refuses():
@@ -204,12 +211,27 @@ def test_bug_1064_start_outside_job_starts_inside_a_job_that_refuses():
 
     def start(flags):
         seen.append(flags)
-        if flags & detach.CREATE_BREAKAWAY_FROM_JOB:
+        if flags & BREAKAWAY:
             raise _refused()
         return "started"
 
     assert detach.start_outside_job(start, 0x8) == ("started", False)
-    assert seen == [0x8 | detach.CREATE_BREAKAWAY_FROM_JOB, 0x8]
+    assert seen == [0x8 | BREAKAWAY, 0x8]
+
+
+def test_bug_1064_the_retry_does_not_ask_to_leave_even_when_the_caller_did():
+    # A caller that passes the flag itself must not turn the retry into the same
+    # refused request, nor have the flag added a second time.
+    seen = []
+
+    def start(flags):
+        seen.append(flags)
+        if flags & BREAKAWAY:
+            raise _refused()
+        return "started"
+
+    assert detach.start_outside_job(start, 0x8 | BREAKAWAY) == ("started", False)
+    assert seen == [0x8 | BREAKAWAY, 0x8]
 
 
 @pytest.mark.parametrize(
@@ -227,7 +249,7 @@ def test_bug_1064_start_outside_job_retries_only_the_refusal_to_leave(error):
     with pytest.raises(OSError) as raised:
         detach.start_outside_job(start, 0x8)
     assert raised.value is error
-    assert seen == [0x8 | detach.CREATE_BREAKAWAY_FROM_JOB]
+    assert seen == [0x8 | BREAKAWAY]
 
 
 def _windows_relay(monkeypatch, refuse):
@@ -239,7 +261,7 @@ def _windows_relay(monkeypatch, refuse):
 
     def run(args, **kwargs):
         calls.append(kwargs["creationflags"])
-        if refuse and kwargs["creationflags"] & detach.CREATE_BREAKAWAY_FROM_JOB:
+        if refuse and kwargs["creationflags"] & BREAKAWAY:
             raise _refused()
         return service.subprocess.CompletedProcess(args, 0, stdout="4242\n", stderr="")
 
@@ -251,7 +273,7 @@ def test_bug_1064_a_relay_in_a_job_that_refuses_starts_the_service_inside_it(mon
     calls = _windows_relay(monkeypatch, refuse=True)
     with caplog.at_level(logging.WARNING, logger="cpersona-relay"):
         assert service._spawn({}, str(tmp_path / "s.log")).pid == 4242
-    assert calls == [0x08000000 | detach.CREATE_BREAKAWAY_FROM_JOB, 0x08000000]
+    assert calls == [0x08000000 | BREAKAWAY, 0x08000000]
     # Such a service stops when the client's job closes, which is worth a line in
     # the client's log: the next use starts it again, but not without a delay.
     assert any("stops when the job closes" in r.getMessage() for r in caplog.records), caplog.text
@@ -261,7 +283,7 @@ def test_bug_1064_a_relay_that_may_leave_says_nothing_about_the_job(monkeypatch,
     calls = _windows_relay(monkeypatch, refuse=False)
     with caplog.at_level(logging.WARNING, logger="cpersona-relay"):
         assert service._spawn({}, str(tmp_path / "s.log")).pid == 4242
-    assert calls == [0x08000000 | detach.CREATE_BREAKAWAY_FROM_JOB]
+    assert calls == [0x08000000 | BREAKAWAY]
     assert "job" not in caplog.text
 
 
@@ -276,7 +298,7 @@ def test_bug_1064_the_launcher_starts_the_service_inside_a_job_that_refuses(monk
     class Popen:
         def __init__(self, argv, **kwargs):
             tried.append(kwargs["creationflags"])
-            if refuse and kwargs["creationflags"] & detach.CREATE_BREAKAWAY_FROM_JOB:
+            if refuse and kwargs["creationflags"] & BREAKAWAY:
                 kwargs["stdout"].close()
                 raise _refused()
             kwargs["stdout"].close()
@@ -292,7 +314,7 @@ def test_bug_1064_the_launcher_starts_the_service_inside_a_job_that_refuses(monk
     exec(args[-1], {"__builtins__": {**vars(builtins), "__import__": import_}})
     assert capsys.readouterr().out.strip() == "777"
     assert started == [service._service_argv()]
-    leave = 0x8 | 0x200 | detach.CREATE_BREAKAWAY_FROM_JOB
+    leave = 0x8 | 0x200 | BREAKAWAY
     assert tried == ([leave, 0x8 | 0x200] if refuse else [leave])
 
 

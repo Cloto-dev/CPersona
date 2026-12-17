@@ -31,7 +31,7 @@ T = TypeVar("T")
 
 def start_outside_job(start: Callable[[int], T], flags: int) -> tuple[T, bool]:
     """Call ``start`` with ``flags`` plus ``CREATE_BREAKAWAY_FROM_JOB``. If the job
-    refuses to let the process leave, call it again with ``flags`` alone, so the
+    refuses to let the process leave, call it again with that flag removed, so the
     process starts inside the job.
 
     Returns what ``start`` returned and whether the process left the job. Any other
@@ -42,4 +42,4 @@ def start_outside_job(start: Callable[[int], T], flags: int) -> tuple[T, bool]:
     except OSError as e:
         if getattr(e, "winerror", None) != ERROR_ACCESS_DENIED:
             raise
-    return start(flags), False
+    return start(flags & ~CREATE_BREAKAWAY_FROM_JOB), False
