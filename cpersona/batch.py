@@ -28,6 +28,7 @@ embedding is computed.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Awaitable, Callable
 
 from cpersona import session
@@ -131,14 +132,28 @@ async def run(
     return 200, {"ok": True, "dry_run": dry_run, "results": results}
 
 
+def _shown(text: str) -> str:
+    """A caller's text as a log line may hold it: a control, format or line-separator
+    character is written as its escape, so the text cannot start a line of its own
+    or move a terminal's cursor. Every other character is kept as it is.
+    """
+    return "".join(
+        char.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(char)[0] == "C" or unicodedata.category(char) in ("Zl", "Zp")
+        else char
+        for char in text
+    )
+
+
 def summary(payload, status: int, answer: dict, client: str = "") -> str:
     """One line for the server's log about a request: who sent how many operations of
-    which kind, and how they were answered. No text of any record is in it.
+    which kind, and how they were answered. No text of any record is in it, and the
+    agent and client names are written so that they cannot forge another line.
 
     A tool call is logged by the MCP server without its name; a request here carries
     up to MAX_OPS writes, so its line says what they were.
     """
-    who = f"client {client}" if client else "the server's token"
+    who = f"client {_shown(client)}" if client else "the server's token"
     if status != 200:
         return f"{who}: refused with {status}; nothing was run"
     ops = payload["ops"]
@@ -146,4 +161,4 @@ def summary(payload, status: int, answer: dict, client: str = "") -> str:
     results = answer["results"]
     done = sum(result.get("ok") is True for result in results)
     trial = " as a dry run" if answer.get("dry_run") else ""
-    return f"{who}: agent {payload['agent_id']}, {len(ops)} operations ({kinds}){trial}; {done} answered ok, {len(results) - done} not"
+    return f"{who}: agent {_shown(payload['agent_id'])}, {len(ops)} operations ({kinds}){trial}; {done} answered ok, {len(results) - done} not"

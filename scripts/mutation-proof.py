@@ -16515,6 +16515,16 @@ MUTATIONS += [
         breaks='every HTTP server takes batches of writes after an upgrade',
         expect='test_api_v1_batch.py::test_the_write_route_is_off_unless_set',
     ),
+    Mutation(
+        id='M1830',
+        tests=('tests/test_api_v1_batch.py',),
+        target='write route — the log line escapes the agent a request names',
+        file='cpersona/batch.py',
+        find="agent {_shown(payload['agent_id'])}",
+        replace="agent {payload['agent_id']}",
+        breaks='a request whose agent holds a newline adds a forged line to the server log',
+        expect='test_api_v1_batch.py::test_a_request_cannot_add_a_line_to_the_servers_log',
+    ),
 ]
 
 

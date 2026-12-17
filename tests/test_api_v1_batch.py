@@ -462,6 +462,36 @@ def test_the_log_line_counts_only_a_true_ok_and_takes_any_answer():
     assert batch.summary(payload, 200, answer).endswith("3 operations (delete 3); 1 answered ok, 2 not")
 
 
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("x\n2026-12-18 10:00:00 cpersona.acl WARNING: ACL denial", "x\\n2026-12-18 10:00:00 cpersona.acl WARNING: ACL denial"),
+        ("x\r\x1b[31m", "x\\r\\x1b[31m"),
+        ("a\u2028b\u2029c", "a\\u2028b\\u2029c"),
+        ("a\u202eb", "a\\u202eb"),
+        ("記憶の係", "記憶の係"),
+    ],
+)
+def test_the_log_line_cannot_be_forged_through_a_name(name, shown):
+    # The agent comes from the request, and the client from the access table: a
+    # control, format or line-separator character in either is written as its
+    # escape, and the line stays one line. Other characters are kept.
+    answer = {"ok": True, "dry_run": False, "results": [{"ok": False, "error": "refused"}]}
+    line = batch.summary({"agent_id": name, "ops": [{"op": "delete", "memory_id": 1}]}, 200, answer, name)
+    assert line == f"client {shown}: agent {shown}, 1 operations (delete 1); 0 answered ok, 1 not"
+    assert len(line.splitlines()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_cannot_add_a_line_to_the_servers_log(db, caplog):
+    caplog.set_level(logging.INFO, logger="cpersona.server")
+    forged = "x\n2026-12-18 10:00:00,000 cpersona.acl WARNING: ACL denial: client=admin"
+    body = {"agent_id": forged, "ops": [{"op": "delete", "memory_id": 999999}]}
+    assert (await _send(_apps()["remote"], body)).status_code == 200
+    (line,) = [record.getMessage() for record in caplog.records if record.getMessage().startswith("write route: ")]
+    assert len(line.splitlines()) == 1 and "agent x\\n2026-12-18" in line
+
+
 def test_the_log_line_names_the_client_that_sent_the_request():
     answer = {"ok": True, "dry_run": False, "results": [{"ok": True}, {"ok": False, "error": "locked"}]}
     payload = {"agent_id": AGENT, "ops": [{"op": "update", "memory_id": 1, "content": "x"}, {"op": "delete", "memory_id": 2}]}
