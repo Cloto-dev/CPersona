@@ -5156,19 +5156,11 @@ def _build_local_service_app(
             # A client that proves this connection would send its request to a
             # service about to close it.
             return JSONResponse({"service": "cpersona", "stopping": True}, status_code=503)
-        refused = JSONResponse({"error": f"the body is a nonce of {service_proof.NONCE_BYTES} bytes"}, status_code=400)
-        # Asked without the token: the body is read only when its declared length is
-        # the nonce's, so no more than that is ever read, and only for a short time,
-        # so what sends the head and holds back the body cannot hold the service
-        # (which waits for the requests it runs before it stops).
-        if request.headers.get("content-length") != str(service_proof.NONCE_BYTES):
-            return refused
+        # Asked without the token, so read only as far as a nonce, and only briefly.
         try:
-            nonce = await asyncio.wait_for(request.body(), service_proof.BODY_WAIT_SECS)
-        except asyncio.TimeoutError:
-            return JSONResponse({"error": "the nonce did not come in time"}, status_code=408)
-        if len(nonce) != service_proof.NONCE_BYTES:
-            return refused
+            nonce = await service_proof.read_nonce(request.headers.get("content-length"), request.body)
+        except service_proof.Refused as e:
+            return JSONResponse({"error": e.message}, status_code=e.status)
         return PlainTextResponse(service_proof.answer(token, nonce, port))
 
     async def mcp(scope, receive, send):

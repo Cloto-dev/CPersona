@@ -1,11 +1,13 @@
-"""The shared record and lock helpers (cpersona/_vendored_mcp_common/resident.py)
-on the paths only Windows takes, and the values the local service gives them.
+"""The shared helpers of a local service (cpersona/_vendored_mcp_common/): the
+record and lock helpers on the paths only Windows takes, the values the local
+service gives them, and the proof question as any server reads it.
 
 On macOS and Linux taking the start lock waits inside the system call and never
 fails, and a record is never refused its replacement, so the retry loops below are
 driven with a clock and a refusal the test controls.
 """
 
+import asyncio
 import contextlib
 import os
 import types
@@ -13,7 +15,7 @@ import types
 import pytest
 
 from cpersona import checks, config, service
-from cpersona._vendored_mcp_common import fileperms, resident
+from cpersona._vendored_mcp_common import fileperms, resident, service_proof
 
 
 class _Clock:
@@ -126,3 +128,43 @@ def test_a_service_withdraws_only_the_record_holding_its_token(tmp_path):
     with pytest.raises(resident.UnusableRecord):
         resident.withdraw_record(path, "mine")
     assert os.path.exists(path)
+
+
+def _body(data, delay=0.0):
+    reads = []
+
+    async def read():
+        reads.append(len(data))
+        await asyncio.sleep(delay)
+        return data
+
+    return read, reads
+
+
+@pytest.mark.asyncio
+async def test_a_proof_question_is_read_as_far_as_its_nonce(monkeypatch):
+    nonce = os.urandom(service_proof.NONCE_BYTES)
+    read, reads = _body(nonce)
+    assert await service_proof.read_nonce(str(service_proof.NONCE_BYTES), read) == nonce
+    # Another declared length, or none, is refused before the body is read.
+    for declared in (None, "", "31", "33", "032", "999999999"):
+        read, reads = _body(nonce)
+        with pytest.raises(service_proof.Refused) as refused:
+            await service_proof.read_nonce(declared, read)
+        assert (refused.value.status, reads) == (400, []), declared
+        assert refused.value.message == f"the body is a nonce of {service_proof.NONCE_BYTES} bytes"
+    # A body that is not the length it declared is refused once read.
+    for body in (nonce[:-1], nonce + b"x"):
+        read, reads = _body(body)
+        with pytest.raises(service_proof.Refused) as refused:
+            await service_proof.read_nonce(str(service_proof.NONCE_BYTES), read)
+        assert refused.value.status == 400 and reads == [len(body)]
+
+
+@pytest.mark.asyncio
+async def test_a_proof_question_whose_nonce_is_held_back_is_given_up_on(monkeypatch):
+    monkeypatch.setattr(service_proof, "BODY_WAIT_SECS", 0.05)
+    read, _ = _body(os.urandom(service_proof.NONCE_BYTES), delay=5.0)
+    with pytest.raises(service_proof.Refused) as refused:
+        await asyncio.wait_for(service_proof.read_nonce(str(service_proof.NONCE_BYTES), read), 2.0)
+    assert (refused.value.status, refused.value.message) == (408, "the nonce did not come in time")
