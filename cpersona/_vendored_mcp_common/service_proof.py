@@ -23,10 +23,11 @@ elsewhere.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 
 import httpcore
 import httpx
@@ -61,6 +62,40 @@ def answer(token: str, nonce: bytes, port: int) -> str:
     """The proof the service holding ``token`` gives for ``nonce`` on ``port`` (hex)."""
     key = hmac.new(token.encode("utf-8"), _KEY_LABEL, hashlib.sha256).digest()
     return hmac.new(key, _framed(_PROOF_LABEL, nonce, str(port).encode("ascii")), hashlib.sha256).hexdigest()
+
+
+
+class Refused(Exception):
+    """A proof question the service does not answer: it answers ``status`` with
+    ``message`` instead."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+async def read_nonce(content_length: str | None, read_body: Callable[[], Awaitable[bytes]]) -> bytes:
+    """The nonce of a proof question, read through ``read_body``.
+
+    The service's side of the proof, whatever server it runs on: it passes the
+    request's Content-Length header and a call that reads the request's body, and
+    answers the nonce with :func:`answer`, or a :class:`Refused` with its status
+    and message. The question is asked without the token, so the body is read only
+    when its declared length is the nonce's, and so no more than that is ever read,
+    and only for ``BODY_WAIT_SECS``: what sends the head and holds back the body
+    cannot hold the service, which waits for the requests it runs before it stops.
+    """
+    refused = Refused(400, f"the body is a nonce of {NONCE_BYTES} bytes")
+    if content_length != str(NONCE_BYTES):
+        raise refused
+    try:
+        nonce = await asyncio.wait_for(read_body(), BODY_WAIT_SECS)
+    except asyncio.TimeoutError:
+        raise Refused(408, "the nonce did not come in time") from None
+    if len(nonce) != NONCE_BYTES:
+        raise refused
+    return nonce
 
 
 class ProofFailed(httpcore.ConnectError):

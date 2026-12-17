@@ -10,6 +10,9 @@ same proof):
 
 - :mod:`mcp_common.fileperms` — owner-only files, directories and lock files
   (``open_private`` / ``makedirs_private`` / ``open_lock`` / ``read_private``).
+- :mod:`mcp_common.listen` — the loopback sockets a local service listens on:
+  one port held on 127.0.0.1 and on ::1, taken for itself on Windows
+  (``loopback`` / ``open_socket``).
 - :mod:`mcp_common.resident` — the record, the start lock and the liveness lock
   through which processes find a local service (``load_record`` /
   ``write_record`` / ``start_lock`` / ``hold_liveness`` / ``liveness_held``).

@@ -66,7 +66,7 @@ from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient  # no
 from cpersona._vendored_mcp_common.mcp_utils import ToolRegistry, install_mgp_validation_filter
 from cpersona._vendored_mcp_common.validation import validate_int, validate_str
 
-from cpersona import listen
+from cpersona._vendored_mcp_common import listen
 from cpersona import service
 from cpersona._vendored_mcp_common import service_proof
 from cpersona import session
@@ -5156,19 +5156,11 @@ def _build_local_service_app(
             # A client that proves this connection would send its request to a
             # service about to close it.
             return JSONResponse({"service": "cpersona", "stopping": True}, status_code=503)
-        refused = JSONResponse({"error": f"the body is a nonce of {service_proof.NONCE_BYTES} bytes"}, status_code=400)
-        # Asked without the token: the body is read only when its declared length is
-        # the nonce's, so no more than that is ever read, and only for a short time,
-        # so what sends the head and holds back the body cannot hold the service
-        # (which waits for the requests it runs before it stops).
-        if request.headers.get("content-length") != str(service_proof.NONCE_BYTES):
-            return refused
+        # Asked without the token, so read only as far as a nonce, and only briefly.
         try:
-            nonce = await asyncio.wait_for(request.body(), service_proof.BODY_WAIT_SECS)
-        except asyncio.TimeoutError:
-            return JSONResponse({"error": "the nonce did not come in time"}, status_code=408)
-        if len(nonce) != service_proof.NONCE_BYTES:
-            return refused
+            nonce = await service_proof.read_nonce(request.headers.get("content-length"), request.body)
+        except service_proof.Refused as e:
+            return JSONResponse({"error": e.message}, status_code=e.status)
         return PlainTextResponse(service_proof.answer(token, nonce, port))
 
     async def mcp(scope, receive, send):
@@ -5278,7 +5270,7 @@ def _hold_service_liveness() -> None:
 async def _run_local_service():
     """Run the local service that stdio clients relay to (cpersona/service.py).
 
-    It listens on a port it binds itself, on 127.0.0.1 and ::1 (cpersona/listen.py),
+    It listens on a port it binds itself, on 127.0.0.1 and ::1 (cpersona/_vendored_mcp_common/listen.py),
     and records itself once it does (service.advertise), so no other process ever
     holds the port between being told it and listening there. The record is removed as it
     ends. A service that cannot record itself does not serve: no relay would

@@ -15854,7 +15854,7 @@
       "severity": "MEDIUM",
       "discovered": "2026-12-08T00:00:00Z",
       "version": "2.7.0a1",
-      "file": "cpersona/listen.py",
+      "file": "cpersona/_vendored_mcp_common/listen.py",
       "pattern": "bug-985: on Windows the port is taken for this socket alone",
       "expected": "present",
       "status": "fixed",
