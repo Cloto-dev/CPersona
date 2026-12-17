@@ -420,9 +420,7 @@ def withdraw(key: str, token: str) -> None:
     # A record left behind is no harm: a relay asks the liveness lock before it
     # follows one. So nothing here keeps the service from ending.
     try:
-        info = _load_info(key)
-        if info is not None and hmac.compare_digest(info["token"].encode("utf-8"), token.encode("utf-8")):
-            os.remove(_info_path(key))
+        resident.withdraw_record(_info_path(key), token)
     except (_UnusableRecord, OSError) as e:
         logger.warning("the service record %s was not removed: %s", _info_path(key), e)
 

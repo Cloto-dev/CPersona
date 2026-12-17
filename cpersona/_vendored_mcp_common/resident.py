@@ -12,7 +12,8 @@ All in a directory only this user can enter (``fileperms.makedirs_private``):
 
 ``<name>.json``   the record: at least the port the service bound, its process id
                   and the token clients send. The service writes it once it is
-                  listening (:func:`write_record`) and removes it as it ends.
+                  listening (:func:`write_record`) and removes it as it ends
+                  (:func:`withdraw_record`).
 ``<name>.lock``   held while a client finds or starts the service
                   (:func:`start_lock`), so two clients do not start two services.
 ``<name>.alive``  held by the service for as long as it runs
@@ -27,6 +28,7 @@ belong to anything).
 from __future__ import annotations
 
 import contextlib
+import hmac
 import json
 import os
 import tempfile
@@ -82,6 +84,22 @@ def write_record(path: str, info: dict) -> None:
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
+
+
+
+def withdraw_record(path: str, token: str) -> None:
+    """Remove the record at ``path`` if it is the one holding ``token``.
+
+    Called by a service as it ends, with the token it wrote. No other service can
+    have written the record since, as none starts while this one holds the
+    liveness lock; a record holding another token is still not this service's to
+    remove. Raises :class:`UnusableRecord` or ``OSError`` when the record cannot be
+    read or removed. A record left behind is no harm, since clients ask the
+    liveness lock before they follow one, so a caller logs this and ends anyway.
+    """
+    info = load_record(path)
+    if info is not None and hmac.compare_digest(info["token"].encode("utf-8"), token.encode("utf-8")):
+        os.remove(path)
 
 
 def replace_file(src: str, dst: str, wait: float = 1.0) -> None:

@@ -109,3 +109,20 @@ def test_the_owned_paths_of_a_store_whose_path_sorts_after_memory_are_listed(mon
     assert "memories.db" > ":memory:"
     owned = {p.path for p in checks.owned_paths()}
     assert {"memories.db", "memories.db-wal", "memories.db-shm"} <= owned
+
+
+def test_a_service_withdraws_only_the_record_holding_its_token(tmp_path):
+    path = str(tmp_path / "k.json")
+    resident.withdraw_record(path, "mine")  # none yet: nothing to remove
+    resident.write_record(path, {"port": 4321, "pid": os.getpid(), "token": "mine"})
+    resident.withdraw_record(path, "someone-else")
+    assert resident.load_record(path)["token"] == "mine"
+    resident.withdraw_record(path, "mine")
+    assert resident.load_record(path) is None
+    # A record that cannot be read is reported to the caller, which logs it.
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("not a record")
+    os.chmod(path, 0o600)
+    with pytest.raises(resident.UnusableRecord):
+        resident.withdraw_record(path, "mine")
+    assert os.path.exists(path)
