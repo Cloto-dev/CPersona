@@ -4,9 +4,9 @@
   `CPERSONA_LOCAL_SERVICE=off` keeps the old in-process server until 2.7.0b1,
   which removes it.
 - **Scope**: how a stdio launch finds or starts the one server for its store, what
-  that server accepts, and when it stops. The versioned `/api/v1` the dashboard
-  and command line will share, and the browser sign-in, are later steps of 2.7
-  ([below](#what-is-not-here-yet)).
+  that server accepts, and when it stops; from 2.7.0a2 also the versioned
+  `/api/v1` it serves and the dashboard's sign-in. What 2.7 has not added yet is
+  [below](#what-is-not-here-yet).
 - **Code**: `cpersona/service.py` (the relay side), `cpersona/entry.py` (the
   command), the `local-service` transport in `cpersona/server.py`.
 
@@ -366,7 +366,7 @@ first is `cpersona import --write`
   argument reaches this: a tool called by its name always writes.
 - **Only the local service has it.** An HTTP server mounts the same API without
   the route, so the path is `404` there: a write route on a public address waits
-  for the review of the sign-in in 2.7.0a3. Any other method on the route is
+  for a review of how its callers sign in. Any other method on the route is
   `405`.
 - **Embeddings are computed as each record is written**, as `store` computes
   them. A record can be found when its request returns, and a sender paces
@@ -460,8 +460,10 @@ the key 2.7.0a1 used for the same store (a hash of the path and the version)
 
 ## What is not here yet
 
-- **2.7.0a3**: one browser sign-in for the local service and remote servers, and
-  with its review the [write route](#the-write-route) on an HTTP server.
+- **Not yet in a release**: the [write route](#the-write-route) on an HTTP server,
+  which waits for a review of how its callers sign in. The browser sign-in it was
+  planned with, a one-time link for the local service and remote servers alike,
+  comes in 2.7.0a2 ([the dashboard](#the-dashboard)).
 - **2.7.0b1**: the in-process stdio server and `CPERSONA_LOCAL_SERVICE` are removed,
   with `open_dashboard` and the dashboard's own server and sign-in.
 - Not planned for 2.7: registering the service with the operating system's service
