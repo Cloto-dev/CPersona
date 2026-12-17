@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/importing.md@blob:6ed7e0307f0a99a971736d58f944a79a8c76b7e6 -->
+<!-- i18n-source: docs/importing.md@blob:49582d5d5e912f73539111f66817db24e8d26449 -->
 
 # ファイルとほかのツールの記憶の取り込み { #bringing-in-files-and-other-tools-memories }
 
@@ -36,9 +36,12 @@ CPersona の主たる設計の中心は、会話から蓄積される記憶で�
 cpersona import <folder> --profile claude-code-auto-memory
 cpersona import <folder> --profile <name> --write --agent <agent_id> --dry-run
 cpersona import <folder> --profile <name> --write --agent <agent_id> --out run.jsonl
+cpersona import <folder> --profile <name> --write --agent <agent_id> --remote --out run.jsonl
 ```
 
 `--write` はローカルサービス ([書き込みルート](LOCAL_SERVICE_DESIGN.md#the-write-route)) を経由してレコードをストアに送信するため、レコードはそのストア自身の設定で埋め込み処理されます。対象のストアは `--db` で指定されたもの、未指定の場合は `CPERSONA_DB_PATH`、それもなければサーバーが開いている唯一のストアとなります。複数のストアがある場合、コマンドは推測せず、どれを使用するかを尋ねます。サービスが必要とする設定はクライアントの利用時に判明するため、クライアントがそのサービス経由でストアを 1 度使用している必要があります。`--dry-run` は書き込みによって何が行われるかをストアに問い合わせますが、ストアもレコードファイルも一切変更しません。
+
+`--remote` は `--write` と `--remove` を、このマシンのストアではなく、`CPERSONA_AUTH_TOKEN` を用いて `CPERSONA_REMOTE_URL` ([stdio プロキシ](http.md#connect-clients)に渡すのと同じ https MCP アドレス) のサーバーに送信します。サーバーは自身の設定でレコードを埋め込み処理します。リモートダッシュボード (`CPERSONA_DASHBOARD_REMOTE`) を提供しているときに書き込みを受け付け、各書き込みは同じトークンでその MCP エンドポイントが受け付けるツール呼び出しと同じです。トークンは https アドレスにのみ送信され、リダイレクトには追従しません。レコードファイルにはサーバーがアドレスで記載されるため、別のストアに対する後続の実行ではそのファイルが拒否されます。
 
 プロファイルには 2 つのモードのいずれかが設定されており、`--mode` で上書きできます。両者は、後続の実行で変更できる内容が異なります。
 

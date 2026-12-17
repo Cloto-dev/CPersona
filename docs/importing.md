@@ -57,6 +57,7 @@ reads and reports, and writes nothing.
 cpersona import <folder> --profile claude-code-auto-memory
 cpersona import <folder> --profile <name> --write --agent <agent_id> --dry-run
 cpersona import <folder> --profile <name> --write --agent <agent_id> --out run.jsonl
+cpersona import <folder> --profile <name> --write --agent <agent_id> --remote --out run.jsonl
 ```
 
 `--write` sends the records to the store through its local service
@@ -67,6 +68,15 @@ command asks which and does not guess. A client must have used the store through
 its service once, since that is how the settings a service needs are known.
 `--dry-run` asks the store what the write would do and changes nothing: not the
 store, and not the records file.
+
+`--remote` sends `--write` and `--remove` to the server at `CPERSONA_REMOTE_URL`
+(its https MCP address, as the [stdio proxy](http.md#connect-clients) is given it) with
+`CPERSONA_AUTH_TOKEN`, instead of to a store on this machine. The server embeds
+the records with its own settings. It takes writes when it serves the remote
+dashboard (`CPERSONA_DASHBOARD_REMOTE`), and each one is the tool call its MCP
+endpoint would take from the same token. The token goes only to an https address,
+and a redirect is not followed. A records file names the server by its address,
+so a later run against another store refuses it.
 
 A profile sets one of two modes, and `--mode` overrides it. They differ in what a
 later run may change:

@@ -325,10 +325,11 @@ on the service serves the dashboard.
 
 ## The write route
 
-From 2.7.0a2 the local service also takes several writes in one request:
-`POST /api/v1/batch` (`cpersona/batch.py`). It is for a program that brings many
-records into a store, which would otherwise make one tool call for each. The
-first is `cpersona import --write`
+From 2.7.0a2 the local service also takes several writes in one request, and so
+does an HTTP server that serves the remote dashboard: `POST /api/v1/batch`
+(`cpersona/batch.py`). It is for a program that brings many records into a store,
+which would otherwise make one tool call for each. The first is
+`cpersona import --write`
 ([operations](operations.md#bringing-in-memories-another-tool-keeps-as-files)).
 
 ```json
@@ -364,10 +365,17 @@ first is `cpersona import --write`
   get. An `update` or a `delete` answers `would_update_id` or `would_delete_id`,
   or says why the row cannot be changed. No embedding is computed. No tool
   argument reaches this: a tool called by its name always writes.
-- **Only the local service has it.** An HTTP server mounts the same API without
-  the route, so the path is `404` there: a write route on a public address waits
-  for a review of how its callers sign in. Any other method on the route is
-  `405`.
+- **An HTTP server has it with its read API**: when the remote dashboard is on
+  (`CPERSONA_DASHBOARD_REMOTE`), behind the bearer check in front of its MCP
+  endpoint. Each operation is the tool call that endpoint would take from the
+  same caller: with an access table, under the grants of the client the token
+  names, and for a client scoped per user (`per_subject`), on that person's own
+  records (`"agent_id": "@me"`). A caller therefore writes nothing here that it
+  could not write through the tools. A browser's dashboard session does not reach
+  the route, and a request whose `Origin` names another site is refused (`403`).
+  On a server without the remote dashboard the path is the MCP endpoint's.
+  `cpersona import --write --remote` writes there. Any other method on the route
+  is `405`.
 - **Embeddings are computed as each record is written**, as `store` computes
   them. A record can be found when its request returns, and a sender paces
   itself by the size of its batches.
@@ -460,10 +468,6 @@ the key 2.7.0a1 used for the same store (a hash of the path and the version)
 
 ## What is not here yet
 
-- **Not yet in a release**: the [write route](#the-write-route) on an HTTP server,
-  which waits for a review of how its callers sign in. The browser sign-in it was
-  planned with, a one-time link for the local service and remote servers alike,
-  comes in 2.7.0a2 ([the dashboard](#the-dashboard)).
 - **2.7.0b1**: the in-process stdio server and `CPERSONA_LOCAL_SERVICE` are removed,
   with `open_dashboard` and the dashboard's own server and sign-in.
 - Not planned for 2.7: registering the service with the operating system's service

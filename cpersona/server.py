@@ -4767,7 +4767,10 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
         # own session cookie; the bearer check lets only this prefix through.
         # The read API goes with it (the same switch, the same reach rules), behind
         # the bearer check: a caller reads what the dashboard would show them.
-        # So does the link a command line signs a browser in with (`cpersona dashboard --remote`).
+        # So does the link a command line signs a browser in with (`cpersona dashboard --remote`),
+        # and the write route (`cpersona import --write --remote`): each of its
+        # operations is the tool call the MCP endpoint would take from the same
+        # caller, under the same access check, and no cookie reaches it.
         routes = [
             Mount(dashboard_remote.PREFIX, app=_remote_dashboard_app(auth_token, _dashboard_signing_in)),
             Route(f"{dashboard_api.PREFIX}/dashboard/link", _remote_dashboard_link, methods=["POST"]),
@@ -4778,6 +4781,7 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
                     dashboard_api.caller_viewer,
                     _dashboard_health,
                     beside={"dashboard/link": ("POST",)},
+                    writes=_batch_writes,
                 ),
             ),
         ] + routes

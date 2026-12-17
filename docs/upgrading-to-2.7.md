@@ -153,6 +153,14 @@ another machine, or in a container or virtual machine such as the bundled compos
 setup, serve it over https and write its https address
 ([HTTP transport](http.md)).
 
+**A server with the remote dashboard takes several writes in one request (2.7.0a2).**
+With `CPERSONA_DASHBOARD_REMOTE`, an HTTP server serves `POST /api/v1/batch`
+beside its read API, behind the same bearer check. Each operation in it is the
+tool call the MCP endpoint would take from the same token, so a caller can write
+nothing there it could not write through the tools
+([the write route](LOCAL_SERVICE_DESIGN.md#the-write-route)).
+`cpersona import --write --remote` uses it.
+
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
@@ -162,7 +170,7 @@ stdio, as the `cpersona` command does.
 | Command | What it does | From |
 | --- | --- | --- |
 | `cpersona service list` / `stop [KEY]` | Lists or stops the local services on this machine | 2.7.0a1 |
-| `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service | 2.7.0a2 |
+| `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service, or with `--remote` to a server | 2.7.0a2 |
 | `cpersona hook <event>` | Runs the agent plugin's hook with the package's own Python, for a host with no other Python | 2.7.0a2 |
 | `cpersona dashboard --remote` | Opens the dashboard of the remote server the stdio proxy reaches (`CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`), without an agent | 2.7.0a2 |
 

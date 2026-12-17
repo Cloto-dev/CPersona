@@ -1,4 +1,4 @@
-"""The write route of the versioned API (``POST /api/v1/batch``), on the local service only.
+"""The write route of the versioned API (``POST /api/v1/batch``), on the local service and an HTTP server.
 
 Each operation is the tool a client would have called, so what these tests pin
 is the route's own part: which server has it, that a malformed request runs
@@ -57,8 +57,8 @@ def _apps(stopping=lambda: False):
     return {"local": local, "remote": http}
 
 
-async def _send(app, body, *, token=TOKEN, method="POST", raw=None):
-    headers = {"host": LOCAL_HOST, "content-type": "application/json"}
+async def _send(app, body, *, token=TOKEN, method="POST", raw=None, more=None):
+    headers = {"host": LOCAL_HOST, "content-type": "application/json", **(more or {})}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     content = raw if raw is not None else json.dumps(body).encode()
@@ -310,32 +310,69 @@ async def test_a_tool_called_by_its_name_is_never_a_dry_run(db):
 
 
 @pytest.mark.asyncio
-async def test_an_http_server_has_no_write_route(db):
+async def test_an_http_server_writes_as_the_local_service_does(db):
     apps = _apps()
-    body = _request({"op": "add", "content": "sent to a server"})
-    response = await _send(apps["remote"], body)
-    assert response.status_code == 404, response.text
+    for name in ("local", "remote"):
+        response = await _send(apps[name], _request({"op": "add", "id": f"notes:{name}", "content": f"sent to {name}"}))
+        assert response.status_code == 200, (name, response.text)
+        assert response.json()["results"][0]["result"] == "stored", name
+    assert [(row["msg_id"], row["content"]) for row in await _rows(db)] == [
+        ("notes:local", "sent to local"),
+        ("notes:remote", "sent to remote"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_http_server_without_the_api_has_no_write_route(db, monkeypatch):
+    # The API goes with the remote dashboard: without it the path is the MCP endpoint's.
+    monkeypatch.setattr(config, "DASHBOARD_REMOTE", False)
+    response = await _send(_apps()["remote"], _request({"op": "add", "content": "sent to a server"}))
+    assert response.text == "mcp"
     assert await _rows(db) == []
-    # The same request is a write on the local service: the 404 is the server's, not the body's.
-    assert (await _send(apps["local"], body)).json()["results"][0]["result"] == "stored"
 
 
 @pytest.mark.asyncio
 async def test_without_the_token_nothing_is_written(db):
-    for token in (None, "wrong"):
-        response = await _send(_apps()["local"], _request({"op": "add", "content": "x"}), token=token)
-        assert response.status_code == 401, token
+    for name, app in _apps().items():
+        for token in (None, "wrong"):
+            response = await _send(app, _request({"op": "add", "content": "x"}), token=token)
+            assert response.status_code == 401, (name, token)
     assert await _rows(db) == []
 
 
 @pytest.mark.asyncio
+async def test_a_dashboard_session_does_not_write_on_an_http_server(db):
+    # The remote dashboard's cookie is let past the bearer check below its own
+    # prefix only. A page a browser has open elsewhere cannot write with it.
+    cookie = remote.redeem(remote.issue_link(), config.DB_PATH, bearer=TOKEN)
+    assert cookie
+    headers = {"cookie": f"{remote.COOKIE}={cookie}"}
+    app = _apps()["remote"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://server.example") as client:
+        # The session is good: the dashboard serves it without a token.
+        assert (await client.get("/dashboard/api/overview", headers=headers)).status_code == 200
+        response = await client.post("/api/v1/batch", headers=headers, json=_request({"op": "add", "content": "x"}))
+    assert response.status_code == 401
+    assert await _rows(db) == []
+
+
+@pytest.mark.asyncio
+async def test_a_request_from_another_site_writes_nothing_on_an_http_server(db):
+    body = _request({"op": "add", "content": "sent from a page"})
+    response = await _send(_apps()["remote"], body, more={"origin": "https://elsewhere.example"})
+    assert response.status_code == 403
+    assert await _rows(db) == []
+    # Without the Origin a page would send, the same request writes.
+    assert (await _send(_apps()["remote"], body)).status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_the_route_takes_post_only(db):
-    apps = _apps()
-    for method in ("GET", "HEAD", "PUT", "DELETE", "PATCH"):
-        response = await _send(apps["local"], _request({"op": "add", "content": "x"}), method=method)
-        assert response.status_code == 405, method
-        assert response.headers["allow"] == "POST"
-    assert (await _send(apps["remote"], {}, method="GET")).status_code == 404
+    for name, app in _apps().items():
+        for method in ("GET", "HEAD", "PUT", "DELETE", "PATCH"):
+            response = await _send(app, _request({"op": "add", "content": "x"}), method=method)
+            assert response.status_code == 405, (name, method)
+            assert response.headers["allow"] == "POST"
     assert await _rows(db) == []
 
 
@@ -374,6 +411,85 @@ async def test_with_an_access_table_each_operation_is_the_local_callers_tool_cal
     assert [row["content"] for row in await _rows(db)] == ["granted"]
     assert [row["content"] for row in await _rows(db, "read-only")] == ["readable only"]
     assert await _rows(db, "no-grant") == []
+
+
+@pytest.mark.asyncio
+async def test_on_an_http_server_each_operation_is_the_token_holders_tool_call(db):
+    mine = await _seed(db, "readable only", agent="read-only")
+    acl.activate(
+        acl.AclConfig(
+            grants_by_client={"writer": {AGENT: acl.PERM_WRITE, "read-only": acl.PERM_READ}},
+            token_entries=(("writer-token", "writer"),),
+        )
+    )
+    app = _apps()["remote"]
+    allowed = await _send(app, _request({"op": "add", "content": "granted"}), token="writer-token")
+    assert allowed.json()["results"][0]["result"] == "stored"
+    for agent in ("read-only", "no-grant"):
+        refused = await _send(
+            app,
+            {
+                "agent_id": agent,
+                "ops": [
+                    {"op": "add", "content": "not granted"},
+                    {"op": "update", "memory_id": mine, "content": "not granted"},
+                    {"op": "delete", "memory_id": mine},
+                ],
+            },
+            token="writer-token",
+        )
+        assert refused.status_code == 200
+        assert [result.get("ok") for result in refused.json()["results"]] == [False, False, False], agent
+    # With a table, the server's own token is not one of its clients'.
+    assert (await _send(app, _request({"op": "add", "content": "x"}))).status_code == 401
+    assert [row["content"] for row in await _rows(db)] == ["granted"]
+    assert [row["content"] for row in await _rows(db, "read-only")] == ["readable only"]
+    assert await _rows(db, "no-grant") == []
+
+
+@pytest.mark.asyncio
+async def test_a_client_scoped_per_user_writes_its_own_users_records_only(db, tmp_path):
+    # Such a client signs in through an identity provider, and the server's bearer
+    # check puts the person on the request as it does for the MCP endpoint.
+    from cpersona import aliases
+
+    issuer = "https://auth.example.com"
+    client = f"oauth:{issuer}:people"
+    acl.activate(
+        acl.AclConfig(
+            grants_by_client={client: {"*": acl.PERM_WRITE}}, token_entries=(), per_subject_clients=frozenset({client})
+        )
+    )
+    acl.activate_ledger(aliases.AliasLedger(str(tmp_path / "alias_ledger.json")))
+
+    async def as_person(subject, body):
+        token = acl.set_principal(acl.Principal(client_id=client, issuer=issuer, subject=subject))
+        try:
+            status, out = await server._batch_writes(body)
+        finally:
+            acl.reset_principal(token)
+        assert status == 200, out
+        return out["results"]
+
+    try:
+        (theirs,) = await as_person("user-2", {"agent_id": "@me", "ops": [{"op": "add", "content": "user two's"}]})
+        assert theirs["result"] == "stored", theirs
+        their_alias, their_row = theirs["resolved_agent_id"], theirs["id"]
+        (mine,) = await as_person("user-1", {"agent_id": "@me", "ops": [{"op": "add", "content": "user one's"}]})
+        assert mine["result"] == "stored" and mine["resolved_agent_id"] != their_alias
+        across = await as_person(
+            "user-1",
+            {
+                "agent_id": "@me",
+                "ops": [{"op": "update", "memory_id": their_row, "content": "changed"}, {"op": "delete", "memory_id": their_row}],
+            },
+        )
+        named = await as_person("user-1", {"agent_id": their_alias, "ops": [{"op": "delete", "memory_id": their_row}]})
+        assert [result.get("ok") for result in across + named] == [False, False, False], across + named
+        assert [row["content"] for row in await _rows(db, their_alias)] == ["user two's"]
+        assert [row["content"] for row in await _rows(db, mine["resolved_agent_id"])] == ["user one's"]
+    finally:
+        acl.activate_ledger(None)
 
 
 @pytest.mark.asyncio
@@ -458,10 +574,10 @@ async def test_a_body_past_the_servers_budget_is_refused_whatever_the_budgets_mo
     # refusal seen here is the route's.
     monkeypatch.setattr(config, "HTTP_BODY_LIMIT_MODE", "off")
     monkeypatch.setattr(config, "HTTP_MAX_BODY_BYTES", 400)
-    app = _apps()["local"]
-    fits = _request({"op": "add", "content": "x" * 100})
-    assert len(json.dumps(fits)) <= 400
-    assert (await _send(app, fits)).status_code == 200
-    response = await _send(app, _request({"op": "add", "content": "y" * 400}))
-    assert response.status_code == 413
-    assert [row["content"] for row in await _rows(db)] == ["x" * 100]
+    for name, app in _apps().items():
+        fits = _request({"op": "add", "content": f"{name} " + "x" * 100})
+        assert len(json.dumps(fits)) <= 400
+        assert (await _send(app, fits)).status_code == 200, name
+        response = await _send(app, _request({"op": "add", "content": "y" * 400}))
+        assert response.status_code == 413, name
+    assert [row["content"] for row in await _rows(db)] == [f"{name} " + "x" * 100 for name in ("local", "remote")]

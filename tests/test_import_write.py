@@ -31,6 +31,10 @@ SOURCE = "Claude Code auto-memory"
 PROFILE = "claude-code-auto-memory"
 
 
+#: The command's own choice of store, before the stage replaces it with the app in this process.
+_COMMANDS_STORE = cli._store
+
+
 def _note(body, modified="2026-11-07T01:02:03Z"):
     stamp = f"metadata:\n  modified: {modified}\n" if modified else ""
     return f"---\nname: A note\n{stamp}---\n{body}\n"
@@ -692,6 +696,8 @@ async def test_a_run_that_only_reads_keeps_the_rows_of_records_that_did_not_chan
         (["--profile", PROFILE], "a folder and --profile are needed"),
         (["ROOT"], "a folder and --profile are needed"),
         (["--remove", "MISSING", "--agent", AGENT], "MISSING"),
+        (["ROOT", "--profile", PROFILE, "--remote"], "--remote goes with --write or --remove"),
+        (["ROOT", "--profile", PROFILE, "--write", "--agent", AGENT, "--remote", "--db", "FILE"], "give one"),
     ],
 )
 async def test_arguments_that_do_not_go_together_end_the_command(stage, args, said):
@@ -864,6 +870,189 @@ def test_reading_a_row_asks_the_read_api(monkeypatch):
     with pytest.raises(write.WriteError, match="answered 403: This client has no grants"):
         store.row(10)
     assert set(seen) == {("GET", "http://127.0.0.1:5/api/v1/memory")}
+
+
+# ---- A remote server the records are sent to
+
+
+REMOTE = "https://server.example/team/mcp"
+
+
+def _remote_store(answer, seen=None, url=REMOTE, token="server-token"):
+    def handle(request):
+        if seen is not None:
+            seen.append(request)
+        return answer(request) if callable(answer) else answer
+
+    return write.RemoteStore(url, token, AGENT, transport=httpx.MockTransport(handle))
+
+
+@pytest.mark.parametrize(
+    ("url", "token", "said"),
+    [
+        ("http://server.example/mcp", "server-token", "not the server's https address"),
+        ("", "server-token", "not the server's https address"),
+        ("https:///mcp", "server-token", "not the server's https address"),
+        (REMOTE, "", "CPERSONA_AUTH_TOKEN is not set"),
+    ],
+)
+def test_a_remote_server_is_written_to_only_over_https_and_with_its_token(url, token, said):
+    seen = []
+    with pytest.raises(write.WriteError, match=said):
+        _remote_store(httpx.Response(200), seen, url=url, token=token)
+    assert seen == []
+
+
+def test_a_request_goes_to_the_remote_servers_api_with_its_token():
+    seen = []
+    store = _remote_store(httpx.Response(200, json={"ok": True, "results": [{"ok": True}]}), seen)
+    assert store.send([{"op": "delete", "memory_id": 1}], True) == [{"ok": True}]
+    (request,) = seen
+    assert (request.method, str(request.url)) == ("POST", "https://server.example/team/api/v1/batch")
+    assert request.headers["authorization"] == "Bearer server-token"
+    assert json.loads(request.content) == {"agent_id": AGENT, "dry_run": True, "ops": [{"op": "delete", "memory_id": 1}]}
+    # A records file names the server, never the credentials a URL may carry.
+    assert store.db_path == "https://server.example/team"
+    assert _remote_store(httpx.Response(200), url="https://me:secret@server.example/mcp?x=1").db_path == "https://server.example"
+
+
+def test_a_remote_servers_redirect_is_not_followed():
+    seen = []
+    store = _remote_store(httpx.Response(307, headers={"location": "https://elsewhere.example/api/v1/batch"}), seen)
+    with pytest.raises(write.WriteError, match="answered 307 with another address, which is not followed"):
+        store.send([{"op": "delete", "memory_id": 1}], False)
+    assert [str(request.url.host) for request in seen] == ["server.example"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        # A server whose API has no write route (an earlier one).
+        (httpx.Response(404, json={"ok": False, "error": "not found"}), "answered 404, not as its write route answers"),
+        # A server that does not serve the API: the path is its MCP endpoint's.
+        (
+            httpx.Response(406, json={"jsonrpc": "2.0", "id": "server-error", "error": {"code": -32600, "message": "Not Acceptable"}}),
+            "answered 406, not as its write route answers",
+        ),
+        (httpx.Response(400, json={"jsonrpc": "2.0", "error": {"code": -32700}}), "answered 400, not as its write route answers"),
+        (httpx.Response(200, content=b"<html>"), "answered 200, not as its write route answers"),
+        (httpx.Response(401, json={"error": "unauthorized"}), "answered 401, not as its write route answers"),
+    ],
+)
+def test_an_answer_that_is_not_the_remote_routes_stops_the_run_with_what_to_check(answer, said):
+    store = _remote_store(answer)
+    with pytest.raises(write.WriteError, match=said) as raised:
+        store.send([{"op": "delete", "memory_id": 1}], False)
+    # Not taken for the route's refusal of the request, which would send it again in halves.
+    assert not isinstance(raised.value, write.NotRun)
+    assert "CPERSONA_DASHBOARD_REMOTE" in str(raised.value)
+
+
+@pytest.mark.parametrize("kind", ["local", "remote"])
+def test_only_the_routes_own_refusal_is_a_request_to_send_in_halves(monkeypatch, kind):
+    refusal = httpx.Response(400, json={"ok": False, "error": "ops[0]: id is too long; nothing was run"})
+    other = httpx.Response(400, json={"jsonrpc": "2.0", "error": {"code": -32700, "message": "Parse error"}})
+    stores = []
+    for answer in (refusal, other):
+        if kind == "remote":
+            stores.append(_remote_store(answer))
+        else:
+            store = _service_store(monkeypatch, _Reader())
+            monkeypatch.setattr(service_proof, "request", lambda method, url, token, answer=answer, **kwargs: answer)
+            stores.append(store)
+            with pytest.raises(write.NotRun if answer is refusal else write.WriteError) as raised:
+                store.send([{"op": "delete", "memory_id": 1}], False)
+            assert isinstance(raised.value, write.NotRun) is (answer is refusal)
+    if kind == "remote":
+        with pytest.raises(write.NotRun, match="id is too long"):
+            stores[0].send([{"op": "delete", "memory_id": 1}], False)
+        with pytest.raises(write.WriteError) as raised:
+            stores[1].send([{"op": "delete", "memory_id": 1}], False)
+        assert not isinstance(raised.value, write.NotRun)
+
+
+def test_reading_a_row_on_a_remote_server():
+    answers = {
+        7: httpx.Response(200, json={"id": 7, "agent_id": AGENT, "content": "mine"}),
+        9: httpx.Response(404, json={"ok": False, "error": "No memory with that id."}),
+        10: httpx.Response(403, json={"ok": False, "error": "This connection is scoped per user."}),
+        11: httpx.Response(406, json={"jsonrpc": "2.0", "error": {"code": -32600}}),
+        # A proxy in front of the server that has nothing at the path.
+        12: httpx.Response(404, content=b"<html>Not Found</html>"),
+    }
+    seen = []
+    store = _remote_store(lambda request: answers[int(request.url.params["id"])], seen)
+    assert store.row(7)["content"] == "mine" and store.row(9) is None
+    with pytest.raises(write.WriteError, match="answered 403: This connection is scoped per user"):
+        store.row(10)
+    # Not a row that is gone: a server without the read API says nothing about the row.
+    with pytest.raises(write.WriteError, match="answered 406, not as its read API answers"):
+        store.row(11)
+    with pytest.raises(write.WriteError, match="answered 404, not as its read API answers"):
+        store.row(12)
+    assert {(request.method, request.url.path) for request in seen} == {("GET", "/team/api/v1/memory")}
+
+
+class _AppTransport(httpx.BaseTransport):
+    """The network, as far as an app in this process on its loop: the command runs off the loop."""
+
+    def __init__(self, app, loop):
+        self.app, self.loop = app, loop
+
+    def handle_request(self, request):
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="https://server.example") as http:
+                answer = await http.request(
+                    request.method, request.url.raw_path.decode(), headers=dict(request.headers), content=request.read()
+                )
+            return httpx.Response(answer.status_code, headers=answer.headers, content=answer.content)
+
+        return asyncio.run_coroutine_threadsafe(go(), self.loop).result(timeout=30)
+
+
+@pytest.mark.asyncio
+async def test_the_command_writes_to_a_remote_server_and_rebuilds_from_it(stage, monkeypatch):
+    monkeypatch.setattr(config, "DASHBOARD", True)
+    monkeypatch.setattr(config, "DASHBOARD_REMOTE", True)
+
+    async def endpoint(scope, receive, send):  # pragma: no cover - never reached
+        raise AssertionError("the import command reached the MCP endpoint")
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+
+    app = server._build_http_app(TOKEN, endpoint, lifespan)
+    transport = _AppTransport(app, asyncio.get_running_loop())
+    sent = []
+    real = write.RemoteStore
+
+    def remote_store(url, token, agent_id):
+        made = real(url, token, agent_id, transport=transport)
+        sent.append((url, token))
+        return made
+
+    monkeypatch.setattr(cli, "_store", _COMMANDS_STORE)
+    monkeypatch.setattr(write, "RemoteStore", remote_store)
+    monkeypatch.setenv("CPERSONA_REMOTE_URL", "https://server.example/mcp")
+    monkeypatch.setenv("CPERSONA_AUTH_TOKEN", TOKEN)
+    stage.files(a=_note("A first."), b=_note("B first."))
+    code, report = await stage.run("--remote")
+    assert code == 0, report
+    assert report["write"]["added"] == 2 and report["write"]["store"] == "https://server.example"
+    assert stage.header()["store"] == "https://server.example"
+    rows = await stage.rows()
+    assert sorted(row["content"].splitlines()[-1] for row in rows.values()) == ["A first.", "B first."]
+    # A later run reads the rows it noted from the server, and writes over the one that changed.
+    stage.files(a=_note("A again."))
+    code, report = await stage.run("--remote", previous=True)
+    assert (code, report["write"]["rewritten"], report["write"]["added"]) == (0, 1, 0), report
+    assert sorted(row["content"].splitlines()[-1] for row in (await stage.rows()).values()) == ["A again.", "B first."]
+    assert sent == [("https://server.example/mcp", TOKEN)] * 2
+    # The same file is not acted on against a store on this machine: its rows are the server's.
+    monkeypatch.setattr(cli, "_store", lambda args: (stage.store, ""))
+    code, printed = await stage.run(previous=True)
+    assert code == 2 and "lists rows of store https://server.example" in printed
 
 
 # ---- The choice of operations, on records made by hand

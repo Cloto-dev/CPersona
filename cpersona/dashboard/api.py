@@ -17,10 +17,11 @@ its grants as its tools are.
 The read routes answer GET and HEAD only. A path that names no route answers 404
 here and never falls through to the MCP endpoint mounted beside it.
 
-``batch`` is the one route that writes, and only the local service has it: several
-adds, edits and deletes in one POST, each run by the tool a client would have
-called (``cpersona/batch.py``). An HTTP server mounts this app without it, so the
-path is 404 there, as any path that names no route is.
+``batch`` is the one route that writes: several adds, edits and deletes in one
+POST, each run by the tool a client would have called (``cpersona/batch.py``), so
+under the access check that call would meet. An HTTP server has it wherever it
+has this app, behind its bearer check as its MCP endpoint is: a caller with the
+credentials to write through the tools writes nothing here they could not.
 """
 
 import asyncio
