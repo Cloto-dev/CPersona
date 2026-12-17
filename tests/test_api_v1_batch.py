@@ -454,6 +454,14 @@ async def test_each_request_leaves_one_line_in_the_servers_log_and_no_text(db, c
     assert not any("secret" in record.getMessage() for record in caplog.records)
 
 
+def test_the_log_line_counts_only_a_true_ok_and_takes_any_answer():
+    # The line is written after the writes are committed, so no answer may make it
+    # raise; an operation is answered ok only when its tool said exactly that.
+    answer = {"ok": True, "dry_run": False, "results": [{"ok": True}, {"ok": 1}, {"error": "no ok at all"}]}
+    payload = {"agent_id": AGENT, "ops": [{"op": "delete", "memory_id": n} for n in (1, 2, 3)]}
+    assert batch.summary(payload, 200, answer).endswith("3 operations (delete 3); 1 answered ok, 2 not")
+
+
 def test_the_log_line_names_the_client_that_sent_the_request():
     answer = {"ok": True, "dry_run": False, "results": [{"ok": True}, {"ok": False, "error": "locked"}]}
     payload = {"agent_id": AGENT, "ops": [{"op": "update", "memory_id": 1, "content": "x"}, {"op": "delete", "memory_id": 2}]}
