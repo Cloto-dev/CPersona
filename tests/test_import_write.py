@@ -1028,6 +1028,21 @@ def test_a_remote_answer_of_the_route_that_is_not_a_success_stops_the_run(answer
     assert "CPERSONA_DASHBOARD_REMOTE" not in str(raised.value)
 
 
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_a_remote_request_a_proxy_stopped_waiting_for_is_not_taken_for_a_missing_route(status):
+    # A proxy that ends a long request answers for the server, which may go on
+    # running it: the run stops, and the records it sent are left to the next run.
+    with pytest.raises(write.WriteError, match=f"answered {status}: it, or a proxy in front of it, did not finish") as raised:
+        _remote_store(httpx.Response(status, content=b"<html>Gateway Timeout</html>")).send([{"op": "delete", "memory_id": 1}], False)
+    assert not isinstance(raised.value, write.NotRun)
+    assert "may have run" in str(raised.value) and "CPERSONA_DASHBOARD_REMOTE" not in str(raised.value)
+    with pytest.raises(write.WriteError, match=f"answered {status}: it, or a proxy in front of it, did not finish the request$"):
+        _remote_store(httpx.Response(status, content=b"<html>Bad Gateway</html>")).row(7)
+    # The route's own answer with that status says what it says.
+    with pytest.raises(write.WriteError, match=f"answered {status}: stopping$"):
+        _remote_store(httpx.Response(status, json={"ok": False, "error": "stopping"})).send([{"op": "delete", "memory_id": 1}], False)
+
+
 def test_a_remote_refusal_whose_reason_is_not_text_is_sent_in_halves_without_quoting_it():
     with pytest.raises(write.NotRun, match="does not take it: bad request$"):
         _remote_store(httpx.Response(400, json={"ok": False, "error": {"code": 5}})).send([{"op": "delete", "memory_id": 1}], False)

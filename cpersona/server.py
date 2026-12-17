@@ -3817,7 +3817,10 @@ async def _tool_call(name: str, arguments: dict) -> dict:
 
 async def _batch_writes(payload) -> tuple[int, dict]:
     """The versioned API's write route (cpersona/batch.py), run by this server's tools."""
-    return await batch.run(payload, refusal=_tool_schema_refusal, call=_tool_call)
+    status, answer = await batch.run(payload, refusal=_tool_schema_refusal, call=_tool_call)
+    principal = acl.current_principal()
+    logger.info("write route: %s", batch.summary(payload, status, answer, principal.client_id if principal else ""))
+    return status, answer
 
 
 _OP_PROPERTY = {"type": "string", "description": "The operation to run, by name."}

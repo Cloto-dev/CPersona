@@ -697,6 +697,14 @@ def remove(header: dict, lines: list[dict], store: Store, *, dry_run: bool = Fal
 #: How long one request may take: the store computes an embedding per record.
 REQUEST_TIMEOUT_SECS = 600.0
 
+#: Statuses a gateway or a server going away answers with: the request may have run.
+UNFINISHED = frozenset({502, 503, 504})
+UNFINISHED_WRITE = (
+    "it, or a proxy in front of it, did not finish the request. Some of its operations may have run; "
+    "run the command again and it catches up with them. A proxy that ends long requests needs to let "
+    f"/api/v1/batch run for minutes: one request carries up to {BATCH_SIZE} records, each embedded on the server."
+)
+
 
 class ApiStore:
     """A store's API, for ``agent_id``'s records: its write route, and the one read a
@@ -733,6 +741,10 @@ class ApiStore:
         routes = isinstance(answer, dict) and ("results" in answer or answer.get("ok") is False)
         if status == 400 and routes:
             raise NotRun(f"{self.TAKER} does not take it: {said or 'bad request'}")
+        if not routes and status in UNFINISHED and self.NO_ROUTE:
+            # A proxy in front of the server that stopped waiting, or a server that
+            # went away: the operations may have run, so this is no missing route.
+            raise WriteError(f"{self.ANSWERER} answered {status}: {UNFINISHED_WRITE}")
         if (not routes or status == 404) and self.NO_ROUTE:
             # 404: a server with the read API and no write route (an earlier one).
             raise WriteError(f"{self.ANSWERER} answered {status}, not as its write route answers: {self.NO_ROUTE}")
@@ -747,6 +759,8 @@ class ApiStore:
         routes = isinstance(answer, dict) and ("agent_id" in answer or answer.get("ok") is False)
         if status == 404 and routes:
             return None
+        if not routes and status in UNFINISHED and self.NO_ROUTE:
+            raise WriteError(f"{self.ANSWERER} answered {status}: it, or a proxy in front of it, did not finish the request")
         if not routes and self.NO_ROUTE:
             raise WriteError(f"{self.ANSWERER} answered {status}, not as its read API answers: {self.NO_ROUTE}")
         if status != 200 or not routes:
