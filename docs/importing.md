@@ -72,9 +72,9 @@ store, and not the records file.
 `--remote` sends `--write` and `--remove` to the server at `CPERSONA_REMOTE_URL`
 (its https MCP address, as the [stdio proxy](http.md#connect-clients) is given it) with
 `CPERSONA_AUTH_TOKEN`, instead of to a store on this machine. The server embeds
-the records with its own settings. It takes writes when it serves the remote
-dashboard (`CPERSONA_DASHBOARD_REMOTE`), and each one is the tool call its MCP
-endpoint would take from the same token. The token goes only to an https address,
+the records with its own settings. It takes writes when its write route is on
+(`CPERSONA_HTTP_WRITE_ROUTE`, off by default), and each one is the tool call its
+MCP endpoint would take from the same token. The token goes only to an https address,
 and a redirect is not followed. A records file names the server by its address,
 so a later run against another store refuses it.
 

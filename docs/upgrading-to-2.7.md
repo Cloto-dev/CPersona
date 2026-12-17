@@ -153,9 +153,10 @@ another machine, or in a container or virtual machine such as the bundled compos
 setup, serve it over https and write its https address
 ([HTTP transport](http.md)).
 
-**A server with the remote dashboard takes several writes in one request (2.7.0a2).**
-With `CPERSONA_DASHBOARD_REMOTE`, an HTTP server serves `POST /api/v1/batch`
-beside its read API, behind the same bearer check. Each operation in it is the
+**An HTTP server can take several writes in one request (2.7.0a2).**
+With `CPERSONA_HTTP_WRITE_ROUTE` on (it is off by default), an HTTP server serves
+`POST /api/v1/batch` beside its read API, behind the same bearer check. The
+remote dashboard does not open it. Each operation in it is the
 tool call the MCP endpoint would take from the same token, so a caller can write
 nothing there it could not write through the tools
 ([the write route](LOCAL_SERVICE_DESIGN.md#the-write-route)).

@@ -214,9 +214,10 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 - **Who may ask**: on the local service, the holder of the service's token, as
   for every other path. On an HTTP server, a caller with the bearer token, and
   only with `CPERSONA_DASHBOARD_REMOTE` on (and `CPERSONA_DASHBOARD`, which is on
-  by default): the read API goes with the remote dashboard and has no switch of
-  its own. It does not need `CPERSONA_DASHBOARD_PUBLIC_URL`, which only the
-  dashboard's sign-in links use.
+  by default) or `CPERSONA_HTTP_WRITE_ROUTE` on: the read API goes with the remote
+  dashboard and with the write route, and has no switch of its own. It does not
+  need `CPERSONA_DASHBOARD_PUBLIC_URL`, which only the dashboard's sign-in links
+  use.
 - **What a caller sees**: with an ACL, only the agents the caller's grants let it
   read, narrowed as the remote dashboard narrows them (no id of a hidden record in
   a mention, relation or neighbour). On an HTTP server the caller is the client
@@ -365,15 +366,20 @@ which would otherwise make one tool call for each. The first is
   get. An `update` or a `delete` answers `would_update_id` or `would_delete_id`,
   or says why the row cannot be changed. No embedding is computed. No tool
   argument reaches this: a tool called by its name always writes.
-- **An HTTP server has it with its read API**: when the remote dashboard is on
-  (`CPERSONA_DASHBOARD_REMOTE`), behind the bearer check in front of its MCP
-  endpoint. Each operation is the tool call that endpoint would take from the
+- **An HTTP server has it when asked**: with `CPERSONA_HTTP_WRITE_ROUTE` on
+  (off by default), behind the bearer check in front of its MCP endpoint, with
+  the read API beside it. The remote dashboard does not open it: one request
+  carries up to 100 writes, and a server that shows its records in a browser
+  should not take them without being asked. Each operation is the tool call that endpoint would take from the
   same caller: with an access table, under the grants of the client the token
   names, and for a client scoped per user (`per_subject`), on that person's own
   records (`"agent_id": "@me"`). A caller therefore writes nothing here that it
   could not write through the tools. A browser's dashboard session does not reach
   the route, and a request whose `Origin` names another site is refused (`403`).
-  On a server without the remote dashboard the path is the MCP endpoint's.
+  On a server with neither the write route nor the remote dashboard the path is
+  the MCP endpoint's; with the dashboard alone it is `404`. Each request leaves
+  one line in the server's log: the client, the agent, how many operations of
+  each kind and how they were answered, with no text of any record.
   `cpersona import --write --remote` writes there. Any other method on the route
   is `405`.
 - **Embeddings are computed as each record is written**, as `store` computes
