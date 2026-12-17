@@ -26,7 +26,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cpersona import config, detach, entry, fileperms, health, listen, proxy_stdio, server, service, service_proof, session
+from cpersona import checks, config, detach, entry, health, listen, proxy_stdio, server, service, service_proof, session
+from cpersona._vendored_mcp_common import fileperms
 
 # --- which service a client uses ---------------------------------------------------
 
@@ -1302,7 +1303,7 @@ def test_the_permissions_check_covers_the_service_records(isolated, monkeypatch)
     with open(service.log_path(key), "w") as fh:
         fh.write("started\n")
     monkeypatch.setattr(config, "DB_PATH", isolated["CPERSONA_DB_PATH"])
-    owned = {p.path: p.kind for p in fileperms.owned_paths()}
+    owned = {p.path: p.kind for p in checks.owned_paths()}
     assert owned[service._info_path(key)] == "file"
     assert owned[service.log_path(key)] == "file"
     assert owned[service.service_dir()] == "dir"
@@ -1310,9 +1311,9 @@ def test_the_permissions_check_covers_the_service_records(isolated, monkeypatch)
 
 # --- the liveness lock --------------------------------------------------------------
 
-_TRY_LOCK = "import sys; from cpersona import fileperms; print(fileperms.try_lock_file(fileperms.open_lock(sys.argv[1])))"
+_TRY_LOCK = "import sys; from cpersona._vendored_mcp_common import fileperms; print(fileperms.try_lock_file(fileperms.open_lock(sys.argv[1])))"
 _HOLD_LOCK = (
-    "import sys, time; from cpersona import fileperms; fd = fileperms.open_lock(sys.argv[1]); "
+    "import sys, time; from cpersona._vendored_mcp_common import fileperms; fd = fileperms.open_lock(sys.argv[1]); "
     "print(fileperms.try_lock_file(fd), flush=True); time.sleep(60)"
 )
 

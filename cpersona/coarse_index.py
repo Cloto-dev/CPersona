@@ -46,7 +46,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from cpersona import config
-from cpersona import fileperms
+from cpersona._vendored_mcp_common import fileperms
 from cpersona import vector_index
 from cpersona.isolation import isolation_where
 from cpersona.utils import SCORING_VERSION

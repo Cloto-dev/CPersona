@@ -17,7 +17,8 @@ import os
 
 import pytest
 
-from cpersona import admin_handlers, fileperms, service
+from cpersona import admin_handlers, service
+from cpersona._vendored_mcp_common import fileperms
 
 # --- bug-1033: the service record ----------------------------------------------------
 

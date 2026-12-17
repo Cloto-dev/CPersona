@@ -14,7 +14,7 @@ import sqlite3
 import pytest
 import pytest_asyncio
 
-from cpersona import config, fileperms, recall_log, server, session
+from cpersona import checks, config, recall_log, server, session
 from cpersona.database import get_db
 
 TEXT = "the zebracorn ledger moved to the north vault on tuesday"
@@ -184,4 +184,4 @@ async def test_a_failed_write_does_not_fail_the_recall(store, log_on, monkeypatc
 def test_the_log_is_a_private_file_the_health_check_knows():
     path = recall_log.log_path()
     assert path == f"{config.DB_PATH}.recall-log.db"
-    assert {path, f"{path}-wal", f"{path}-shm"} <= {p.path for p in fileperms.owned_paths()}
+    assert {path, f"{path}-wal", f"{path}-shm"} <= {p.path for p in checks.owned_paths()}

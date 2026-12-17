@@ -51,7 +51,8 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import quote_plus, urlencode, urlsplit
 
-from cpersona import acl, fileperms
+from cpersona import acl
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.dashboard.scope import Scope
 
 logger = logging.getLogger(__name__)

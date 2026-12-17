@@ -29,7 +29,7 @@ import sys
 import unicodedata
 from importlib import resources
 
-from cpersona import fileperms
+from cpersona._vendored_mcp_common import fileperms
 
 NAME = "CPersona Dashboard"
 

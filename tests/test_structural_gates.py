@@ -2753,7 +2753,7 @@ def test_no_caller_creates_a_file_at_the_ambient_umask(tmp_path, monkeypatch):
     )
 
     # The gate is only worth having while the seam it points at exists.
-    from cpersona import fileperms as seam
+    from cpersona._vendored_mcp_common import fileperms as seam
 
     for name in ("open_private", "create_private", "makedirs_private"):
         assert hasattr(seam, name), (

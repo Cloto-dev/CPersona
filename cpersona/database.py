@@ -11,7 +11,7 @@ import weakref
 
 import aiosqlite
 
-from cpersona import fileperms
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.config import DB_PATH, FTS_ENABLED
 
 logger = logging.getLogger(__name__)

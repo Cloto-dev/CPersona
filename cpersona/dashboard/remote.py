@@ -49,7 +49,8 @@ import time
 from collections.abc import Callable
 from urllib.parse import parse_qs
 
-from cpersona import acl, fileperms
+from cpersona import acl
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.dashboard import api, sign_in, web
 from cpersona.dashboard.scope import Scope
 

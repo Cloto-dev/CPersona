@@ -27,7 +27,8 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from cpersona import config, fileperms
+from cpersona import config
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.aliases import ALIAS_PREFIX
 from cpersona._vendored_mcp_common import identity
 from cpersona._vendored_mcp_common.identity import Principal, hmac  # noqa: F401 (compatibility exports)

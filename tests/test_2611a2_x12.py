@@ -10,7 +10,7 @@
            budget or the quote size, stopped startup over a default nobody set.
   bug-656  boolean flags were read as `value.lower() == "true"`, so `1`, `yes` and
            `on` turned a default-on feature off with no warning.
-  bug-661  fileperms.owned_paths() left out the coarse index and block index
+  bug-661  checks.owned_paths() left out the coarse index and block index
            files, so check_file_permissions could neither report nor narrow them.
   bug-662  the delivery kind embedding_backend_misconfigured had no static
            severity, so a state check_health stamps warn was delivered as info.
@@ -34,10 +34,10 @@ from cpersona import (  # noqa: E402
     checks,
     coarse_index,
     config,
-    fileperms,
     findings,
     session,
 )
+from cpersona._vendored_mcp_common import fileperms  # noqa: E402
 from cpersona.database import get_db  # noqa: E402
 
 # Every variable a test below sets, cleared first so that a value exported in the
@@ -301,7 +301,7 @@ def _index_files() -> list[str]:
 
 def test_owned_paths_names_the_coarse_and_block_index_files(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "corpus.db"))
-    owned = {p.path: p for p in fileperms.owned_paths()}
+    owned = {p.path: p for p in checks.owned_paths()}
     for path in _index_files():
         assert path in owned, f"{os.path.basename(path)} is placed by this package and not listed"
         assert owned[path].kind == "file"

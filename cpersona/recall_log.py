@@ -25,7 +25,8 @@ import sqlite3
 import time
 import zlib
 
-from cpersona import config, fileperms
+from cpersona import config
+from cpersona._vendored_mcp_common import fileperms
 
 logger = logging.getLogger(__name__)
 

@@ -18,7 +18,8 @@ import time
 
 import pytest
 
-from cpersona import acl, checks, config, fileperms
+from cpersona import acl, checks, config
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.dashboard import remote
 
 KNOWN = "known-text-for-a-planted-key-file-0123456789abcdef"
@@ -215,7 +216,7 @@ async def test_bug_917_a_widened_key_file_is_reported_and_narrowed(tmp_path, mon
         os.chmod(db_path, 0o600)
         os.chmod(key, 0o644)  # a restore that lost its modes
 
-        assert str(key) in {o.path for o in fileperms.owned_paths()}, "the key file is not an owned path"
+        assert str(key) in {o.path for o in checks.owned_paths()}, "the key file is not an owned path"
         issues = await checks.check_file_permissions(None, fix=True)
         hits = [i for i in issues if i.get("path") == str(key)]
         assert len(hits) == 1, f"the widened key file was not reported: {issues}"

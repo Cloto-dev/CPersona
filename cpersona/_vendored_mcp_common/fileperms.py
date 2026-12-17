@@ -42,7 +42,6 @@ import logging
 import os
 import stat
 import tempfile
-from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -243,21 +242,7 @@ def makedirs_private(path: str) -> None:
     os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)
 
 
-# --- Reading the modes back -------------------------------------------------
-#
-# The three primitives above decide what a NEW path starts as. What follows is
-# their counterpart: naming the paths so something can look at what the ones
-# already on disk actually are. Pre-creation cannot reach those -- an install
-# that upgraded keeps the files it already had, deliberately -- so the only way
-# an operator learns about them is if something enumerates them and says so.
-
-
-class OwnedPath(NamedTuple):
-    """A path this package places, and what reaching it would give someone."""
-
-    path: str
-    kind: str  # "file" | "dir"
-    holds: str
+# --- Reading a mode back ---------------------------------------------------
 
 
 def mode_bits_are_enforced(platform_name: str | None = None) -> bool:
@@ -298,97 +283,3 @@ def read_private(path: str) -> str:
         if mode_bits_are_enforced() and (st.st_uid != os.geteuid() or st.st_mode & 0o077):
             raise ValueError(f"{path} is not owner-only")
         return f.read()
-
-
-def owned_paths() -> list[OwnedPath]:
-    """Every path this package places, asked of the module that places it.
-
-    Derived rather than listed: each entry calls the function that decides where
-    the file goes, so moving one moves this with it. Paths that do not exist are
-    included -- the caller decides what absence means, and a list that quietly
-    dropped them could not tell "not created yet" from "not known about".
-
-    One surface is deliberately absent. An export goes to a path its CALLER
-    chooses; this package places it nowhere, and a reader cannot enumerate
-    directories it was never told about. New exports are created owner-only like
-    everything else here, so what is out of reach is the ones written before
-    that -- named here rather than left as a silent hole in the list.
-    """
-    import glob as _glob
-
-    from cpersona import block_index, coarse_index, config, recall_log, tool_surface, update_check, vector_index
-    from cpersona.dashboard import remote as dashboard_remote
-
-    db = config.DB_PATH
-    if db == ":memory:":
-        return []
-
-    sidecar = f"{db}.calibration.json"
-    out = [
-        OwnedPath(db, "file", "every stored memory"),
-        OwnedPath(f"{db}-wal", "file", "the memories not yet checkpointed into the database"),
-        OwnedPath(f"{db}-shm", "file", "the shared-memory index for the write-ahead log"),
-        OwnedPath(sidecar, "file", "the calibrated thresholds that decide recall breadth"),
-        OwnedPath(update_check.cache_path(), "file", "the cached release verdict"),
-        OwnedPath(tool_surface.record_path(), "file", "whether the store is new, which decides the tools it shows"),
-        OwnedPath(config.alias_ledger_path(), "file", "which memory space each caller reaches"),
-    ]
-    out += [
-        OwnedPath(vector_index.index_path(table), "file", f"an embedding of every {table} row")
-        for table in ("memories", "episodes")
-    ]
-    # The one-bit indexes beside it hold the sign bits of every embedding and the
-    # agent / project / channel codes of every row, so they are as private as the
-    # vectors they were cut from.
-    out += [
-        OwnedPath(coarse_index.index_path(table), "file", f"the embedding sign bits of every {table} row")
-        for table in ("memories", "episodes")
-    ]
-    out.append(OwnedPath(block_index.index_path(), "file", "the embedding sign bits of every block row"))
-    # bug-917: the dashboard's key signs its session cookies and the local
-    # dashboard's sign-in proofs.
-    out.append(OwnedPath(dashboard_remote.key_path(db), "file", "the key that signs dashboard sessions and sign-in proofs"))
-    # The sessions of people signed in on the remote dashboard's page, with the
-    # refresh tokens that renew them (dashboard/sign_in.py).
-    from cpersona.dashboard import sign_in as dashboard_sign_in
-
-    signed_in = dashboard_sign_in.path_for(db)
-    out += [
-        OwnedPath(signed_in, "file", "the dashboard's sign-in sessions and their refresh tokens"),
-        OwnedPath(f"{signed_in}-journal", "file", "the dashboard's sign-in sessions while they are written"),
-    ]
-    # The recall log keeps each query's text beside the store (recall_log.py).
-    log = recall_log.log_path()
-    if log:
-        out += [
-            OwnedPath(log, "file", "the text of recent queries and the traces of their recalls"),
-            OwnedPath(f"{log}-wal", "file", "the recall log's write-ahead log"),
-            OwnedPath(f"{log}-shm", "file", "the shared-memory index for the recall log's write-ahead log"),
-        ]
-    # Written by _backup_calibration_sidecar under a name it mints, so the
-    # pattern is the only way to name them; it is the one the pruner uses.
-    out += [
-        OwnedPath(p, "file", "a previous generation of the calibrated thresholds")
-        for p in sorted(_glob.glob(f"{_glob.escape(sidecar)}.before-*"))
-    ]
-    directory = os.path.dirname(db)
-    if directory:
-        out.append(OwnedPath(directory, "dir", "the files above"))
-    # The local services' records (service.py): each holds the token that reaches a
-    # service, and through it that service's store; the logs hold what the services
-    # wrote. Named by pattern, since a record is named for a store and a version.
-    from cpersona import service
-
-    services = service.service_dir()
-    for pattern, holds in (
-        ("*.json", "the token that reaches a local service and its store"),
-        ("*.log", "what a local service wrote to its log"),
-    ):
-        out += [OwnedPath(p, "file", holds) for p in sorted(_glob.glob(os.path.join(_glob.escape(services), pattern)))]
-    out.append(OwnedPath(services, "dir", "the local services' records and logs"))
-    # The dashboard's list of stores (known_stores.py) holds the settings each
-    # store's local service runs with, API keys among them.
-    from cpersona import known_stores
-
-    out.append(OwnedPath(known_stores.path(), "file", "the stores the dashboard opens, and the settings their services run with"))
-    return out

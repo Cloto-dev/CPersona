@@ -172,7 +172,7 @@ def _keep(path: str, header: dict, lines: list[dict]) -> None:
     written over the one the run was given. It is written beside itself and
     moved into place, so a write that fails leaves the earlier file.
     """
-    from cpersona import fileperms
+    from cpersona._vendored_mcp_common import fileperms
 
     # Through a link, to the file it names: moving a file into the link's place
     # would leave the named file as it was.

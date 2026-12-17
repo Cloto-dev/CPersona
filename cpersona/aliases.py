@@ -37,7 +37,7 @@ import secrets
 import tempfile
 import time
 
-from cpersona import fileperms
+from cpersona._vendored_mcp_common import fileperms
 
 _lock = fileperms.lock_file
 _unlock = fileperms.unlock_file

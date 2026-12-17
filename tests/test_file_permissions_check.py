@@ -17,7 +17,8 @@ import stat
 import pytest
 import pytest_asyncio
 
-from cpersona import checks, config, fileperms, session
+from cpersona import checks, config, session
+from cpersona._vendored_mcp_common import fileperms
 from cpersona.database import get_db
 
 pytestmark = pytest.mark.skipif(
@@ -49,7 +50,7 @@ def _corpus(tmp_path, monkeypatch, *, widened=(), dir_mode=0o700):
     monkeypatch.setattr(config, "DB_PATH", str(root / "corpus.db"))
     monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(root / "stores.json"))
     monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(root / "services"))
-    owned_paths = fileperms.owned_paths()
+    owned_paths = checks.owned_paths()
     # An owned path that a later version places by yet another setting would be
     # written outside this directory again: name it here rather than leave it
     # for a test elsewhere to trip over, in some orders only.
@@ -204,7 +205,7 @@ async def test_an_absent_path_is_not_a_finding(db, tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_an_in_memory_database_owns_no_paths(db, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", ":memory:")
-    assert fileperms.owned_paths() == []
+    assert checks.owned_paths() == []
     assert await _run(db) == []
 
 

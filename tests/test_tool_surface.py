@@ -20,7 +20,8 @@ from datetime import datetime, timedelta, timezone
 
 from starlette.datastructures import Headers
 
-from cpersona import acl, config, fileperms, memory_handlers, server, service, tool_surface
+from cpersona import acl, checks, config, memory_handlers, server, service, tool_surface
+from cpersona._vendored_mcp_common import fileperms
 
 CORE = {"store", "reconstruct", "get_contents", "archive_episode", "update_memory", "delete_memory"}
 GATEWAYS = {"read_ops", "write_ops", "destructive_ops"}
@@ -449,7 +450,7 @@ def test_the_record_is_one_of_the_files_the_server_owns_and_is_private(unset):
     _in_use(unset)
     tool_surface.store_kind()
     assert tool_surface.record_path() == str(unset) + ".tool-surface.json"
-    assert tool_surface.record_path() in {owned.path for owned in fileperms.owned_paths()}
+    assert tool_surface.record_path() in {owned.path for owned in checks.owned_paths()}
     if fileperms.mode_bits_are_enforced():
         assert os.stat(tool_surface.record_path()).st_mode & 0o077 == 0
 

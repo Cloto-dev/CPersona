@@ -46,7 +46,8 @@ import jwt  # noqa: E402
 import pytest  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 
-from cpersona import acl, aliases, config, fileperms, oauth, proxy_stdio  # noqa: E402
+from cpersona import acl, aliases, config, oauth, proxy_stdio  # noqa: E402
+from cpersona._vendored_mcp_common import fileperms  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 

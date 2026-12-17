@@ -42,11 +42,11 @@ from cpersona import (
     checkup,
     config,
     database,
-    fileperms,
     findings,
     maintenance_handlers,
     session,
 )
+from cpersona._vendored_mcp_common import fileperms
 
 
 @pytest_asyncio.fixture
@@ -231,11 +231,11 @@ async def test_a_chmod_that_fails_on_one_file_does_not_cost_the_others(db, tmp_p
         path.write_text("{}", encoding="utf-8")
         os.chmod(path, 0o644)
     monkeypatch.setattr(
-        fileperms,
+        checks,
         "owned_paths",
         lambda: [
-            fileperms.OwnedPath(str(refused), "file", "the first file"),
-            fileperms.OwnedPath(str(narrowed), "file", "the second file"),
+            checks.OwnedPath(str(refused), "file", "the first file"),
+            checks.OwnedPath(str(narrowed), "file", "the second file"),
         ],
     )
     real_chmod = os.chmod

@@ -73,7 +73,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from cpersona import __version__, detach, fileperms, service_proof
+from cpersona import __version__, detach, service_proof
+from cpersona._vendored_mcp_common import fileperms
 
 logger = logging.getLogger("cpersona-relay")
 
