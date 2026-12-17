@@ -84,7 +84,13 @@ bash scripts/verify-issues.sh # the bug ledger must still verify
 `scripts/pre-push-checks.py` runs the fast ones before a push leaves: ruff at
 CI's version, the bug ledger, the facts the docs claim, and an anchor count over
 the mutation catalog, plus the catalog mutations the push itself added or
-altered. It does not run the suite. Use it as the clone's pre-push hook:
+altered, each by its own test files. It does not run the suite, and starts no
+mutation after 90 seconds: git holds the push's connection open while the hook
+runs, and a long hook gets the push dropped. A mutation it cannot judge that
+way (an equivalent mutant, one its own test files do not catch, or one past the
+limit) stops the push with the command that judges it; once that passes, push
+the same commit again with `PUSH_CHECKS=off`. Use it as the clone's pre-push
+hook:
 
 ```bash
 ln -s ../../scripts/pre-push-checks.py .git/hooks/pre-push
