@@ -1,6 +1,6 @@
 # The local service
 
-- **Status**: 2.7.0a1. The stdio entry relays to the service by default;
+- **Status**: 2.7.0a2. The stdio entry relays to the service by default;
   `CPERSONA_LOCAL_SERVICE=off` keeps the old in-process server until 2.7.0b1,
   which removes it.
 - **Scope**: how a stdio launch finds or starts the one server for its store, what
