@@ -149,7 +149,8 @@ def test_bug_1016_started_without_a_terminal_it_prints_no_secret(tmp_path, monke
 
 
 def test_bug_1016_a_link_from_the_service_without_a_terminal_does_not_print_the_code(tmp_path, monkeypatch, capsys):
-    from cpersona import service, service_proof
+    from cpersona import service
+    from cpersona._vendored_mcp_common import service_proof
     from cpersona.dashboard import client
 
     db = _copy_store(tmp_path / "a.db")

@@ -26,7 +26,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cpersona import checks, config, detach, entry, health, listen, proxy_stdio, server, service, service_proof, session
+from cpersona import checks, config, detach, entry, health, listen, proxy_stdio, server, service, session
+from cpersona._vendored_mcp_common import service_proof
 from cpersona._vendored_mcp_common import fileperms
 
 # --- which service a client uses ---------------------------------------------------
@@ -278,7 +279,7 @@ async def test_a_request_from_a_web_page_on_another_site_is_refused():
     assert response.status_code == 200
 
 
-# The proof for a nonce, computed here apart from cpersona/service_proof.py, so that a
+# The proof for a nonce, computed here apart from cpersona/_vendored_mcp_common/service_proof.py, so that a
 # change to what the service's answer covers fails here rather than moving both sides.
 def _proof_by_hand(token: str, nonce: bytes, port: int) -> str:
     key = hmac.new(token.encode(), b"cpersona-proof-key-v1", hashlib.sha256).digest()
@@ -1473,7 +1474,7 @@ def test_a_process_number_that_names_a_group_is_never_alive():
 class _Listener:
     """A loopback HTTP server answering every request with ``body``; it records them.
 
-    It proves itself as the service holding ``token`` (cpersona/service_proof.py),
+    It proves itself as the service holding ``token`` (cpersona/_vendored_mcp_common/service_proof.py),
     recording each proof it gives in ``proofs`` apart from ``requests``; with
     ``token=None`` it cannot, and answers the proof request as any other, as a
     program that took a service's port would. ``delay_first`` holds the first
@@ -1622,7 +1623,8 @@ def stand_in(monkeypatch):
 # makes it answer with other settings than it was started with.
 _STAND_IN = r"""
 import http.server, json, os, sys, threading
-from cpersona import service, service_proof
+from cpersona import service
+from cpersona._vendored_mcp_common import service_proof
 key, token = os.environ["CPERSONA_SERVICE_KEY"], os.environ["CPERSONA_SERVICE_TOKEN"]
 held = service.hold_liveness(key)
 if held is None:

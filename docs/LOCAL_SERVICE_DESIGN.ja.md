@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:329a7dbf399118f0ff664aa67d40d4866401ab8c -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:a3ce4a930facf67498d048fc1d1a91f5f0634e31 -->
 
 # ローカルサービス
 
@@ -145,7 +145,7 @@ HTTP のトランスポートを配備した場合とは、受け付けるもの
 そのプログラムにトークンとメッセージを渡してしまい、その応答をサービスの応答とみなします。
 そこで、サービスのすべてのクライアント (中継、`cpersona dashboard`、
 `cpersona import --write`、`cpersona service`) は、新しい TCP 接続でほかのものを送る前に、
-その接続の証明を行います (`cpersona/service_proof.py`)。
+その接続の証明を行います (`cpersona/_vendored_mcp_common/service_proof.py`)。
 
 1. クライアントは 32 バイトの乱数 nonce を本文にした `POST /api/v1/proof` を、トークン無しで送る。
 2. サービスは、トークンから導出した鍵を使い、独自のラベル、nonce、自身が bind したポートの

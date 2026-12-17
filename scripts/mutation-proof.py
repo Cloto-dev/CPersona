@@ -10137,7 +10137,7 @@ MUTATIONS += [
         id='M1101',
         tests=('tests/test_service_proof.py',),
         target='local service — a connection is taken only from what proves it holds the token',
-        file='cpersona/service_proof.py',
+        file='cpersona/_vendored_mcp_common/service_proof.py',
         find='        if not hmac.compare_digest(self.buf, answer(token, nonce, port).encode("ascii")):',
         replace='        if False:',
         breaks="whatever answers the proof question with any 64 bytes is sent the token and the request",
@@ -13753,13 +13753,13 @@ MUTATIONS += [
 ]
 
 # 2.7.0a2: the local service binds its own port, records itself, and every client
-# proves each new connection to it (cpersona/service_proof.py).
+# proves each new connection to it (cpersona/_vendored_mcp_common/service_proof.py).
 MUTATIONS += [
     Mutation(
         id='M1513',
         tests=('tests/test_local_service.py', 'tests/test_service_proof.py'),
         target='local service proof — the answer covers the port the service bound',
-        file='cpersona/service_proof.py',
+        file='cpersona/_vendored_mcp_common/service_proof.py',
         find='_framed(_PROOF_LABEL, nonce, str(port).encode("ascii"))',
         replace='_framed(_PROOF_LABEL, nonce)',
         breaks="a program on the recorded port can pass the question to the service on another port and return its answer",
@@ -13849,7 +13849,7 @@ MUTATIONS += [
         id='M1522',
         tests=('tests/test_service_proof.py',),
         target='local service proof — an HTTP/1.0 answer cannot carry the request',
-        file='cpersona/service_proof.py',
+        file='cpersona/_vendored_mcp_common/service_proof.py',
         find='        if version != b"HTTP/1.1":',
         replace='        if False:',
         breaks='a connection about to close is handed on, and the request is sent where no answer can come back',
@@ -13859,7 +13859,7 @@ MUTATIONS += [
         id='M1523',
         tests=('tests/test_service_proof.py',),
         target='local service proof — a chunked answer is not read as a proof',
-        file='cpersona/service_proof.py',
+        file='cpersona/_vendored_mcp_common/service_proof.py',
         find='            elif name == b"transfer-encoding" or (name == b"connection" and value == b"close"):',
         replace='            elif name == b"connection" and value == b"close":',
         breaks='an answer framed two ways at once is read by its length while the connection is framed by chunks',
@@ -13869,7 +13869,7 @@ MUTATIONS += [
         id='M1524',
         tests=('tests/test_service_proof.py',),
         target='local service proof — bytes past the answer are not handed on',
-        file='cpersona/service_proof.py',
+        file='cpersona/_vendored_mcp_common/service_proof.py',
         find='        if len(self.buf) > self.length:\n            raise',
         replace='        if False:\n            raise',
         breaks="bytes something else sent after the proof are read as the start of the service's next answer",
@@ -13909,7 +13909,7 @@ MUTATIONS += [
         id='M1528',
         tests=('tests/test_service_proof.py',),
         target='local service proof — a connection reset while it is proven is a connection that failed (sync)',
-        file='cpersona/service_proof.py',
+        file='cpersona/_vendored_mcp_common/service_proof.py',
         find='        except (httpcore.NetworkError, OSError) as e:\n            stream.close()\n            raise _unproven(e) from None\n',
         replace='',
         breaks="a reset during the proof reads as a request that may have run, so the dashboard and the importer give up instead of trying the next service",
@@ -13919,7 +13919,7 @@ MUTATIONS += [
         id='M1529',
         tests=('tests/test_service_proof.py',),
         target='local service proof — a connection reset while it is proven is a connection that failed (relay)',
-        file='cpersona/service_proof.py',
+        file='cpersona/_vendored_mcp_common/service_proof.py',
         find='        except (httpcore.NetworkError, OSError) as e:\n            await stream.aclose()\n            raise _unproven(e) from None\n',
         replace='',
         breaks="a program on a stopped service's port that resets each connection keeps the relay failing every message instead of starting the store's service",

@@ -15839,7 +15839,7 @@
       "discovered": "2026-12-08T00:00:00Z",
       "version": "2.7.0a1",
       "file": "cpersona/dashboard/__main__.py",
-      "pattern": "^        # bug-979: on a proven connection \\(cpersona/service_proof\\.py\\), so the$",
+      "pattern": "^        # bug-979: on a proven connection \\(cpersona/_vendored_mcp_common/service_proof\\.py\\), so the$",
       "expected": "present",
       "status": "fixed",
       "category": "security",

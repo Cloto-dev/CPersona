@@ -24,7 +24,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from cpersona import database, service, service_proof
+from cpersona import database, service
+from cpersona._vendored_mcp_common import service_proof
 from cpersona import known_stores as stores
 from cpersona.dashboard import __main__ as dashboard_cli
 from cpersona.dashboard import client, remote, web

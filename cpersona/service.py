@@ -44,7 +44,7 @@ itself and is only ever asked to stop (:func:`_replace`). A relay never picks th
 process and bound by another is free in between for any program to take, and the
 relay, waiting for the service to answer there, sent its token to whatever did.
 Everything that reaches the service proves each new connection first
-(cpersona/service_proof.py), so a program that takes the port after the service
+(cpersona/_vendored_mcp_common/service_proof.py), so a program that takes the port after the service
 has stopped receives neither the token nor a message.
 
 Whether a service is running for a store is asked of ``<key>.alive``, never of
@@ -73,7 +73,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from cpersona import __version__, detach, service_proof
+from cpersona import __version__, detach
+from cpersona._vendored_mcp_common import service_proof
 from cpersona._vendored_mcp_common import fileperms
 
 logger = logging.getLogger("cpersona-relay")
@@ -360,7 +361,7 @@ ANSWERED, ABSENT, BUSY = "answered", "absent", "busy"
 def _send(method: str, port: int, route: str, token: str, *, proven: bool = True, **kwargs) -> httpx.Response:
     """One request to the service on ``port``, never through a proxy.
 
-    On a proven connection (cpersona/service_proof.py), unless ``proven`` is False:
+    On a proven connection (cpersona/_vendored_mcp_common/service_proof.py), unless ``proven`` is False:
     only to ask a service of an earlier version to stop, as such a service cannot
     prove itself (:func:`_replace`).
     """
@@ -885,7 +886,7 @@ def _running(
                 "was not started: two would both write the store. Try again once it answers; if it never "
                 f"does, {_how_to_end(key)}."
             )
-    # What answered proved it holds the record's token (cpersona/service_proof.py).
+    # What answered proved it holds the record's token (cpersona/_vendored_mcp_common/service_proof.py).
     if state != ANSWERED or seen is None or seen.get("key") != key:
         if _ended(key, end_wait):
             return None

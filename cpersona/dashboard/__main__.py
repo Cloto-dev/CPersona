@@ -51,7 +51,8 @@ import webbrowser
 import httpx
 
 from cpersona import known_stores as stores
-from cpersona import service, service_proof
+from cpersona import service
+from cpersona._vendored_mcp_common import service_proof
 from cpersona.dashboard import client, remote, store, web
 
 #: What a link from the service looks like; anything else is not opened or printed.
@@ -136,7 +137,7 @@ def _link(svc: service.Service) -> str:
     """A one-time link to the dashboard ``svc`` serves. Raises RuntimeError."""
     base = svc.url.rsplit("/mcp/", 1)[0]
     try:
-        # bug-979: on a proven connection (cpersona/service_proof.py), so the
+        # bug-979: on a proven connection (cpersona/_vendored_mcp_common/service_proof.py), so the
         # service's token goes to the service and the link comes from it, not
         # from another program that took its port or answers to its name.
         response = service_proof.request("POST", f"{base}/api/v1/dashboard/link", svc.token, timeout=10.0)
