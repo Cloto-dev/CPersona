@@ -1,4 +1,4 @@
-"""The write route of the versioned API (``POST /api/v1/batch``), on the local service only.
+"""The write route of the versioned API (``POST /api/v1/batch``), on the local service and an HTTP server.
 
 Each operation is the tool a client would have called, so what these tests pin
 is the route's own part: which server has it, that a malformed request runs
@@ -9,6 +9,7 @@ checks.
 
 import contextlib
 import json
+import logging
 
 import httpx
 import pytest
@@ -36,6 +37,7 @@ async def db(monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", database.DB_PATH)
     monkeypatch.setattr(config, "DASHBOARD", True)
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", True)
+    monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", True)
     session.reset_pauses_for_tests()
     yield conn
     acl.activate(None)
@@ -57,8 +59,8 @@ def _apps(stopping=lambda: False):
     return {"local": local, "remote": http}
 
 
-async def _send(app, body, *, token=TOKEN, method="POST", raw=None):
-    headers = {"host": LOCAL_HOST, "content-type": "application/json"}
+async def _send(app, body, *, token=TOKEN, method="POST", raw=None, more=None):
+    headers = {"host": LOCAL_HOST, "content-type": "application/json", **(more or {})}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     content = raw if raw is not None else json.dumps(body).encode()
@@ -310,32 +312,201 @@ async def test_a_tool_called_by_its_name_is_never_a_dry_run(db):
 
 
 @pytest.mark.asyncio
-async def test_an_http_server_has_no_write_route(db):
+async def test_an_http_server_writes_as_the_local_service_does(db):
     apps = _apps()
-    body = _request({"op": "add", "content": "sent to a server"})
-    response = await _send(apps["remote"], body)
-    assert response.status_code == 404, response.text
+    for name in ("local", "remote"):
+        response = await _send(apps[name], _request({"op": "add", "id": f"notes:{name}", "content": f"sent to {name}"}))
+        assert response.status_code == 200, (name, response.text)
+        assert response.json()["results"][0]["result"] == "stored", name
+    assert [(row["msg_id"], row["content"]) for row in await _rows(db)] == [
+        ("notes:local", "sent to local"),
+        ("notes:remote", "sent to remote"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_http_server_without_the_api_has_no_write_route(db, monkeypatch):
+    # Without the dashboard and the write route there is no API: the path is the MCP endpoint's.
+    monkeypatch.setattr(config, "DASHBOARD_REMOTE", False)
+    monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", False)
+    response = await _send(_apps()["remote"], _request({"op": "add", "content": "sent to a server"}))
+    assert response.text == "mcp"
     assert await _rows(db) == []
-    # The same request is a write on the local service: the 404 is the server's, not the body's.
-    assert (await _send(apps["local"], body)).json()["results"][0]["result"] == "stored"
+
+
+async def _read(app, row_id):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{LOCAL_HOST}") as client:
+        return await client.get(
+            "/api/v1/memory", params={"id": row_id}, headers={"host": LOCAL_HOST, "Authorization": f"Bearer {TOKEN}"}
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_the_remote_dashboard_opens_no_write_route_unless_asked(db, monkeypatch):
+    # The read API the dashboard brings is served; the write route is its own setting, off unless set.
+    row = await _seed(db, "already there")
+    monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", False)
+    app = _apps()["remote"]
+    response = await _send(app, _request({"op": "add", "content": "sent to a server"}))
+    assert response.status_code == 404 and response.json()["ok"] is False
+    assert (await _read(app, row)).json()["content"] == "already there"
+    assert [r["content"] for r in await _rows(db)] == ["already there"]
+
+
+def test_the_write_route_is_off_unless_set():
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k != "CPERSONA_HTTP_WRITE_ROUTE"}
+    read = [sys.executable, "-c", "from cpersona import config; print(config.HTTP_WRITE_ROUTE)"]
+    assert subprocess.run(read, env=env, capture_output=True, text=True, check=True).stdout.strip() == "False"
+    env["CPERSONA_HTTP_WRITE_ROUTE"] = "true"
+    assert subprocess.run(read, env=env, capture_output=True, text=True, check=True).stdout.strip() == "True"
+
+
+@pytest.mark.asyncio
+async def test_the_write_route_brings_the_read_api_without_the_dashboard(db, monkeypatch):
+    # An import reads back the rows it wrote, so the read API comes with the route;
+    # the dashboard does not.
+    monkeypatch.setattr(config, "DASHBOARD_REMOTE", False)
+    app = _apps()["remote"]
+    response = await _send(app, _request({"op": "add", "content": "sent to a server"}))
+    assert response.status_code == 200
+    (written,) = response.json()["results"]
+    assert (await _read(app, written["id"])).json()["content"] == "sent to a server"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{LOCAL_HOST}") as client:
+        # No dashboard: its path is the MCP endpoint's, behind the bearer check.
+        assert (await client.get("/dashboard/", headers={"host": LOCAL_HOST})).status_code == 401
+        page = await client.get("/dashboard/", headers={"host": LOCAL_HOST, "Authorization": f"Bearer {TOKEN}"})
+        assert page.text == "mcp"
+        link = await client.post("/api/v1/dashboard/link", headers={"host": LOCAL_HOST, "Authorization": f"Bearer {TOKEN}"})
+    assert link.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_without_the_token_nothing_is_written(db):
-    for token in (None, "wrong"):
-        response = await _send(_apps()["local"], _request({"op": "add", "content": "x"}), token=token)
-        assert response.status_code == 401, token
+    for name, app in _apps().items():
+        for token in (None, "wrong"):
+            response = await _send(app, _request({"op": "add", "content": "x"}), token=token)
+            assert response.status_code == 401, (name, token)
     assert await _rows(db) == []
 
 
 @pytest.mark.asyncio
+async def test_a_dashboard_session_does_not_write_on_an_http_server(db):
+    # The remote dashboard's cookie is let past the bearer check below its own
+    # prefix only. A page a browser has open elsewhere cannot write with it.
+    cookie = remote.redeem(remote.issue_link(), config.DB_PATH, bearer=TOKEN)
+    assert cookie
+    headers = {"cookie": f"{remote.COOKIE}={cookie}"}
+    app = _apps()["remote"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://server.example") as client:
+        # The session is good: the dashboard serves it without a token.
+        assert (await client.get("/dashboard/api/overview", headers=headers)).status_code == 200
+        response = await client.post("/api/v1/batch", headers=headers, json=_request({"op": "add", "content": "x"}))
+    assert response.status_code == 401
+    assert await _rows(db) == []
+
+
+@pytest.mark.asyncio
+async def test_a_dashboard_session_held_in_the_tab_does_not_write_on_an_http_server(db, monkeypatch):
+    # On a plain-http address the dashboard's session is a token the page holds and
+    # sends as a bearer. It is the dashboard's own, not one the bearer check takes.
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "http://127.0.0.1:8402")
+    app = _apps()["remote"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8402") as client:
+        opened = await client.post("/dashboard/api/session", headers={"x-dashboard-code": remote.issue_link()})
+        assert opened.status_code == 200 and "set-cookie" not in opened.headers
+        held = {"authorization": f"Bearer {opened.json()['token']}"}
+        # The session is good: the dashboard serves it.
+        assert (await client.get("/dashboard/api/overview", headers=held)).status_code == 200
+        response = await client.post("/api/v1/batch", headers=held, json=_request({"op": "add", "content": "x"}))
+    assert response.status_code == 401
+    assert await _rows(db) == []
+
+
+@pytest.mark.asyncio
+async def test_a_request_from_another_site_writes_nothing_on_an_http_server(db):
+    body = _request({"op": "add", "content": "sent from a page"})
+    response = await _send(_apps()["remote"], body, more={"origin": "https://elsewhere.example"})
+    assert response.status_code == 403
+    # The Origin a sandboxed frame or a redirect across sites sends is not one to serve either.
+    assert (await _send(_apps()["remote"], body, more={"origin": "null"})).status_code == 403
+    assert await _rows(db) == []
+    # Without the Origin a page would send, the same request writes.
+    assert (await _send(_apps()["remote"], body)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_each_request_leaves_one_line_in_the_servers_log_and_no_text(db, caplog):
+    caplog.set_level(logging.INFO, logger="cpersona.server")
+    body = _request({"op": "add", "content": "a secret line"}, {"op": "add", "content": "another"}, {"op": "delete", "memory_id": 999999})
+    assert (await _send(_apps()["remote"], body)).status_code == 200
+    assert (await _send(_apps()["remote"], {**body, "dry_run": True})).status_code == 200
+    assert (await _send(_apps()["remote"], {"agent_id": AGENT, "ops": []})).status_code == 400
+    lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("write route: ")]
+    assert lines == [
+        f"write route: the server's token: agent {AGENT}, 3 operations (add 2, delete 1); 2 answered ok, 1 not",
+        f"write route: the server's token: agent {AGENT}, 3 operations (add 2, delete 1) as a dry run; 2 answered ok, 1 not",
+        "write route: the server's token: refused with 400; nothing was run",
+    ]
+    assert not any("secret" in record.getMessage() for record in caplog.records)
+
+
+def test_the_log_line_counts_only_a_true_ok_and_takes_any_answer():
+    # The line is written after the writes are committed, so no answer may make it
+    # raise; an operation is answered ok only when its tool said exactly that.
+    answer = {"ok": True, "dry_run": False, "results": [{"ok": True}, {"ok": 1}, {"error": "no ok at all"}]}
+    payload = {"agent_id": AGENT, "ops": [{"op": "delete", "memory_id": n} for n in (1, 2, 3)]}
+    assert batch.summary(payload, 200, answer).endswith("3 operations (delete 3); 1 answered ok, 2 not")
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("x\n2026-12-18 10:00:00 cpersona.acl WARNING: ACL denial", "x\\n2026-12-18 10:00:00 cpersona.acl WARNING: ACL denial"),
+        ("x\r\x1b[31m", "x\\r\\x1b[31m"),
+        ("a\u2028b\u2029c", "a\\u2028b\\u2029c"),
+        ("a\u202eb", "a\\u202eb"),
+        ("記憶の係", "記憶の係"),
+    ],
+)
+def test_the_log_line_cannot_be_forged_through_a_name(name, shown):
+    # The agent comes from the request, and the client from the access table: a
+    # control, format or line-separator character in either is written as its
+    # escape, and the line stays one line. Other characters are kept.
+    answer = {"ok": True, "dry_run": False, "results": [{"ok": False, "error": "refused"}]}
+    line = batch.summary({"agent_id": name, "ops": [{"op": "delete", "memory_id": 1}]}, 200, answer, name)
+    assert line == f"client {shown}: agent {shown}, 1 operations (delete 1); 0 answered ok, 1 not"
+    assert len(line.splitlines()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_cannot_add_a_line_to_the_servers_log(db, caplog):
+    caplog.set_level(logging.INFO, logger="cpersona.server")
+    forged = "x\n2026-12-18 10:00:00,000 cpersona.acl WARNING: ACL denial: client=admin"
+    body = {"agent_id": forged, "ops": [{"op": "delete", "memory_id": 999999}]}
+    assert (await _send(_apps()["remote"], body)).status_code == 200
+    (line,) = [record.getMessage() for record in caplog.records if record.getMessage().startswith("write route: ")]
+    assert len(line.splitlines()) == 1 and "agent x\\n2026-12-18" in line
+
+
+def test_the_log_line_names_the_client_that_sent_the_request():
+    answer = {"ok": True, "dry_run": False, "results": [{"ok": True}, {"ok": False, "error": "locked"}]}
+    payload = {"agent_id": AGENT, "ops": [{"op": "update", "memory_id": 1, "content": "x"}, {"op": "delete", "memory_id": 2}]}
+    assert batch.summary(payload, 200, answer, "importer") == (
+        f"client importer: agent {AGENT}, 2 operations (update 1, delete 1); 1 answered ok, 1 not"
+    )
+
+
+@pytest.mark.asyncio
 async def test_the_route_takes_post_only(db):
-    apps = _apps()
-    for method in ("GET", "HEAD", "PUT", "DELETE", "PATCH"):
-        response = await _send(apps["local"], _request({"op": "add", "content": "x"}), method=method)
-        assert response.status_code == 405, method
-        assert response.headers["allow"] == "POST"
-    assert (await _send(apps["remote"], {}, method="GET")).status_code == 404
+    for name, app in _apps().items():
+        for method in ("GET", "HEAD", "PUT", "DELETE", "PATCH"):
+            response = await _send(app, _request({"op": "add", "content": "x"}), method=method)
+            assert response.status_code == 405, (name, method)
+            assert response.headers["allow"] == "POST"
     assert await _rows(db) == []
 
 
@@ -374,6 +545,90 @@ async def test_with_an_access_table_each_operation_is_the_local_callers_tool_cal
     assert [row["content"] for row in await _rows(db)] == ["granted"]
     assert [row["content"] for row in await _rows(db, "read-only")] == ["readable only"]
     assert await _rows(db, "no-grant") == []
+
+
+@pytest.mark.asyncio
+async def test_on_an_http_server_each_operation_is_the_token_holders_tool_call(db, caplog):
+    caplog.set_level(logging.INFO, logger="cpersona.server")
+    mine = await _seed(db, "readable only", agent="read-only")
+    acl.activate(
+        acl.AclConfig(
+            grants_by_client={"writer": {AGENT: acl.PERM_WRITE, "read-only": acl.PERM_READ}},
+            token_entries=(("writer-token", "writer"),),
+        )
+    )
+    app = _apps()["remote"]
+    allowed = await _send(app, _request({"op": "add", "content": "granted"}), token="writer-token")
+    assert allowed.json()["results"][0]["result"] == "stored"
+    for agent in ("read-only", "no-grant"):
+        refused = await _send(
+            app,
+            {
+                "agent_id": agent,
+                "ops": [
+                    {"op": "add", "content": "not granted"},
+                    {"op": "update", "memory_id": mine, "content": "not granted"},
+                    {"op": "delete", "memory_id": mine},
+                ],
+            },
+            token="writer-token",
+        )
+        assert refused.status_code == 200
+        assert [result.get("ok") for result in refused.json()["results"]] == [False, False, False], agent
+    # With a table, the server's own token is not one of its clients'.
+    assert (await _send(app, _request({"op": "add", "content": "x"}))).status_code == 401
+    assert [row["content"] for row in await _rows(db)] == ["granted"]
+    assert [row["content"] for row in await _rows(db, "read-only")] == ["readable only"]
+    assert await _rows(db, "no-grant") == []
+    # The log names the client a request came from, as the access table knows it.
+    logged = [record.getMessage() for record in caplog.records if record.getMessage().startswith("write route: ")]
+    assert logged[0] == f"write route: client writer: agent {AGENT}, 1 operations (add 1); 1 answered ok, 0 not"
+    assert logged[1] == "write route: client writer: agent read-only, 3 operations (add 1, update 1, delete 1); 0 answered ok, 3 not"
+
+
+@pytest.mark.asyncio
+async def test_a_client_scoped_per_user_writes_its_own_users_records_only(db, tmp_path):
+    # Such a client signs in through an identity provider, and the server's bearer
+    # check puts the person on the request as it does for the MCP endpoint.
+    from cpersona import aliases
+
+    issuer = "https://auth.example.com"
+    client = f"oauth:{issuer}:people"
+    acl.activate(
+        acl.AclConfig(
+            grants_by_client={client: {"*": acl.PERM_WRITE}}, token_entries=(), per_subject_clients=frozenset({client})
+        )
+    )
+    acl.activate_ledger(aliases.AliasLedger(str(tmp_path / "alias_ledger.json")))
+
+    async def as_person(subject, body):
+        token = acl.set_principal(acl.Principal(client_id=client, issuer=issuer, subject=subject))
+        try:
+            status, out = await server._batch_writes(body)
+        finally:
+            acl.reset_principal(token)
+        assert status == 200, out
+        return out["results"]
+
+    try:
+        (theirs,) = await as_person("user-2", {"agent_id": "@me", "ops": [{"op": "add", "content": "user two's"}]})
+        assert theirs["result"] == "stored", theirs
+        their_alias, their_row = theirs["resolved_agent_id"], theirs["id"]
+        (mine,) = await as_person("user-1", {"agent_id": "@me", "ops": [{"op": "add", "content": "user one's"}]})
+        assert mine["result"] == "stored" and mine["resolved_agent_id"] != their_alias
+        across = await as_person(
+            "user-1",
+            {
+                "agent_id": "@me",
+                "ops": [{"op": "update", "memory_id": their_row, "content": "changed"}, {"op": "delete", "memory_id": their_row}],
+            },
+        )
+        named = await as_person("user-1", {"agent_id": their_alias, "ops": [{"op": "delete", "memory_id": their_row}]})
+        assert [result.get("ok") for result in across + named] == [False, False, False], across + named
+        assert [row["content"] for row in await _rows(db, their_alias)] == ["user two's"]
+        assert [row["content"] for row in await _rows(db, mine["resolved_agent_id"])] == ["user one's"]
+    finally:
+        acl.activate_ledger(None)
 
 
 @pytest.mark.asyncio
@@ -458,10 +713,10 @@ async def test_a_body_past_the_servers_budget_is_refused_whatever_the_budgets_mo
     # refusal seen here is the route's.
     monkeypatch.setattr(config, "HTTP_BODY_LIMIT_MODE", "off")
     monkeypatch.setattr(config, "HTTP_MAX_BODY_BYTES", 400)
-    app = _apps()["local"]
-    fits = _request({"op": "add", "content": "x" * 100})
-    assert len(json.dumps(fits)) <= 400
-    assert (await _send(app, fits)).status_code == 200
-    response = await _send(app, _request({"op": "add", "content": "y" * 400}))
-    assert response.status_code == 413
-    assert [row["content"] for row in await _rows(db)] == ["x" * 100]
+    for name, app in _apps().items():
+        fits = _request({"op": "add", "content": f"{name} " + "x" * 100})
+        assert len(json.dumps(fits)) <= 400
+        assert (await _send(app, fits)).status_code == 200, name
+        response = await _send(app, _request({"op": "add", "content": "y" * 400}))
+        assert response.status_code == 413, name
+    assert [row["content"] for row in await _rows(db)] == [f"{name} " + "x" * 100 for name in ("local", "remote")]

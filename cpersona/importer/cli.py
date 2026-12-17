@@ -20,7 +20,8 @@ def _parser() -> argparse.ArgumentParser:
             "Read memories another system keeps as files and report what bringing them into "
             "CPersona would carry: how many records, which fields came across, which lines are "
             "held back and why. With --write the records are then written to a store, through "
-            "the store's local service; without it nothing is written."
+            "the store's local service, or with --remote to the server CPERSONA_REMOTE_URL names; "
+            "without it nothing is written."
         ),
     )
     parser.add_argument("root", nargs="?", help="the folder that holds the memories")
@@ -53,6 +54,12 @@ def _parser() -> argparse.ArgumentParser:
         "--db",
         metavar="PATH",
         help="the store's database file (default: $CPERSONA_DB_PATH, else the only store a CPersona server has opened)",
+    )
+    parser.add_argument(
+        "--remote",
+        action="store_true",
+        help="with --write or --remove: write to the server at $CPERSONA_REMOTE_URL (its https MCP address), "
+        "with $CPERSONA_AUTH_TOKEN, instead of a store on this machine",
     )
     parser.add_argument(
         "--dry-run",
@@ -96,7 +103,15 @@ def _database(named: str | None) -> tuple[str, str]:
     return chosen, ""
 
 
-def _store(args) -> tuple[write.ServiceStore | None, str]:
+def _store(args) -> tuple[write.ApiStore | None, str]:
+    if args.remote:
+        try:
+            store = write.RemoteStore(
+                os.environ.get("CPERSONA_REMOTE_URL", ""), os.environ.get("CPERSONA_AUTH_TOKEN", ""), args.agent
+            )
+        except write.WriteError as error:
+            return None, str(error)
+        return store, ""
     db, why = _database(args.db)
     if not db:
         return None, why
@@ -106,7 +121,7 @@ def _store(args) -> tuple[write.ServiceStore | None, str]:
         return None, str(error)
 
 
-def _written_elsewhere(file: str, header: dict, store: write.ServiceStore) -> str:
+def _written_elsewhere(file: str, header: dict, store: write.ApiStore) -> str:
     """Why a records file is not this store's and agent's to act on, or ""."""
     for name, mine in (("store", store.db_path), ("agent", store.agent_id)):
         theirs = header.get(name)
@@ -239,6 +254,10 @@ def main(argv: list[str]) -> int:
         return _fail("--agent says whose memories these are; a write needs it")
     if args.agent and not (args.write or args.remove):
         return _fail("--agent goes with --write or --remove")
+    if args.remote and not (args.write or args.remove):
+        return _fail("--remote goes with --write or --remove; without them nothing is sent anywhere")
+    if args.remote and args.db:
+        return _fail("--remote writes to the server CPERSONA_REMOTE_URL names, and --db to a store on this machine; give one")
     if args.remove:
         if args.root or args.write:
             return _fail("--remove deletes what an earlier run wrote; it takes no folder and no --write")

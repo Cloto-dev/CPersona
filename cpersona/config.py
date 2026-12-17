@@ -809,6 +809,16 @@ DASHBOARD = _parse_bool("CPERSONA_DASHBOARD", True)
 # CPERSONA_DASHBOARD_PUBLIC_URL; without it the tool says so instead of guessing.
 DASHBOARD_REMOTE = _parse_bool("CPERSONA_DASHBOARD_REMOTE", False)
 DASHBOARD_PUBLIC_URL = os.environ.get("CPERSONA_DASHBOARD_PUBLIC_URL", "").strip().rstrip("/")
+
+# The write route over HTTP (2.7.0a2, off by default): POST /api/v1/batch on the
+# streamable-http transport, which `cpersona import --write --remote` sends records
+# to. Each operation is the tool call the MCP endpoint would take from the same
+# caller, under the same access check, but one request carries up to 100 writes,
+# so a server opens the route only when it is asked to: one that serves the remote
+# dashboard does not open it with the read API. On, the read API is served as
+# well, with or without the dashboard, because the command reads back the rows it
+# wrote. The local service always has the route.
+HTTP_WRITE_ROUTE = _parse_bool("CPERSONA_HTTP_WRITE_ROUTE", False)
 # The secret dashboard sessions are signed with. Unset, the server makes one in a
 # file beside the store (<name>-dashboard.key, owner-only) on first use; deleting the
 # file, or changing this value, ends every session.

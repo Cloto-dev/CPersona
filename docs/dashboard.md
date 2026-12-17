@@ -164,7 +164,10 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   - **The read API**: the same switch serves the dashboard's reads under
     `/api/v1/` to a caller with the bearer token, for a program rather than a
     browser, with the same reach as the page
-    ([the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)).
+    ([the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)). The
+    [write route](LOCAL_SERVICE_DESIGN.md#the-write-route) beside it has its own
+    setting, `CPERSONA_HTTP_WRITE_ROUTE`, off by default; the dashboard's session
+    does not reach it.
   - **On https the session is the cookie**, signed by the server: it names the client and
     when it ends, and its signature covers the client's current bearer token
     (the server's token without an ACL). A restart keeps it. Replacing the
