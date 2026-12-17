@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:bdcead09b6c16841f5d7d89a6f13645f1f03b90a -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:f055fc93cad2a48c29d5a724dbba5066116df3a3 -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -7,7 +7,7 @@
 > **翻訳について**: 原文は英語版です。記述が食い違う場合は英語版が優先です
 > (右上の言語切替から参照できます)。
 
-2.7 はプレリリース段階にあります。2.7.0a1 は公開済みで、その後の変更は開発系統にあり、ここではそれらを含める予定のリリースである 2.7.0a2 を付して記載しています。このページでは、既存の 2.6 インストールにおける変更点と対応内容を一覧にしています。[サポートポリシー](https://github.com/Cloto-dev/CPersona/blob/master/SUPPORT.md)では、2.7 は Experimental と位置づけられており、そのリリースはオプトインのプレリリースであり、厳密なバージョンを指定してインストールします。
+2.7 はプレリリース段階にあります。2.7.0a1 と 2.7.0a2 は公開済みで、以下の各変更にはそれを導入したプレリリースを記載しています。このページでは、既存の 2.6 インストールにおける変更点と対応内容を一覧にしています。[サポートポリシー](https://github.com/Cloto-dev/CPersona/blob/master/SUPPORT.md)では、2.7 は Experimental と位置づけられており、そのリリースはオプトインのプレリリースであり、厳密なバージョンを指定してインストールします。
 
 ## 開始前に { #before-you-start }
 
@@ -15,7 +15,7 @@
 2. **2.7 のプレリリースを厳密なバージョン指定でインストールします。** 通常のアップグレードではプレリリースは選択されません:
 
    ```sh
-   pip install 'cpersona==2.7.0a1'
+   pip install 'cpersona==2.7.0a2'
    pip show cpersona | grep Version
    ```
 
