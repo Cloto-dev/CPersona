@@ -26,7 +26,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cpersona import config, entry, fileperms, health, listen, proxy_stdio, server, service, service_proof, session
+from cpersona import config, detach, entry, fileperms, health, listen, proxy_stdio, server, service, service_proof, session
 
 # --- which service a client uses ---------------------------------------------------
 
@@ -1189,7 +1189,7 @@ def test_the_windows_launcher_does_not_inherit_the_relay_stdin(windows_spawn):
     calls, _, log = windows_spawn
     assert service._spawn({}, log).pid == 4242
     assert calls[0]["stdin"] is service.subprocess.DEVNULL
-    assert calls[0]["creationflags"] & service._CREATE_BREAKAWAY_FROM_JOB
+    assert calls[0]["creationflags"] & detach.CREATE_BREAKAWAY_FROM_JOB
 
 
 def test_a_launcher_that_hangs_or_fails_is_a_service_error(windows_spawn):

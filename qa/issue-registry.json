@@ -16061,6 +16061,19 @@
       "category": "determinism",
       "fix_sketch": "Give the page a fixed clock in the test, one whose digits spell none of the names the test looks for.",
       "fix_note": "The node runner hands the page a Date whose now() returns NOW_MS. The test asserts that NOW_MS spells none of the names it checks for, and that the points it reads back were stamped with NOW_MS, so going back to the real clock fails it. The original test given the clock of the failing CI run fails on '4242' as CI did; the changed test passes."
+    },
+    {
+      "id": "bug-1064",
+      "summary": "(LOW) On Windows the relay could not start the local service from inside a job that does not allow breaking away. service._spawn started its launcher, and the launcher started the service, both with CREATE_BREAKAWAY_FROM_JOB and with no other way. A job whose limits lack JOB_OBJECT_LIMIT_BREAKAWAY_OK refuses that flag with ERROR_ACCESS_DENIED (measured on Windows 11: the job of a Task Scheduler task, limit flags 0x0), so nothing started and the client got 'the service launcher failed'. The jobs that Claude Code (flags 0x3c00), Claude Desktop and the Codex app (0x800, measured inside their Store packages) run MCP servers in all allow it, so ordinary use was not affected.",
+      "severity": "LOW",
+      "discovered": "2026-12-17T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/detach.py",
+      "pattern": "return start\\(flags & ~CREATE_BREAKAWAY_FROM_JOB\\), False",
+      "expected": "present",
+      "status": "fixed",
+      "category": "windows-process-start",
+      "fix_note": "cpersona/detach.py start_outside_job asks to leave the job first and, only on ERROR_ACCESS_DENIED, starts the process again without the flag; the relay and the launcher both use it, because a launcher started inside the job is refused the same way. Such a service stops when the job closes, which the relay logs as a warning; the next use starts it again through the existing path for a service that is gone. Retrying on every error was rejected: another failure would be hidden behind a second attempt that also fails. The helper imports only the standard library because the launcher is a separate short-lived Python and importing cpersona.service there pulls in httpx."
     }
   ]
 }
