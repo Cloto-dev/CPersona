@@ -37,6 +37,8 @@ async def db(monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", database.DB_PATH)
     monkeypatch.setattr(config, "DASHBOARD", True)
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", True)
+    # bug-1026: served only where people can reach it.
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "https://memory.example.com")
     monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", True)
     session.reset_pauses_for_tests()
     yield conn

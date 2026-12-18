@@ -86,7 +86,10 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
 - **On a server people reach remotely** (off by default): with
   `CPERSONA_DASHBOARD_REMOTE=true` and `CPERSONA_DASHBOARD_PUBLIC_URL` set to the
   address people reach the server at, the HTTP transport serves the page under
-  `/dashboard/` and registers `open_dashboard` too. Asked by an authenticated
+  `/dashboard/` and registers `open_dashboard` too. Without a usable address (one
+  `open_dashboard` would make a link for, below) it serves no page and lets nothing
+  under `/dashboard/` past its bearer check, and says why in its log when it
+  starts; it still starts (2.7.0b1). Asked by an authenticated
   client, the tool returns a new link each time, which opens once within ten
   minutes; the tool tells the agent to give it to the person, or to open it in
   their browser through a file only they can read, and never to pass it to a
@@ -182,6 +185,14 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     never another client's.
   - **Memory**: pictures computed for the page are cached per set of grants, so a
     server whose clients hold many different grants holds a cache for each.
+  - **Load** (2.7.0b1): the requests that read or draw the whole of what a viewer
+    sees (the overview, a search, a network picture, a map) are computed at most
+    two at a time in the server, for every viewer together, as on the dashboard a
+    machine opens for itself. One that finds no turn within 15 seconds is answered
+    `429`; one asked again while the same viewer's identical request is being
+    answered waits for that answer instead of computing its own. The server keeps
+    up to 16 network pictures, and a picture pushes out only one that took no
+    longer to draw.
 
 - **Which database**: the one `--db` names, else `CPERSONA_DB_PATH`, else the
   one a CPersona server opened last, as `~/.cpersona/stores.json` records it.

@@ -166,6 +166,23 @@ nothing there it could not write through the tools
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
 
+**The remote dashboard needs a usable public address to be served (2.7.0b1).**
+With `CPERSONA_DASHBOARD_REMOTE=true`, the HTTP transport serves `/dashboard/`
+only when `CPERSONA_DASHBOARD_PUBLIC_URL` is an address `open_dashboard` makes
+links for: https, or plain http at the loopback address and port the server
+listens on. Without one, nobody could open a session on it, yet its prefix was
+let past the bearer check; now it is not served, and the server's log says why
+when it starts. The server still starts, and the read API under `/api/v1/` is
+still served to a caller with the bearer token ([Dashboard](dashboard.md),
+[Configuration](configuration.md)).
+
+**The dashboard computes at most two large requests at a time (2.7.0b1).** The
+overview, a search, a network picture and a map are computed two at a time in a
+server, for every viewer together. One that waits more than 15 seconds for a turn
+is answered `429` (ask again), and the same request asked again by the same
+viewer while it is being answered shares that answer
+([Dashboard](dashboard.md)).
+
 ## New commands
 
 | Command | What it does | From |

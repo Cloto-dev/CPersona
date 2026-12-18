@@ -232,6 +232,8 @@ def test_the_grants_are_read_again_on_every_request(db):
 def _app(monkeypatch, on=True):
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", on)
     monkeypatch.setattr(config, "DASHBOARD", True)
+    if not config.DASHBOARD_PUBLIC_URL:  # bug-1026: served only where people can reach it
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "https://memory.example.com")
     reached = []
 
     async def endpoint(scope, receive, send):

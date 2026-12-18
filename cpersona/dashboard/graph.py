@@ -438,11 +438,12 @@ def around(conn, db_path: str, memory_id: int, hops: int = DEFAULT_HOPS) -> dict
 #: A kept picture is recomputed in the background at least this often, to catch a
 #: record changed in place, which the signature below does not see.
 PICTURE_SECONDS = 600
-#: Pictures kept at once (viewer, folder and month); the least recently used goes first.
+#: Pictures kept at once (viewer, folder and month). When one more is kept, the
+#: least recently used of those that took no longer to draw goes (bug-1071).
 PICTURE_MAX = 16
 
 _pictures_lock = threading.Lock()
-# (cache key, path, month) -> (signature, made at, picture)
+# (cache key, path, month) -> (signature, made at, picture, seconds it took to draw)
 _pictures: dict[tuple, tuple] = {}
 _refreshing: set[tuple] = set()
 
@@ -459,12 +460,26 @@ def _picture_signature(conn) -> tuple:
     return tuple(sig)
 
 
-def _keep(at: tuple, sig: tuple, picture: dict) -> None:
+def _keep(at: tuple, sig: tuple, picture: dict, cost: float) -> None:
+    """Keep ``picture``, which took ``cost`` seconds to draw.
+
+    bug-1071: the least recently used picture went first, so a few requests for
+    small folders, each drawn at once, pushed out the store's whole picture that took
+    seconds, and the next viewer of it waited for it again. A picture now pushes out
+    only one that took no longer to draw, and is not kept when every other did."""
     with _pictures_lock:
         _pictures.pop(at, None)
-        _pictures[at] = (sig, time.monotonic(), picture)
+        _pictures[at] = (sig, time.monotonic(), picture, cost)
         while len(_pictures) > PICTURE_MAX:
-            _pictures.pop(next(iter(_pictures)))
+            cheaper = next((k for k, v in _pictures.items() if k != at and v[3] <= cost), at)
+            del _pictures[cheaper]
+
+
+def _timed_folder(conn, path: list, month: str) -> tuple[dict, float]:
+    """``folder``, and the seconds it took."""
+    began = time.monotonic()
+    picture = folder(conn, path, month)
+    return picture, time.monotonic() - began
 
 
 def _refresh(at: tuple, db_path: str, scope, path: list, month: str) -> None:
@@ -475,7 +490,8 @@ def _refresh(at: tuple, db_path: str, scope, path: list, month: str) -> None:
             if scope is not None:
                 scope.apply(conn)
             with conn:
-                _keep(at, _picture_signature(conn), folder(conn, path, month))
+                sig = _picture_signature(conn)
+                _keep(at, sig, *_timed_folder(conn, path, month))
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - the kept picture stays; the next request tries again
@@ -499,8 +515,8 @@ def folder_picture(conn, db_path: str, key: str, scope, path: list, month: str) 
                 _refreshing.add(at)
                 threading.Thread(target=_refresh, args=(at, db_path, scope, path, month), daemon=True).start()
             return kept[2]
-    picture = folder(conn, path, month)
-    _keep(at, sig, picture)
+    picture, cost = _timed_folder(conn, path, month)
+    _keep(at, sig, picture, cost)
     return picture
 
 
