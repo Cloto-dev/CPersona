@@ -166,6 +166,14 @@ nothing there it could not write through the tools
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
 
+**The dashboard reads long lists and many lines in parts (2.7.0b1).** An
+entity's mentions and relations and an episode's entities show the newest 500
+with how many there are, and *Show more* reads the next 500; the read API takes
+`part` and `offset` on `entity` and `episode` for the rest. A network picture and
+the entities map draw at most 2,000 of the lines agents declared, and give how
+many there are in `lines` ([Dashboard](dashboard.md),
+[the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)).
+
 ## New commands
 
 | Command | What it does | From |

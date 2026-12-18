@@ -300,7 +300,10 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   concluded, and the entities declared as mentioned in it. Entities come the most
   mentioned first, searched in their names and aliases; an entity shows the
   memories and episodes that mention it and the relations it takes part in, and
-  each of those opens from there. A record a relation names that cannot be read
+  each of those opens from there. Each of these lists, and an episode's entities,
+  shows its newest 500 with how many there are, and *Show more* reads the next
+  500 (2.7.0b1). A network picture draws at most 2,000 of the lines agents
+  declared, and says how many there are when it draws fewer. A record a relation names that cannot be read
   (outside what the viewer may see, or gone) is named as not found rather than
   shown.
 - **Profiles**: each agent's profile, the summary it keeps of its user, in full

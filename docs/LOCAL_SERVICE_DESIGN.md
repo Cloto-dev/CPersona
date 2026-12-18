@@ -203,12 +203,12 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 | `state` | what the store says about itself: the records a vector search cannot reach, the files beside it, the calibration it keeps |
 | `tree`, `memories`, `memory` | one folder's children (`path`, a JSON list of folder names), the memories of a folder or a search (`q`, `path`, `month`, `limit`, `offset`), one memory (`id`) |
 | `search` | the full-text search (`q`, `case`, `sort`, `limit`, `offset`) |
-| `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) |
-| `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) |
+| `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) with the newest 500 entities it mentions and how many there are, or the rest of them (`id`, `part=entities`, `offset`) |
+| `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) with its newest 500 mentions and 500 relations and how many there are of each, or the rest of one list (`id`, `part=mentions` or `part=relations`, `offset`) |
 | `profiles` | the profiles (`agent`) |
 | `recalls`, `recall` | the recall log (`q`, `limit`, `offset`), one logged recall (`id`) |
-| `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`) |
-| `map` | the whole store by `lens`: `tree`, `entities` or `clusters` |
+| `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`); at most 2,000 declared lines, with how many there are in `lines` |
+| `map` | the whole store by `lens`: `tree`, `entities` (at most 2,000 lines, with how many there are in `lines`) or `clusters` |
 | `health` | the server's check, the same as `check_health` without repairs |
 
 - **Who may ask**: on the local service, the holder of the service's token, as

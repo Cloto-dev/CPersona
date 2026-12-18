@@ -12512,14 +12512,14 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "cpersona/dashboard/graph.py",
-      "pattern": "# bug-820: every read below is batched",
+      "pattern": "# bug-820: the ids go as one JSON parameter",
       "expected": "present",
       "status": "fixed",
       "category": "correctness",
       "fix_sketch": "Read mentions, entities and relations in batches of the module's existing id batch size and merge the results before drawing, so no statement binds more parameters than the oldest SQLite limit.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; reproduced by a test that fails at 869e2d2.",
       "fixed_in": "2.6.18a2",
-      "fix_note": "The mention, entity and relation reads behind the network view's declared lines are now batched below SQLite's bound-parameter limit and merged back into declaration order. Unbatching the mention read fails test_bug_820_declared_lines_are_read_in_batches with too many SQL variables, and dropping the merge sort fails it on relation order."
+      "fix_note": "The mention, entity and relation reads behind the network view's declared lines are now batched below SQLite's bound-parameter limit and merged back into declaration order. Unbatching the mention read fails test_bug_820_declared_lines_are_read_in_batches with too many SQL variables, and dropping the merge sort fails it on relation order. From 2.7.0b1 (bug-1072) the reads pass the ids as one JSON parameter read with json_each instead of in batches, which binds one parameter however many memories are drawn; the same test still covers it."
     },
     {
       "id": "bug-821",
@@ -16074,6 +16074,22 @@
       "status": "fixed",
       "category": "windows-process-start",
       "fix_note": "cpersona/detach.py start_outside_job asks to leave the job first and, only on ERROR_ACCESS_DENIED, starts the process again without the flag; the relay and the launcher both use it, because a launcher started inside the job is refused the same way. Such a service stops when the job closes, which the relay logs as a warning; the next use starts it again through the existing path for a service that is gone. Retrying on every error was rejected: another failure would be hidden behind a second attempt that also fails. The helper imports only the standard library because the launcher is a separate short-lived Python and importing cpersona.service there pulls in httpx."
+    },
+    {
+      "id": "bug-1072",
+      "summary": "(LOW) The dashboard read a record's lists whole: an entity's mentions and relations, each row with further reads to describe its ends, and the entities an episode mentions. A network picture drew every mention of its memories and every relation among their entities, and the entities map read every relation between entities in the store to find those among the names it drew. Declaring mentions and relations is not limited per record, so a client with write on one agent could make an entity page, an episode or a picture that every viewer of that agent's records loads whole.",
+      "severity": "LOW",
+      "discovered": "2026-12-18T00:00:00Z",
+      "version": "2.7.0a2",
+      "file": "cpersona/dashboard/store.py",
+      "pattern": "^DETAIL_ROWS = 500$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Read each list the newest few hundred at a time with how many there are, the rest on request, and draw a bounded number of declared lines with their total; leave writes unlimited.",
+      "note": "Found by a review of the 2.7.0a2 dashboard on 2026-12-18. Writes stay unlimited: the reading side is bounded instead, so the tools' contracts do not change.",
+      "fix_note": "dashboard.store gives an entity's mentions and relations and an episode's entities DETAIL_ROWS (500) at a time, newest first, with their totals; `part` and `offset` on the entity and episode routes read the rest, and the page shows how many there are with Show more. dashboard.graph reads and draws at most MAX_LINES (2,000) declared lines in a picture, the mentions of the newest memories first and then the newest relations between the drawn points, and counts every one in `lines`; the entities map reads only the relations between the entities it draws, the newest MAX_LINES, filled with the pairs mentioned together most often. Reverting any bound makes tests/test_270b1_dashboard_lists.py fail.",
+      "fixed_in": "2.7.0b1"
     }
   ]
 }

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:f055fc93cad2a48c29d5a724dbba5066116df3a3 -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:40810129c0bfe08dba457de903c44900f814db77 -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -60,6 +60,8 @@
 **HTTP サーバーは 1 回のリクエストで複数の書き込みを受け付けられます (2.7.0a2)。** `CPERSONA_HTTP_WRITE_ROUTE` が有効な場合 (既定では無効です)、HTTP サーバーは読み取り API と並んで、同じ Bearer チェックのもとで `POST /api/v1/batch` を提供します。リモートダッシュボードではこのルートは提供されません。含まれる各操作は同じトークンに対して MCP エンドポイントが受け付けるツール呼び出しと同じです。そのため、呼び出し元はツール経由で書き込めないものをそこから書き込むことはできません ([書き込みルート](LOCAL_SERVICE_DESIGN.md#the-write-route))。`cpersona import --write --remote` はこれを使用します。
 
 **`python server.py` は `cpersona` と同じ方法で起動します (2.7.0a2)。** リポジトリの `server.py` から起動したクローンも、`cpersona` コマンドと同様に stdio ではローカルサービスへ中継します。
+
+**ダッシュボードは長い一覧や多数の線を分割して読み取ります (2.7.0b1)。** エンティティの言及と関係、およびエピソードのエンティティは、総数とともに最新の 500 件を表示し、「さらに表示」で次の 500 件を読み取ります。残りを読み取るため、読み取り API は `entity` と `episode` で `part` と `offset` を受け付けます。ネットワーク図とエンティティマップは、エージェントが宣言した線のうち最大 2,000 本を描画し、その総数を `lines` で返します ([ダッシュボード](dashboard.md)、[読み取り API](LOCAL_SERVICE_DESIGN.md#the-read-api))。
 
 ## 新しいコマンド { #new-commands }
 
