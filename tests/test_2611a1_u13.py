@@ -324,8 +324,10 @@ def test_the_shared_parser_still_reads_the_edges_it_can_represent():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stamp", [BAD_HI, BAD_LO])
 async def test_store_with_an_out_of_range_instant_answers_a_result(db, stamp):
+    # The answer is a refusal since bug-1065 (no instant can be placed for the
+    # stamp); what this pins is that it is an answer and not an OverflowError.
     out = await memory_handlers.do_store("agent.u13.586", {"content": f"edge stamp {stamp}", "timestamp": stamp})
-    assert out.get("result") == "stored", out
+    assert out.get("result") == "rejected" and "this server can read" in out.get("reason", ""), out
 
 
 @pytest.mark.asyncio

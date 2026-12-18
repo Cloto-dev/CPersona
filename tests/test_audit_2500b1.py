@@ -304,7 +304,7 @@ async def test_drain_archive_is_single_transaction(clean_db, monkeypatch):
     monkeypatch.setattr(tasks, "TASK_RETRY_DELAY", 0)
     queue = tasks.MemoryTaskQueue()
     await queue.enqueue(
-        "archive_episode", "agent-at", [{"content": "hi", "timestamp": "t"}]
+        "archive_episode", "agent-at", [{"content": "hi", "timestamp": "2026-07-22T00:00:00+00:00"}]
     )
 
     # Fault the insert: the task row must survive the failed attempt (same
@@ -617,7 +617,7 @@ async def test_skip_boot_migrations_writes_nothing(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_store_dedup_is_gamma_visible(clean_db):
-    msg = {"content": "gamma dedup sentinel", "source": {}, "timestamp": "t"}
+    msg = {"content": "gamma dedup sentinel", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
 
     first = await memory_handlers.do_store("gd", dict(msg))
     assert first["result"] == "stored"
@@ -641,7 +641,7 @@ async def test_store_dedup_is_gamma_visible(clean_db):
 
 @pytest.mark.asyncio
 async def test_store_dedup_gamma_channel_axis(clean_db):
-    msg = {"content": "channel dedup sentinel", "source": {}, "timestamp": "t"}
+    msg = {"content": "channel dedup sentinel", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     first = await memory_handlers.do_store("gc", dict(msg))  # shared channel ''
     assert first["result"] == "stored"
     scoped = await memory_handlers.do_store("gc", dict(msg), channel="discord")

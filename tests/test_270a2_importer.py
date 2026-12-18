@@ -118,3 +118,29 @@ def test_bug_1012_a_file_name_byte_that_is_not_utf8_is_shown_escaped():
     stream.write(out)
     stream.flush()
     assert b"\x9b" not in stream.buffer.getvalue()
+
+
+def test_bug_1067_the_json_report_escapes_what_the_plain_report_escapes(tmp_path, capsys):
+    root = tmp_path / "memory"
+    root.mkdir()
+    names = [f"c1{CSI}2J.md", f"del{DEL}.md", f"rlo{RLO}gpj.md", f"lri{LRI}.md", "日本語のメモ.md"]
+    for name in names:
+        (root / name).write_text("", encoding="utf-8")
+    args = [str(root), "--profile", "claude-code-auto-memory", "--date", "2026-12-19", "--json"]
+    assert cli.main(args) == 0
+    printed = capsys.readouterr().out
+    assert _acted_on(printed) == [], "the JSON report sends the terminal a character it acts on"
+    # Escaped, not dropped: a program reading the JSON gets the exact names back,
+    # and a name a person can read is printed as it is.
+    report = json.loads(printed)
+    assert sorted(item["ref"] for item in report["skipped"]) == sorted(names)
+    assert "日本語のメモ.md" in printed and r"rlo\u202egpj.md" in printed
+
+
+def test_bug_1067_terminal_json_changes_no_value():
+    surrogate = b"gone\x9b2J".decode("utf-8", "surrogateescape")
+    value = {"a": [f"{CSI}x{DEL}", f"{RLO}{LRI}", surrogate, "日本語 🙂", "tab\tline\n"], f"k{RLO}": 1}
+    out = plan.terminal_json(value)
+    assert _acted_on(out) == []
+    assert json.loads(out) == value
+    assert out.count("\n") == json.dumps(value, ensure_ascii=False, indent=1).count("\n")

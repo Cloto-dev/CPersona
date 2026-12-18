@@ -352,9 +352,15 @@ An unreadable stamp is not reported by this finding either: `invalid_timestamp` 
 spelling only SQLite's date functions read — a Julian-day number such as
 `2500000`, 30 February, a lower-case `z` — is judged the way SQLite reads it,
 because the `future_timestamp` check and the time filters read it that way:
-`2500000` is 2132 to them, so `reject` refuses it. Such a stamp that is not
-ahead of the clock (`now`, say) is still `invalid_timestamp`'s, and `fix=true`
-replaces it with the row's `created_at`.
+`2500000` is 2132 to them. Such a stamp that is not ahead of the clock (`now`,
+say) is still `invalid_timestamp`'s, and `fix=true` replaces it with the row's
+`created_at`.
+
+`store` keeps none of these spellings. Since 2.7.0b1 it refuses, in every mode,
+a stamp this server's own parser cannot read, and the refusal names the form to
+send: an ISO-8601 time, read as UTC when it has no offset. Such a stamp reaches a
+store only through a restore, which takes it as described above, or from a
+version before 2.7.0b1.
 
 For rows already stored, `check_health` reports `future_timestamp`, and
 `fix=true` restores each one from its own `created_at` — the insertion time the row still records correctly — leaving locked rows untouched. Episodes are

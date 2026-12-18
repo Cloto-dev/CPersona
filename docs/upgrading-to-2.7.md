@@ -166,6 +166,20 @@ nothing there it could not write through the tools
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
 
+**`store` refuses a time it cannot read (2.7.0b1).** A `timestamp` this server's
+own parser cannot place, such as `now`, a Julian-day number, 30 February or a
+lower-case `z`, used to be stored as it was given and left to `check_health`.
+`store` now answers `result: "rejected"` with a reason that names the form to
+send: an ISO-8601 time, read as UTC when it has no offset. Leaving `timestamp`
+out still stores the time of the write. A restore (`import_memories`) still
+takes such a stamp, so an export comes back as it left
+([Configuration](configuration.md)).
+
+**Every tool takes an agent id of at most 256 characters (2.7.0b1).** The tools
+that write already refused a longer `agent_id`. Every tool's schema now states
+the bound, so a read refuses a longer one as a write does, as every tool
+already did for `session_key`.
+
 ## New commands
 
 | Command | What it does | From |

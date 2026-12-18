@@ -83,7 +83,7 @@ async def test_import_dry_run_writes_nothing_to_the_database(clean_db, tmp_path)
 async def test_merge_dry_run_writes_nothing_to_the_database(clean_db):
     """Same promise on the merge path, which shares the dry_run idiom."""
     db = clean_db
-    await memory_handlers.do_store("m-src", {"content": "only in source", "source": {}, "timestamp": "t"})
+    await memory_handlers.do_store("m-src", {"content": "only in source", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     before = await _count(db, "memories")
 
     preview = await admin_handlers.do_merge_memories("m-src", "m-dst", dry_run=True)
