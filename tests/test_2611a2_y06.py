@@ -1,4 +1,4 @@
-"""Import and migration paths: behaviour that was correct but that no test held.
+"""Import paths: behaviour that was correct but that no test held.
 
     - A profile restored over an existing row keeps the file's updated_at on the
       ON CONFLICT arm too, not only on a fresh INSERT. updated_at is the sole input to
@@ -8,9 +8,6 @@
     - The import reads at most one byte past the size cap, however large the file is
       by the time it is opened. The size check runs on a stat taken earlier, and a
       file that grows in between must not be read into memory whole.
-    - migrate_channel_axis, forced into a dry run by the caller's no-persist pause,
-      says so with repairs_skipped, and says nothing of the kind to a caller that is
-      not paused or that asked for the dry run itself.
 """
 
 import json
@@ -19,7 +16,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from cpersona import admin_handlers, config, maintenance_handlers, server, session
+from cpersona import admin_handlers, config, session
 from cpersona.database import get_db
 
 TABLES = ("memories", "episodes", "profiles", "pending_memory_tasks")
@@ -218,51 +215,3 @@ def test_import_agent_scan_reads_no_more_than_one_byte_past_the_cap(tmp_path, mo
     assert counter[0] <= cap + 1, (
         f"the agent scan read {counter[0]} bytes of a file that outgrew the {cap}-byte cap"
     )
-
-
-# ---------------------------------------------------------------------------
-# migrate_channel_axis discloses the no-persist downgrade.
-# ---------------------------------------------------------------------------
-
-
-async def _seed_recoverable(conn):
-    await conn.execute(
-        "INSERT INTO memories (agent_id, content, source, timestamp, metadata, channel) "
-        "VALUES ('y06mig', 'bridge row', '{}', 't', ?, 'discord')",
-        (json.dumps({"session_id": "111222333444555666:shared"}),),
-    )
-    await conn.commit()
-
-
-@pytest.mark.asyncio
-async def test_migrate_forced_to_dry_run_by_no_persist_reports_repairs_skipped(db):
-    await _seed_recoverable(db)
-    await server.do_pause_persistence(ttl_seconds=120, session_key=A)
-
-    out = await maintenance_handlers.do_migrate_channel_axis(agent_id="y06mig", dry_run=False, session_key=A)
-
-    assert out["dry_run"] is True, out
-    assert out["recoverable_total"] == 1 and out["migrated"] == 0, out
-    assert out.get("repairs_skipped") is True, (
-        "a migration the pause forced into a dry run reads as one the caller asked for"
-    )
-    assert "no-persist" in out.get("repairs_skip_reason", ""), out
-    channel = (await db.execute_fetchall("SELECT channel FROM memories WHERE agent_id = 'y06mig'"))[0][0]
-    assert channel == "discord", "the paused migration moved a row"
-
-
-@pytest.mark.asyncio
-async def test_migrate_carries_no_repairs_skipped_when_nothing_was_downgraded(db):
-    await _seed_recoverable(db)
-    await server.do_pause_persistence(ttl_seconds=120, session_key=A)
-
-    # Paused, but the caller asked for the dry run itself: nothing was skipped.
-    asked = await maintenance_handlers.do_migrate_channel_axis(agent_id="y06mig", dry_run=True, session_key=A)
-    assert asked["dry_run"] is True
-    assert "repairs_skipped" not in asked and "repairs_skip_reason" not in asked, asked
-
-    # Not paused: the real run happens and nothing is reported as skipped.
-    session.reset_pauses_for_tests()
-    real = await maintenance_handlers.do_migrate_channel_axis(agent_id="y06mig", dry_run=False, session_key=A)
-    assert real["dry_run"] is False and real["migrated"] == 1, real
-    assert "repairs_skipped" not in real and "repairs_skip_reason" not in real, real

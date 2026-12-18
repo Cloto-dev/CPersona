@@ -213,13 +213,6 @@ async def test_maintenance_fix_downgrade_follows_the_caller(clean_db):
     assert mine_deep["repairs_skipped"] is True
     assert "repairs_skipped" not in theirs_deep
 
-    # migrate_channel_axis is gated differently — forced to dry_run — but on the
-    # same axis.
-    mine_migrate = await server.do_migrate_channel_axis(dry_run=False, session_key=A)
-    theirs_migrate = await server.do_migrate_channel_axis(dry_run=False, session_key=B)
-    assert mine_migrate["dry_run"] is True
-    assert theirs_migrate["dry_run"] is False
-
 
 @pytest.mark.asyncio
 async def test_recall_count_bump_follows_the_callers_pause(clean_db, monkeypatch):

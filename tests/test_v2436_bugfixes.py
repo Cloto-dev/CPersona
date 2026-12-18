@@ -4,7 +4,7 @@ Each test pins the corrected behaviour of one audit finding so the fix cannot
 silently regress:
 
 - bug-009: check_health no longer treats channel='' as corruption; '' is the
-           global channel (recall γ semantics / migrate_channel_axis target)
+           global channel (recall γ semantics)
            and must survive check_health(fix=true) untouched.
 - bug-010: do_store binds the remote vector entry to cursor.lastrowid (not a
            re-SELECTed max id) and dedup is enforced by UNIQUE indexes +

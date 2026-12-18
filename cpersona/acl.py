@@ -733,7 +733,6 @@ ACL_CLASSIFICATION: dict[str, Demands] = {
         "repair with check_health(agent_id=...) instead",
         required=PERM_READ,
     ),
-    "migrate_channel_axis": _scoped(PERM_WRITE),
     # Read at baseline, read-write with apply=true (see _update_demands).
     "check_update": _update_demands,
     # The gateways (server.py) each run the operation named in `op` through that

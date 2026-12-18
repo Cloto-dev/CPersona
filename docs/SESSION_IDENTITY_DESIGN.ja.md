@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/SESSION_IDENTITY_DESIGN.md@blob:ea512ed0c78ed5771709f347d3d51fdd1e3e39c5 -->
+<!-- i18n-source: docs/SESSION_IDENTITY_DESIGN.md@blob:648401bda1c5b590271a7c791191a4bdf2853bda -->
 
 # 申告型セッション同一性 (`session_key`)
 
@@ -152,11 +152,11 @@ global **かつ**セッション形状であるものは、以下の 2 つだけ
 
 **実装済み**。pause を参照する全ツールが自分の key を知るようになり、セッションは自分の
 write だけを止め、他のセッションには影響しません。`session_key` は、実際に pause を参照
-する write ツール 17 本に threading されています (`store` / `archive_episode` /
+する write ツール 16 本に threading されています (`store` / `archive_episode` /
 `update_memory` / `lock_memory` / `unlock_memory` / `delete_memory` /
 `delete_episode` / `delete_agent_data` / `update_profile` / `calibrate_threshold` /
-`set_recall_precision` / `migrate_channel_axis` / `import_memories` /
-`merge_memories` / `declare_associations` / `check_health` / `deep_check`)。
+`set_recall_precision` / `import_memories` / `merge_memories` /
+`declare_associations` / `check_health` / `deep_check`)。
 
 `export_memories` は本パラメータを**受け取りません**。本節の以前のバージョンはこれを列挙して
 いましたが、このツールは pause gate を参照しないため、key は「そのツールでは決して効かない

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:f055fc93cad2a48c29d5a724dbba5066116df3a3 -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:3d1a1a4d63fbc1f318f6af3242d9d122f87d1593 -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -60,6 +60,8 @@
 **HTTP サーバーは 1 回のリクエストで複数の書き込みを受け付けられます (2.7.0a2)。** `CPERSONA_HTTP_WRITE_ROUTE` が有効な場合 (既定では無効です)、HTTP サーバーは読み取り API と並んで、同じ Bearer チェックのもとで `POST /api/v1/batch` を提供します。リモートダッシュボードではこのルートは提供されません。含まれる各操作は同じトークンに対して MCP エンドポイントが受け付けるツール呼び出しと同じです。そのため、呼び出し元はツール経由で書き込めないものをそこから書き込むことはできません ([書き込みルート](LOCAL_SERVICE_DESIGN.md#the-write-route))。`cpersona import --write --remote` はこれを使用します。
 
 **`python server.py` は `cpersona` と同じ方法で起動します (2.7.0a2)。** リポジトリの `server.py` から起動したクローンも、`cpersona` コマンドと同様に stdio ではローカルサービスへ中継します。
+
+**`migrate_channel_axis` は削除されました (2.7.0b1)。** このツールはチャットブリッジがチャネル `discord` に分類していた記憶に対する 1 回限りの修復であり、書き込み権限を持つ任意の呼び出し元がそれらの記憶を一括で再分類または移動できました。この修復がまだ必要なストアでは、アップグレード前に 2.6 で実行できます。ツール名での呼び出しはサーバーに存在しないツールを呼び出した場合と同様に失敗するようになり、`destructive_ops` は該当する操作がないと応答します。
 
 ## 新しいコマンド { #new-commands }
 
