@@ -6,8 +6,10 @@ some of those values and the server does not, so the two disagreed about where
 the row sits in time. store now refuses such a stamp; a restore still takes it.
 
 bug-1066: the write paths refused an agent id longer than MAX_KEY_FIELD_LENGTH
-(bug-1017), but no tool's schema published the bound, and the tools that do not
-write took an agent id of any length. Every schema now publishes it.
+(bug-1017), but only store and archive_episode published the bound, and for their
+channel and project id alone: the tools that do not write took an agent id of
+any length, and the reads a channel or a project id of any length. Every schema
+now publishes it on each of those keys.
 """
 
 import json
@@ -91,15 +93,22 @@ async def test_bug_1065_a_restore_still_takes_a_stamp_store_refuses(db, tmp_path
 # ---------------------------------------------------------------- bug-1066
 
 
-def _agent_id_properties(schema, path=""):
+def _key_properties(schema, keys, path=""):
     for name, prop in (schema.get("properties") or {}).items():
         if not isinstance(prop, dict):
             continue
-        if name in ("agent_id", "source_agent_id", "target_agent_id"):
+        if name in keys:
             yield f"{path}{name}", prop
-        yield from _agent_id_properties(prop, f"{path}{name}.")
+        yield from _key_properties(prop, keys, f"{path}{name}.")
     if isinstance(schema.get("items"), dict):
-        yield from _agent_id_properties(schema["items"], f"{path}[].")
+        yield from _key_properties(schema["items"], keys, f"{path}[].")
+
+
+AGENT_IDS = ("agent_id", "source_agent_id", "target_agent_id")
+
+
+def _agent_id_properties(schema):
+    return _key_properties(schema, AGENT_IDS)
 
 
 def test_bug_1066_every_schema_publishes_the_bound_on_every_agent_id():
@@ -130,3 +139,37 @@ def test_bug_1066_a_tool_that_does_not_write_refuses_an_agent_id_past_the_bound(
     long = server._tool_schema_refusal(tool, {**required, "agent_id": "a" * (MAX_KEY_FIELD_LENGTH + 1)})
     assert long is not None and "too long" in long, long
     assert server._tool_schema_refusal(tool, {**required, "agent_id": "a" * MAX_KEY_FIELD_LENGTH}) is None
+
+
+def test_bug_1066_every_schema_publishes_the_bound_on_every_channel_and_project_id():
+    found = {
+        f"{tool.name}.{path}": prop.get("maxLength")
+        for tool in server.registry._tools
+        for path, prop in _key_properties(tool.inputSchema, ("channel", "project_id"))
+    }
+    # The recall, listing and association tools take them besides store and
+    # archive_episode; a count this low would mean the walk stopped seeing them.
+    assert sum(path.endswith(".channel") for path in found) >= 7, found
+    assert sum(path.endswith(".project_id") for path in found) >= 9, found
+    assert {name: bound for name, bound in found.items() if bound != MAX_KEY_FIELD_LENGTH} == {}
+
+
+@pytest.mark.parametrize(
+    ("tool", "key"),
+    [
+        ("recall", "channel"),
+        ("recall", "project_id"),
+        ("reconstruct", "channel"),
+        ("reconstruct", "project_id"),
+        ("traverse", "channel"),
+        ("list_memories", "project_id"),
+        ("list_episodes", "project_id"),
+        ("declare_associations", "project_id"),
+    ],
+)
+def test_bug_1066_a_read_refuses_a_channel_or_project_id_past_the_bound(tool, key):
+    schema = server._TOOLS_BY_NAME[tool].inputSchema
+    required = {name: "x" for name in schema.get("required", []) if name != key}
+    long = server._tool_schema_refusal(tool, {**required, key: "a" * (MAX_KEY_FIELD_LENGTH + 1)})
+    assert long is not None and "too long" in long, long
+    assert server._tool_schema_refusal(tool, {**required, key: "a" * MAX_KEY_FIELD_LENGTH}) is None

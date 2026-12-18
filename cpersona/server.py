@@ -3681,32 +3681,33 @@ def _operations(tools) -> dict[str, _Operation]:
     return operations
 
 
-AGENT_ID_ARGUMENTS = ("agent_id", "source_agent_id", "target_agent_id")
+KEY_ARGUMENTS = ("agent_id", "source_agent_id", "target_agent_id", "channel", "project_id")
 
 
-def _bound_agent_ids(schema: dict) -> None:
-    """Publish the key bound on every agent id ``schema`` takes, at any depth.
+def _bound_keys(schema: dict) -> None:
+    """Publish the key bound on every agent id, channel and project id ``schema`` takes, at any depth.
 
-    bug-1066: an agent id is a key like a channel or a project id, and the write
-    paths already refused one past MAX_KEY_FIELD_LENGTH (bug-1017), but no schema
-    said so and every other tool took one of any length. The bound is set here,
+    bug-1066: these are keys, and the write paths already refused one past
+    MAX_KEY_FIELD_LENGTH (bug-1017), but only store and archive_episode said so
+    in their schemas: every other tool took an agent id of any length, and the
+    reads took a channel or a project id of any length. The bound is set here,
     once, rather than in each definition, so a tool added later carries it too;
-    the MCP layer and the write route then refuse a longer id before any handler
-    runs, read or write alike.
+    the MCP layer and the write route then refuse a longer key before any
+    handler runs, read or write alike.
     """
     for name, prop in (schema.get("properties") or {}).items():
         if not isinstance(prop, dict):
             continue
-        if name in AGENT_ID_ARGUMENTS and prop.get("type") == "string":
+        if name in KEY_ARGUMENTS and prop.get("type") == "string":
             prop["maxLength"] = config.MAX_KEY_FIELD_LENGTH
-        _bound_agent_ids(prop)
+        _bound_keys(prop)
     if isinstance(schema.get("items"), dict):
-        _bound_agent_ids(schema["items"])
+        _bound_keys(schema["items"])
 
 
 # Before the gateways copy any schema, so their operations carry the bound too.
 for _tool in registry._tools:
-    _bound_agent_ids(_tool.inputSchema)
+    _bound_keys(_tool.inputSchema)
 
 _OPERATIONS = _operations(registry._tools)
 _TOOLS_BY_NAME = {tool.name: tool for tool in registry._tools}

@@ -175,9 +175,11 @@ out still stores the time of the write. A restore (`import_memories`) still
 takes such a stamp, so an export comes back as it left
 ([Configuration](configuration.md)).
 
-**Every tool takes an agent id of at most 256 characters (2.7.0b1).** The tools
-that write already refused a longer `agent_id`. Every tool's schema now states
-the bound, so a read refuses a longer one as a write does, as every tool
+**Every tool takes an agent id, a channel and a project id of at most 256
+characters (2.7.0b1).** The tools that write already refused a longer
+`agent_id`, and `store` and `archive_episode` a longer `channel` or
+`project_id`. Every tool's schema now states the bound on each of them, so a
+read such as `recall` refuses a longer one as a write does, as every tool
 already did for `session_key`.
 
 ## New commands
