@@ -3866,7 +3866,9 @@ class OwnedPath(NamedTuple):
     """A path this package places, and what reaching it would give someone."""
 
     path: str
-    kind: str  # "file" | "dir"
+    # "file" | "dir" | "private_dir": a directory only this package writes in,
+    # which a repair narrows as it does a file (bug-1069).
+    kind: str
     holds: str
 
 
@@ -3961,7 +3963,20 @@ def owned_paths() -> list[OwnedPath]:
     from cpersona import known_stores
 
     out.append(OwnedPath(known_stores.path(), "file", "the stores the dashboard opens, and the settings their services run with"))
+    # bug-1069: the per-user folder those two sit in by default. Named only while
+    # this package places something in it: a folder the operator moved them to is
+    # the operator's, and narrowing it would reach past what this package put there.
+    home = os.path.dirname(os.path.expanduser(service.DEFAULT_DIR))
+    if any(_within(placed, home) for placed in (services, known_stores.path())):
+        out.append(OwnedPath(home, "private_dir", "the local services' records and the stores the dashboard opens"))
     return out
+
+
+def _within(path: str, directory: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.abspath(path), os.path.abspath(directory)]) == os.path.abspath(directory)
+    except ValueError:  # on different drives
+        return False
 
 
 async def check_file_permissions(db, agent_id: str = "", fix: bool = False) -> list[dict]:
@@ -3984,7 +3999,9 @@ async def check_file_permissions(db, agent_id: str = "", fix: bool = False) -> l
     Directories are reported and never chmod-ed. A ``0600`` file inside a
     ``0755`` directory is still unreadable by anyone else, so the file mode is
     the control that matters -- and the directory can hold files this package did
-    not place, which narrowing it would reach past.
+    not place, which narrowing it would reach past. The one exception is the
+    per-user folder (``~/.cpersona``) while this package places its files there:
+    only this package writes in it, so ``fix`` narrows it to ``0700`` (bug-1069).
 
     The whole check declines where permission bits are not the access control
     (``fileperms.mode_bits_are_enforced``). Scoring bits nothing enforces would
@@ -4012,7 +4029,7 @@ async def check_file_permissions(db, agent_id: str = "", fix: bool = False) -> l
             # rename there change it without anything saying so.
             "type": (
                 "directory_reachable_by_other_accounts"
-                if owned.kind == "dir"
+                if owned.kind in ("dir", "private_dir")
                 else "file_reachable_by_other_accounts"
             ),
             **_server_path(owned.path, agent_id),
@@ -4034,15 +4051,16 @@ async def check_file_permissions(db, agent_id: str = "", fix: bool = False) -> l
             issues.append(issue)
             continue
 
+        private_dir = owned.kind == "private_dir"
         issue["repairable"] = 1
         issue["hint"] = (
-            "check_health(fix=True) narrows this to 0600; if the mode was "
+            f"check_health(fix=True) narrows this to {'0700' if private_dir else '0600'}; if the mode was "
             "widened deliberately -- a backup reader in the same group, say -- "
             "do not run the fix"
         )
         if fix:
             try:
-                os.chmod(owned.path, fileperms.PRIVATE_FILE_MODE)
+                os.chmod(owned.path, fileperms.PRIVATE_DIR_MODE if private_dir else fileperms.PRIVATE_FILE_MODE)
                 issue["fixed"] = True
             except OSError as exc:
                 # Reported rather than raised: one unwritable path must not cost

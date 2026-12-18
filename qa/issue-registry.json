@@ -16090,6 +16090,22 @@
       "note": "Found by a security scan of 2.7.0a1 on 2026-12-08. The same scan reported the quick_check on the shared read connection separately; both are the same cost reached through the same call. A refusal was rejected: a caller checking its own agent keeps every other check of the run.",
       "fix_note": "do_check_health asks acl.caller_holds_every_agent(acl.PERM_READ) before anything is split or re-run. Without an ACL the answer is yes; a per-subject client and a wildcard grant with an exception never hold every agent. Otherwise the checks in checks.WHOLE_DB_SCAN_CHECKS leave checks_run, so neither the unlocked scan, nor the locked run, nor the residual re-run reaches them, and the response names them in checks_withheld with checks_withheld_reason. The residual re-run after a repair now runs checks_run rather than the caller's list, and does not run at all when nothing is left, since an empty selection means every check to run_health_checks. docs/ACL_DESIGN.md says so. The tool description does not: it is within 15 characters of the 2,048 a client shows, so the response's own checks_withheld_reason is what tells the caller. Removing the withholding makes test_bug_962_a_connection_short_of_every_agent_runs_no_whole_store_scan and test_bug_962_a_run_left_with_no_check_runs_none in tests/test_270b1_shared_checks.py fail.",
       "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1069",
+      "summary": "(LOW) The per-user folder ~/.cpersona could be left open to every local account, and nothing said so. fileperms.makedirs_private created only the leaf owner-only, because os.makedirs applies its mode to the leaf alone, so making ~/.cpersona/services on a new account created ~/.cpersona at the default mode (0755 under the usual umask). The files in it are owner-only, but other accounts could list them, and read any file there that is not, the operating context the operator writes among them. The file_permissions check named the services folder and the store's folder but not ~/.cpersona, and reported directories without narrowing them, so an install that already had a loose ~/.cpersona was never told or repaired.",
+      "severity": "LOW",
+      "discovered": "2026-12-09T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/_vendored_mcp_common/fileperms.py",
+      "pattern": "os\\.mkdir\\(directory, PRIVATE_DIR_MODE\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Create every missing component of a private directory owner-only, leaving existing directories as they are; name ~/.cpersona in owned_paths while the package places files there, and let the file_permissions repair narrow that one folder to 0700.",
+      "note": "Found in the review of the 2.7.0a1 security fixes. A folder that already exists keeps its mode at creation, because it may be one the operator chose; ~/.cpersona is narrowed only by an explicit repair, and only while the services' records or the dashboard's list of stores are kept there, so a folder the operator moved them to is never reached.",
+      "fix_note": "makedirs_private walks up to the first existing directory and creates each missing component with os.mkdir and PRIVATE_DIR_MODE; an existing directory, and a component another process made meanwhile, are left as they are. owned_paths adds the parent of service.DEFAULT_DIR as kind private_dir when the service folder or the list of stores lies inside it, and check_file_permissions reports it like any directory but marks it repairable and narrows it to 0700 under fix; other directories stay report-only. docs/LOCAL_SERVICE_DESIGN.md says so. Reverting either half makes test_bug_1069_every_folder_the_package_creates_is_owner_only or test_bug_1069_the_check_names_the_per_user_folder_and_narrows_it in tests/test_270b1_shared_checks.py fail.",
+      "fixed_in": "2.7.0b1"
     }
   ]
 }
