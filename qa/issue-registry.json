@@ -16074,6 +16074,22 @@
       "status": "fixed",
       "category": "windows-process-start",
       "fix_note": "cpersona/detach.py start_outside_job asks to leave the job first and, only on ERROR_ACCESS_DENIED, starts the process again without the flag; the relay and the launcher both use it, because a launcher started inside the job is refused the same way. Such a service stops when the job closes, which the relay logs as a warning; the next use starts it again through the existing path for a service that is gone. Retrying on every error was rejected: another failure would be hidden behind a second attempt that also fails. The helper imports only the standard library because the launcher is a separate short-lived Python and importing cpersona.service there pulls in httpx."
+    },
+    {
+      "id": "bug-989",
+      "summary": "(MEDIUM) declare_associations resolved every entity name, alias and relation endpoint it carries inside its write transaction, each by reading every entity of the scope: the predicate `e.normalized = ? OR EXISTS (alias)` keeps the name out of the unique index, so a name not yet registered visited every entity of each visible scope. The transaction holds the process-wide write lock and SQLite's write lock, so every other agent's writes waited for as long as one declaration ran. A client with write on one agent could register many entities and then send declarations of 64 entities with 32 new aliases each: measured on a store with 10,000 entities in the scope, one such call held the lock for 3.0 s, and for 9.9 s at 30,000, past the 5 s busy timeout other writers wait.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/associations.py",
+      "pattern": "class _ReadAhead\\(_ScopeNames\\):",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Read the scopes a declaration resolves in before the write lock, each once, and under the lock read only what changed since; keep the schema and the tool's contract.",
+      "note": "Found by a security scan of 2.7.0a1 on 2026-12-08. An earlier rewrite that looked names and aliases up through their indexes was slower, because the alias index spans every agent's aliases, and was not used.",
+      "fix_note": "associations._ReadAhead reads the visible scopes' names and aliases on the read connection before declare takes the write lock, after noting the highest entity id and the last alias row. Under the lock it reads only entities with a higher id and aliases with a higher rowid (entity ids only grow, and no entity or alias row is ever updated), confirms each entity it answers with still exists before using it (a removed one sends it back to the store), and abandons the read when the last alias row changed, since that table's rowid can be reused. A store whose read connection is its writer reads the scopes under the lock, each once. Every name the call registers is added to the reading, as a carry does (bug-1038). Measured with the same script before and after, on a scope of 10,000 entities: the 64-entity, 32-alias call held the lock for 2,988 ms before and 54 ms after, and a 3-entity, 2-relation call took 13.3 ms in all before and 7.6 ms after. Reverting the read-ahead makes test_bug_989_no_scope_wide_read_runs_under_the_write_lock in tests/test_270b1_declare_lock.py fail, and the other tests there fail when the catch-up misses a change.",
+      "fixed_in": "2.7.0b1"
     }
   ]
 }
