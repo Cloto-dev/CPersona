@@ -8487,7 +8487,7 @@
       "discovered": "2026-10-13T10:00:00Z",
       "version": "2.6.10",
       "file": "cpersona/maintenance_handlers.py",
-      "pattern": "fix=False, checks=checks, embedding_cache=residual_cache",
+      "pattern": "fix=False, checks=checks_run, embedding_cache=residual_cache",
       "expected": "present",
       "status": "fixed",
       "category": "health-check",
@@ -16074,6 +16074,22 @@
       "status": "fixed",
       "category": "windows-process-start",
       "fix_note": "cpersona/detach.py start_outside_job asks to leave the job first and, only on ERROR_ACCESS_DENIED, starts the process again without the flag; the relay and the launcher both use it, because a launcher started inside the job is refused the same way. Such a service stops when the job closes, which the relay logs as a warning; the next use starts it again through the existing path for a service that is gone. Retrying on every error was rejected: another failure would be hidden behind a second attempt that also fails. The helper imports only the standard library because the launcher is a separate short-lived Python and importing cpersona.service there pulls in httpx."
+    },
+    {
+      "id": "bug-962",
+      "summary": "(MEDIUM) check_health ran its two whole-store scans for any caller that could read the agent it named. fts_integrity runs the FTS5 integrity-check over both indexes and sqlite_integrity runs PRAGMA quick_check over the whole file, whatever agent the call names, and the integrity-check statement takes the database's write lock on the read connection for as long as it reads (bug-314 ends that transaction only after the statement). Under an ACL, a caller granted read on one agent could therefore loop check_health(agent_id=<its agent>) and make every other agent's writes wait out busy_timeout and fail with 'database is locked', and queue every request read behind the scans. get_session_findings, which runs the same scans, already demanded read on every agent.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/maintenance_handlers.py",
+      "pattern": "checks_withheld = \\[name for name in checks_run if name in checks_registry\\.WHOLE_DB_SCAN_CHECKS\\]",
+      "expected": "present",
+      "status": "fixed",
+      "category": "access-control",
+      "fix_sketch": "Run the whole-store scans only for a caller holding read on every agent (acl.caller_holds_every_agent(PERM_READ)), as get_session_findings demands; leave them out of any other caller's run and say so in the response rather than refuse the call.",
+      "note": "Found by a security scan of 2.7.0a1 on 2026-12-08. The same scan reported the quick_check on the shared read connection separately; both are the same cost reached through the same call. A refusal was rejected: a caller checking its own agent keeps every other check of the run.",
+      "fix_note": "do_check_health asks acl.caller_holds_every_agent(acl.PERM_READ) before anything is split or re-run. Without an ACL the answer is yes; a per-subject client and a wildcard grant with an exception never hold every agent. Otherwise the checks in checks.WHOLE_DB_SCAN_CHECKS leave checks_run, so neither the unlocked scan, nor the locked run, nor the residual re-run reaches them, and the response names them in checks_withheld with checks_withheld_reason. The residual re-run after a repair now runs checks_run rather than the caller's list, and does not run at all when nothing is left, since an empty selection means every check to run_health_checks. docs/ACL_DESIGN.md says so. The tool description does not: it is within 15 characters of the 2,048 a client shows, so the response's own checks_withheld_reason is what tells the caller. Removing the withholding makes test_bug_962_a_connection_short_of_every_agent_runs_no_whole_store_scan and test_bug_962_a_run_left_with_no_check_runs_none in tests/test_270b1_shared_checks.py fail.",
+      "fixed_in": "2.7.0b1"
     }
   ]
 }

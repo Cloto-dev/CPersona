@@ -1,0 +1,135 @@
+"""2.7.0b1: what a connection granted one agent may start on a store others share.
+
+bug-962: check_health ran the two whole-store scans (the FTS5 integrity-check
+over both indexes, and PRAGMA quick_check over the file) for any connection
+that could read the agent it named. Both read every agent's rows whatever agent
+the call names, and the FTS integrity-check holds the database's write lock for
+as long as it reads, so one agent's reader could stop every other agent's
+writes by asking for its own health. They now run only for a connection that
+may read every agent; any other connection is told which checks it did not get.
+"""
+
+import contextlib
+
+import pytest
+import pytest_asyncio
+
+from cpersona import acl, maintenance_handlers, session
+from cpersona import checks as checks_registry
+from cpersona.database import get_db
+
+AGENT = "agent.b1.shared"
+SCANS = ["fts_integrity", "sqlite_integrity"]  # registry order
+_CLIENT = "b1-client"
+_OAUTH_CLIENT = "oauth:https://auth.example.com:b1-client"
+_PER_SUBJECT = "per-subject"
+
+
+@pytest_asyncio.fixture
+async def db():
+    session.reset_pauses_for_tests()
+    yield await get_db()
+    session.reset_pauses_for_tests()
+
+
+@pytest.fixture
+def scans_run(monkeypatch):
+    """The whole-store scans the run reached, in order, each replaced by a recorder."""
+    reached = []
+    for name in SCANS:
+        check = checks_registry._CHECKS_BY_NAME[name]
+
+        async def record(db, agent_id, fix, *args, _name=name, **kwargs):
+            reached.append(_name)
+            return []
+
+        monkeypatch.setattr(check, "runner", record)
+    return reached
+
+
+@contextlib.contextmanager
+def _acting_as(grants):
+    """Activate an ACL holding exactly ``grants`` for one client, and act as that client.
+
+    With ``grants`` = _PER_SUBJECT, act as a signed-in subject of a per-subject
+    client whose row grants every agent: the boundary confines the subject to its
+    own alias, so it never holds every agent.
+    """
+    if grants == _PER_SUBJECT:
+        acl.activate(
+            acl.AclConfig(
+                grants_by_client={_OAUTH_CLIENT: {"*": acl.PERM_WRITE}},
+                token_entries=(),
+                per_subject_clients=frozenset({_OAUTH_CLIENT}),
+            )
+        )
+        principal = acl.Principal(client_id=_OAUTH_CLIENT, issuer="https://auth.example.com", subject="s")
+    else:
+        acl.activate(acl.AclConfig(grants_by_client={_CLIENT: grants}, token_entries=(("token-b1", _CLIENT),)))
+        principal = acl.Principal(_CLIENT)
+    token = acl.set_principal(principal)
+    try:
+        yield
+    finally:
+        acl.reset_principal(token)
+        acl.activate(None)
+
+
+NARROW = [
+    pytest.param({AGENT: acl.PERM_WRITE}, id="one-agent"),
+    # A wildcard with an exception is not every agent (the sweep rule of acl.effective_permission).
+    pytest.param({"*": acl.PERM_WRITE, "prod": acl.PERM_NONE}, id="wildcard-with-an-exception"),
+    pytest.param(_PER_SUBJECT, id="per-subject"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grants", NARROW)
+@pytest.mark.parametrize("fix", [False, True], ids=["report", "fix"])
+async def test_bug_962_a_connection_short_of_every_agent_runs_no_whole_store_scan(db, scans_run, grants, fix):
+    with _acting_as(grants):
+        result = await maintenance_handlers.do_check_health(agent_id=AGENT, fix=fix)
+    assert scans_run == []
+    assert result["checks_withheld"] == SCANS
+    assert "every agent" in result["checks_withheld_reason"]
+    assert not set(SCANS) & set(result["checks_run"])
+    # The rest of the run is still this connection's.
+    assert len(result["checks_run"]) == len(checks_registry.HEALTH_CHECK_NAMES) - len(SCANS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fix", [False, True], ids=["report", "fix"])
+async def test_bug_962_a_connection_holding_every_agent_runs_them(db, scans_run, fix):
+    with _acting_as({"*": acl.PERM_WRITE}):
+        result = await maintenance_handlers.do_check_health(agent_id=AGENT, fix=fix, checks=SCANS)
+    # A fix run reads the report-only scan twice: before the repairs and after them.
+    assert scans_run == (["sqlite_integrity", "fts_integrity", "fts_integrity", "sqlite_integrity"] if fix else SCANS)
+    assert "checks_withheld" not in result
+    assert result["checks_run"] == SCANS
+
+
+@pytest.mark.asyncio
+async def test_bug_962_without_an_access_table_every_scan_runs(db, scans_run):
+    result = await maintenance_handlers.do_check_health(agent_id=AGENT, checks=SCANS)
+    assert scans_run == SCANS
+    assert "checks_withheld" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fix", [False, True], ids=["report", "fix"])
+async def test_bug_962_a_run_left_with_no_check_runs_none(db, scans_run, monkeypatch, fix):
+    """An empty selection means every check to the runner, so it must not reach it as one."""
+    runs = []
+    real = checks_registry.run_health_checks
+
+    async def spy(db, *args, **kwargs):
+        runs.append(kwargs.get("checks"))
+        return await real(db, *args, **kwargs)
+
+    monkeypatch.setattr(checks_registry, "run_health_checks", spy)
+    with _acting_as({AGENT: acl.PERM_WRITE}):
+        result = await maintenance_handlers.do_check_health(agent_id=AGENT, fix=fix, checks=["fts_integrity"])
+    assert runs == []
+    assert scans_run == []
+    assert result["checks_run"] == []
+    assert result["checks_withheld"] == ["fts_integrity"]

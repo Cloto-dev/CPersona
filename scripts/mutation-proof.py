@@ -16525,6 +16525,36 @@ MUTATIONS += [
         breaks='a request whose agent holds a newline adds a forged line to the server log',
         expect='test_api_v1_batch.py::test_a_request_cannot_add_a_line_to_the_servers_log',
     ),
+    Mutation(
+        id='M1840',
+        tests=('tests/test_270b1_shared_checks.py',),
+        target='bug-962: the whole-store scans run only for a caller holding every agent',
+        file='cpersona/maintenance_handlers.py',
+        find='    if not acl.caller_holds_every_agent(acl.PERM_READ):\n',
+        replace='    if False:\n',
+        breaks="a connection granted one agent runs the FTS integrity-check over every agent's rows under the write lock, so its health call stops everyone's writes",
+        expect='test_270b1_shared_checks.py::test_bug_962_a_connection_short_of_every_agent_runs_no_whole_store_scan',
+    ),
+    Mutation(
+        id='M1841',
+        tests=('tests/test_270b1_shared_checks.py',),
+        target='bug-962: a fix run left with no check does not re-run every check',
+        file='cpersona/maintenance_handlers.py',
+        find='    if fix and checks_run:\n',
+        replace='    if fix:\n',
+        breaks='the residual re-run hands the runner an empty selection, which runs every check, the withheld scans included',
+        expect='test_270b1_shared_checks.py::test_bug_962_a_run_left_with_no_check_runs_none',
+    ),
+    Mutation(
+        id='M1842',
+        tests=('tests/test_270b1_shared_checks.py',),
+        target="bug-962: the residual re-run reads the checks that ran, not the caller's list",
+        file='cpersona/maintenance_handlers.py',
+        find='fix=False, checks=checks_run, embedding_cache=residual_cache',
+        replace='fix=False, checks=checks, embedding_cache=residual_cache',
+        breaks='a repair run by a connection granted one agent re-runs the withheld scans after its repairs',
+        expect='test_270b1_shared_checks.py::test_bug_962_a_connection_short_of_every_agent_runs_no_whole_store_scan',
+    ),
 ]
 
 
