@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from cpersona._vendored_mcp_common.isolation import coerce_for_write
+from cpersona import database as _database
 from cpersona.database import connection, transaction
 from cpersona.isolation import isolation_where, source_id_where
 from cpersona.utils import episode_timestamp, fits_sqlite_integer
@@ -221,13 +222,92 @@ class _ScopeNames:
 
     def wrote(self, scope: _Scope, normalized: str, entity_id: int) -> None:
         """An entity of exactly `scope` now answers to `normalized`: the carry wrote it."""
-        names = self._read.get((scope.agent_id, scope.project_id, scope.channel))
+        self._note((scope.agent_id, scope.project_id, scope.channel), normalized, entity_id)
+
+    def _note(self, key: tuple[str, str, str], normalized: str, entity_id: int) -> None:
+        names = self._read.get(key)
         if names is not None:  # a scope not read yet is read with this row in it
             names[normalized] = min(entity_id, names.get(normalized, entity_id))
 
 
+class _ReadAhead(_ScopeNames):
+    """A declaration's scopes, read before the write lock and brought up to date under it.
+
+    bug-989: a declaration resolved every name and alias it carries inside its write
+    transaction, each by reading every entity of the scope, so one call holding many
+    aliases held the lock every writer of every agent waits on for seconds. The
+    scopes are read here on the read connection instead, and under the lock only
+    what changed since is read: entity ids only grow (AUTOINCREMENT), and no entity
+    or alias row is ever updated, so a row added since has an id past the mark taken
+    before the read; a row removed since is found by asking for each entity the read
+    answers with before it is used. The alias table's rowid can be reused once its
+    last row is removed, so that row is checked too, and the read is abandoned when
+    it changed.
+    """
+
+    def __init__(self, entity_mark: int, alias_mark: tuple | None) -> None:
+        super().__init__()
+        self._entity_mark = entity_mark
+        self._alias_mark = alias_mark  # (rowid, entity_id, normalized) of the last alias, or None
+        self._confirmed: set[int] = set()
+
+    @classmethod
+    async def read(cls, scope: _Scope) -> "_ReadAhead | None":
+        """The scopes `scope` resolves in, as the read connection sees them; None when it is the writer."""
+        async with connection() as db:
+            if db is _database._db:  # an in-memory store reads on its writer: nothing to gain
+                return None
+            # The marks first: a row added between them and the scopes' reads is
+            # read twice, which is harmless, where the other order could miss it.
+            (entity_mark,) = (await db.execute_fetchall("SELECT COALESCE(MAX(id), 0) FROM entities"))[0]
+            last = await db.execute_fetchall(
+                "SELECT rowid, entity_id, normalized FROM entity_aliases ORDER BY rowid DESC LIMIT 1"
+            )
+            ahead = cls(entity_mark, tuple(last[0]) if last else None)
+            for project_id, channel in _visible_scopes(scope):
+                await ahead._of(db, (scope.agent_id, project_id, channel))
+        return ahead
+
+    async def catch_up(self, db, scope: _Scope) -> bool:
+        """Under the write lock: add the rows committed since the read; False when it cannot be trusted."""
+        if self._alias_mark is not None:
+            rows = await db.execute_fetchall(
+                "SELECT entity_id, normalized FROM entity_aliases WHERE rowid = ?", (self._alias_mark[0],)
+            )
+            if not rows or tuple(rows[0]) != self._alias_mark[1:]:
+                return False
+        for normalized, entity_id, project_id, channel in await db.execute_fetchall(
+            "SELECT normalized, id, project_id, channel FROM entities WHERE id > ? AND agent_id = ?",
+            (self._entity_mark, scope.agent_id),
+        ):
+            self._note((scope.agent_id, project_id, channel), normalized, entity_id)
+        for normalized, entity_id, project_id, channel in await db.execute_fetchall(
+            "SELECT a.normalized, e.id, e.project_id, e.channel FROM entity_aliases a "
+            "JOIN entities e ON e.id = a.entity_id WHERE a.rowid > ? AND e.agent_id = ?",
+            (self._alias_mark[0] if self._alias_mark else 0, scope.agent_id),
+        ):
+            self._note((scope.agent_id, project_id, channel), normalized, entity_id)
+        return True
+
+    async def resolve(self, db, scope: _Scope, normalized: str, *, exact: bool = False) -> int | None:
+        found = await super().resolve(db, scope, normalized, exact=exact)
+        if found is None or found in self._confirmed:
+            return found
+        if await db.execute_fetchall("SELECT 1 FROM entities WHERE id = ?", (found,)):
+            self._confirmed.add(found)
+            return found
+        # Removed since the read, with its aliases: read the scopes again, under the lock.
+        self._read.clear()
+        return await super().resolve(db, scope, normalized, exact=exact)
+
+    def wrote(self, scope: _Scope, normalized: str, entity_id: int) -> None:
+        self._confirmed.add(entity_id)
+        super().wrote(scope, normalized, entity_id)
+
+
 async def _register_entity(
-    db, scope: _Scope, name: str, declared_by: str, now: str, *, exact: bool = False
+    db, scope: _Scope, name: str, declared_by: str, now: str, *, exact: bool = False,
+    names: _ScopeNames | None = None,
 ) -> tuple[int, bool]:
     """The entity for `name`, registering it in the exact scope when new.
 
@@ -236,9 +316,15 @@ async def _register_entity(
     scope, so an alias added to an entity of a wider scope would be read in every
     scope that entity is (bug-448): a declaration that carries aliases gets an
     entity of its own scope, which its reader sees beside the wider one.
+
+    `names` is the declaration's reading of its scopes, asked in place of the store
+    and told of the entity this registers.
     """
     normalized = normalize(name)
-    existing = await _resolve_entity(db, scope, normalized, exact=exact)
+    if names is not None:
+        existing = await names.resolve(db, scope, normalized, exact=exact)
+    else:
+        existing = await _resolve_entity(db, scope, normalized, exact=exact)
     if existing is not None:
         return existing, False
     cur = await db.execute(
@@ -246,6 +332,8 @@ async def _register_entity(
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         (scope.agent_id, scope.project_id, scope.channel, name, normalized, declared_by, now),
     )
+    if names is not None:
+        names.wrote(scope, normalized, cur.lastrowid)
     return cur.lastrowid, True
 
 
@@ -290,7 +378,9 @@ async def _add_mention(db, entity_id: int, ref: str, declared_by: str, now: str)
     )
 
 
-async def _endpoint(db, scope: _Scope, value, declared_by: str, now: str) -> tuple[str, int] | str:
+async def _endpoint(
+    db, scope: _Scope, value, declared_by: str, now: str, names: _ScopeNames | None = None
+) -> tuple[str, int] | str:
     """Resolve a relation endpoint: a record ref or an entity name (registered if new)."""
     parsed = parse_ref(value)
     if parsed is not None:
@@ -305,7 +395,7 @@ async def _endpoint(db, scope: _Scope, value, declared_by: str, now: str) -> tup
     name = _text(value)
     if name is None:
         return "endpoint must be an entity name or a record ref"
-    entity_id, _ = await _register_entity(db, scope, name, declared_by, now)
+    entity_id, _ = await _register_entity(db, scope, name, declared_by, now, names=names)
     return "entity", entity_id
 
 
@@ -349,7 +439,13 @@ async def declare(
         relations = []
     now = _now()
 
+    # bug-989: the names this call resolves are read before the write lock; under
+    # it only what changed since is read (see _ReadAhead). A store that reads on
+    # its writer reads them under the lock, each scope once.
+    names: _ScopeNames | None = await _ReadAhead.read(scope) if entities or relations else None
     async with transaction() as db:
+        if not isinstance(names, _ReadAhead) or not await names.catch_up(db, scope):
+            names = _ScopeNames()
         anchor = anchor_ref.strip() if isinstance(anchor_ref, str) else ""
         if anchor:
             parsed = parse_ref(anchor)
@@ -370,12 +466,14 @@ async def declare(
                 aliases = []
             carries_aliases = any(_text(a) is not None for a in aliases[:MAX_ALIASES])
             entity_id, created = await _register_entity(
-                db, scope, name, declared_by, now, exact=carries_aliases
+                db, scope, name, declared_by, now, exact=carries_aliases, names=names
             )
             entry = {"id": entity_id, "name": name, "created": created}
             for a_index, alias in enumerate(aliases[:MAX_ALIASES]):
                 text = _text(alias)
-                reason = "must be a nonempty string" if text is None else await _add_alias(db, scope, entity_id, text)
+                reason = (
+                    "must be a nonempty string" if text is None else await _add_alias(db, scope, entity_id, text, names)
+                )
                 if reason:
                     dropped.append({"item": f"entities[{index}].aliases[{a_index}]", "reason": reason})
             dropped.extend(_excess(f"entities[{index}].aliases", aliases, MAX_ALIASES, "alias"))
@@ -394,11 +492,11 @@ async def declare(
             if predicate is None or not normalize(predicate):
                 dropped.append({"item": label, "reason": "predicate must be a nonempty string"})
                 continue
-            subject = await _endpoint(db, scope, item.get("subject"), declared_by, now)
+            subject = await _endpoint(db, scope, item.get("subject"), declared_by, now, names)
             if isinstance(subject, str):
                 dropped.append({"item": f"{label}.subject", "reason": subject})
                 continue
-            obj = await _endpoint(db, scope, item.get("object"), declared_by, now)
+            obj = await _endpoint(db, scope, item.get("object"), declared_by, now, names)
             if isinstance(obj, str):
                 dropped.append({"item": f"{label}.object", "reason": obj})
                 continue
