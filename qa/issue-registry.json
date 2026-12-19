@@ -15704,13 +15704,14 @@
       "discovered": "2026-12-08T00:00:00Z",
       "version": "2.7.0a1",
       "file": "cpersona/server.py",
-      "pattern": "^    remote_dashboard = config\\.DASHBOARD and config\\.DASHBOARD_REMOTE$",
+      "pattern": "^    remote_dashboard = _serves_remote_dashboard\\(\\)$",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "security",
       "fix_sketch": "Decide at startup, where the other transport checks are: either refuse to start the remote dashboard without a usable public address, or do not mount it and say so in the log.",
       "note": "Found by an attack surface analysis of 2.7.0a1 on 2026-12-08. Confirmed by reading the code that the mount and the bearer check's passthrough do not consult the public address and that open_dashboard refuses without one; what the routes that need no session answer in that state was not measured.",
-      "routing": "a startup refusal changes what an existing deployment does, so whether to refuse or to warn is decided first"
+      "fixed_in": "2.7.0b1",
+      "fix_note": "server._serves_remote_dashboard serves the remote dashboard only when CPERSONA_DASHBOARD_PUBLIC_URL is one open_dashboard would make a link for: set, naming no user and holding no backslash, and https or the loopback address and port this server listens on. Otherwise the dashboard is not mounted, its prefix is not let past the bearer check, the link route is absent, and a warning at startup says which of these is wrong. The server still starts, so an existing deployment keeps serving its tools; the read API behind the bearer check still goes with the dashboard's setting. Reverting the decision makes test_bug_1026_without_a_usable_public_address_the_remote_dashboard_is_not_served in tests/test_270b1_dashboard_load.py fail. Fourteen tests that turned the remote dashboard on without an address now give it one."
     },
     {
       "id": "bug-1047",
@@ -16185,6 +16186,38 @@
       "fix_sketch": "Create every missing component of a private directory owner-only, leaving existing directories as they are; name ~/.cpersona in owned_paths while the package places files there, and let the file_permissions repair narrow that one folder to 0700.",
       "note": "Found in the review of the 2.7.0a1 security fixes. A folder that already exists keeps its mode at creation, because it may be one the operator chose; ~/.cpersona is narrowed only by an explicit repair, and only while the services' records or the dashboard's list of stores are kept there, so a folder the operator moved them to is never reached.",
       "fix_note": "makedirs_private walks up to the first existing directory and creates each missing component with os.mkdir and PRIVATE_DIR_MODE; an existing directory, and a component another process made meanwhile, are left as they are. owned_paths adds the parent of service.DEFAULT_DIR as kind private_dir when the service folder or the list of stores lies inside it, and check_file_permissions reports it like any directory but marks it repairable and narrows it to 0700 under fix; other directories stay report-only. docs/LOCAL_SERVICE_DESIGN.md says so. Reverting either half makes test_bug_1069_every_folder_the_package_creates_is_owner_only or test_bug_1069_the_check_names_the_per_user_folder_and_narrows_it in tests/test_270b1_shared_checks.py fail.",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1070",
+      "summary": "(LOW) The dashboard's heavy requests (the overview, a search, a network picture, a map) were computed as often as they were asked and all at once, each in a worker thread of its own. A viewer with read access could ask for many at once and have all of them computed together, taking the server's processor and memory from every other caller; asking the same thing twice computed it twice.",
+      "severity": "LOW",
+      "discovered": "2026-12-18T00:00:00Z",
+      "version": "2.7.0a2",
+      "file": "cpersona/dashboard/web.py",
+      "pattern": "^_heavy_turns = threading\\.BoundedSemaphore\\(HEAVY_AT_ONCE\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Compute at most one or two heavy requests at a time, and let a request asked again while it is being answered share that answer.",
+      "note": "Found by a review of the 2.7.0a2 dashboard on 2026-12-18.",
+      "fix_note": "dashboard.web.answer, which the loopback dashboard, the remote one and /api/v1 share, computes at most HEAVY_AT_ONCE (2) of HEAVY_ROUTES at a time in a process; a request that finds no turn within HEAVY_WAIT_SECONDS (15) is answered 429. A request asked again while an identical one (the same viewer, route and query) is being answered waits for that answer instead of computing its own; nothing is kept once it is answered. Other routes are not held. Reverting the turn limit or the sharing makes tests/test_270b1_dashboard_load.py fail.",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1071",
+      "summary": "(LOW) The dashboard kept its computed network pictures (16 at once) and dropped the least recently used when it kept another, whatever each had cost to draw. A few requests for small folders or months, each quick to draw, pushed out the store's whole picture, the costliest one, so the next viewer of it waited for it to be drawn again; a viewer could keep it from ever being reused.",
+      "severity": "LOW",
+      "discovered": "2026-12-18T00:00:00Z",
+      "version": "2.7.0a2",
+      "file": "cpersona/dashboard/graph.py",
+      "pattern": "cheaper = next\\(\\(k for k, v in _pictures\\.items\\(\\) if k != at and v\\[3\\] <= cost\\), at\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Keep the time each picture took to draw, and let a picture push out only one that took no longer.",
+      "note": "Found by a review of the 2.7.0a2 dashboard on 2026-12-18.",
+      "fix_note": "dashboard.graph keeps the seconds each picture took to draw beside it. When one more is kept than PICTURE_MAX, the least recently used of the pictures that took no longer to draw goes; a picture quicker than every kept one is not kept. Reverting the rule, or the measurement, makes tests/test_270b1_dashboard_load.py fail.",
       "fixed_in": "2.7.0b1"
     }
   ]
