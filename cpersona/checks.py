@@ -3973,10 +3973,15 @@ def owned_paths() -> list[OwnedPath]:
 
 
 def _within(path: str, directory: str) -> bool:
+    # Both sides go through commonpath, so they are spelled alike: on POSIX it folds a
+    # leading "//" that abspath keeps, and on Windows it compares without case but
+    # answers in the first path's spelling.
+    directory = os.path.abspath(directory)
     try:
-        return os.path.commonpath([os.path.abspath(path), os.path.abspath(directory)]) == os.path.abspath(directory)
+        common = os.path.commonpath([os.path.abspath(path), directory])
     except ValueError:  # on different drives
         return False
+    return os.path.normcase(common) == os.path.normcase(os.path.commonpath([directory]))
 
 
 async def check_file_permissions(db, agent_id: str = "", fix: bool = False) -> list[dict]:

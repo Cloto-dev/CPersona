@@ -16,8 +16,10 @@ names the per-user folder and narrows it while the package places files there.
 """
 
 import contextlib
+import ntpath
 import os
 import stat
+import types
 
 import pytest
 import pytest_asyncio
@@ -219,3 +221,102 @@ async def test_bug_1069_a_folder_the_package_places_nothing_in_is_left_alone(db,
     assert str(default_home) not in [owned.path for owned in checks_registry.owned_paths()]
     await checks_registry.check_file_permissions(db, "", fix=True)
     assert _mode(default_home) == 0o755
+
+
+def test_bug_1069_a_folder_another_process_makes_meanwhile_is_taken_as_made(tmp_path, monkeypatch):
+    target = tmp_path / "home" / ".cpersona"
+    real_mkdir = os.mkdir
+
+    def racing_mkdir(path, *args, **kwargs):
+        if path == str(tmp_path / "home"):
+            real_mkdir(path)  # the other process wins the race
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(fileperms.os, "mkdir", racing_mkdir)
+    fileperms.makedirs_private(str(target))
+    assert target.is_dir()
+
+
+def test_bug_1069_a_file_another_process_makes_meanwhile_is_refused(tmp_path, monkeypatch):
+    target = tmp_path / ".cpersona"
+    real_mkdir = os.mkdir
+
+    def racing_mkdir(path, *args, **kwargs):
+        if path == str(target):
+            target.write_text("")  # not a folder: the caller's error, as for os.makedirs
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(fileperms.os, "mkdir", racing_mkdir)
+    with pytest.raises(FileExistsError):
+        fileperms.makedirs_private(str(target))
+    assert target.is_file()
+
+
+def test_bug_1069_a_drive_that_does_not_exist_is_refused_at_its_root(monkeypatch):
+    """Windows path rules: the walk up stops at the drive's root and the creation fails there."""
+    looked, made = [], []
+
+    def isdir(path):
+        looked.append(path)
+        if len(looked) > 10:
+            raise AssertionError(f"the walk went past the root of the drive: {looked}")
+        return False
+
+    def mkdir(path, mode):
+        made.append(path)
+        raise FileNotFoundError(2, "The system cannot find the path specified", path)
+
+    fake_path = types.SimpleNamespace(abspath=ntpath.abspath, dirname=ntpath.dirname, isdir=isdir)
+    monkeypatch.setattr(fileperms, "os", types.SimpleNamespace(path=fake_path, mkdir=mkdir))
+    with pytest.raises(FileNotFoundError):
+        fileperms.makedirs_private("Q:\\home\\.cpersona")
+    assert looked == ["Q:\\home\\.cpersona", "Q:\\home", "Q:\\"]
+    assert made == ["Q:\\"]
+
+
+def test_bug_1069_a_path_on_another_drive_is_not_within_the_folder(monkeypatch):
+    """Windows path rules: os.path.commonpath refuses paths on two drives."""
+    monkeypatch.setattr(checks_registry, "os", types.SimpleNamespace(path=ntpath))
+    home = "C:\\Users\\a\\.cpersona"
+    assert checks_registry._within("D:\\stores.json", home) is False
+    assert checks_registry._within("C:\\Users\\a\\.cpersona\\services", home) is True
+    assert checks_registry._within("C:\\Users\\a\\.cpersona-old", home) is False
+
+
+@posix_modes
+@pytest.mark.asyncio
+async def test_bug_1069_the_folder_kind_is_compared_by_value(db, tmp_path, monkeypatch):
+    """A kind spelled at run time names the per-user folder as the literal does."""
+    folder = tmp_path / "home"
+    folder.mkdir()
+    os.chmod(folder, 0o755)
+    kind = "".join(["private", "_dir"])  # equal to the literal, not the same object
+    monkeypatch.setattr(checks_registry, "owned_paths", lambda: [checks_registry.OwnedPath(str(folder), kind, "x")])
+    try:
+        found = await checks_registry.check_file_permissions(db, "", fix=True)
+        assert [(f["type"], f["fixed"]) for f in found] == [("directory_reachable_by_other_accounts", True)]
+        assert "narrows this to 0700" in found[0]["hint"]
+        assert _mode(folder) == 0o700
+    finally:
+        os.chmod(folder, 0o700)
+
+
+def test_bug_1069_a_folder_spelled_with_a_leading_double_slash_holds_its_own_files():
+    # POSIX abspath keeps a leading "//" that commonpath folds to "/".
+    assert checks_registry._within("//h/.cpersona/services", "//h/.cpersona") is True
+    assert checks_registry._within("//h/.cpersona-old", "//h/.cpersona") is False
+
+
+def test_bug_1069_the_per_user_folder_under_a_home_spelled_with_a_leading_double_slash(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", "/" + str(tmp_path))
+    monkeypatch.delenv("CPERSONA_SERVICE_DIR", raising=False)
+    monkeypatch.delenv("CPERSONA_DASHBOARD_STORES_PATH", raising=False)
+    home = os.path.dirname(os.path.expanduser("~/.cpersona/services"))
+    assert home.startswith("//")
+    assert home in [o.path for o in checks_registry.owned_paths() if o.kind == "private_dir"]
+
+
+def test_bug_1069_a_folder_spelled_in_another_case_holds_its_own_files_on_windows(monkeypatch):
+    """Windows path rules: names compare without case."""
+    monkeypatch.setattr(checks_registry, "os", types.SimpleNamespace(path=ntpath))
+    assert checks_registry._within("c:\\users\\a\\.cpersona\\services", "C:\\Users\\a\\.cpersona") is True
