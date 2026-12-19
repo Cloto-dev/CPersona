@@ -111,6 +111,7 @@ const T = {
     graphLead: "The memories of this folder, joined by what they have in common.",
     nGraph: (shown, total) => shown < total ? `The newest ${shown.toLocaleString()} of ${total.toLocaleString()} memories` : `${total.toLocaleString()} memories`,
     noVectorN: n => `${n.toLocaleString()} without a search vector have no similar lines.`,
+    linesCapped: (shown, total) => `${shown.toLocaleString()} of the ${total.toLocaleString()} lines agents declared are drawn.`,
     aroundTitle: id => `Around mem:${id}`,
     aroundLead: (k, hops) => `From the memory you chose, its ${k} most similar memories, and theirs, ${hops} steps out.`,
     aroundNoVector: "This memory has no search vector, so similar memories cannot be found from it.",
@@ -242,6 +243,7 @@ const T = {
     graphLead: "このフォルダの記憶を、共通点の線で結んで表示します。",
     nGraph: (shown, total) => shown < total ? `${total.toLocaleString()} 件のうち、新しい ${shown.toLocaleString()} 件を表示しています` : `${total.toLocaleString()} 件の記憶`,
     noVectorN: n => `検索用のベクトルがない ${n.toLocaleString()} 件には、「内容が似ている」線がありません。`,
+    linesCapped: (shown, total) => `エージェントが宣言した線 ${total.toLocaleString()} 本のうち、${shown.toLocaleString()} 本を表示しています。`,
     aroundTitle: id => `mem:${id} の周辺`,
     aroundLead: (k, hops) => `選んだ記憶から ${hops} 段先まで、それぞれ似ている記憶を ${k} 件ずつたどっています。`,
     aroundNoVector: "この記憶には検索用のベクトルがないので、似ている記憶をたどれません。",
@@ -945,7 +947,7 @@ async function renderEpisode(id, d = $("page")) {
       <dt>${t("stored")}</dt><dd>${esc(when(e.created_at))}</dd>
       <dt>${t("resolvedQ")}</dt><dd>${e.resolved ? t("resolvedYes") : t("resolvedNo")}</dd>
       ${e.keywords ? `<dt>${t("keywords")}</dt><dd>${mark(e.keywords, state.q)}</dd>` : ""}
-      ${e.entities.length ? `<dt>${t("mentionsEnt")}</dt><dd class="refs">${e.entities.map(x => refLink({ kind: "entity", id: x.id, text: x.name })).join("")}</dd>` : ""}
+      ${e.entities.length ? `<dt>${t("mentionsEnt")}</dt><dd class="refs" id="epEntities">${entityRefs(e.entities)}${moreOf(e.entities, e.entities_total, "epMore")}</dd>` : ""}
     </dl>
     <details class="tech" ${techAlways ? "open" : ""}><summary>${t("tech")}</summary>
       <dl class="facts-list">
@@ -958,13 +960,38 @@ async function renderEpisode(id, d = $("page")) {
   $("closeBtn")?.addEventListener("click", closeDetail);
   $("copyRef").addEventListener("click", () => { navigator.clipboard?.writeText(`ep:${e.id}`); toast(t("copied")(`ep:${e.id}`)); });
   wireRefs(d);
+  morePart(e, "entities", "epMore", $("epEntities"), "/api/episode", () => entityRefs(e.entities));
 }
+
+// bug-1072: a record's own lists (an entity's mentions and relations, an episode's
+// entities) come in parts, the newest first, with how many there are in all.
+function moreOf(list, total, id) {
+  return total > list.length
+    ? `<p class="hint">${t("shown")(list.length, total)} <button class="btn" id="${id}">${t("loadMore")}</button></p>` : "";
+}
+// "Show more" asks for the next part of one list, adds it, and draws the list again in `box`.
+function morePart(rec, part, id, box, route, draw) {
+  $(id)?.addEventListener("click", async () => {
+    try {
+      const next = await api(route, { id: rec.id, part, offset: rec[part].length });
+      rec[part] = rec[part].concat(next[part]);
+      rec[`${part}_total`] = next[`${part}_total`];
+      box.innerHTML = draw() + moreOf(rec[part], rec[`${part}_total`], id);
+      wireRefs(box);
+      morePart(rec, part, id, box, route, draw);
+    } catch (err) { fail(err); }
+  });
+}
+const entityRefs = list => list.map(x => refLink({ kind: "entity", id: x.id, text: x.name })).join("");
 
 async function renderEntity(id, d = $("page")) {
   const e = await api("/api/entity", { id });
   recTitles[`entity:${id}`] = e.name;
   renderTabs();
   const mentionsMem = e.mentions.some(m => m.kind === "mem" && !m.missing);
+  const mentionList = () => `<ul class="reflist">${e.mentions.map(m => `<li>${refLink(m)}</li>`).join("")}</ul>`;
+  const relationList = () => `<ul class="reflist">${e.relations.map(r => `<li class="rel">${refLink(r.subject, e.id)}<span class="pred">${esc(r.predicate)}</span>${refLink(r.object, e.id)}${r.anchor
+    ? `<div class="hint">${t("anchorOn")}: ${refLink(r.anchor)}</div>` : ""}</li>`).join("")}</ul>`;
   d.innerHTML = `<article class="doc">
     <div class="top"><h2>${esc(e.name)}</h2>${closeButton(d)}</div>
     <dl class="facts-list">
@@ -976,11 +1003,10 @@ async function renderEntity(id, d = $("page")) {
     </dl>
     <div class="actions"><button class="btn" id="copyName">${t("copyName")}</button>
       ${mentionsMem ? `<button class="btn" id="entityGraph">${t("openEntity")}</button>` : ""}</div>
-    <section class="sect"><h3>${t("mentionedIn")} <span class="muted">${e.mentions.length.toLocaleString()}</span></h3>
-      ${e.mentions.length ? `<ul class="reflist">${e.mentions.map(m => `<li>${refLink(m)}</li>`).join("")}</ul>` : `<p class="hint">${t("noMentionsYet")}</p>`}</section>
-    <section class="sect"><h3>${t("relationsH")} <span class="muted">${e.relations.length.toLocaleString()}</span></h3>
-      ${e.relations.length ? `<ul class="reflist">${e.relations.map(r => `<li class="rel">${refLink(r.subject, e.id)}<span class="pred">${esc(r.predicate)}</span>${refLink(r.object, e.id)}${r.anchor
-        ? `<div class="hint">${t("anchorOn")}: ${refLink(r.anchor)}</div>` : ""}</li>`).join("")}</ul>` : `<p class="hint">${t("noRelationsYet")}</p>`}</section>
+    <section class="sect"><h3>${t("mentionedIn")} <span class="muted">${e.mentions_total.toLocaleString()}</span></h3>
+      <div id="entMentions">${e.mentions.length ? mentionList() + moreOf(e.mentions, e.mentions_total, "entMoreMentions") : `<p class="hint">${t("noMentionsYet")}</p>`}</div></section>
+    <section class="sect"><h3>${t("relationsH")} <span class="muted">${e.relations_total.toLocaleString()}</span></h3>
+      <div id="entRelations">${e.relations.length ? relationList() + moreOf(e.relations, e.relations_total, "entMoreRelations") : `<p class="hint">${t("noRelationsYet")}</p>`}</div></section>
     <details class="tech" ${techAlways ? "open" : ""}><summary>${t("tech")}</summary>
       <dl class="facts-list"><dt>${t("ids")}</dt><dd>entity ${e.id}<br>${esc(e.normalized)}</dd></dl>
     </details></article>`;
@@ -988,6 +1014,8 @@ async function renderEntity(id, d = $("page")) {
   $("copyName").addEventListener("click", () => { navigator.clipboard?.writeText(e.name); toast(t("copied")(e.name)); });
   $("entityGraph")?.addEventListener("click", () => go({ view: "graph", entity: e.id }));
   wireRefs(d);
+  morePart(e, "mentions", "entMoreMentions", $("entMentions"), "/api/entity", mentionList);
+  morePart(e, "relations", "entMoreRelations", $("entRelations"), "/api/entity", relationList);
 }
 
 // ---- A memory in full
@@ -1266,10 +1294,11 @@ async function renderGraph() {
     : await folderNetwork({ path: JSON.stringify(state.path), month: state.month });
   const lens = "memories";
   const back = `<div class="crumbs"><button id="backBtn">${t("backToMap")}</button></div>`;
-  const shown = G.shown != null ? `<span class="hint">${esc(t("nGraph")(G.shown, G.total))}${G.without_vector ? "<br>" + esc(t("noVectorN")(G.without_vector)) : ""}</span>` : "";
+  const capped = G.lines && G.lines.total > G.lines.shown ? "<br>" + esc(t("linesCapped")(G.lines.shown, G.lines.total)) : "";
+  const shown = G.shown != null ? `<span class="hint">${esc(t("nGraph")(G.shown, G.total))}${G.without_vector ? "<br>" + esc(t("noVectorN")(G.without_vector)) : ""}${capped}</span>` : "";
   let head;
   if (state.around) head = `<h1>${esc(t("aroundTitle")(G.center))}</h1>
-       <p class="lead">${G.has_vector ? esc(t("aroundLead")(G.k, G.hops)) : esc(t("aroundNoVector"))}</p>${back}`;
+       <p class="lead">${G.has_vector ? esc(t("aroundLead")(G.k, G.hops)) : esc(t("aroundNoVector"))}${capped}</p>${back}`;
   else if (state.cluster) head = `<h1>${t("clusterTitle")}</h1><p class="lead">“${esc(G.label)}”<br>${shown}</p>${back}`;
   else if (state.entity) head = `<h1>${esc(t("entityTitle")(G.label))}</h1><p class="lead">${shown}</p>${back}`;
   else if (memoryView) head = `<h1>${t("graph")}</h1><p class="lead">${t("graphLead")}<br>${shown}</p>${back}`;

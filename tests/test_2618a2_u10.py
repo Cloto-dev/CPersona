@@ -110,7 +110,10 @@ async def test_bug_819_expired_clusters_are_released(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_bug_820_declared_lines_are_read_in_batches(db):
+async def test_bug_820_declared_lines_are_read_in_batches(db, monkeypatch):
+    # bug-1072 caps the lines a picture draws; this one is about reading them all
+    # under SQLite's limit on bound parameters, so the cap is lifted above its 3,698.
+    monkeypatch.setattr(graph, "MAX_LINES", 10_000)
     n_mem, n_ent = 1_500, 1_100
     now = "2026-10-24T00:00:00+00:00"
     await db.executemany(

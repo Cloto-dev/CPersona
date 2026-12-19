@@ -50,6 +50,12 @@ _LEVEL_SQL = (
 
 #: A page of the list. The page asks for less; the ceiling bounds what one request reads.
 MAX_LIMIT = 200
+#: Rows a record's own lists (an entity's mentions and relations, the entities an
+#: episode mentions) give at a time, newest first, with how many there are in all;
+#: the page asks for the rest a part at a time (bug-1072).
+DETAIL_ROWS = 500
+#: The lists ``part`` names, for each kind of record.
+PARTS = {"entity": ("mentions", "relations"), "episode": ("entities",)}
 #: Characters of a record shown in the list.
 SNIPPET_CHARS = 220
 #: Characters kept before a match when the list shows where a search matched.
@@ -649,8 +655,11 @@ def episodes(conn: sqlite3.Connection, query: str = "", limit: int = 50, offset:
     }
 
 
-def episode(conn: sqlite3.Connection, episode_id: int) -> dict | None:
-    """One episode in full, with the entities declared as mentioned in it, but never its vector."""
+def episode(conn: sqlite3.Connection, episode_id: int, part: str = "", offset: int = 0) -> dict | None:
+    """One episode in full, with the entities declared as mentioned in it (the first
+    DETAIL_ROWS), but never its vector; or, with ``part``, that list from ``offset``."""
+    if part:
+        return _part(conn, "episode", episode_id, part, offset)
     r = conn.execute(
         "SELECT id, agent_id, project_id, channel, summary, keywords, start_time, end_time, resolved, "
         "embedding_model, created_at, embedding IS NOT NULL AS has_embedding FROM episodes WHERE id = ?",
@@ -661,19 +670,24 @@ def episode(conn: sqlite3.Connection, episode_id: int) -> dict | None:
     out = dict(r)
     out["resolved"] = bool(out["resolved"])
     out["has_embedding"] = bool(out["has_embedding"])
-    out["entities"] = (
-        [
+    out.update(_episode_entities(conn, episode_id, 0))
+    return out
+
+
+def _episode_entities(conn, episode_id: int, offset: int) -> dict:
+    if not _has_table(conn, "entity_mentions"):
+        return {"entities": [], "entities_total": 0}
+    named = "FROM entity_mentions em JOIN entities e ON e.id = em.entity_id WHERE em.ref = ?"
+    ref = f"ep:{episode_id}"
+    return {
+        "entities": [
             dict(e)
             for e in conn.execute(
-                "SELECT e.id, e.name FROM entity_mentions em JOIN entities e ON e.id = em.entity_id "
-                "WHERE em.ref = ? ORDER BY e.name, e.id",
-                (f"ep:{episode_id}",),
+                f"SELECT e.id, e.name {named} ORDER BY e.name, e.id LIMIT ? OFFSET ?", (ref, DETAIL_ROWS, offset)
             )
-        ]
-        if _has_table(conn, "entity_mentions")
-        else []
-    )
-    return out
+        ],
+        "entities_total": conn.execute(f"SELECT count(*) {named}", (ref,)).fetchone()[0],
+    }
 
 
 # ---- Entities: names an agent declares, with their aliases, mentions and relations
@@ -752,9 +766,14 @@ def _ref(ref: str) -> tuple[str, int] | None:
     return (kind, int(rid)) if rid.isdigit() else None
 
 
-def entity(conn: sqlite3.Connection, entity_id: int) -> dict | None:
+def entity(conn: sqlite3.Connection, entity_id: int, part: str = "", offset: int = 0) -> dict | None:
     """One entity: its aliases, the records declared to mention it, and its relations,
-    each end described so the page can link to it."""
+    each end described so the page can link to it. Each list gives its newest
+    DETAIL_ROWS and how many there are in all (bug-1072: an entity many records
+    mention, or with many relations, was read whole, each row with a read of its
+    own); ``part`` asks for one of them from ``offset``."""
+    if part:
+        return _part(conn, "entity", entity_id, part, offset)
     r = conn.execute(
         "SELECT id, name, normalized, agent_id, project_id, channel, declared_by, created_at "
         "FROM entities WHERE id = ?",
@@ -770,21 +789,32 @@ def entity(conn: sqlite3.Connection, entity_id: int) -> dict | None:
         )
         if a["alias"] != r["name"]
     ]
+    out.update(_entity_mentions(conn, entity_id, 0))
+    out.update(_entity_relations(conn, entity_id, 0))
+    return out
+
+
+def _entity_mentions(conn, entity_id: int, offset: int) -> dict:
     mentions = []
     for m in conn.execute(
-        "SELECT ref, declared_by, created_at FROM entity_mentions WHERE entity_id = ? ORDER BY created_at DESC, ref",
-        (entity_id,),
+        "SELECT ref, declared_by, created_at FROM entity_mentions WHERE entity_id = ? "
+        "ORDER BY created_at DESC, ref LIMIT ? OFFSET ?",
+        (entity_id, DETAIL_ROWS, offset),
     ):
         parsed = _ref(m["ref"])
         if parsed:
             mentions.append({**_describe(conn, *parsed), "declared_by": m["declared_by"], "created_at": m["created_at"]})
-    out["mentions"] = mentions
+    total = conn.execute("SELECT count(*) FROM entity_mentions WHERE entity_id = ?", (entity_id,)).fetchone()[0]
+    return {"mentions": mentions, "mentions_total": total}
+
+
+def _entity_relations(conn, entity_id: int, offset: int) -> dict:
+    touching = "FROM relations WHERE (subject_kind = 'entity' AND subject_id = ?) OR (object_kind = 'entity' AND object_id = ?)"
     relations = []
     for rel in conn.execute(
         "SELECT id, subject_kind, subject_id, predicate, object_kind, object_id, anchor_ref, declared_by, declared_at "
-        "FROM relations WHERE (subject_kind = 'entity' AND subject_id = ?) OR (object_kind = 'entity' AND object_id = ?) "
-        "ORDER BY declared_at DESC, id DESC",
-        (entity_id, entity_id),
+        f"{touching} ORDER BY declared_at DESC, id DESC LIMIT ? OFFSET ?",
+        (entity_id, entity_id, DETAIL_ROWS, offset),
     ):
         relations.append(
             {
@@ -797,8 +827,20 @@ def entity(conn: sqlite3.Connection, entity_id: int) -> dict | None:
                 "declared_at": rel["declared_at"],
             }
         )
-    out["relations"] = relations
-    return out
+    total = conn.execute(f"SELECT count(*) {touching}", (entity_id, entity_id)).fetchone()[0]
+    return {"relations": relations, "relations_total": total}
+
+
+def _part(conn, kind: str, record_id: int, part: str, offset: int) -> dict | None:
+    """One list of a record, from ``offset``: ``{part: rows, part_total: n, "offset": offset}``."""
+    if part not in PARTS[kind]:
+        raise ValueError(f"part is one of {', '.join(PARTS[kind])}")
+    table = "entities" if kind == "entity" else "episodes"
+    if conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (record_id,)).fetchone() is None:
+        return None
+    offset = max(0, int(offset))
+    read = {"mentions": _entity_mentions, "relations": _entity_relations, "entities": _episode_entities}[part]
+    return {**read(conn, record_id, offset), "offset": offset}
 
 
 # ---- Profiles: the summary an agent keeps of its user, sent with every recall

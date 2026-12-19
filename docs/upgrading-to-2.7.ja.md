@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:263c4d6200c10ab2558c7f6d3d361b81ae16760b -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:0277f9e335e2e5b9ccbc73b8e8fb171b1a5404e5 -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -60,6 +60,8 @@
 **HTTP サーバーは 1 回のリクエストで複数の書き込みを受け付けられます (2.7.0a2)。** `CPERSONA_HTTP_WRITE_ROUTE` が有効な場合 (既定では無効です)、HTTP サーバーは読み取り API と並んで、同じ Bearer チェックのもとで `POST /api/v1/batch` を提供します。リモートダッシュボードではこのルートは提供されません。含まれる各操作は同じトークンに対して MCP エンドポイントが受け付けるツール呼び出しと同じです。そのため、呼び出し元はツール経由で書き込めないものをそこから書き込むことはできません ([書き込みルート](LOCAL_SERVICE_DESIGN.md#the-write-route))。`cpersona import --write --remote` はこれを使用します。
 
 **`python server.py` は `cpersona` と同じ方法で起動します (2.7.0a2)。** リポジトリの `server.py` から起動したクローンも、`cpersona` コマンドと同様に stdio ではローカルサービスへ中継します。
+
+**ダッシュボードは長い一覧や多数の線を分割して読み取ります (2.7.0b1)。** エンティティの言及と関係、およびエピソードのエンティティは、総数とともに最新の 500 件を表示し、「さらに表示」で次の 500 件を読み取ります。残りを読み取るため、読み取り API は `entity` と `episode` で `part` と `offset` を受け付けます。ネットワーク図とエンティティマップは、エージェントが宣言した線のうち最大 2,000 本を描画し、その総数を `lines` で返します ([ダッシュボード](dashboard.md)、[読み取り API](LOCAL_SERVICE_DESIGN.md#the-read-api))。
 
 **リモートダッシュボードを提供するには、利用可能な公開アドレスが必要です (2.7.0b1)。** `CPERSONA_DASHBOARD_REMOTE=true` の場合、HTTP トランスポートは `CPERSONA_DASHBOARD_PUBLIC_URL` が `open_dashboard` のリンク生成対象となるアドレスである場合にのみ `/dashboard/` を提供します。対象は HTTPS、またはサーバーが待ち受けるループバックアドレスとポートの平文 HTTP です。そのようなアドレスがない場合、以前は誰もそこでセッションを開けないにもかかわらず、そのプレフィックスは Bearer チェックを通過していました。現在は提供されず、サーバーの起動時にその理由がログに出力されます。サーバーは引き続き起動し、Bearer トークンを持つ呼び出し元には `/api/v1/` 配下の読み取り API も引き続き提供されます ([ダッシュボード](dashboard.md)、[設定リファレンス](configuration.md))。
 

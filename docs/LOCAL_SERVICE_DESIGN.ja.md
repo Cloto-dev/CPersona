@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:9983d535ffdb5f9144fb7c050ef7bdecb70bc66c -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:73a84fc81b0bd05a8e6f95a87e77d64605720d63 -->
 
 # ローカルサービス
 
@@ -191,12 +191,12 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
 | `state` | 記録先が自身について示す状態 (ベクトル検索で届かない記録、横にあるファイル、保持している較正) |
 | `tree`, `memories`, `memory` | 1 つのフォルダの子 (`path`、フォルダ名の JSON リスト)、フォルダや検索の記憶 (`q`、`path`、`month`、`limit`、`offset`)、1 つの記憶 (`id`) |
 | `search` | 全文検索 (`q`、`case`、`sort`、`limit`、`offset`) |
-| `episodes`, `episode` | エピソード一覧 (`q`、`limit`、`offset`)、1 つのエピソード (`id`) |
-| `entities`, `entity` | エンティティ一覧 (`q`、`limit`、`offset`)、1 つのエンティティ (`id`) |
+| `episodes`, `episode` | エピソード一覧 (`q`、`limit`、`offset`)、1 つのエピソード (`id`) と言及している最新のエンティティ 500 件およびその総数、または残りのエンティティ (`id`、`part=entities`、`offset`) |
+| `entities`, `entity` | エンティティ一覧 (`q`、`limit`、`offset`)、1 つのエンティティ (`id`) と最新の言及 500 件・関係 500 件およびそれぞれの総数、またはどちらかの一覧の残り (`id`、`part=mentions` または `part=relations`、`offset`) |
 | `profiles` | プロフィール (`agent`) |
 | `recalls`, `recall` | 想起ログ (`q`、`limit`、`offset`)、ログにある 1 件の想起 (`id`) |
-| `graph` | フォルダの図 (`path`、`month`)、ある記憶の隣接 (`around`、`hops`)、その記憶のグループ (`cluster_of`)、またはあるエンティティを名指す記憶 (`entity`) |
-| `map` | 記録先全体を `lens` (`tree`・`entities`・`clusters`) ごとに示す |
+| `graph` | フォルダの図 (`path`、`month`)、ある記憶の隣接 (`around`、`hops`)、その記憶のグループ (`cluster_of`)、またはあるエンティティを名指す記憶 (`entity`)。宣言された線は最大 2,000 本で、総数は `lines` に示す |
+| `map` | 記録先全体を `lens` (`tree`・`entities`・`clusters`) ごとに示す。`entities` の線は最大 2,000 本で、総数は `lines` に示す |
 | `health` | サーバーの点検。修復をしない `check_health` と同じ |
 
 - **誰が聞けるか**: ローカルサービスでは、ほかのすべてのパスと同じくサービスのトークンを

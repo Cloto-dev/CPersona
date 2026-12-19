@@ -132,13 +132,22 @@ def entities(conn) -> dict:
         }
         for r in found
     ]
+    # bug-1072: the relations between the drawn entities, and not every relation of
+    # the store read to find them; at most graph.MAX_LINES, the newest.
+    drawn = json.dumps(sorted(shown))
+    between = (
+        "FROM relations WHERE subject_kind = 'entity' AND subject_id IN (SELECT value FROM json_each(?)) "
+        "AND object_kind = 'entity' AND object_id IN (SELECT value FROM json_each(?))"
+    )
+    declared_total = conn.execute(f"SELECT count(*) {between}", (drawn, drawn)).fetchone()[0]
     links = [
         {"s": f"e:{r[0]}", "t": f"e:{r[1]}", "kind": "declared", "label": r[2]}
-        for r in conn.execute(
-            "SELECT subject_id, object_id, predicate FROM relations "
-            "WHERE subject_kind = 'entity' AND object_kind = 'entity' ORDER BY id"
+        for r in reversed(
+            conn.execute(
+                f"SELECT subject_id, object_id, predicate {between} ORDER BY id DESC LIMIT ?",
+                (drawn, drawn, graph.MAX_LINES),
+            ).fetchall()
         )
-        if r[0] in shown and r[1] in shown
     ]
     # bug-980: paired from the mentions of the drawn entities only, and at most
     # ENTITY_MAX_CO_MENTIONS times, so names stacked on one memory cost no square.
@@ -157,12 +166,13 @@ def entities(conn) -> dict:
         if not room:
             break
         named.append(e)
-    links += [
-        {"s": f"e:{a}", "t": f"e:{b}", "kind": "co", "w": w}
-        for (a, b), w in sorted(pairs.items())
-    ]
+    # The pairs most often mentioned together fill what room the relations left.
+    room = graph.MAX_LINES - len(links)
+    kept = sorted(pairs.items(), key=lambda p: (-p[1], p[0]))[:room]
+    links += [{"s": f"e:{a}", "t": f"e:{b}", "kind": "co", "w": w} for (a, b), w in sorted(kept)]
     total = conn.execute("SELECT count(*) FROM entities").fetchone()[0]
-    return {"lens": "entities", "total": total, "nodes": nodes, "links": links}
+    lines = {"shown": len(links), "total": declared_total + len(pairs), "max": graph.MAX_LINES}
+    return {"lens": "entities", "total": total, "nodes": nodes, "links": links, "lines": lines}
 
 
 def _kmeans(x: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
