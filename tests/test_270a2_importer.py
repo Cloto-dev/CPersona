@@ -144,3 +144,11 @@ def test_bug_1067_terminal_json_changes_no_value():
     assert _acted_on(out) == []
     assert json.loads(out) == value
     assert out.count("\n") == json.dumps(value, ensure_ascii=False, indent=1).count("\n")
+
+
+def test_bug_1067_terminal_json_keeps_the_layout_the_command_printed_before():
+    # Scripts read --json; escaping must not change its one-space indentation.
+    value = {"source": "memory", "skipped": [{"ref": "日本語のメモ.md", "n": 1}]}
+    out = plan.terminal_json(value)
+    assert out == json.dumps(value, ensure_ascii=False, indent=1)
+    assert plan.terminal_json({"a": [1]}) == '{\n "a": [\n  1\n ]\n}'

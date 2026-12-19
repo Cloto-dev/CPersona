@@ -173,3 +173,35 @@ def test_bug_1066_a_read_refuses_a_channel_or_project_id_past_the_bound(tool, ke
     long = server._tool_schema_refusal(tool, {**required, key: "a" * (MAX_KEY_FIELD_LENGTH + 1)})
     assert long is not None and "too long" in long, long
     assert server._tool_schema_refusal(tool, {**required, key: "a" * MAX_KEY_FIELD_LENGTH}) is None
+
+
+def test_bug_1066_the_walk_steps_over_a_property_that_is_not_an_object():
+    # JSON Schema allows `true` as a subschema; the keys after it are still bound.
+    schema = {"properties": {"extra": True, "agent_id": {"type": "string"}, "channel": {"type": "string"}}}
+    server._bound_keys(schema)
+    assert schema["properties"]["extra"] is True
+    assert schema["properties"]["agent_id"]["maxLength"] == MAX_KEY_FIELD_LENGTH
+    assert schema["properties"]["channel"]["maxLength"] == MAX_KEY_FIELD_LENGTH
+
+
+def test_bug_1066_a_key_that_is_not_text_gets_no_length_bound():
+    schema = {"properties": {"agent_id": {"type": "integer"}, "project_id": {"type": "array", "items": {"type": "string"}}}}
+    server._bound_keys(schema)
+    assert schema == {
+        "properties": {"agent_id": {"type": "integer"}, "project_id": {"type": "array", "items": {"type": "string"}}}
+    }
+
+
+def test_bug_1066_a_key_with_no_type_does_not_stop_the_walk():
+    schema = {"properties": {"channel": {"description": "any"}, "agent_id": {"type": "string"}}}
+    server._bound_keys(schema)
+    assert schema["properties"]["agent_id"]["maxLength"] == MAX_KEY_FIELD_LENGTH
+
+
+def test_bug_1066_a_schema_read_from_json_text_is_bound_too():
+    # A schema parsed at run time holds its own "string" objects, not the
+    # literals in this module, so the type must be compared by value.
+    schema = json.loads('{"properties": {"agent_id": {"type": "string"}}, "items": {"properties": {"channel": {"type": "string"}}}}')
+    server._bound_keys(schema)
+    assert schema["properties"]["agent_id"]["maxLength"] == MAX_KEY_FIELD_LENGTH
+    assert schema["items"]["properties"]["channel"]["maxLength"] == MAX_KEY_FIELD_LENGTH
