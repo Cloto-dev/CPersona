@@ -324,7 +324,7 @@ async def test_retract_refuses_a_json_boolean_as_an_id(clean_db, flag):
 _DESTRUCTIVE_TOOLS = {
     "check_health", "check_update", "declare_associations", "deep_check",
     "delete_agent_data", "delete_episode", "delete_memory", "export_memories",
-    "import_memories", "merge_memories", "migrate_channel_axis",
+    "import_memories", "merge_memories",
     # The gateway that reaches the destructive tools the default list leaves out.
     "destructive_ops",
 }

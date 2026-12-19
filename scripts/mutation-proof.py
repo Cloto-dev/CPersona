@@ -9453,16 +9453,6 @@ MUTATIONS += [
         expect='test_tool_annotations.py::test_a_tool_one_argument_makes_destructive_is_annotated_for_that_call',
     ),
     Mutation(
-        id='M931',
-        tests=('tests/test_tool_annotations.py',),
-        target='migrate_channel_axis — annotated destructive, because dry_run=false rewrites channels in bulk (bug-946)',
-        file='cpersona/server.py',
-        find='    # as safe.\n    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),',
-        replace='    # as safe.\n    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False),',
-        breaks='hosts that gate approval on destructiveHint let the bulk channel rewrite run unasked',
-        expect='test_tool_annotations.py::test_a_tool_one_argument_makes_destructive_is_annotated_for_that_call',
-    ),
-    Mutation(
         id='M932',
         tests=('tests/test_tool_annotations.py',),
         target='check_update — annotated destructive, because apply=true installs software (bug-946)',
@@ -16604,6 +16594,26 @@ MUTATIONS += [
         replace='    return picture, 0.0\n',
         breaks='every picture counts as drawn at once, and the least recently used goes whatever it cost',
         expect='test_270b1_dashboard_load.py::test_bug_1071_the_time_a_picture_took_to_draw_is_measured',
+    ),
+    Mutation(
+        id='M1869',
+        tests=('tests/test_dashboard_cli.py',),
+        target="open_dashboard: the answer's hint says how to open the dashboard without an agent",
+        file='cpersona/server.py',
+        find='            "server stops. " + _WITHOUT_AN_AGENT\n',
+        replace='            "server stops."\n',
+        breaks='an agent can no longer tell the person they can open the dashboard without it, now that the answer has no deprecated note',
+        expect='test_dashboard_cli.py::test_open_dashboard_says_how_to_open_the_dashboard_without_an_agent',
+    ),
+    Mutation(
+        id='M1870',
+        tests=('tests/test_dashboard_remote.py',),
+        target="open_dashboard over HTTP: the link's hint says how to open the dashboard without an agent",
+        file='cpersona/server.py',
+        find='            + "and shows only the agents this connection can read. "\n            + _REMOTE_WITHOUT_AN_AGENT\n',
+        replace='            + "and shows only the agents this connection can read. "\n',
+        breaks="a person reached over HTTP is not told about `cpersona dashboard --remote` or the page's sign-in",
+        expect='test_dashboard_remote.py::test_the_tool_needs_a_public_address_and_returns_a_one_time_link',
     ),
 ]
 

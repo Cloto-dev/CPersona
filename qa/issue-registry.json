@@ -299,10 +299,11 @@
       "file": "cpersona/maintenance_handlers.py",
       "pattern": "UPDATE OR IGNORE memories",
       "expected": "present",
-      "status": "fixed",
+      "status": "obsolete",
       "category": "correctness",
       "fix_sketch": "Use UPDATE OR IGNORE (or a per-row try/except loop) so a single content collision skips that row and is reported, instead of aborting the whole migration.",
-      "fixed_in": "2.4.38"
+      "fixed_in": "2.4.38",
+      "note": "Obsolete since 2.7.0b1 removed migrate_channel_axis (bug-1024): the channel rewrite this entry is about no longer exists."
     },
     {
       "id": "bug-022",
@@ -1027,10 +1028,11 @@
       "file": "cpersona/maintenance_handlers.py",
       "pattern": "bug-068",
       "expected": "present",
-      "status": "fixed",
+      "status": "obsolete",
       "category": "correctness",
       "fixed_in": "2.4.39",
-      "fix_note": "v2.4.39: the migrate write block is wrapped in try/except that rolls back and re-raises on any fault, matching import/merge. Fix marker = bug-068."
+      "fix_note": "v2.4.39: the migrate write block is wrapped in try/except that rolls back and re-raises on any fault, matching import/merge. Fix marker = bug-068.",
+      "note": "Obsolete since 2.7.0b1 removed migrate_channel_axis (bug-1024): the write this entry guarded no longer exists."
     },
     {
       "id": "bug-069",
@@ -3490,10 +3492,11 @@
       "file": "cpersona/maintenance_handlers.py",
       "pattern": "bug-239",
       "expected": "present",
-      "status": "fixed",
+      "status": "obsolete",
       "category": "fail-open-scan",
       "fixed_in": "2.5.5",
-      "fix_note": "Every metadata json_extract in migrate_channel_axis is guarded, and malformed-metadata rows are a counted, listed remainder (invalid_metadata_total / invalid_metadata_ids, sample capped at 10) inside the unrecoverable bucket instead of aborting the whole tool including its dry run. The guard is CASE WHEN json_valid(metadata) THEN json_extract(...) END rather than a leading AND: measured on SQLite 3.50, the AND short-circuit is a top-level-WHERE property and does not hold inside scalar expressions (NOT/COALESCE wrapping still raised), while CASE guarantees branch evaluation everywhere, so all five statements share one spelling."
+      "fix_note": "Every metadata json_extract in migrate_channel_axis is guarded, and malformed-metadata rows are a counted, listed remainder (invalid_metadata_total / invalid_metadata_ids, sample capped at 10) inside the unrecoverable bucket instead of aborting the whole tool including its dry run. The guard is CASE WHEN json_valid(metadata) THEN json_extract(...) END rather than a leading AND: measured on SQLite 3.50, the AND short-circuit is a top-level-WHERE property and does not hold inside scalar expressions (NOT/COALESCE wrapping still raised), while CASE guarantees branch evaluation everywhere, so all five statements share one spelling.",
+      "note": "Obsolete since 2.7.0b1 removed migrate_channel_axis (bug-1024): the tool that read metadata this way no longer exists."
     },
     {
       "id": "bug-240",
@@ -8521,10 +8524,10 @@
       "file": "cpersona/maintenance_handlers.py",
       "pattern": "await associations\\.follow_rechannelled\\(db, moved, from_channel=\"discord\"\\)",
       "expected": "present",
-      "status": "fixed",
+      "status": "obsolete",
       "category": "data-integrity",
       "fix_sketch": "In the same transaction, retag the entities, aliases and relations in the old channel that are anchored on or mentioned only by the migrated memories, using the same recovered channel (or '' on the globalize path), and decide how to handle entities shared by memories that land in different channels, for example by splitting them per channel. Add a health check that flags an association whose scope differs from the scope of its anchor.",
-      "note": "Found by the 2026-10-13 audit of 2.6.10 and reproduced. The same migration's treatment of locked rows is tracked separately as bug-664.",
+      "note": "Found by the 2026-10-13 audit of 2.6.10 and reproduced. The same migration's treatment of locked rows is tracked separately as bug-664. Obsolete since 2.7.0b1 removed migrate_channel_axis (bug-1024): no tool moves a memory to another channel any more, so no declaration has to follow one.",
       "fix_note": "Inside the migration transaction, do_migrate_channel_axis records the 'discord' memories that something declares about before its UPDATEs and reads back which of them actually moved. It then calls associations.follow_rechannelled. That function moves each mention, and each relation anchored on (or naming) a moved memory, to the memory's new channel ('' on the globalize path). The 'discord' entities those name are carried into each landing channel with their aliases, so an entity whose records split is split per channel. Unanchored entity-entity relations are copied where both ends are visible. An original entity left with nothing is deleted, unless an alias could not follow. Reverting turns tests/test_2611a1_u01.py::test_migration_takes_declarations_to_the_recovered_channel red.",
       "fixed_in": "2.6.11a1"
     },
@@ -10055,10 +10058,10 @@
       "file": "tests/test_2611a2_y06.py",
       "pattern": "^async def test_migrate_forced_to_dry_run_by_no_persist_reports_repairs_skipped\\(",
       "expected": "present",
-      "status": "fixed",
+      "status": "obsolete",
       "category": "test-coverage",
       "fix_sketch": "Add a test that calls `migrate_channel_axis(dry_run=False)` from a paused session and asserts `repairs_skipped is True` with a skip reason, plus the control that an unpaused caller and an explicit `dry_run=True` call carry no `repairs_skipped` key.",
-      "note": "Found by the 2026-10-13 audit of 2.6.10 and confirmed by reading the code and the tests.",
+      "note": "Found by the 2026-10-13 audit of 2.6.10 and confirmed by reading the code and the tests. Obsolete since 2.7.0b1 removed migrate_channel_axis (bug-1024): the disclosure and its test went with the tool.",
       "fix_note": "New test calls do_migrate_channel_axis(dry_run=False) from a paused session and asserts repairs_skipped is True with a no-persist reason and the row unmoved; replacing `if paused and not dry_run:` with `if False:` turns it red. A control test asserts the key is absent for an explicit dry run and an unpaused run.",
       "fixed_in": "2.6.11a2"
     },
@@ -11424,13 +11427,13 @@
       "discovered": "2026-10-13T10:00:00Z",
       "version": "2.6.10",
       "file": "tests/test_bug514_index_change_log.py",
-      "pattern": "async def test_migrate_channel_axis_is_followed\\(",
+      "pattern": "async def test_a_retagged_memory_moves_with_its_tag\\(",
       "expected": "present",
       "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Qualify the operations.md and configuration.md sentences so they cover only rows written after the build, and say in the migrate_channel_axis docs (and its result) that the contiguous index should be rebuilt after a migration that re-tags rows.",
       "note": "Found by the 2026-10-13 audit of 2.6.10. Confirmed by reading the code, not reproduced.",
-      "fix_note": "Settled by the vector change log (bug-514): a migrate_channel_axis re-tag is logged by the UPDATE OF channel trigger and the row is read live until the next build; the test builds the index, migrates, and requires indexed search to equal the scan for both the old and new channel. Removing 'channel' from the trigger's UPDATE OF list in VECTOR_LOG_SQL turns it red.",
+      "fix_note": "Settled by the vector change log (bug-514): a migrate_channel_axis re-tag is logged by the UPDATE OF channel trigger and the row is read live until the next build; the test builds the index, migrates, and requires indexed search to equal the scan for both the old and new channel. Removing 'channel' from the trigger's UPDATE OF list in VECTOR_LOG_SQL turns it red. From 2.7.0b1, when bug-1024 removed migrate_channel_axis and its test, the pin is test_a_retagged_memory_moves_with_its_tag, which changes a row's channel after a build and requires indexed search to equal the scan. A trigger without channel in its column list no longer gets that far: the schema check each build runs refuses it as drifted.",
       "fixed_in": "2.6.11a2"
     },
     {
@@ -12418,10 +12421,10 @@
       "file": "cpersona/associations.py",
       "pattern": "# bug-814: a relation between two records carries no entity",
       "expected": "present",
-      "status": "fixed",
+      "status": "obsolete",
       "category": "correctness",
       "fix_sketch": "Fetch the target graph with per_channel.setdefault(channel, Graph()) before appending the relation, so record-to-record relations get a graph too, and add a regression test that migrates an anchored and an unanchored mem-to-mem relation with no entity in the channel.",
-      "note": "Found by the 2026-11-24 audit of 2.6.18a1; reproduced by a test that fails at 869e2d2. The fix for bug-569 does not cover this path.",
+      "note": "Found by the 2026-11-24 audit of 2.6.18a1; reproduced by a test that fails at 869e2d2. The fix for bug-569 does not cover this path. Obsolete since 2.7.0b1 removed migrate_channel_axis (bug-1024): the code that carried relations to a new channel went with the tool.",
       "fixed_in": "2.6.18a2",
       "fix_note": "follow_rechannelled now creates the per-channel graph on first use for relations too, so a relation between two records follows its moved memories and the migration no longer raises KeyError and rolls back. Reverting setdefault to per_channel[channel] makes tests/test_2618a2_u03.py::test_bug_814_mem_to_mem_relation_follows_its_records fail with KeyError."
     },
@@ -12997,10 +13000,10 @@
       "file": "cpersona/associations.py",
       "pattern": "async def follow_rechannelled\\(db, moved: dict\\[int, tuple\\[str, str\\]\\], \\*, from_channel: str\\) -> None:",
       "expected": "present",
-      "status": "open",
+      "status": "obsolete",
       "category": "silent-failure",
       "fix_sketch": "Return the carry counts (aliases dropped, declarations not carried) from follow_rechannelled and add them to the migrate_channel_axis response, as merge_memories does.",
-      "note": "Found by the 2026-11-24 audit of 2.6.18a1; reproduced by a test that fails at 869e2d2. The fix for bug-569 does not cover this path.",
+      "note": "Found by the 2026-11-24 audit of 2.6.18a1; reproduced by a test that fails at 869e2d2. The fix for bug-569 does not cover this path. Obsolete since 2.7.0b1 removed migrate_channel_axis (bug-1024): the tool whose report this entry is about no longer exists.",
       "routing": "2.7, contract-change"
     },
     {
@@ -13598,14 +13601,14 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "docs/architecture.md",
-      "pattern": "The deprecated `open_dashboard` tool, still present in",
+      "pattern": "the `open_dashboard` tool returns a one-time",
       "expected": "present",
       "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Qualify the sentence: no port is opened unless the agent calls open_dashboard. That call starts a token-gated loopback listener that lives until the server exits, and CPERSONA_DASHBOARD=false removes the tool. Mirror the change in architecture.ja.md.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
       "routing": "2.7",
-      "fix_note": "Documentation only, on the 2.7 line: The architecture page, in English and Japanese, says the only listening port under stdio is the local service's on 127.0.0.1, and that the deprecated open_dashboard tool adds a token-gated dashboard listener on another free loopback port until the service stops, which CPERSONA_DASHBOARD=false removes."
+      "fix_note": "Documentation only, on the 2.7 line: The architecture page, in English and Japanese, says the only listening port under stdio is the local service's on 127.0.0.1, and that the deprecated open_dashboard tool adds a token-gated dashboard listener on another free loopback port until the service stops, which CPERSONA_DASHBOARD=false removes. From 2.7.0b1 the page no longer calls the tool deprecated (2.7 keeps it), and it says what the default reaches: the local service listens on 127.0.0.1 and ::1 and serves the dashboard's page on its own port, so open_dashboard returns a link to it and opens no port; only with CPERSONA_LOCAL_SERVICE=off does the tool start a dashboard listener on another loopback port. The pin follows the new wording."
     },
     {
       "id": "bug-892",
@@ -13751,13 +13754,15 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "plugin/skills/cpersona-memory/SKILL.md",
-      "pattern": "prefix-matches\\)",
+      "pattern": "matches that one id exactly when the value ends in a letter or digit",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Reword the multi-user row to match the recall schema: a value ending in a letter or digit matches that one id exactly, and a value ending in any other character (for example discord:) is a namespace prefix.",
       "note": "Found by an independent second review during the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced. The fix for bug-772 does not cover this path.",
-      "routing": "2.7"
+      "routing": "2.7",
+      "fixed_in": "2.7.0b1",
+      "fix_note": "The multi-user row of the skill's tool reference now states the rule the recall schema and isolation.source_id_is_namespace apply: a value ending in a letter or digit matches that one id exactly (user:1 is not user:10), and a value ending in any other character is a prefix (discord: covers every id under it). Fixed together with the removal of migrate_channel_axis, which shared the row."
     },
     {
       "id": "bug-902",
@@ -15666,13 +15671,15 @@
       "discovered": "2026-12-08T00:00:00Z",
       "version": "2.7.0a1",
       "file": "cpersona/server.py",
-      "pattern": "^    \"migrate_channel_axis\",$",
-      "expected": "present",
-      "status": "open",
+      "pattern": "migrate_channel_axis",
+      "expected": "absent",
+      "status": "fixed",
       "category": "security",
       "fix_sketch": "Remove the tool, its handler, its gateway operation, its row in the ACL demand table and its tests and documentation. A setting that turns it off is not the fix: it would add a setting to keep a repair nobody is waiting for.",
       "note": "Found by an attack surface analysis of 2.7.0a1 on 2026-12-08, by reading the code. A store that holds no row under the channel 'discord' is not changed by the call.",
-      "routing": "removes a tool, so it goes through a pre-release with the other removals of the 2.7.0 line"
+      "routing": "removes a tool, so it goes through a pre-release with the other removals of the 2.7.0 line",
+      "fixed_in": "2.7.0b1",
+      "fix_note": "The tool is removed: its registration, its handler (maintenance_handlers.do_migrate_channel_axis) and the helper that carried declarations to a new channel (associations.follow_rechannelled), its operation in the destructive gateway, its row in the ACL demand table, its tests and its documentation. The upgrade guide says that a store still needing the repair can run it with 2.6 before upgrading. A call by the tool's name now fails as a call to a tool the server does not have, and destructive_ops answers that it has no such operation."
     },
     {
       "id": "bug-1025",
