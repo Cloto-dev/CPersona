@@ -234,7 +234,7 @@ def _remove(args) -> int:
         _keep(args.remove, header, left)
     said = {**outcome.to_json(), "store": store.db_path, "agent": args.agent, "rows_named": named}
     if args.json:
-        print(json.dumps(said, ensure_ascii=False, indent=1))
+        print(plan.terminal_json(said))
     else:
         would = "would be " if outcome.dry_run else ""
         lines = [f"{args.remove}: {named} rows named", f"  {would}deleted from {store.db_path}: {outcome.deleted}"]
@@ -356,7 +356,7 @@ def main(argv: list[str]) -> int:
     if args.out and not args.dry_run:
         # A dry run changes nothing, and the records file is what later runs act on.
         _keep(args.out, header, lines)
-    print(json.dumps(report, ensure_ascii=False, indent=1) if args.json else plan.render(report))
+    print(plan.terminal_json(report) if args.json else plan.render(report))
     if interrupted:
         # The run has said what it did and its file is kept. The command now
         # ends as an interrupted one does, so that a script running it for one

@@ -140,6 +140,23 @@ async def test_an_add_without_a_time_is_dated_when_it_was_written(db):
 
 
 @pytest.mark.asyncio
+async def test_an_add_with_a_time_the_server_cannot_read_is_refused_in_its_place(db):
+    # bug-1065: the route runs the store tool, so it refuses what store refuses,
+    # and the refusal does not stop the operation beside it.
+    response = await _send(
+        _apps()["local"],
+        _request(
+            {"op": "add", "id": "a", "content": "said at 'now'", "timestamp": "now"},
+            {"op": "add", "id": "b", "content": "said at a time", "timestamp": "2025-03-04T05:06:07+00:00"},
+        ),
+    )
+    refused, stored = response.json()["results"]
+    assert refused["result"] == "rejected" and "this server can read" in refused["reason"], refused
+    assert stored["result"] == "stored", stored
+    assert [row["msg_id"] for row in await _rows(db)] == ["b"]
+
+
+@pytest.mark.asyncio
 async def test_operations_are_answered_in_their_places_and_do_not_stop_each_other(db):
     kept = await _seed(db, "kept as it is", "k")
     edited = await _seed(db, "before the edit", "e")

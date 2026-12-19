@@ -79,7 +79,7 @@ async def test_store_embedded_false_under_mode_none(clean_db):
     decide whether to fall back to keyword-only retrieval would otherwise
     silently over-trust an unembedded corpus."""
     res = await memory_handlers.do_store(
-        "a1", {"content": "unembedded row", "source": {}, "timestamp": "t"}
+        "a1", {"content": "unembedded row", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     assert res["result"] == "stored", res
     assert res["embedded"] is False, res
@@ -92,7 +92,7 @@ async def test_store_embedded_true_when_local_blob_present(clean_db, fake_embedd
     it — ``embedded`` MUST report true so the recall side's vector branch is
     trustable."""
     res = await memory_handlers.do_store(
-        "a1", {"content": "embedded row", "source": {}, "timestamp": "t"}
+        "a1", {"content": "embedded row", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     assert res["result"] == "stored", res
     assert res["embedded"] is True, res
@@ -104,11 +104,11 @@ async def test_store_dedup_content_echoes_existing_id(clean_db):
     so an idempotent write path (e.g. a retry on transient error) can pick
     up the row it collided with."""
     first = await memory_handlers.do_store(
-        "a1", {"content": "shared content", "source": {}, "timestamp": "t"}
+        "a1", {"content": "shared content", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     assert first["result"] == "stored", first
     dup = await memory_handlers.do_store(
-        "a1", {"content": "shared content", "source": {}, "timestamp": "t"}
+        "a1", {"content": "shared content", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     assert dup["result"] == "skipped" and dup.get("reason") == "duplicate content", dup
     assert dup.get("id") == first["id"], dup
@@ -118,11 +118,11 @@ async def test_store_dedup_content_echoes_existing_id(clean_db):
 async def test_store_dedup_msg_id_echoes_existing_id(clean_db):
     """The msg_id-dedup skip response MUST also echo the pre-existing row's id."""
     first = await memory_handlers.do_store(
-        "a1", {"id": "m-1", "content": "row A", "source": {}, "timestamp": "t"}
+        "a1", {"id": "m-1", "content": "row A", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     assert first["result"] == "stored", first
     dup = await memory_handlers.do_store(
-        "a1", {"id": "m-1", "content": "row B", "source": {}, "timestamp": "t"}
+        "a1", {"id": "m-1", "content": "row B", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     assert dup["result"] == "skipped" and dup.get("reason") == "duplicate msg_id", dup
     assert dup.get("id") == first["id"], dup
@@ -182,7 +182,7 @@ async def test_concurrent_unique_index_loser_reports_skipped(clean_db, monkeypat
 
     monkeypatch.setattr(memory_handlers, "transaction", racing_transaction)
     res = await memory_handlers.do_store(
-        "a1", {"content": content, "source": {}, "timestamp": "t"}
+        "a1", {"content": content, "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
 
     assert entries["n"] == 1, "the race was never armed — do_store did not take the write seam"
@@ -380,7 +380,7 @@ async def test_recall_confidence_field_shape_unchanged(monkeypatch):
 async def test_empty_content_is_rejected_not_reported_ok(clean_db):
     """The regression that motivated the break: a store that wrote nothing
     used to answer ok=True."""
-    res = await memory_handlers.do_store("a1", {"content": "", "source": {}, "timestamp": "t"})
+    res = await memory_handlers.do_store("a1", {"content": "", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     assert res["result"] == "rejected", res
     assert res["ok"] is False, res
     assert res["reason"] == "empty content"
@@ -394,7 +394,7 @@ async def test_content_that_sanitizes_to_empty_is_rejected(clean_db):
     """Same verdict for content that survives the caller but not the sanitizer
     — the row would have been empty, so nothing is written."""
     res = await memory_handlers.do_store(
-        "a1", {"content": "[Memory from 2026-01-01] ", "source": {}, "timestamp": "t"}
+        "a1", {"content": "[Memory from 2026-01-01] ", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     assert res["result"] == "rejected" and res["ok"] is False, res
     assert res["reason"] == "empty after sanitization"
@@ -406,10 +406,10 @@ async def test_dedup_is_skipped_not_rejected(clean_db):
     nothing was written and nothing is wrong, because the memory is already
     there. ok stays True and the pre-existing id comes back."""
     first = await memory_handlers.do_store(
-        "a1", {"content": "same", "source": {}, "timestamp": "t"}
+        "a1", {"content": "same", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     dup = await memory_handlers.do_store(
-        "a1", {"content": "same", "source": {}, "timestamp": "t"}
+        "a1", {"content": "same", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
     assert first["result"] == "stored" and first["ok"] is True
     assert dup["result"] == "skipped" and dup["ok"] is True, dup
@@ -422,7 +422,7 @@ async def test_paused_persistence_is_a_skip_distinguishable_by_persisted(clean_d
     from a dedup hit — ``persisted`` is the discriminator, and it must stay."""
     session.pause_for(session.TRANSPORT_KEY, False, 120)
     try:
-        res = await memory_handlers.do_store("a1", {"content": "paused", "source": {}, "timestamp": "t"})
+        res = await memory_handlers.do_store("a1", {"content": "paused", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     finally:
         session.reset_pauses_for_tests()
     assert res["result"] == "skipped", res
@@ -437,9 +437,9 @@ async def test_every_store_outcome_carries_result(clean_db, monkeypatch):
     above the handler and used to answer in a shape of its own."""
     from cpersona import operating_context, server
 
-    stored = await memory_handlers.do_store("a1", {"content": "row", "source": {}, "timestamp": "t"})
-    skipped = await memory_handlers.do_store("a1", {"content": "row", "source": {}, "timestamp": "t"})
-    rejected = await memory_handlers.do_store("a1", {"content": "", "source": {}, "timestamp": "t"})
+    stored = await memory_handlers.do_store("a1", {"content": "row", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
+    skipped = await memory_handlers.do_store("a1", {"content": "row", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
+    rejected = await memory_handlers.do_store("a1", {"content": "", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     assert [r["result"] for r in (stored, skipped, rejected)] == ["stored", "skipped", "rejected"]
 
     monkeypatch.setattr(

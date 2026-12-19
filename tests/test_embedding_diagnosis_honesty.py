@@ -69,7 +69,7 @@ async def test_store_says_the_client_is_missing_when_the_mode_asked_for_one(
     _reset_store_warning(monkeypatch)
 
     res = await memory_handlers.do_store(
-        "b427", {"content": "a row with no vector", "source": {}, "timestamp": "t"}
+        "b427", {"content": "a row with no vector", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
 
     assert res["result"] == "stored" and res["embedded"] is False, res
@@ -92,7 +92,7 @@ async def test_store_stays_silent_when_embeddings_are_switched_off(db, monkeypat
     _reset_store_warning(monkeypatch)
 
     res = await memory_handlers.do_store(
-        "b427", {"content": "deliberately unembedded", "source": {}, "timestamp": "t"}
+        "b427", {"content": "deliberately unembedded", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
     )
 
     assert res["result"] == "stored" and res["embedded"] is False, res
@@ -113,7 +113,7 @@ async def test_the_missing_client_is_reported_once_not_once_per_row(db, monkeypa
 
     for i in range(5):
         await memory_handlers.do_store(
-            "b427", {"content": f"row {i}", "source": {}, "timestamp": "t"}
+            "b427", {"content": f"row {i}", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
         )
 
     said = [r for r in warnings.records if "no embedding client is installed" in r.message]

@@ -183,6 +183,22 @@ is answered `429` (ask again), and the same request asked again by the same
 viewer while it is being answered shares that answer
 ([Dashboard](dashboard.md)).
 
+**`store` refuses a time it cannot read (2.7.0b1).** A `timestamp` this server's
+own parser cannot place, such as `now`, a Julian-day number, 30 February or a
+lower-case `z`, used to be stored as it was given and left to `check_health`.
+`store` now answers `result: "rejected"` with a reason that names the form to
+send: an ISO-8601 time, read as UTC when it has no offset. Leaving `timestamp`
+out still stores the time of the write. A restore (`import_memories`) still
+takes such a stamp, so an export comes back as it left
+([Configuration](configuration.md)).
+
+**Every tool takes an agent id, a channel and a project id of at most 256
+characters (2.7.0b1).** The tools that write already refused a longer
+`agent_id`, and `store` and `archive_episode` a longer `channel` or
+`project_id`. Every tool's schema now states the bound on each of them, so a
+read such as `recall` refuses a longer one as a write does, as every tool
+already did for `session_key`.
+
 **`migrate_channel_axis` is removed (2.7.0b1).** It was a one-time repair for
 memories a chat bridge had filed under the channel `discord`, and it let any
 caller with write access re-file or move those memories in bulk. A store that

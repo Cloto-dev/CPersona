@@ -83,7 +83,7 @@ async def test_write_lock_serialises_commit_boundaries(clean_db):
 
     async def contender():
         await memory_handlers.do_store(
-            "lock-b", {"content": "b row", "source": {}, "timestamp": "t"}
+            "lock-b", {"content": "b row", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}
         )
         order.append("B-done")
 
@@ -232,9 +232,9 @@ async def test_import_mid_file_fault_rolls_back_everything(clean_db, tmp_path, m
     dump = tmp_path / "restore.jsonl"
     lines = [
         {"_type": "header", "version": 1},
-        {"_type": "memory", "agent_id": "imp", "content": "good row one", "timestamp": "t"},
+        {"_type": "memory", "agent_id": "imp", "content": "good row one", "timestamp": "2026-07-22T00:00:00+00:00"},
         {"_type": "episode", "agent_id": "imp", "summary": "good episode"},
-        {"_type": "memory", "agent_id": "imp", "content": "poison row", "timestamp": "t"},
+        {"_type": "memory", "agent_id": "imp", "content": "poison row", "timestamp": "2026-07-22T00:00:00+00:00"},
     ]
     dump.write_text("\n".join(json.dumps(rec) for rec in lines) + "\n", encoding="utf-8")
 
