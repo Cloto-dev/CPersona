@@ -3,10 +3,12 @@
 > **Applies to: CPersona {{ version_line }}.**
 
 > **Maintenance only.** The dashboard gets security fixes and follows the read
-> API, and gains no new pages or features. A desktop app will replace it: once
-> the app can be installed, `cpersona dashboard`, `cpersona dashboard --remote`
-> and the `open_dashboard` tool open the app instead, and this web dashboard is
-> removed ([Upgrading to 2.7](upgrading-to-2.7.md)).
+> API, and gains no new pages or features. A desktop app will replace it. Once
+> the app can be installed and does what this dashboard does, remote servers
+> included, `cpersona dashboard`, `cpersona dashboard --remote` and the
+> `open_dashboard` tool open the app instead, or say where to get it, and this
+> web dashboard is removed with its browser sign-in
+> ([Upgrading to 2.7](upgrading-to-2.7.md)).
 
 `cpersona dashboard` opens a read-only page of a store in the browser: an
 overview of what it holds and when it was written, with the five memories stored

@@ -185,8 +185,10 @@ client of the same API, so one path handles every request. The dashboard itself
 is kept for maintenance only: a desktop app on the same API will replace it, and
 `cpersona dashboard` and `open_dashboard` will then open the app.
 
-**What it may break.** The tool contract, through the pre-release ladder. The path on which a stdio
-server answers requests itself is replaced by the relay, on one condition: a
+**What it may break.** The tool contract, through the pre-release ladder. The
+web dashboard and its browser sign-in, once the desktop app replaces it. The
+path on which a stdio server answers requests itself is replaced by the relay,
+on one condition: a
 user's existing MCP configuration keeps working without being edited. Not the
 database schema: a 2.6 database is used as it is, as the rule above requires.
 Not the remote HTTP transport or OAuth.
