@@ -13601,14 +13601,14 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "docs/architecture.md",
-      "pattern": "The deprecated `open_dashboard` tool, still present in",
+      "pattern": "the `open_dashboard` tool returns a one-time",
       "expected": "present",
       "status": "fixed",
       "category": "doc-drift",
       "fix_sketch": "Qualify the sentence: no port is opened unless the agent calls open_dashboard. That call starts a token-gated loopback listener that lives until the server exits, and CPERSONA_DASHBOARD=false removes the tool. Mirror the change in architecture.ja.md.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
       "routing": "2.7",
-      "fix_note": "Documentation only, on the 2.7 line: The architecture page, in English and Japanese, says the only listening port under stdio is the local service's on 127.0.0.1, and that the deprecated open_dashboard tool adds a token-gated dashboard listener on another free loopback port until the service stops, which CPERSONA_DASHBOARD=false removes."
+      "fix_note": "Documentation only, on the 2.7 line: The architecture page, in English and Japanese, says the only listening port under stdio is the local service's on 127.0.0.1, and that the deprecated open_dashboard tool adds a token-gated dashboard listener on another free loopback port until the service stops, which CPERSONA_DASHBOARD=false removes. From 2.7.0b1 the page no longer calls the tool deprecated (2.7 keeps it), and it says what the default reaches: the local service listens on 127.0.0.1 and ::1 and serves the dashboard's page on its own port, so open_dashboard returns a link to it and opens no port; only with CPERSONA_LOCAL_SERVICE=off does the tool start a dashboard listener on another loopback port. The pin follows the new wording."
     },
     {
       "id": "bug-892",
