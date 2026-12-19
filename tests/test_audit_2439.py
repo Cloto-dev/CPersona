@@ -116,7 +116,7 @@ async def test_vector_search_channel_gates_episodes(clean_db, fake_embedding_cli
 @pytest.mark.asyncio
 async def test_import_dedup_is_project_scoped(clean_db, tmp_path):
     db = clean_db
-    await memory_handlers.do_store("a1", {"id": "m1", "content": "alpha bucket", "source": {}, "timestamp": "t"}, project_id="alpha")
+    await memory_handlers.do_store("a1", {"id": "m1", "content": "alpha bucket", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}, project_id="alpha")
     f = tmp_path / "imp.jsonl"
     f.write_text('{"_type":"memory","agent_id":"a1","project_id":"beta","msg_id":"m1","content":"beta bucket"}\n', encoding="utf-8")
     res = await admin_handlers.do_import_memories(str(f), target_agent_id="a1")
@@ -128,8 +128,8 @@ async def test_import_dedup_is_project_scoped(clean_db, tmp_path):
 @pytest.mark.asyncio
 async def test_merge_dedup_is_project_scoped(clean_db):
     db = clean_db
-    await memory_handlers.do_store("src", {"id": "m1", "content": "src global", "source": {}, "timestamp": "t"}, project_id="")
-    await memory_handlers.do_store("dst", {"id": "m1", "content": "dst X", "source": {}, "timestamp": "t"}, project_id="X")
+    await memory_handlers.do_store("src", {"id": "m1", "content": "src global", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}, project_id="")
+    await memory_handlers.do_store("dst", {"id": "m1", "content": "dst X", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"}, project_id="X")
     res = await admin_handlers.do_merge_memories("src", "dst")
     assert res["merged_memories"] == 1, res  # (dst,'',m1) is distinct from (dst,'X',m1)
     rows = await db.execute_fetchall("SELECT project_id FROM memories WHERE agent_id='dst' AND msg_id='m1' ORDER BY project_id")
@@ -144,8 +144,8 @@ async def test_merge_dedup_is_project_scoped(clean_db):
 
 @pytest.mark.asyncio
 async def test_merge_dry_run_runs_under_no_persist(clean_db):
-    await memory_handlers.do_store("src", {"content": "one", "source": {}, "timestamp": "t"})
-    await memory_handlers.do_store("src", {"content": "two", "source": {}, "timestamp": "t"})
+    await memory_handlers.do_store("src", {"content": "one", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
+    await memory_handlers.do_store("src", {"content": "two", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     try:
         session.pause_for(session.TRANSPORT_KEY, False, 60)
         res = await admin_handlers.do_merge_memories("src", "dst", dry_run=True)
@@ -164,7 +164,7 @@ async def test_merge_dry_run_runs_under_no_persist(clean_db):
 @pytest.mark.asyncio
 async def test_import_dry_run_counts_match_real(clean_db, tmp_path):
     # target already holds this content (empty msg_id → content-uniqueness applies).
-    await memory_handlers.do_store("a1", {"content": "dup line", "source": {}, "timestamp": "t"})
+    await memory_handlers.do_store("a1", {"content": "dup line", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     f = tmp_path / "imp.jsonl"
     f.write_text('{"_type":"memory","agent_id":"a1","content":"dup line"}\n', encoding="utf-8")
     preview = await admin_handlers.do_import_memories(str(f), target_agent_id="a1", dry_run=True)
@@ -174,8 +174,8 @@ async def test_import_dry_run_counts_match_real(clean_db, tmp_path):
 
 @pytest.mark.asyncio
 async def test_merge_dry_run_counts_match_real(clean_db):
-    await memory_handlers.do_store("src", {"content": "shared", "source": {}, "timestamp": "t"})
-    await memory_handlers.do_store("dst", {"content": "shared", "source": {}, "timestamp": "t"})
+    await memory_handlers.do_store("src", {"content": "shared", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
+    await memory_handlers.do_store("dst", {"content": "shared", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     preview = await admin_handlers.do_merge_memories("src", "dst", dry_run=True)
     assert preview["merged_memories"] == 0  # pre-fix over-reported 1
     assert preview["skipped_memories"] == 1
@@ -189,8 +189,8 @@ async def test_merge_dry_run_counts_match_real(clean_db):
 @pytest.mark.asyncio
 async def test_missing_profile_check_is_agent_scoped(clean_db):
     db = clean_db
-    await memory_handlers.do_store("A", {"content": "a-mem", "source": {}, "timestamp": "t"})
-    await memory_handlers.do_store("B", {"content": "b-mem", "source": {}, "timestamp": "t"})
+    await memory_handlers.do_store("A", {"content": "a-mem", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
+    await memory_handlers.do_store("B", {"content": "b-mem", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     await admin_handlers.do_update_profile("A", "A has a profile")
     # A is healthy; B has no profile. Scoped check on A must not surface B.
     from cpersona import checks
@@ -205,9 +205,9 @@ async def test_missing_profile_check_is_agent_scoped(clean_db):
 
 @pytest.mark.asyncio
 async def test_check_health_stats_are_agent_scoped(clean_db):
-    await memory_handlers.do_store("A", {"content": "a-mem", "source": {}, "timestamp": "t"})
+    await memory_handlers.do_store("A", {"content": "a-mem", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     await memory_handlers.do_archive_episode("A", [], summary="A episode")
-    await memory_handlers.do_store("B", {"content": "b-mem", "source": {}, "timestamp": "t"})
+    await memory_handlers.do_store("B", {"content": "b-mem", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     await memory_handlers.do_archive_episode("B", [], summary="B ep 1")
     await memory_handlers.do_archive_episode("B", [], summary="B ep 2")
     res = await maintenance_handlers.do_check_health(agent_id="A")
@@ -278,7 +278,7 @@ async def test_write_lock_is_shared_singleton_and_writes_work(clean_db):
     assert isinstance(write_lock(), asyncio.Lock)
     assert write_lock() is write_lock()  # same singleton across calls
     # A store under the lock still lands.
-    res = await memory_handlers.do_store("a1", {"content": "locked write", "source": {}, "timestamp": "t"})
+    res = await memory_handlers.do_store("a1", {"content": "locked write", "source": {}, "timestamp": "2026-07-22T00:00:00+00:00"})
     assert res["ok"] is True
     rows = await clean_db.execute_fetchall("SELECT COUNT(*) FROM memories WHERE agent_id='a1'")
     assert rows[0][0] == 1
