@@ -575,9 +575,8 @@ async def retract(
 # A declaration names its records by `mem:<id>` / `ep:<id>`, it is filed in the scope
 # columns of its entity or relation, and the delete triggers take it with any record
 # it names. So every path that gives a record a new identity -- a new id when merge or
-# import copies it, the survivor's id when a dedup repair deletes it, a new channel
-# when migrate_channel_axis re-files it -- has to bring the declarations along through
-# one map from the record's old ref to its new one. Without that the declaration is
+# import copies it, the survivor's id when a dedup repair deletes it -- has to bring
+# the declarations along through one map from the record's old ref to its new one. Without that the declaration is
 # deleted with the old row, or left where no reader of the record can see it, and
 # retraction stops being the only way a declaration leaves the store (§2).
 #
@@ -874,123 +873,6 @@ async def repoint(db, agent_id: str, ref_map: dict) -> None:
             (kind, before[1], after[1], kind, before[1], after[1], old_ref, new_ref,
              agent_id, kind, before[1], kind, before[1], old_ref),
         )
-
-
-def _landing(relation: dict, landing: dict[str, str]) -> str | None:
-    """The channel a relation follows: its anchor's, else that of a record it names."""
-    if relation["anchor_ref"]:
-        return landing.get(relation["anchor_ref"])
-    for kind, end_id in ((relation["subject_kind"], relation["subject_id"]),
-                         (relation["object_kind"], relation["object_id"])):
-        if kind in RECORD_KINDS and f"{kind}:{end_id}" in landing:
-            return landing[f"{kind}:{end_id}"]
-    return None
-
-
-async def follow_rechannelled(db, moved: dict[int, tuple[str, str]], *, from_channel: str) -> None:
-    """Take the `from_channel` declarations about re-channelled memories to their new channel.
-
-    `moved` maps a memory id to (its agent, the channel it now has). A reader sees
-    its own channel and the global one, so a mention of a moved memory and a
-    relation anchored on it (or, unanchored, naming it) stop being visible to the
-    memory's readers while they stay filed in `from_channel`. Each moves to the
-    memory's channel, and the `from_channel` entities they name are carried there
-    with their aliases -- into every channel their records went to, when those
-    differ. A relation between two entities with no record behind it is copied to
-    every channel one of them went to where the other is visible too.
-
-    An original entity nothing in `from_channel` names any more is removed; one that
-    lost an alias on the way, or that something left behind still names, stays.
-    """
-    by_agent: dict[str, dict[str, str]] = {}
-    for mem_id, (agent_id, channel) in moved.items():
-        if channel != from_channel:
-            by_agent.setdefault(agent_id, {})[f"mem:{mem_id}"] = channel
-    for agent_id, landing in sorted(by_agent.items()):
-        graph = await read_graph(db, agent_id, channel=from_channel)
-        per_channel: dict[str, Graph] = {}
-        gone_mentions: list[tuple[int, str]] = []
-        gone_relations: list[int] = []
-
-        def take(channel: str, entity_id) -> Graph:
-            into = per_channel.setdefault(channel, Graph())
-            if entity_id in graph.entities:
-                into.entities[entity_id] = {**graph.entities[entity_id], "channel": channel}
-            return into
-
-        for mention in graph.mentions:
-            channel = landing.get(mention["ref"])
-            if channel is not None:
-                take(channel, mention["entity"]).mentions.append(mention)
-                gone_mentions.append((mention["entity"], mention["ref"]))
-        for relation in graph.relations:
-            channel = _landing(relation, landing)
-            if channel is None:
-                continue
-            for kind, end_id in ((relation["subject_kind"], relation["subject_id"]),
-                                 (relation["object_kind"], relation["object_id"])):
-                if kind == "entity":
-                    take(channel, end_id)
-            # bug-814: a relation between two records carries no entity, so take()
-            # may not have created this channel's graph yet.
-            per_channel.setdefault(channel, Graph()).relations.append({**relation, "channel": channel})
-            gone_relations.append(relation["id"])
-        if not per_channel:
-            continue
-        copied = set(gone_relations)
-        for relation in graph.relations:
-            if relation["anchor_ref"] or relation["subject_kind"] != "entity" or relation["object_kind"] != "entity":
-                continue
-            ends = (relation["subject_id"], relation["object_id"])
-            for channel, into in per_channel.items():
-                # Copied where one end was carried and the other is there too, or is
-                # filed outside `from_channel` (the global pool) and so already seen.
-                if any(e in into.entities for e in ends) and all(
-                    e in into.entities or e not in graph.entities for e in ends
-                ):
-                    into.relations.append({**relation, "channel": channel})
-                    copied.add(relation["id"])
-
-        incomplete: set[int] = set()
-        for channel, into in sorted(per_channel.items()):
-            # An endpoint filed outside `from_channel` (the global pool) is already
-            # visible in the new channel; the copy names it as it is.
-            in_place = {
-                end_id
-                for relation in into.relations
-                for kind, end_id in ((relation["subject_kind"], relation["subject_id"]),
-                                     (relation["object_kind"], relation["object_id"]))
-                if kind == "entity" and end_id not in into.entities
-            }
-            done = await carry(db, into, None, entity_map={e: e for e in in_place})
-            if done.dropped:
-                # Something could not be written: keep every original, a duplicate
-                # costs less than a declaration lost.
-                logger.warning(
-                    "migrate_channel_axis: %d declarations of %s could not follow their records to %r; "
-                    "the originals stay in %r", done.dropped, agent_id, channel, from_channel,
-                )
-                gone_mentions, gone_relations, incomplete = [], [], set(graph.entities)
-            incomplete |= done.incomplete
-
-        for entity_id, ref in gone_mentions:
-            await db.execute("DELETE FROM entity_mentions WHERE entity_id = ? AND ref = ?", (entity_id, ref))
-        for relation_id in gone_relations:
-            await db.execute("DELETE FROM relations WHERE id = ?", (relation_id,))
-        carried_entities = {e for into in per_channel.values() for e in into.entities}
-        for entity_id in sorted(carried_entities - incomplete):
-            if await db.execute_fetchall("SELECT 1 FROM entity_mentions WHERE entity_id = ? LIMIT 1", (entity_id,)):
-                continue
-            touching = {
-                r[0]
-                for r in await db.execute_fetchall(
-                    "SELECT id FROM relations WHERE (subject_kind = 'entity' AND subject_id = ?) "
-                    "OR (object_kind = 'entity' AND object_id = ?)",
-                    (entity_id, entity_id),
-                )
-            }
-            if touching <= copied:
-                await db.execute("DELETE FROM entities WHERE id = ?", (entity_id,))
 
 
 # ------------------------------------------------------------------------------------
