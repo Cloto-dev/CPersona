@@ -3,9 +3,9 @@
 Entities, aliases, mentions and relations name records by `mem:<id>` / `ep:<id>`
 refs and carry their own scope columns, and the delete triggers drop every
 declaration that names a deleted record. So each path that gives a record a new
-identity -- a new id (merge, import, a dedup repair) or a new channel
-(migrate_channel_axis) -- has to take the declarations along, or they are lost
-or left where no reader of the record can see them.
+identity -- a new id (merge, import, a dedup repair) -- has to take the
+declarations along, or they are lost or left where no reader of the record can
+see them.
 
 The graphs below are compared with every id resolved to what it names (an entity
 to its name, a record to its owner and text), so a declaration copied with its
@@ -445,71 +445,3 @@ async def test_rewrite_collision_moves_declarations_to_the_row_it_collided_with(
     rels = await db.execute_fetchall("SELECT subject_kind, subject_id, anchor_ref FROM relations")
     assert mentions == [(f"mem:{plain}",)], mentions
     assert rels == [("mem", plain, f"mem:{plain}")], rels
-
-
-# ------------------------------------------------------------------------------------
-# migrate_channel_axis takes a memory's declarations to its new channel
-# ------------------------------------------------------------------------------------
-
-
-async def _discord_store(content: str, session_id: str | None, decl: dict | None = None) -> int:
-    metadata = {"session_id": session_id} if session_id else {}
-    r = await server.do_store_boundary(SRC, content=content, channel="discord", metadata=metadata,
-                                       associations=decl)
-    assert r["result"] == "stored", r
-    return r["id"]
-
-
-@pytest.mark.asyncio
-async def test_migration_takes_declarations_to_the_recovered_channel(db):
-    m = await _discord_store(
-        "Miz Eye shipped the release notes", "1234567:42:0",
-        {"entities": [{"name": "Miz Eye", "aliases": ["MizEye bot"]}, {"name": "release notes"}],
-         "relations": [{"subject": "Miz Eye", "predicate": "authored", "object": "release notes"}]},
-    )
-    before, _ = await associations.query_terms(SRC, "what did miz eye do", channel="discord")
-    assert before == ["MizEye bot"], before
-    r = await maintenance_handlers.do_migrate_channel_axis(agent_id=SRC, dry_run=False)
-    assert r["migrated"] == 1, r
-
-    terms, _ = await associations.query_terms(SRC, "what did miz eye do", channel="1234567")
-    assert terms == ["MizEye bot"], terms
-    walked = await associations.traverse(SRC, "Miz Eye", channel="1234567")
-    assert walked["entities"][0]["mentions"] == [f"mem:{m}"], walked
-    assert [rel["predicate"] for rel in walked["relations"]] == ["authored"], walked
-    # Nothing about the memory is left behind in the channel it left.
-    assert await _graph(db, SRC, channel="discord") == {"aliases": {}, "mentions": [], "relations": []}
-
-
-@pytest.mark.asyncio
-async def test_migration_splits_an_entity_whose_records_land_in_different_channels(db):
-    decl = {"entities": [{"name": "Kirari"}]}
-    m1 = await _discord_store("Kirari opened the incident", "111:9:0", decl)
-    m2 = await _discord_store("Kirari closed the incident", "222:9:0", decl)
-    episode = await server.do_archive_episode_boundary(
-        SRC, [{"role": "user", "content": "incident review"}], summary="Incident review with Kirari",
-        channel="discord",
-    )
-    e1 = episode["episode_id"]
-    await server.do_declare_associations_boundary(
-        SRC, associations=decl, anchor_ref=f"ep:{e1}", channel="discord"
-    )
-    await maintenance_handlers.do_migrate_channel_axis(agent_id=SRC, dry_run=False)
-
-    for channel, ref in (("111", f"mem:{m1}"), ("222", f"mem:{m2}"), ("discord", f"ep:{e1}")):
-        walked = await associations.traverse(SRC, "Kirari", channel=channel)
-        assert [e.get("mentions") for e in walked["entities"]] == [[ref]], (channel, walked)
-    # The episode stayed in 'discord', so the entity it mentions stays there too.
-    left = await _graph(db, SRC, channel="discord")
-    assert left["mentions"] == [(("Kirari", "", "discord"), ("ep", SRC, "Incident review with Kirari"))], left
-
-
-@pytest.mark.asyncio
-async def test_globalized_memories_take_their_declarations_to_the_global_channel(db):
-    m = await _discord_store("Hoshi runs the night shift", None, {"entities": [{"name": "Hoshi"}]})
-    r = await maintenance_handlers.do_migrate_channel_axis(agent_id=SRC, dry_run=False,
-                                                           globalize_unrecoverable=True)
-    assert r["globalized"] == 1, r
-    walked = await associations.traverse(SRC, "Hoshi", channel="any-channel")
-    assert [e.get("mentions") for e in walked["entities"]] == [[f"mem:{m}"]], walked
-    assert (await _graph(db, SRC, channel="discord"))["aliases"] == {}

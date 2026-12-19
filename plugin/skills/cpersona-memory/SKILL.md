@@ -324,9 +324,8 @@ client's MCP entry chooses; do not change it unless the user asks.
 5. **Benchmarking / throwaway / "don't save this" sessions** →
    `pause_persistence(ttl_seconds=1800)` turns all writes into no-ops for a TTL
    window; `resume_persistence()` (or TTL expiry) restores. Reads still answer,
-   except that `recall` withholds its `recall_count` / `last_recalled_at` bump,
-   `check_health` / `deep_check` drop to `fix=false`, and `migrate_channel_axis`
-   is forced to dry-run.
+   except that `recall` withholds its `recall_count` / `last_recalled_at` bump
+   and `check_health` / `deep_check` drop to `fix=false`.
 
 ### Recall quality knobs
 
@@ -526,7 +525,7 @@ of the whole site is at <https://cloto-dev.github.io/CPersona/llms.txt>.
 | Recall tuning | `set_recall_precision`, `get_recall_precision`, `calibrate_threshold` |
 | Persistence control | `pause_persistence`, `resume_persistence`, `persistence_status` |
 | Portability | `export_memories`, `import_memories`, `merge_memories` |
-| Channels / multi-user | `migrate_channel_axis` (plus `channel` on `store` / `recall`, and `source_id` on `recall` — a write carries its producer in `source.id` (`message.source.id` before 2.6.6), which `recall(source_id=…)` prefix-matches) |
+| Channels / multi-user | `channel` on `store` / `recall`, and `source_id` on `recall` — a write carries its producer in `source.id` (`message.source.id` before 2.6.6). `recall(source_id=…)` matches that one id exactly when the value ends in a letter or digit (`user:1` is not `user:10`), and is a prefix when it ends in any other character (`discord:` covers every id under it) |
 | Health | `check_health`, `deep_check`, `get_session_findings`, `get_queue_status` |
 | Dashboard | `open_dashboard` — when the person wants to see their memories, open the read-only dashboard and give them the `url` it returns; also tell them `cpersona dashboard` opens it without an agent |
 | Server version | `check_update` — is a newer (or a withdrawn) release of the server itself in play; installing one is opt-in and needs a restart |

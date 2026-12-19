@@ -229,7 +229,6 @@ def test_merge_grant_matrix():
 
 def test_empty_agent_id_resolves_to_wildcard(tmp_path, monkeypatch):
     assert _demands("check_health", {"agent_id": ""}) == [("*", acl.PERM_READ)]
-    assert _demands("migrate_channel_axis", {}) == [("*", acl.PERM_WRITE)]
     assert _demands("import_memories", {"target_agent_id": ""}) == [("*", acl.PERM_WRITE)]
     assert _demands("export_memories", {"agent_id": ""}) == [("*", acl.PERM_WRITE)]
 

@@ -166,6 +166,13 @@ nothing there it could not write through the tools
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
 
+**`migrate_channel_axis` is removed (2.7.0b1).** It was a one-time repair for
+memories a chat bridge had filed under the channel `discord`, and it let any
+caller with write access re-file or move those memories in bulk. A store that
+still needs the repair can run it with 2.6 before upgrading. A call by the
+tool's name now fails as a call to any tool the server does not have, and
+`destructive_ops` answers that it has no such operation.
+
 **The dashboard is kept for maintenance only (2.7.0b1).** It gets security
 fixes and follows the read API, and gains no new pages or features. A desktop
 app will replace it. Once the app can be installed and does what the dashboard

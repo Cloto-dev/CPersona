@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/tools.md@blob:a7c4e35cab2e69573f18ea999ad95ac13b3e2dc6 -->
+<!-- i18n-source: docs/tools.md@blob:2a0b7da05ea7194eb15cfb6e653b4377d12816c2 -->
 
 # ツール一覧 { #tools }
 
@@ -82,7 +82,6 @@
 | `export_memories` | 記憶、エピソード、プロファイル、および宣言済み関連 (エンティティ、別名、言及、関係) を JSONL に書き出します。スキーマバージョンに依存しないため、論理バックアップとしても利用できます ([バックアップとリストア](operations.md#backup-and-restore))。JSON ではない `source` または `metadata` の値はそのままのテキストとして保持され、元の通りに復元されます。 |
 | `import_memories` | その JSONL を読み戻し、宣言済み関連を復元されたレコードへ紐付けます。冪等ですが、単一のキーによるものではありません。記憶は `msg_id` **および**プロジェクト / チャネルスコープ内の同一内容で重複排除され、エピソードは同一の要約で重複排除されます (エピソードには `msg_id` がありません)。保存できない値を含む行は拒否されて `errors` に報告され、ファイルの残りの部分は復元されます。2.4.37 以前で書き出されたエクスポートにはプロジェクト軸・チャネル軸がないため、その行はグローバルプールに復元され、その件数が `errors` に報告されます。 |
 | `merge_memories` | 1 つのエージェントのデータを、宣言済み関連を含めて別のエージェントへアトミックかつ重複排除付きで移動またはコピーします。マージは他のすべての書き込みを待機させる単一のトランザクションとして実行されるため、50,000 行を超える移行元は拒否されます。それより大きいエージェントの移動には `export_memories` と `import_memories` を使用してください。 |
-| `migrate_channel_axis` | bridge 型の記憶を、それらに対して宣言された関連とともに具体的なチャネルへ付け替えます。定常的な運用ではなく、1 回限りの修復操作です。 |
 
 ## 健全性とメンテナンス { #health-and-maintenance }
 
@@ -132,10 +131,10 @@
 
 キーを指定しない場合、一時停止はキーなしのすべての呼び出し元が共有するバケットに適用されます (`scope: "process"`)。クライアントが独自のプロセスを持つ stdio 環境では、そのバケットがセッションになります。streamable-HTTP のデプロイでは 1 つのプロセスがすべてのクライアントを処理するため、キーなしで一時停止すると他のすべてのキーなしセッションの書き込みも抑止され、さらにそれらのセッションには通知されません。
 
-`persisted: false` の形式に当てはまらない経路が 2 つあります。`check_health` と `deep_check` はブロックされませんが、`fix=false` にダウングレードされます。`migrate_channel_axis` は強制的にドライランとなり、`repairs_skipped` を報告し、`persisted` キーは一切含まれません。
+`check_health` と `deep_check` は `persisted: false` の形式に当てはまりません。ブロックされませんが、`fix=false` にダウングレードされ、`repairs_skipped` を報告します。
 
 ## 分離引数 { #isolation-arguments }
 
-3 つの分離軸は一律に提供されているわけではありません。`agent_id` はほとんどのツール (25 個) で受け付けられ、`project_id` は 9 個、`channel` はちょうど 7 個 (`store`、`declare_associations`、`recall`、`recall_with_context`、`reconstruct`、`traverse`、`archive_episode`) で受け付けられます。
+3 つの分離軸は一律に提供されているわけではありません。`agent_id` はほとんどのツール (24 個) で受け付けられ、`project_id` は 9 個、`channel` はちょうど 7 個 (`store`、`declare_associations`、`recall`、`recall_with_context`、`reconstruct`、`traverse`、`archive_episode`) で受け付けられます。
 
 これらは 1 つの入れ子階層ではなく独立した軸であり、読み取りでは空の値と省略された値が異なる扱いになります。[分離軸](architecture.md#isolation-axes) を参照してください。

@@ -16,7 +16,6 @@ _TOOLS = {tool.name: tool for tool in server.registry._tools}
 _DESTRUCTIVE_BY_ARGUMENT = {
     "check_health": "fix=true deletes duplicate and empty rows",
     "deep_check": "fix=true deletes the rows the short_content check reports",
-    "migrate_channel_axis": "dry_run=false rewrites the channel of every matching row",
     "check_update": "apply=true installs another version of the server",
 }
 
