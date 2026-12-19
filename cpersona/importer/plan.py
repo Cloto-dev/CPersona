@@ -171,13 +171,31 @@ def build_report(
 _BIDI = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 
 
+def _unsafe(char: str) -> bool:
+    return unicodedata.category(char) in ("Cc", "Cs") or ord(char) in _BIDI
+
+
 def _shown(text: str) -> str:
-    return "".join(
-        char.encode("unicode_escape").decode("ascii")
-        if unicodedata.category(char) in ("Cc", "Cs") or ord(char) in _BIDI
-        else char
-        for char in text
-    )
+    return "".join(char.encode("unicode_escape").decode("ascii") if _unsafe(char) else char for char in text)
+
+
+def terminal_json(value) -> str:
+    """``value`` as the JSON the command prints, safe to show on a terminal.
+
+    bug-1067: ``--json`` printed the report with ``ensure_ascii=False``, which
+    escapes C0 but writes DEL, C1 and the bidirectional controls from the
+    source's names and text as they are, so the JSON reached the terminal with
+    the characters bug-1012 escapes in the plain report. They are written as
+    ``\\uXXXX`` here, which a JSON reader takes back as the same character, and
+    every other character, Japanese and emoji included, stays readable. The
+    characters escaped are all in the Basic Multilingual Plane, and none can
+    stand outside a string in JSON, so replacing them in the serialised text
+    changes no value. The one exception is the newline: json.dumps escapes every
+    C0 character inside a string, so a raw newline is always the indentation's,
+    and it is kept.
+    """
+    text = json.dumps(value, ensure_ascii=False, indent=1)
+    return "".join(f"\\u{ord(char):04x}" if char != "\n" and _unsafe(char) else char for char in text)
 
 
 def _listed(items: list[str], limit: int = 5) -> str:
