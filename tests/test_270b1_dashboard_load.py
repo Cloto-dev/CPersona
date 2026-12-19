@@ -295,6 +295,16 @@ async def test_bug_1071_the_time_a_picture_took_to_draw_is_measured(store, pictu
     assert "[]" in kept and len(kept) == 2
 
 
+def test_bug_1071_a_picture_costs_the_seconds_between_the_two_readings_of_the_clock(monkeypatch):
+    # A fixed clock, so the cost is exact: the real clock reads seconds since boot,
+    # where a remainder or a quotient of the two readings can still sort like the
+    # difference does.
+    readings = iter([0.5, 2.0])
+    monkeypatch.setattr(graph.time, "monotonic", lambda: next(readings))
+    monkeypatch.setattr(graph, "folder", lambda conn, path, month: {"path": path})
+    assert graph._timed_folder(None, ["a"], "") == ({"path": ["a"]}, 1.5)
+
+
 def test_bug_1071_the_picture_pushed_out_is_the_least_recently_used_whatever_its_name(pictures):
     # Names that sort after the newest one: the one pushed out is still chosen by
     # use and cost alone, never by how the names compare.
