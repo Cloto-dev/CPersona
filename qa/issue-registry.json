@@ -8815,7 +8815,7 @@
       "category": "timestamp-correctness",
       "fix_sketch": "Give the write gate and the SQL checks one parse definition: refuse at store any stamp `_parse_timestamp_utc` cannot read, or make `invalid_timestamp` flag rows Python cannot parse and not only rows SQLite cannot, and have the span read skip ends that are not ISO.",
       "note": "Found by the 2026-10-13 audit of 2.6.10. Reproduced. Related: bug-237.",
-      "fix_note": "future_timestamp_issue now judges a stamp that _parse_timestamp_utc declines but SQLite's date functions read ('2500000', 'now', 30 February, a lower-case 'z') with SQLite's own reading and the exact strftime predicate check_future_timestamp evaluates against future_timestamp_boundary. reject refuses such a stamp when it is ahead, warn reports it, and a restore counts it. check_invalid_timestamp also claims SQL-only stamps that are not ahead and repairs them to created_at; scope_stats.get_span skips ends its caller cannot parse. Reverting the anchored line turns tests/test_2611a2_w14.py::test_reject_refuses_a_stamp_only_sqlite_reads_as_ahead, ::test_the_verdict_reads_a_stamp_only_sqlite_reads_the_way_sqlite_does, ::test_the_seam_and_the_health_check_name_the_same_rows, ::test_warn_reports_a_stamp_only_sqlite_reads_as_ahead and ::test_a_restore_counts_a_stamp_only_sqlite_reads_as_ahead red. The invalid_timestamp and span halves are pinned by ::test_invalid_timestamp_finds_and_repairs_a_stamp_only_sqlite_reads and ::test_the_span_skips_an_end_the_caller_cannot_parse.",
+      "fix_note": "future_timestamp_issue now judges a stamp that _parse_timestamp_utc declines but SQLite's date functions read ('2500000', 'now', 30 February, a lower-case 'z') with SQLite's own reading and the exact strftime predicate check_future_timestamp evaluates against future_timestamp_boundary. reject refuses such a stamp when it is ahead, warn reports it, and a restore counts it. check_invalid_timestamp also claims SQL-only stamps that are not ahead and repairs them to created_at; scope_stats.get_span skips ends its caller cannot parse. Reverting the anchored line turns tests/test_2611a2_w14.py::test_the_verdict_reads_a_stamp_only_sqlite_reads_the_way_sqlite_does, ::test_the_seam_and_the_health_check_name_the_same_rows and ::test_a_restore_counts_a_stamp_only_sqlite_reads_as_ahead red. Since bug-1065 store refuses every stamp the parser cannot read before this verdict is taken, so at the store seam reject and warn no longer see such a stamp, and ::test_reject_refuses_a_stamp_only_sqlite_reads_as_ahead and ::test_warn_refuses_a_stamp_only_sqlite_reads_as_ahead pin that refusal instead. The invalid_timestamp and span halves are pinned by ::test_invalid_timestamp_finds_and_repairs_a_stamp_only_sqlite_reads and ::test_the_span_skips_an_end_the_caller_cannot_parse.",
       "fixed_in": "2.6.11a2"
     },
     {
@@ -10778,7 +10778,7 @@
       "category": "timestamp-correctness",
       "fix_sketch": "Require a date-shaped stamp in the span filter, for example `timestamp GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'`, matching what the Python parser accepts. Alternatively reject or normalize non-ISO stamps at the write seam and have the invalid-timestamp check flag them.",
       "note": "Found by the 2026-10-13 audit of 2.6.10; reproduced. An incomplete fix of bug-237, affecting the bug-207 anchor.",
-      "fix_note": "Already fixed by 916dc1e (bug-587): get_span steps past a span end its caller's parser cannot read, both at the seek and in the settling window. Removing the _readable_end step turns tests/test_2611a2_x15.py::test_a_bare_number_stored_through_store_is_not_the_span_s_oldest_end red.",
+      "fix_note": "Already fixed by 916dc1e (bug-587): get_span steps past a span end its caller's parser cannot read, both at the seek and in the settling window. Removing the _readable_end step turns tests/test_2611a2_x15.py::test_a_bare_number_in_the_column_is_not_the_span_s_oldest_end red. Since bug-1065 store refuses a bare number, so the test writes the row directly, as a restore or an earlier version leaves it.",
       "fixed_in": "2.6.11a2"
     },
     {
@@ -15209,13 +15209,13 @@
       "discovered": "2026-12-08T00:00:00Z",
       "version": "2.7.0a1",
       "file": "cpersona/importer/plan.py",
-      "pattern": "^\\s+if unicodedata\\.category\\(char\\) in \\(\"Cc\", \"Cs\"\\) or ord\\(char\\) in _BIDI$",
+      "pattern": "^\\s+return unicodedata\\.category\\(char\\) in \\(\"Cc\", \"Cs\"\\) or ord\\(char\\) in _BIDI$",
       "expected": "present",
       "status": "fixed",
       "category": "security",
       "fix_sketch": "Before the text report prints a string that came from the source folder, escape the C0 controls, DEL, the C1 controls, the bidirectional controls and the lone surrogates that stand for file-name bytes that are not UTF-8. This covers refs, held-back details, skipped refs and reasons, partly-read refs and over-length refs. Leave the --json output unchanged.",
       "note": "Found by a security scan of 2.7.0a1 on 2026-12-08. Reproduced by tests in tests/test_270a2_importer.py that were red at 07c0432 because the printed report held raw control, bidirectional or surrogate characters: test_bug_1012_every_string_from_the_source_is_shown_escaped, test_bug_1012_file_names_and_matched_markup_reach_the_terminal_escaped, test_bug_1012_every_control_and_bidi_character_is_escaped_in_every_listed_ref and test_bug_1012_a_file_name_byte_that_is_not_utf8_is_shown_escaped. The --json output is unchanged.",
-      "fix_note": "plan.py has a _shown helper that writes C0 controls, DEL, C1 controls, bidirectional controls and lone surrogates as backslash escapes in the unicode_escape form. render applies it to held-back refs and details and to skipped refs and reasons, and _listed applies it to every partly-read and over-length ref. The owner still sees what the folder holds, but the terminal does not act on it, and a file-name byte that is not UTF-8 no longer reaches the terminal raw. Replacing the guard condition in _shown with False makes all four test_bug_1012 tests in tests/test_270a2_importer.py fail. Dropping Cs from it makes test_bug_1012_a_file_name_byte_that_is_not_utf8_is_shown_escaped fail. Dropping any one bidirectional control from _BIDI, such as U+2069, or escaping only the first item in _listed, makes test_bug_1012_every_control_and_bidi_character_is_escaped_in_every_listed_ref fail.",
+      "fix_note": "plan.py has a _shown helper that writes C0 controls, DEL, C1 controls, bidirectional controls and lone surrogates as backslash escapes in the unicode_escape form. render applies it to held-back refs and details and to skipped refs and reasons, and _listed applies it to every partly-read and over-length ref. The owner still sees what the folder holds, but the terminal does not act on it, and a file-name byte that is not UTF-8 no longer reaches the terminal raw. Replacing the guard condition in _unsafe (shared by _shown and, since bug-1067, terminal_json) with False makes all four test_bug_1012 tests in tests/test_270a2_importer.py fail. Dropping Cs from it makes test_bug_1012_a_file_name_byte_that_is_not_utf8_is_shown_escaped fail. Dropping any one bidirectional control from _BIDI, such as U+2069, or escaping only the first item in _listed, makes test_bug_1012_every_control_and_bidi_character_is_escaped_in_every_listed_ref fail.",
       "fixed_in": "2.7.0a2"
     },
     {
@@ -16081,6 +16081,79 @@
       "status": "fixed",
       "category": "windows-process-start",
       "fix_note": "cpersona/detach.py start_outside_job asks to leave the job first and, only on ERROR_ACCESS_DENIED, starts the process again without the flag; the relay and the launcher both use it, because a launcher started inside the job is refused the same way. Such a service stops when the job closes, which the relay logs as a warning; the next use starts it again through the existing path for a service that is gone. Retrying on every error was rejected: another failure would be hidden behind a second attempt that also fails. The helper imports only the standard library because the launcher is a separate short-lived Python and importing cpersona.service there pulls in httpx."
+    },
+    {
+      "id": "bug-1065",
+      "summary": "(LOW) store kept a timestamp the server's own parser cannot read exactly as it was given: 'now', a Julian-day number such as '2460000.5', 30 February, a lower-case zone letter. Only the length was bounded, and such a row was left to check_health's invalid_timestamp check. SQLite's date functions read some of these values and the server does not, so the SQL readers and the server disagreed about where the row sits in time, and each one at the edge of a scope cost the span reader a statement (bug-1039); a client could write any number of them into its own agent's scope. The tool's schema asks for ISO-8601.",
+      "severity": "LOW",
+      "file": "cpersona/memory_handlers.py",
+      "pattern": "if isinstance\\(timestamp, str\\) and timestamp and _parse_timestamp_utc\\(timestamp\\) is None:",
+      "category": "input-validation",
+      "fix_note": "do_store refuses a non-empty timestamp that _parse_timestamp_utc cannot read, with a reason that names the stamp and the form to send, before any statement binds it. The write route runs the store tool, so it refuses the same stamps. import_memories still takes such a stamp and counts it, so an export written before this check is restored as it was, and the stamps already in a store stay for invalid_timestamp to repair. An empty stamp is unchanged. Rejected: replacing such a stamp with the server's clock, which would store a time the caller did not give. Tests whose setup stored a placeholder stamp ('t') now store a readable one, and the tests that pinned store keeping an unreadable stamp (tests/test_2611a2_w10.py, tests/test_2611a1_u13.py, tests/test_2611a2_w14.py, tests/test_2611a2_x15.py) now pin the refusal. Removing the check makes test_bug_1065_store_refuses_a_stamp_the_server_cannot_read and test_bug_1065_the_flat_form_is_held_to_the_same_rule in tests/test_270b1_entry_checks.py and test_an_add_with_a_time_the_server_cannot_read_is_refused_in_its_place in tests/test_api_v1_batch.py fail.",
+      "note": "Left by bug-1039, which bounded what such stamps cost the span reader and kept store accepting them.",
+      "discovered": "2026-12-11T00:00:00Z",
+      "version": "2.7.0a1",
+      "expected": "present",
+      "status": "fixed",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1066",
+      "summary": "(LOW) No tool's schema bounded the length of an agent id, and only store and archive_episode bounded a channel or a project id. store, archive_episode, update_profile, organize_folders, declare_associations and the merge and import targets refused an agent id longer than MAX_KEY_FIELD_LENGTH (256) in their handlers (bug-1017, bug-1018), but no schema said so, and every other tool that takes one (recall, reconstruct, the listing, locking, editing and deleting tools, delete_agent_data among them) took an agent id of any length into its handler and its statements. The reads that take a channel or a project id (recall, recall_with_context, reconstruct, traverse, list_memories, list_episodes) and declare_associations took one of any length the same way. The session key carries the same bound in every tool's schema.",
+      "severity": "LOW",
+      "file": "cpersona/server.py",
+      "pattern": "_bound_keys\\(_tool\\.inputSchema\\)",
+      "category": "input-validation",
+      "fix_note": "After every tool is registered and before the gateways copy any schema, server._bound_keys sets maxLength MAX_KEY_FIELD_LENGTH on every agent_id, source_agent_id, target_agent_id, channel and project_id property of every tool's schema, at any depth. The MCP layer, the gateways and the write route validate a call against those schemas, so a longer key is refused before any handler runs, by a tool that reads as by one that writes. The bound is set in one place rather than in each definition so that a tool added later carries it too; the handler checks of bug-1017 stay. Rejected: a bound on the write tools alone, which would leave the reads unbounded. Removing the loop makes test_bug_1066_every_schema_publishes_the_bound_on_every_agent_id, test_bug_1066_every_schema_publishes_the_bound_on_every_channel_and_project_id, test_bug_1066_the_gateways_operations_carry_the_bound_too, test_bug_1066_a_tool_that_does_not_write_refuses_an_agent_id_past_the_bound and test_bug_1066_a_read_refuses_a_channel_or_project_id_past_the_bound in tests/test_270b1_entry_checks.py fail.",
+      "discovered": "2026-12-11T00:00:00Z",
+      "version": "2.7.0a1",
+      "expected": "present",
+      "status": "fixed",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1067",
+      "summary": "(LOW) cpersona import --json printed its report with json.dumps(ensure_ascii=False), which escapes the C0 controls and writes DEL, the C1 controls (U+0080-U+009F), the bidirectional controls and lone surrogates from the source folder's file names and text as they are. bug-1012 escaped them in the plain report; the JSON report reached the terminal with them, where a file name could move the cursor or reorder what is shown, and a lone surrogate fails a strict UTF-8 stdout. The same held for the --json answer of --remove.",
+      "severity": "LOW",
+      "file": "cpersona/importer/cli.py",
+      "pattern": "print\\(plan\\.terminal_json\\(report\\) if args\\.json else plan\\.render\\(report\\)\\)",
+      "category": "terminal-output",
+      "fix_note": "plan.terminal_json serialises as before and writes each character the plain report escapes (plan._unsafe, now shared with _shown) as a \\uXXXX escape, which a JSON reader takes back as the same character; Japanese and emoji stay as they are. The newline of the indentation is the only raw control json.dumps writes outside a string, and it is kept. Both --json prints use it. Rejected: ensure_ascii=True, which would also escape every Japanese character a person reads. Printing with json.dumps again makes test_bug_1067_the_json_report_escapes_what_the_plain_report_escapes and test_bug_1067_terminal_json_changes_no_value in tests/test_270a2_importer.py fail.",
+      "discovered": "2026-12-11T00:00:00Z",
+      "version": "2.7.0a1",
+      "expected": "present",
+      "status": "fixed",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1068",
+      "summary": "(LOW) When the OAuth verifier could not fetch a key set or a metadata document, its warning ended with the exception's text, and some failures have none: httpx's timeouts carry an empty message. A production outage was logged as 'could not fetch the key set for <issuer> from <url>:' with nothing after the colon, so the line could not tell a timeout from a refused connection or a name that did not resolve.",
+      "severity": "LOW",
+      "file": "cpersona/oauth.py",
+      "pattern": "\"could not fetch the %s from %s: %s\", what, url, _failure\\(exc\\)",
+      "category": "observability",
+      "fix_note": "oauth._failure names the exception's kind, followed by its text when it has one, and the fetch warning uses it. The warning's rate limit is unchanged. Logging the text alone again makes test_bug_1068_a_fetch_that_fails_without_a_message_is_logged_by_its_kind in tests/test_oauth_verification.py fail.",
+      "discovered": "2026-12-19T00:00:00Z",
+      "version": "2.6.19",
+      "expected": "present",
+      "status": "fixed",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-989",
+      "summary": "(MEDIUM) declare_associations resolved every entity name, alias and relation endpoint it carries inside its write transaction, each by reading every entity of the scope: the predicate `e.normalized = ? OR EXISTS (alias)` keeps the name out of the unique index, so a name not yet registered visited every entity of each visible scope. The transaction holds the process-wide write lock and SQLite's write lock, so every other agent's writes waited for as long as one declaration ran. A client with write on one agent could register many entities and then send declarations of 64 entities with 32 new aliases each: measured on a store with 10,000 entities in the scope, one such call held the lock for 3.0 s, and for 9.9 s at 30,000, past the 5 s busy timeout other writers wait.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-08T00:00:00Z",
+      "version": "2.7.0a1",
+      "file": "cpersona/associations.py",
+      "pattern": "class _ReadAhead\\(_ScopeNames\\):",
+      "expected": "present",
+      "status": "fixed",
+      "category": "security",
+      "fix_sketch": "Read the scopes a declaration resolves in before the write lock, each once, and under the lock read only what changed since; keep the schema and the tool's contract.",
+      "note": "Found by a security scan of 2.7.0a1 on 2026-12-08. An earlier rewrite that looked names and aliases up through their indexes was slower, because the alias index spans every agent's aliases, and was not used.",
+      "fix_note": "associations._ReadAhead reads the visible scopes' names and aliases on the read connection before declare takes the write lock, after noting the highest entity id and the last alias row. Under the lock it reads only entities with a higher id and aliases with a higher rowid (entity ids only grow, and no entity or alias row is ever updated), confirms each entity it answers with still exists before using it (a removed one sends it back to the store), and abandons the read when the last alias row changed, since that table's rowid can be reused. A store whose read connection is its writer reads the scopes under the lock, each once. Every name the call registers is added to the reading, as a carry does (bug-1038). Measured with the same script before and after, on a scope of 10,000 entities: the 64-entity, 32-alias call held the lock for 2,988 ms before and 54 ms after, and a 3-entity, 2-relation call took 13.3 ms in all before and 7.6 ms after. Reverting the read-ahead makes test_bug_989_no_scope_wide_read_runs_under_the_write_lock in tests/test_270b1_declare_lock.py fail, and the other tests there fail when the catch-up misses a change.",
+      "fixed_in": "2.7.0b1"
     },
     {
       "id": "bug-962",

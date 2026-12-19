@@ -188,7 +188,7 @@ async def test_requeueing_a_vanished_row_does_not_reattribute_another_sessions_t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stamp", ["2025", "0", "1e3"])
-async def test_a_bare_number_stored_through_store_is_not_the_span_s_oldest_end(stamp):
+async def test_a_bare_number_in_the_column_is_not_the_span_s_oldest_end(stamp):
     from cpersona import scope_stats
     from cpersona.utils import _parse_timestamp_utc
 
@@ -199,8 +199,14 @@ async def test_a_bare_number_stored_through_store_is_not_the_span_s_oldest_end(s
     for ts in ("2026-09-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00"):
         stored = await memory_handlers.do_store(agent, {"content": f"orchard note {ts}", "timestamp": ts})
         assert stored.get("id"), stored
-    stored = await memory_handlers.do_store(agent, {"content": "kettle reminder", "timestamp": stamp})
-    assert stored.get("id"), stored
+    # store refuses a bare number since bug-1065; a restore, or a version before
+    # it, still leaves one in the column, which is where the span reads it.
+    refused = await memory_handlers.do_store(agent, {"content": "kettle reminder", "timestamp": stamp})
+    assert refused["result"] == "rejected", refused
+    await db.execute(
+        "INSERT INTO memories (agent_id, content, timestamp) VALUES (?, ?, ?)", (agent, "kettle reminder", stamp)
+    )
+    await db.commit()
     rows = await db.execute_fetchall(
         "SELECT datetime(timestamp) IS NOT NULL FROM memories WHERE agent_id = ? AND timestamp = ?",
         (agent, stamp),

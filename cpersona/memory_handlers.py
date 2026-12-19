@@ -376,8 +376,6 @@ async def do_store(
     too_long = too_long or _key_field_too_long(agent_id=agent_id)
     if too_long:
         return _store_rejected(too_long)
-    # Only the length is refused here. A stamp nothing parses is still stored and
-    # left to the invalid_timestamp check, which owns those rows.
     if isinstance(timestamp, str) and len(timestamp) > MAX_TIMESTAMP_LENGTH:
         return _store_rejected(f"timestamp too long ({len(timestamp)} chars, max {MAX_TIMESTAMP_LENGTH})")
     # Before anything binds them: the first statement to do so (the future-stamp
@@ -388,6 +386,19 @@ async def do_store(
     )
     if surrogate:
         return _store_rejected(surrogate)
+    # bug-1065: a stamp this server cannot place in time is refused. It used to
+    # be stored as given and left to the invalid_timestamp check, but SQLite's
+    # datetime() reads some of those values ('now', a Julian-day number) and this
+    # parser does not, so the store and the server disagreed about where the row
+    # sits, and every such stamp at the edge of a scope cost the span reader a
+    # statement (bug-1039). Only store is held to it: import_memories still takes
+    # such a stamp and counts it, so an export written before this check can be
+    # restored as it was. An empty stamp is left as before.
+    if isinstance(timestamp, str) and timestamp and _parse_timestamp_utc(timestamp) is None:
+        return _store_rejected(
+            f"timestamp {timestamp!r} is not an ISO-8601 time this server can read: send one such as "
+            "'2026-07-22T12:00:00+00:00' (a time without an offset is read as UTC), or leave it out for now"
+        )
 
     # audit C12: content has been capped since 2.1, its JSON sidecars never were.
     # A field that cannot be truncated (valid JSON has no valid prefix) and is not
