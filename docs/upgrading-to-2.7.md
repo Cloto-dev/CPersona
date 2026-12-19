@@ -182,6 +182,17 @@ characters (2.7.0b1).** The tools that write already refused a longer
 read such as `recall` refuses a longer one as a write does, as every tool
 already did for `session_key`.
 
+**The dashboard is kept for maintenance only (2.7.0b1).** It gets security
+fixes and follows the read API, and gains no new pages or features. A desktop
+app will replace it. Once the app can be installed and does what the dashboard
+does, remote servers included, `cpersona dashboard`, `cpersona dashboard --remote`
+and the `open_dashboard` tool open the app instead of a web page, or say where to
+get the app when it is not installed. The web dashboard is then removed, and with
+it the remote dashboard's browser sign-in (the access table's `dashboard_sign_in`
+section). Until then all three work as they do now. `open_dashboard` is no longer deprecated: its descriptions no
+longer say it is removed in 2.7, its answer has no `deprecated` field, and its
+`hint` says how the person opens the dashboard without an agent.
+
 ## New commands
 
 | Command | What it does | From |

@@ -3219,36 +3219,26 @@ if config.DECLARED_FOLDERS:
     _enable_declared_folders(registry)
 
 
-# open_dashboard is deprecated in 2.6.16 and goes in 2.7: the dashboard opens without
-# an agent from `cpersona dashboard` (a fixed port, a cookie sign-in, a desktop
-# shortcut). Both descriptions and both answers say so, so an agent can tell the person.
-_DEPRECATED = (
-    "Deprecated: open_dashboard is removed in CPersona 2.7. The person can open the dashboard "
-    "without an agent by running `cpersona dashboard` (and make a desktop shortcut with "
-    "`cpersona dashboard --install-shortcut`)."
-)
+# The dashboard also opens without an agent, from `cpersona dashboard`. Both
+# descriptions and every answer's hint say so, so an agent can tell the person.
+_WITHOUT_AN_AGENT = "The person can also open the dashboard without an agent by running `cpersona dashboard`."
 _OPEN_DASHBOARD_DESCRIPTION = (
-    "Deprecated, removed in CPersona 2.7: the person can run `cpersona dashboard` instead. "
     "Open the read-only dashboard of this memory store and return its address, for "
     "the person to view in a browser: what is stored and when, the logical directory, "
     "each memory in full with how it is split, and the store's health. It runs on "
     "127.0.0.1 behind a per-start token and writes nothing. Give the returned url to "
-    "the person; open_browser=true also opens it on this machine."
+    "the person; open_browser=true also opens it on this machine. " + _WITHOUT_AN_AGENT
 )
 # Over HTTP the person signs in from the command line that has this server's token
 # (the stdio proxy's settings), or on the page where the server offers a sign-in.
-_REMOTE_DEPRECATED = (
-    "Deprecated: open_dashboard is removed in CPersona 2.7. The person can open this server's "
-    "dashboard without an agent: `cpersona dashboard --remote` on a machine set up with "
-    "CPERSONA_REMOTE_URL and CPERSONA_AUTH_TOKEN, or by signing in on the dashboard's page "
-    "where the server offers it."
+_REMOTE_WITHOUT_AN_AGENT = (
+    "The person can also open this server's dashboard without an agent: "
+    "`cpersona dashboard --remote` on a machine set up with CPERSONA_REMOTE_URL and "
+    "CPERSONA_AUTH_TOKEN, or by signing in on the dashboard's page where the server offers it."
 )
 # bug-977: the link signs a browser in, so neither text has the agent put it in a
 # command's arguments.
 _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
-    "Deprecated, removed in CPersona 2.7: the person can open the dashboard without an agent "
-    "(the answer's deprecated note says how), or sign in on the dashboard's page where the "
-    "server offers it. "
     "Make a link to the read-only dashboard of this memory store, for the person to "
     "open in a browser: what is stored and when, the logical directory, and each "
     "memory in full with how it is split. It shows only the agents this connection "
@@ -3259,7 +3249,8 @@ _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
     "address of the page's sign-in instead. Do not pass it to a command such as `open`: other "
     "accounts on a machine can read a command's arguments. Give it to the person, or "
     "open it in their browser through a file only they can read that forwards to it. "
-    "open_browser is ignored here."
+    "open_browser is ignored here. The person can also open the dashboard without an agent "
+    "(the answer's hint says how), or sign in on the dashboard's page where the server offers it."
 )
 
 
@@ -3310,9 +3301,8 @@ async def do_open_dashboard(open_browser: bool = False) -> dict:
                 "Give this address to the person. It opens only on this machine, once, within two "
                 "minutes. The page asks to be opened again when its session ends or the service "
                 "stops. Do not pass it to a command: other accounts on a machine can read a "
-                "command's arguments."
+                "command's arguments. " + _WITHOUT_AN_AGENT
             ),
-            "deprecated": _DEPRECATED,
         }
     try:
         url = dashboard_embedded.open_for(config.DB_PATH, _dashboard_health(asyncio.get_running_loop()))
@@ -3325,8 +3315,10 @@ async def do_open_dashboard(open_browser: bool = False) -> dict:
         "url": url,
         "read_only": True,
         "opened": opened,
-        "hint": "Give this address to the person. It opens only on this machine and stops when the server stops.",
-        "deprecated": _DEPRECATED,
+        "hint": (
+            "Give this address to the person. It opens only on this machine and stops when the "
+            "server stops. " + _WITHOUT_AN_AGENT
+        ),
     }
 
 
@@ -3460,9 +3452,8 @@ def _open_remote_dashboard() -> dict:
             "hint": (
                 "This connection signs in through an identity provider, so the person signs in "
                 "on the dashboard's page: give them this address. The page shows what the "
-                "dashboard's own sign-in client may read."
+                "dashboard's own sign-in client may read. " + _REMOTE_WITHOUT_AN_AGENT
             ),
-            "deprecated": _REMOTE_DEPRECATED,
         }
     code = dashboard_remote.issue_link(owner)
     https = _public_scheme() == "https"
@@ -3481,9 +3472,9 @@ def _open_remote_dashboard() -> dict:
                 if https
                 else "signs in only the tab it opens in, for eight hours at most while it is used, "
             )
-            + "and shows only the agents this connection can read."
+            + "and shows only the agents this connection can read. "
+            + _REMOTE_WITHOUT_AN_AGENT
         ),
-        "deprecated": _REMOTE_DEPRECATED,
     }
 
 

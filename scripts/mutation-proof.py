@@ -16615,6 +16615,26 @@ MUTATIONS += [
         breaks='recall, reconstruct and the listing tools take a channel or a project id of any length into their statements',
         expect='test_270b1_entry_checks.py::test_bug_1066_every_schema_publishes_the_bound_on_every_channel_and_project_id',
     ),
+    Mutation(
+        id='M1869',
+        tests=('tests/test_dashboard_cli.py',),
+        target="open_dashboard: the answer's hint says how to open the dashboard without an agent",
+        file='cpersona/server.py',
+        find='            "server stops. " + _WITHOUT_AN_AGENT\n',
+        replace='            "server stops."\n',
+        breaks='an agent can no longer tell the person they can open the dashboard without it, now that the answer has no deprecated note',
+        expect='test_dashboard_cli.py::test_open_dashboard_says_how_to_open_the_dashboard_without_an_agent',
+    ),
+    Mutation(
+        id='M1870',
+        tests=('tests/test_dashboard_remote.py',),
+        target="open_dashboard over HTTP: the link's hint says how to open the dashboard without an agent",
+        file='cpersona/server.py',
+        find='            + "and shows only the agents this connection can read. "\n            + _REMOTE_WITHOUT_AN_AGENT\n',
+        replace='            + "and shows only the agents this connection can read. "\n',
+        breaks="a person reached over HTTP is not told about `cpersona dashboard --remote` or the page's sign-in",
+        expect='test_dashboard_remote.py::test_the_tool_needs_a_public_address_and_returns_a_one_time_link',
+    ),
 ]
 
 
