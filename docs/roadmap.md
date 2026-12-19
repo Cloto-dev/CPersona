@@ -181,10 +181,11 @@ with its own caches and calibration, and the dashboard reads the SQLite file
 directly. In 2.7.0 a resident service — the server that already runs over
 HTTP — holds the database and answers a versioned API. The stdio entrance
 relays to it, starting it when it is not running, and the dashboard is a
-client of the same API, so one path handles every request.
+client of the same API, so one path handles every request. The dashboard itself
+is kept for maintenance only: a desktop app on the same API will replace it, and
+`cpersona dashboard` and `open_dashboard` will then open the app.
 
-**What it may break.** The tool contract, through the pre-release ladder:
-`open_dashboard`, deprecated in 2.6.16, is removed. The path on which a stdio
+**What it may break.** The tool contract, through the pre-release ladder. The path on which a stdio
 server answers requests itself is replaced by the relay, on one condition: a
 user's existing MCP configuration keeps working without being edited. Not the
 database schema: a 2.6 database is used as it is, as the rule above requires.

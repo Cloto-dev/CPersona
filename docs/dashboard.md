@@ -2,6 +2,12 @@
 
 > **Applies to: CPersona {{ version_line }}.**
 
+> **Maintenance only.** The dashboard gets security fixes and follows the read
+> API, and gains no new pages or features. A desktop app will replace it: once
+> the app can be installed, `cpersona dashboard`, `cpersona dashboard --remote`
+> and the `open_dashboard` tool open the app instead, and this web dashboard is
+> removed ([Upgrading to 2.7](upgrading-to-2.7.md)).
+
 `cpersona dashboard` opens a read-only page of a store in the browser: an
 overview of what it holds and when it was written, with the five memories stored
 last and the five recalled most (a memory never recalled is not listed there),
@@ -70,8 +76,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   and keeps nothing in the browser. The page on this machine cannot: its address
   changes with each start of the service, and an installed app would reopen an
   address another program may hold by then.
-- **From your agent** (deprecated; `open_dashboard` is removed in 2.7, and
-  `cpersona dashboard` above opens the dashboard without an agent): ask it to open the dashboard. Under the stdio transport the
+- **From your agent** (`cpersona dashboard` above opens the dashboard without
+  one): ask it to open the dashboard. Under the stdio transport the
   server registers `open_dashboard`, which returns an address of the page for the
   database the server already uses, so nobody has to look the path up: in the
   local service (2.7's default) a one-time link to the service's own page.

@@ -356,8 +356,7 @@ covered in [Using CPersona over HTTP](http.md).
 Under stdio the only **listening port** is the local service's. It binds
 `127.0.0.1`, and it answers only a request that carries its token, which only
 the owner can read, and names the loopback address in its `Host` header, so a
-web page cannot reach it. The deprecated `open_dashboard` tool, still present in
-the 2.7 pre-releases, adds one more: called, it starts the read-only dashboard
+web page cannot reach it. The `open_dashboard` tool adds one more: called, it starts the read-only dashboard
 on another free `127.0.0.1` port, behind a token made at each start, and the
 listener runs until the service stops. `CPERSONA_DASHBOARD=false` removes the
 tool. The server is not entirely offline, though. By

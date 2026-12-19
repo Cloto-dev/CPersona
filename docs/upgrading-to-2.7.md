@@ -166,6 +166,15 @@ nothing there it could not write through the tools
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
 
+**The dashboard is kept for maintenance only (2.7.0b1).** It gets security
+fixes and follows the read API, and gains no new pages or features. A desktop
+app will replace it. Once the app can be installed, `cpersona dashboard`,
+`cpersona dashboard --remote` and the `open_dashboard` tool open the app instead
+of a web page, and the web dashboard is removed. Until then all three work as
+they do now. `open_dashboard` is no longer deprecated: its descriptions no
+longer say it is removed in 2.7, its answer has no `deprecated` field, and its
+`hint` says how the person opens the dashboard without an agent.
+
 ## New commands
 
 | Command | What it does | From |
