@@ -190,6 +190,72 @@ async def test_bug_1070_at_most_two_heavy_requests_are_computed_at_once(store, h
     assert web.answer(store, "/api/search", {"q": "c"}, "t.db")[0] == 200  # turns are given back
 
 
+def test_bug_1070_a_heavy_request_waits_fifteen_seconds_for_a_turn(store, monkeypatch):
+    # The documented wait is 15 seconds; a turn that never comes is stood in for, so
+    # the test does not wait it out.
+    waited = []
+
+    class NoTurn:
+        def acquire(self, blocking=True, timeout=None):
+            waited.append(timeout)
+            return False
+
+        def release(self):
+            raise AssertionError("a turn never taken was given back")
+
+    monkeypatch.setattr(web, "_heavy_turns", NoTurn())
+    status, body = web.answer(store, "/api/search", {"q": "x"}, "t.db")
+    assert (status, body["ok"]) == (429, False)
+    assert waited == [15.0]
+
+
+@pytest.mark.asyncio
+async def test_bug_1070_a_request_sharing_an_answer_that_failed_fails_the_same_way(store, monkeypatch):
+    began, release = threading.Event(), threading.Event()
+    calls = []
+
+    def search(conn, q, *args):
+        calls.append(q)
+        began.set()
+        assert release.wait(10), "the test never let the search finish"
+        raise RuntimeError("the search broke")
+
+    monkeypatch.setattr(web.store, "search", search)
+    waiting = threading.Event()
+
+    class Done(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    class Flight(web._Flight):
+        def __init__(self):
+            super().__init__()
+            self.done = Done()
+
+    monkeypatch.setattr(web, "_Flight", Flight)
+    outcomes = {}
+
+    def ask(key):
+        try:
+            outcomes[key] = web.answer(store, "/api/search", {"q": "x"}, "t.db")
+        except RuntimeError as e:
+            outcomes[key] = e
+
+    first = threading.Thread(target=ask, args=(0,))
+    first.start()
+    assert began.wait(5)
+    again = threading.Thread(target=ask, args=(1,))
+    again.start()
+    assert waiting.wait(5)  # it found the request being answered and waits on it
+    release.set()
+    first.join(10)
+    again.join(10)
+    assert calls == ["x"]  # the second computed nothing of its own
+    assert isinstance(outcomes[0], RuntimeError)
+    assert outcomes[1] is outcomes[0]  # not an empty answer: the same error
+
+
 # --- bug-1071 ---------------------------------------------------------------------
 
 
@@ -227,3 +293,13 @@ async def test_bug_1071_the_time_a_picture_took_to_draw_is_measured(store, pictu
     # depends on which took a little longer.
     kept = {at[1] for at in pictures()}
     assert "[]" in kept and len(kept) == 2
+
+
+def test_bug_1071_the_picture_pushed_out_is_the_least_recently_used_whatever_its_name(pictures):
+    # Names that sort after the newest one: the one pushed out is still chosen by
+    # use and cost alone, never by how the names compare.
+    late, middle, early = (("viewer", f"[{i}]", "") for i in (2, 1, 0))
+    graph._keep(late, (), {}, 0.01)
+    graph._keep(middle, (), {}, 0.01)
+    graph._keep(early, (), {}, 0.01)
+    assert pictures() == {middle, early}
