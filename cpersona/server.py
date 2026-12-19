@@ -120,7 +120,6 @@ from cpersona.maintenance_handlers import (
     do_check_update,
     do_deep_check,
     do_get_session_findings,
-    do_migrate_channel_axis,
 )
 from cpersona.memory_handlers import (
     _key_field_too_long,
@@ -1073,8 +1072,7 @@ registry.auto_tool(
     "`reason` (with the TTL remaining) instead of writing. Branch on `persisted: false`, "
     'not on an id: an `id` reads `"no-persist"` (store, archive_episode), and the '
     "action-specific id keys (deleted_id / updated_id / locked_id / unlocked_id / "
-    "episode_id) are null. migrate_channel_axis is instead forced to dry_run and reports "
-    "repairs_skipped, with no `persisted` key; check_health and deep_check downgrade to "
+    "episode_id) are null. check_health and deep_check instead downgrade to "
     "fix=false (repairs_skipped: true). Read tools answer normally, but recall does not "
     "bump recall_count / last_recalled_at. "
     "**Blast radius follows session_key (response `scope`). Pass the same session_key "
@@ -2444,7 +2442,7 @@ registry.auto_tool(
 registry.auto_tool(
     "lock_memory",
     "Lock a memory to prevent deletion and editing (delete_memory, update_memory). Operator re-scoping "
-    "(migrate_channel_axis, merge_memories move) still relocates it, lock kept; delete_agent_data removes it. "
+    "(merge_memories move) still relocates it, lock kept; delete_agent_data removes it. "
     "Ownership enforced when agent_id provided.",
     {
         "type": "object",
@@ -2803,55 +2801,6 @@ registry.auto_tool(
     [("agent_id", str), ("fix", bool, False), ("checks", list, []), ("session_key", str, "")],
     # fix=true deletes every unlocked row the short_content check reports. The
     # hint states that worst case, so no host reads its absence as safe.
-    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
-)
-
-registry.auto_tool(
-    "migrate_channel_axis",
-    "Re-channel bridge-type memories to their concrete channel (knob2 v2 default "
-    "flip prep). Memories the kernel filed under the bridge type ('discord') are "
-    "rewritten to the concrete channel recovered from the stored session_id "
-    "('{channel_id}:{user_id}:{chunk}' | '{channel_id}:shared' → channel_id), so "
-    "per-channel recall can match them. Deletes nothing (only the channel column "
-    "changes) and is idempotent (re-running is a no-op once moved). dry_run=true "
-    "(default) reports the recoverable count, the channels that would be recovered, "
-    "and an unrecoverable bucket (channel='discord' rows with no snowflake "
-    "session_id) without mutating. globalize_unrecoverable=true moves the "
-    "unrecoverable bucket to channel='' (global, matched by every channel-scoped "
-    "recall) so the flip orphans nothing; default false (report only).",
-    {
-        "type": "object",
-        "properties": {
-            "agent_id": {
-                "type": "string",
-                "description": "Agent ID to migrate (empty = all agents)",
-            },
-            "dry_run": {
-                "type": "boolean",
-                "description": "Preview counts only, no mutation (default: true)",
-                "default": True,
-            },
-            "globalize_unrecoverable": {
-                "type": "boolean",
-                "description": "Also move channel='discord' rows with no snowflake session_id to channel='' (global). Default false.",
-                "default": False,
-            },
-            "session_key": _SESSION_KEY_PROPERTY_SHORT,
-        },
-        "required": [],
-    },
-    do_migrate_channel_axis,
-    [
-        ("agent_id", str, ""),
-        ("dry_run", bool, True),
-        ("globalize_unrecoverable", bool, False),
-        ("session_key", str, ""),
-    ],
-    # dry_run=false rewrites the channel of every matching row in one call, and
-    # globalize_unrecoverable=true widens which channel-scoped recalls match the
-    # rows it moves. It deletes nothing, but the rewrite is not additive, and
-    # that is what the hint asks; written out so that no host reads its absence
-    # as safe.
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
 )
 
@@ -3612,7 +3561,6 @@ _OPERATION_SUMMARIES = {
     "export_memories": "write an agent's records to a JSONL file",
     "import_memories": "load records from a JSONL file",
     "merge_memories": "copy or move one agent's records into another",
-    "migrate_channel_axis": "re-channel bridge-type memories",
 }
 
 # A tool that only reads when called bare, and whose one argument makes the call

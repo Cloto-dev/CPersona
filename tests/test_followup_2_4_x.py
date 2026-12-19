@@ -7,12 +7,8 @@ Three small, self-contained hardening fixes carried over from the 2.4.38 audit:
   the whole call with an ``AttributeError`` from ``None.strip()``.
 - bug-033: the remote ``/search`` POST must carry a bounded per-call timeout so a
   hung endpoint falls back to local search fast instead of blocking ~30s.
-- migrate rowcount: ``do_migrate_channel_axis`` must report a genuine 0 migrated
-  (full ``UPDATE OR IGNORE`` collision) as 0, not fall back to the recoverable
-  estimate — the fallback is only for a driver that gives no rowcount at all.
 """
 
-import json
 
 import httpx
 import pytest
@@ -20,7 +16,7 @@ import pytest_asyncio
 
 from cpersona._vendored_mcp_common.embedding_client import EmbedOutcome  # noqa: E402
 from cpersona import session
-from cpersona import database, maintenance_handlers, memory_handlers, vector
+from cpersona import database, memory_handlers, vector
 from cpersona.database import get_db
 
 
@@ -120,61 +116,6 @@ async def test_remote_search_falls_back_to_local_on_timeout(clean_db, monkeypatc
     # Must return (empty local corpus) rather than raise or hang.
     out = await vector._search_vector(clean_db, "agent-033", "q", 10)
     assert out == [], "remote timeout did not degrade cleanly to local search (bug-033)"
-
-
-# ---------------------------------------------------------------------------
-# migrate rowcount: a genuine 0 (full collision) must be reported as 0.
-# ---------------------------------------------------------------------------
-
-
-async def _seed_discord_row(db, agent, content, session_id, extra_channel_row=True):
-    if extra_channel_row:
-        await db.execute(
-            "INSERT INTO memories (agent_id, channel, content, source, timestamp, metadata) "
-            "VALUES (?, '123', ?, '{}', '2026-01-01T00:00:00Z', '{}')",
-            (agent, content),
-        )
-    await db.execute(
-        "INSERT INTO memories (agent_id, channel, content, source, timestamp, metadata) "
-        "VALUES (?, 'discord', ?, '{}', '2026-01-01T00:00:00Z', ?)",
-        (agent, content, json.dumps({"session_id": session_id})),
-    )
-    await db.commit()
-
-
-@pytest.mark.asyncio
-async def test_migrate_full_collision_reports_zero_migrated(clean_db):
-    """Full OR IGNORE collision -> migrated must be 0, not the recoverable estimate.
-
-    The single recoverable 'discord' row recovers to channel '123' where an
-    identical-content row already exists, so UPDATE OR IGNORE skips it (rowcount 0).
-    The old ``rowcount or recoverable_total`` fallback wrongly reported 1 migrated.
-    """
-    db = clean_db
-    A = "agent-rc-full"
-    await _seed_discord_row(db, A, "dup", "123:u1:0", extra_channel_row=True)
-
-    res = await maintenance_handlers.do_migrate_channel_axis(agent_id=A, dry_run=False)
-    assert res["recoverable_total"] == 1, "setup: exactly one recoverable row expected"
-    assert res["migrated"] == 0, "full collision over-reported migrated count (rowcount fix)"
-
-
-@pytest.mark.asyncio
-async def test_migrate_partial_reports_actual_count(clean_db):
-    """A non-colliding recoverable row still reports an accurate positive count."""
-    db = clean_db
-    A = "agent-rc-part"
-    # This discord row recovers to channel '999' where nothing collides -> migrates.
-    await _seed_discord_row(db, A, "unique-content", "999:u1:0", extra_channel_row=False)
-
-    res = await maintenance_handlers.do_migrate_channel_axis(agent_id=A, dry_run=False)
-    assert res["recoverable_total"] == 1
-    assert res["migrated"] == 1, "non-colliding row was not counted as migrated"
-    rows = {
-        r[0]
-        for r in await db.execute_fetchall("SELECT channel FROM memories WHERE agent_id=?", (A,))
-    }
-    assert "999" in rows and "discord" not in rows, "row not actually migrated to recovered channel"
 
 
 # ---------------------------------------------------------------------------

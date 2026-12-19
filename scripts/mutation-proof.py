@@ -9453,16 +9453,6 @@ MUTATIONS += [
         expect='test_tool_annotations.py::test_a_tool_one_argument_makes_destructive_is_annotated_for_that_call',
     ),
     Mutation(
-        id='M931',
-        tests=('tests/test_tool_annotations.py',),
-        target='migrate_channel_axis — annotated destructive, because dry_run=false rewrites channels in bulk (bug-946)',
-        file='cpersona/server.py',
-        find='    # as safe.\n    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),',
-        replace='    # as safe.\n    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False),',
-        breaks='hosts that gate approval on destructiveHint let the bulk channel rewrite run unasked',
-        expect='test_tool_annotations.py::test_a_tool_one_argument_makes_destructive_is_annotated_for_that_call',
-    ),
-    Mutation(
         id='M932',
         tests=('tests/test_tool_annotations.py',),
         target='check_update — annotated destructive, because apply=true installs software (bug-946)',
