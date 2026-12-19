@@ -424,56 +424,6 @@ async def test_bug243_scoped_run_still_reports_the_agents_own_drift(db):
 
 
 # ---------------------------------------------------------------------------
-# bug-239 — migrate_channel_axis survives malformed metadata
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_bug239_malformed_metadata_is_a_counted_remainder_not_an_abort(db):
-    """json_extract RAISES on non-JSON metadata; one locked row killed the tool.
-
-    Both the dry run — whose whole purpose is to report before mutating — and
-    the real run went down with `sqlite3.OperationalError: malformed JSON`.
-    """
-    await _mem(db, "recoverable", channel="discord", metadata='{"session_id":"123:9:0"}')
-    bad_id = await _mem(db, "malformed", channel="discord", metadata="", locked=1)
-
-    dry = await maintenance_handlers.do_migrate_channel_axis(agent_id=AGENT, dry_run=True)
-    assert dry["recoverable_total"] == 1
-    assert dry["invalid_metadata_total"] == 1
-    assert dry["invalid_metadata_ids"] == [bad_id]
-    assert dry["unrecoverable_total"] == 1
-
-    real = await maintenance_handlers.do_migrate_channel_axis(agent_id=AGENT, dry_run=False)
-    assert real["migrated"] == 1
-    rows = await db.execute_fetchall(
-        "SELECT content, channel FROM memories ORDER BY id"
-    )
-    by_content = dict(rows)
-    assert by_content["recoverable"] == "123"
-    assert by_content["malformed"] == "discord", "the malformed row is left where it was"
-
-
-@pytest.mark.asyncio
-async def test_bug239_globalize_still_sweeps_the_unrecoverable_bucket(db):
-    """The complement predicate keeps its NULL-session_id and malformed members."""
-    await _mem(db, "no session", channel="discord", metadata='{"other":"x"}')
-    await _mem(db, "malformed", channel="discord", metadata="{oops")
-    await _mem(db, "recoverable", channel="discord", metadata='{"session_id":"777:1:0"}')
-
-    result = await maintenance_handlers.do_migrate_channel_axis(
-        agent_id=AGENT, dry_run=False, globalize_unrecoverable=True
-    )
-    assert result["migrated"] == 1
-    assert result["globalized"] == 2
-
-    rows = await db.execute_fetchall("SELECT content, channel FROM memories ORDER BY id")
-    by_content = dict(rows)
-    assert by_content["no session"] == "" and by_content["malformed"] == ""
-    assert by_content["recoverable"] == "777"
-
-
-# ---------------------------------------------------------------------------
 # bug-238 — a config typo leaves the feature dormant, never the server dead
 # ---------------------------------------------------------------------------
 

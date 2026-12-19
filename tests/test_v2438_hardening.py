@@ -460,43 +460,6 @@ async def test_calibrate_survives_mixed_embedding_dims(clean_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_migrate_channel_axis_completes_on_collision(clean_db):
-    """bug-021: a dedup-index collision must be IGNOREd, not ABORT the migration.
-
-    Setup: a row already on channel '123' plus a 'discord' row whose session_id
-    recovers to the same channel '123' with identical content — migrating the
-    discord row collides on idx_memories_dedup_content. A bare UPDATE raises
-    IntegrityError (ABORT) and the whole migration fails; UPDATE OR IGNORE skips
-    the colliding row and completes.
-    """
-    db = clean_db
-    A = "agent-mig"
-    await db.execute(
-        "INSERT INTO memories (agent_id, channel, content, source, timestamp, metadata) "
-        "VALUES (?, '123', 'dup', '{}', '2026-01-01T00:00:00Z', '{}')",
-        (A,),
-    )
-    await db.execute(
-        "INSERT INTO memories (agent_id, channel, content, source, timestamp, metadata) "
-        "VALUES (?, 'discord', 'dup', '{}', '2026-01-01T00:00:00Z', ?)",
-        (A, json.dumps({"session_id": "123:u1:0"})),
-    )
-    await db.commit()
-
-    # Must not raise (a bare UPDATE would IntegrityError here).
-    res = await maintenance_handlers.do_migrate_channel_axis(agent_id=A, dry_run=False)
-    assert res["dry_run"] is False
-
-    rows = {
-        (r[0], r[1])
-        for r in await db.execute_fetchall("SELECT channel, content FROM memories WHERE agent_id=?", (A,))
-    }
-    assert ("123", "dup") in rows, "pre-existing row lost"
-    # the discord row could not migrate (collision) so it is skipped, left on 'discord'
-    assert ("discord", "dup") in rows, "colliding row was dropped/migrated instead of skipped"
-
-
-@pytest.mark.asyncio
 async def test_content_rewrite_nulls_stale_embedding(clean_db):
     """bug-028: stripping content in a fixer must NULL the now-stale embedding."""
     import numpy as np

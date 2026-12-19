@@ -312,8 +312,9 @@ Check these against what your deployment relies on. Each is off, or equal to
   there, and a note that cannot be written does not stop the server.
   `CPERSONA_DASHBOARD_STORES=false` stops the notes (2.6.16a3).
 
-- **`open_dashboard` is deprecated** (2.6.16a2) and is removed in 2.7. Its descriptions
-  say so and its answer carries a `deprecated` field. `cpersona dashboard` opens the
+- **`open_dashboard` is deprecated** (2.6.16a2). Its descriptions say so and its
+  answer carries a `deprecated` field. 2.7 keeps the tool and drops the deprecation
+  ([Upgrading to 2.7](upgrading-to-2.7.md)). `cpersona dashboard` opens the
   dashboard without an agent: on port 48700 until `--stop`, signed in by cookie, with
   `--install-shortcut` for a desktop shortcut
   ([operations](dashboard.md)). From 2.6.16a3 its session ends when it
