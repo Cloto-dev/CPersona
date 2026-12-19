@@ -11,6 +11,7 @@ import contextlib
 import logging
 
 from cpersona import __version__
+from cpersona import acl
 from cpersona import checks as checks_registry
 from cpersona import config
 from cpersona import findings as findings_seam
@@ -146,6 +147,18 @@ async def do_check_health(
     checks_run = (
         list(dict.fromkeys(checks)) if checks else list(checks_registry.HEALTH_CHECK_NAMES)
     )
+    # bug-962: the two whole-store scans read every agent's rows whatever agent the
+    # call names, and the FTS integrity-check takes the database's write lock for as
+    # long as it reads both indexes, so a connection granted one agent could stop
+    # every other agent's writes by asking for its own health. They run only for a
+    # connection that may read every agent, as get_session_findings demands; any
+    # other connection gets the rest of the run and is told which checks it did not
+    # get. Withheld here, before anything is split or re-run, so no later phase of
+    # this run (the unlocked scan, the locked run, the residual re-run) reaches them.
+    checks_withheld = []
+    if not acl.caller_holds_every_agent(acl.PERM_READ):
+        checks_withheld = [name for name in checks_run if name in checks_registry.WHOLE_DB_SCAN_CHECKS]
+        checks_run = [name for name in checks_run if name not in checks_registry.WHOLE_DB_SCAN_CHECKS]
 
     # Under no-persist, downgrade fix=True to fix=False so the diagnostic
     # still runs but no rows are mutated. Clear no-persist and re-run to repair.
@@ -357,14 +370,17 @@ async def do_check_health(
     # one failed probe does not latch one: the issues listed the unreachable warn while
     # the verdict counted no warn and said healthy. The rest of the prefetch stays out:
     # the node and block scans were taken before the repairs, so they are not the residue.
-    if fix:
+    # The residue of the checks that ran, not of the caller's list: that list may
+    # name a check withheld above (bug-962), and an empty list means every check to
+    # run_health_checks, so a run left with nothing to re-run does not re-run.
+    if fix and checks_run:
         residual_cache = {
             "expected_dim": embedding_cache["expected_dim"],
             "dim_probe_reached_backend": embedding_cache["dim_probe_reached_backend"],
         }
         async with connection() as db:
             _residual_issues, severity_summary = await checks_registry.run_health_checks(
-                db, agent_id=agent_id, fix=False, checks=checks, embedding_cache=residual_cache
+                db, agent_id=agent_id, fix=False, checks=checks_run, embedding_cache=residual_cache
             )
 
     iso = isolation_where(agent_id=agent_id or None)
@@ -464,6 +480,12 @@ async def do_check_health(
     if repairs_skipped:
         result["repairs_skipped"] = True
         result["repairs_skip_reason"] = "no-persist mode active — fix downgraded to fix=False"
+    if checks_withheld:
+        result["checks_withheld"] = checks_withheld
+        result["checks_withheld_reason"] = (
+            "these checks read the whole store, every agent's rows included, so they run only "
+            "for a connection that may read every agent; this connection's grants name fewer"
+        )
     return result
 
 
