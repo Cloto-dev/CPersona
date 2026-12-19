@@ -34,7 +34,8 @@ can write to as it works and read from before it acts.
   search, so exact names, identifiers and error strings are found too, in Japanese and other
   scripts without spaces as well.
 - **See what it remembers.** `cpersona dashboard` opens a read-only page of the store: what was
-  stored last, what is recalled most, every memory in full, and the network above.
+  stored last, what is recalled most, every memory in full, and the network above. A desktop app
+  will take the page's place.
 - **Reports when it degrades.** Without an embedding server it still runs on keyword search, and
   says so on every recall instead of quietly returning less.
 

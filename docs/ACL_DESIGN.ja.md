@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/ACL_DESIGN.md@blob:23d9f2eb0b9a7ff55cfd2ec72da0567511b2cf29 -->
+<!-- i18n-source: docs/ACL_DESIGN.md@blob:741b9dd9b535c923ed1ed683a73a71c9b8cf6ad0 -->
 
 # クライアント別ケーパビリティ / ACL 設計
 
@@ -332,7 +332,6 @@ annotations はクライアント向けのヒントであり、ACL 表はサー�
 | `store`, `update_profile`, `archive_episode`, `update_memory`, `lock_memory`, `unlock_memory`, `delete_memory`, `delete_episode`, `delete_agent_data` | read-write | `agent_id` 引数 |
 | `calibrate_threshold`, `set_recall_precision` | read-write | `agent_id` 引数 (エージェント別の較正状態を変更する) |
 | `check_health`, `deep_check` | read。**`fix=true` のときは read-write**。`check_health` では、選んだチェックに効果が全エージェントに及ぶ修復 (`dedup_msg_id_index`、`coarse_index`、`block_index`、`file_permissions`。`checks` が空ならすべて選ばれます) が含まれると、`"*"` に対する read-write にも格上げされます。全エージェントの行を読む 2 つのスキャン (`fts_integrity`、`sqlite_integrity`) は、`"*"` に対する read を持つ呼び出し側に対してのみ実行されます。それ以外の呼び出し側の実行ではこれらを省き、`checks_withheld` にその名前を挙げます | `agent_id` 引数。空 = 全エージェント → `"*"` に対する grant が必要 |
-| `migrate_channel_axis` | read-write | `agent_id` 引数。空 = 全エージェント → `"*"` |
 | `export_memories` | read-write。**`CPERSONA_EXPORT_DIR` が未設定のあいだ (出荷時の既定) は、要求が `"*"` に格上げされます**。パス引数はファイルシステム上のどこでも呼び出し側が選べるため、影響範囲は 1 エージェントのデータでは済みません (§9-D4、マージ前レビューによる 2 つ目の修正)。設定されているあいだは、`output_path` にある既存のファイルを置き換えるのに、そのファイルが属するエージェントへの read-write も要ります (ヘッダの `agent_id`、または全エージェントのエクスポートやエクスポートでないファイルなら `"*"`) | `agent_id` 引数、および置き換えられるファイルの持ち主 |
 | `import_memories` | read-write。`CPERSONA_EXPORT_DIR` が未設定のあいだは同じ `"*"` への格上げ。設定されているあいだは、ファイルがヘッダとレコードで名指すすべてのエージェントへの **read** も要ります (全エージェントのエクスポートなら `"*"`)。`merge_memories` が source に要求するのと同じ read です | `target_agent_id`。空 = 「ファイルに記録されたとおり」→ `"*"`。加えてファイルが名指すすべてのエージェント |
 | `merge_memories` | `copy`: read(source) + read-write(target)。`move`: **両方**に read-write (move は source の行を削除するため) | `source_agent_id` + `target_agent_id` |

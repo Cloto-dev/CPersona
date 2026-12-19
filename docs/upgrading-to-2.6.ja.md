@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.6.md@blob:93c83b58eab3ae52634643039ee16c7b28f73b46 -->
+<!-- i18n-source: docs/upgrading-to-2.6.md@blob:b4b9a12cee19471cb560e7e5191e4abe4128111e -->
 
 # 2.5 から 2.6 への移行 { #upgrading-from-25-to-26 }
 
@@ -131,7 +131,7 @@ python -m cpersona.vector_index --db "$CPERSONA_DB_PATH" --table episodes build
 
 - **サーバーがダッシュボード用にデータベースを書き出します** (2.6.16a2)。起動時に、開いたデータベースの絶対パスと時刻を `~/.cpersona/stores.json` (所有者のみアクセス可能。`CPERSONA_DASHBOARD_STORES_PATH` で移動可能) に書き込み、指定なしでも `cpersona dashboard` がそのデータベースを開けるようにします。ストアから読み取った内容は一切そこには書き込まれず、書き込みに失敗してもサーバーは停止しません。`CPERSONA_DASHBOARD_STORES=false` でこの書き込みを停止できます (2.6.16a3)。
 
-- **`open_dashboard` は非推奨になりました** (2.6.16a2)。2.7 で削除されます。ツールの説明にその旨が記載され、応答には `deprecated` フィールドが含まれます。`cpersona dashboard` はエージェントなしでダッシュボードを開きます。`--stop` を実行するまでポート 48700 で動作し、Cookie でサインインされ、`--install-shortcut` でデスクトップショートカットを作成できます ([ダッシュボード](dashboard.md))。2.6.16a3 以降、停止時にセッションが終了するため、2.6.16a2 でサインインしたブラウザはショートカットまたはコマンドからもう一度開く必要があります。HTTP 経由では、現時点でこのツールがリモートダッシュボードにサインインする唯一の方法です。このツールを使わない方法は 2.7 より前に提供されます。
+- **`open_dashboard` は非推奨になりました** (2.6.16a2)。ツールの説明にその旨が記載され、応答には `deprecated` フィールドが含まれます。2.7 はこのツールを維持し、非推奨を解除します ([2.7 への移行](upgrading-to-2.7.md))。`cpersona dashboard` はエージェントなしでダッシュボードを開きます。`--stop` を実行するまでポート 48700 で動作し、Cookie でサインインされ、`--install-shortcut` でデスクトップショートカットを作成できます ([ダッシュボード](dashboard.md))。2.6.16a3 以降、停止時にセッションが終了するため、2.6.16a2 でサインインしたブラウザはショートカットまたはコマンドからもう一度開く必要があります。HTTP 経由では、現時点でこのツールがリモートダッシュボードにサインインする唯一の方法です。このツールを使わない方法は 2.7 より前に提供されます。
 
 2.6 で新たに追加され、明示的に要求しない限り動作しない機能: `reconstruct` ツール、recall トレース (`trace=true`)、time cue (`time_cue`)、`declare_associations` または `store` で宣言された関連、伝播枠 (`CPERSONA_RECALL_PROPAGATION_SEAT`)、`list_memories` のフォルダ表示 (`CPERSONA_LOGICAL_DIRECTORY`)、宣言済みフォルダ (`CPERSONA_DECLARED_FOLDERS`)。
 

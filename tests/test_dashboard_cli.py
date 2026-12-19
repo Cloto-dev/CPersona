@@ -373,29 +373,33 @@ def test_without_a_service_it_serves_the_file_itself_with_a_token_address(tmp_pa
     assert re.search(r"http://[0-9a-f]{32}\.localhost:5/#t=tok", capsys.readouterr().out)
 
 
-# ---- open_dashboard, deprecated in 2.6.16
+# ---- open_dashboard: kept, and it says how to open the dashboard without an agent
 
 
 @pytest.mark.asyncio
-async def test_open_dashboard_says_it_is_deprecated_and_what_replaces_it():
+async def test_open_dashboard_says_how_to_open_the_dashboard_without_an_agent():
     from cpersona import server
     from cpersona.dashboard import embedded
 
+    # 2.7 keeps the tool (a desktop app it will open replaces the web dashboard later),
+    # so nothing it says calls it deprecated or removed.
     for description in (server._OPEN_DASHBOARD_DESCRIPTION, server._OPEN_REMOTE_DASHBOARD_DESCRIPTION):
-        assert description.startswith("Deprecated, removed in CPersona 2.7")
-    assert "cpersona dashboard" in server._OPEN_DASHBOARD_DESCRIPTION
+        assert "eprecated" not in description and "removed in" not in description
+    assert server._WITHOUT_AN_AGENT in server._OPEN_DASHBOARD_DESCRIPTION
+    assert "`cpersona dashboard`" in server._WITHOUT_AN_AGENT
     try:
         out = await server.do_open_dashboard()
     finally:
         embedded.stop_all()
-    assert out["ok"] and "2.7" in out["deprecated"] and "cpersona dashboard" in out["deprecated"]
+    assert out["ok"] and "deprecated" not in out
+    assert out["hint"].endswith(server._WITHOUT_AN_AGENT)
     # Over HTTP the plain `cpersona dashboard` (this machine's store) would not reach
-    # that server: the remote notice points at `--remote` and the page's sign-in. The
+    # that server: the remote note points at `--remote` and the page's sign-in. The
     # tool's description names no command (bug-977, tests/test_270a2_shipped_docs.py),
-    # so the command is named only in the answer's note.
-    assert "`cpersona dashboard --remote`" in server._REMOTE_DEPRECATED
+    # so the command is named only in the answer's hint.
+    assert "`cpersona dashboard --remote`" in server._REMOTE_WITHOUT_AN_AGENT
     assert "without an agent" in server._OPEN_REMOTE_DASHBOARD_DESCRIPTION
-    for text in (server._REMOTE_DEPRECATED, server._OPEN_REMOTE_DASHBOARD_DESCRIPTION):
+    for text in (server._REMOTE_WITHOUT_AN_AGENT, server._OPEN_REMOTE_DASHBOARD_DESCRIPTION):
         assert "sign in on the dashboard's page" in text or "signing in on the dashboard's page" in text
         assert "only way to sign in" not in text and "`cpersona dashboard`" not in text
 
