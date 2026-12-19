@@ -13,7 +13,7 @@ missed.
 import pytest
 import pytest_asyncio
 
-from cpersona import associations, database
+from cpersona import associations, config, database
 
 AGENT, PROJECT, CHANNEL = "agent.b1.declare", "p", "c"
 # The shapes of a scope-wide read: the per-name resolution, and a scope's names and
@@ -150,3 +150,108 @@ async def test_bug_989_a_reused_alias_rowid_sends_the_declaration_back_to_the_st
     between_read_and_lock.append(reuse)
     report = await _declare({"entities": [{"name": "Newcomer", "aliases": ["Reused"]}]})
     assert [d["item"] for d in report["dropped"]] == ["entities[0].aliases[0]"]
+
+
+# The tests below run on a store of their own, so entity ids and alias rowids start
+# from 1 and each test can place the read's marks where the catch-up must look past
+# them: the shared store holds whatever earlier tests left in the alias table.
+
+
+@pytest_asyncio.fixture
+async def store(tmp_path):
+    saved = (database._db, database.DB_PATH, config.DB_PATH)
+    database._db = None
+    database.DB_PATH = config.DB_PATH = str(tmp_path / "declare.db")
+    try:
+        yield await database.get_db()
+    finally:
+        await database.close_db()
+        database._db, database.DB_PATH, config.DB_PATH = saved
+
+
+async def _alias(db, entity_id, alias):
+    await db.execute(
+        "INSERT INTO entity_aliases (entity_id, alias, normalized) VALUES (?, ?, ?)",
+        (entity_id, alias, associations.normalize(alias)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_bug_989_an_unchanged_last_alias_lets_the_catch_up_stand(store):
+    """The read's last alias row is still in place, so the lock reads only what came after.
+
+    The row's entity id (2) differs from its rowid (1), so looking the row up by the
+    wrong field of the mark finds nothing."""
+    _, holder = await _seed(store, "First", "Holder")
+    await _alias(store, holder, "Held")
+    await store.commit()
+    statements = []
+    await store.set_trace_callback(statements.append)
+    try:
+        report = await _declare({
+            "entities": [{"name": "New", "aliases": ["New One"]}, {"name": "Holder"}],
+            "relations": [{"subject": "New", "predicate": "knows", "object": "First"}],
+        })
+    finally:
+        await store.set_trace_callback(None)
+    assert not report["dropped"], report["dropped"]
+    assert [(e["id"], e["created"]) for e in report["entities"]] == [(3, True), (holder, False)]
+    assert statements, "the writer ran nothing, so the trace saw nothing"
+    assert [s for s in statements if any(shape in s for shape in SCOPE_READS)] == []
+
+
+@pytest.mark.asyncio
+async def test_bug_989_a_reused_alias_rowid_on_a_later_entity_sends_the_declaration_back(store, between_read_and_lock):
+    """The row that took the rowid back sorts after the read's last row, not before it."""
+    last, keeper = await _seed(store, "Last", "Keeper")
+    await _alias(store, last, "Old")
+    await store.commit()
+
+    async def reuse(conn):
+        await conn.execute("DELETE FROM entities WHERE id = ?", (last,))  # its alias goes with it
+        await _alias(conn, keeper, "Reused")
+
+    between_read_and_lock.append(reuse)
+    report = await _declare({"entities": [{"name": "Newcomer", "aliases": ["Reused"]}]})
+    (rowid,) = await store.execute_fetchall(
+        "SELECT rowid FROM entity_aliases WHERE entity_id = ? AND normalized = 'reused'", (keeper,)
+    )
+    assert rowid[0] == 1, "the alias did not take the rowid back, so nothing here tests the reuse"
+    assert [d["item"] for d in report["dropped"]] == ["entities[0].aliases[0]"]
+    assert "another entity" in report["dropped"][0]["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("earlier_alias", [False, True], ids=["no-alias-before", "alias-before"])
+async def test_bug_989_an_alias_added_after_the_read_is_caught_up_past_the_mark(
+    store, between_read_and_lock, earlier_alias
+):
+    """The catch-up reads every alias row past the read's last one, and every row when
+    the read saw none. With an earlier alias, that row's entity id (3) is above the new
+    row's rowid (2), so a bound taken from the wrong field skips the new row."""
+    owner, _, last = await _seed(store, "Owner", "Middle", "Last")
+    if earlier_alias:
+        await _alias(store, last, "Before")
+        await store.commit()
+
+    async def alias(conn):
+        await _alias(conn, owner, "Taken")
+
+    between_read_and_lock.append(alias)
+    report = await _declare({"entities": [{"name": "Other", "aliases": ["Taken"]}]})
+    (rowid,) = await store.execute_fetchall(
+        "SELECT rowid FROM entity_aliases WHERE entity_id = ? AND normalized = 'taken'", (owner,)
+    )
+    assert rowid[0] == (2 if earlier_alias else 1)
+    assert [d["item"] for d in report["dropped"]] == ["entities[0].aliases[0]"]
+    assert "another entity" in report["dropped"][0]["reason"]
+
+
+def test_bug_989_exact_and_names_are_keyword_only():
+    """A flag passed by position is refused, not read as the next parameter."""
+    scope = associations._Scope(AGENT, PROJECT, CHANNEL)
+    ahead = associations._ReadAhead(0, None)
+    with pytest.raises(TypeError):
+        ahead.resolve(None, scope, "name", True)
+    with pytest.raises(TypeError):
+        associations._register_entity(None, scope, "Name", "agent", "2026-12-19T00:00:00+00:00", True)
