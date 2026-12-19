@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:522e8993ef48d61709854abbcd2e32c91a9f4aca -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:73a84fc81b0bd05a8e6f95a87e77d64605720d63 -->
 
 # ローカルサービス
 
@@ -445,6 +445,14 @@ HTTP サーバーは、1 回の要求で複数の書き込みも受け付ける 
 key は記録先のパスのハッシュです。サービスは同じ記録先に 2.7.0a1 が使っていた
 key (パスとバージョンのハッシュ) の `.alive` ファイルも保持します
 ([理由](#which-service-a-client-uses))。
+
+パッケージが作成の途中で作るフォルダもすべて所有者だけの権限になるため、
+新しいアカウントで `~/.cpersona/services/` を作ると、`~/.cpersona` も同様に
+所有者だけの権限になります。すでにあるフォルダは元の権限を保ちます。
+サービスの記録またはダッシュボードの記録先の一覧が `~/.cpersona` に置かれている
+間は、ほかのアカウントから到達できる時に `check_health` がそのフォルダを報告し、
+`file_permissions` 修復で権限を `0700` に絞ります。そこへ書き込むのは
+このパッケージだけだからです。
 
 ## まだ無いもの { #what-is-not-here-yet }
 

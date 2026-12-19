@@ -674,8 +674,11 @@ MAX_METADATA_LENGTH = _parse_int("CPERSONA_MAX_METADATA_LENGTH", 8000)
 # the same 256 the session key carries. agent_id is a key of the same kind:
 # store, archive_episode, update_profile, organize_folders, a declaration through
 # declare_associations and the merge and import targets refuse a longer one
-# (bug-1017, bug-1018). The two history stamps archive_episode keeps take the
-# timestamp bound (bug-1000). These handler bounds are not published in the schemas.
+# (bug-1017, bug-1018), and since bug-1066 every tool's schema publishes the same
+# bound on each agent id, channel and project id it takes, so a read refuses a
+# longer key as a write does.
+# The two history stamps archive_episode keeps take the timestamp bound (bug-1000),
+# which is a handler bound and is not published in the schema.
 MAX_KEY_FIELD_LENGTH = 256
 MAX_TIMESTAMP_LENGTH = 64
 

@@ -37,6 +37,8 @@ async def db(monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", database.DB_PATH)
     monkeypatch.setattr(config, "DASHBOARD", True)
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", True)
+    # bug-1026: served only where people can reach it.
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "https://memory.example.com")
     monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", True)
     session.reset_pauses_for_tests()
     yield conn
@@ -135,6 +137,23 @@ async def test_an_add_without_a_time_is_dated_when_it_was_written(db):
     # and a row without a time is outside every time cue.
     assert row["timestamp"].startswith("20") and "T" in row["timestamp"]
     assert (row["project_id"], row["channel"]) == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_an_add_with_a_time_the_server_cannot_read_is_refused_in_its_place(db):
+    # bug-1065: the route runs the store tool, so it refuses what store refuses,
+    # and the refusal does not stop the operation beside it.
+    response = await _send(
+        _apps()["local"],
+        _request(
+            {"op": "add", "id": "a", "content": "said at 'now'", "timestamp": "now"},
+            {"op": "add", "id": "b", "content": "said at a time", "timestamp": "2025-03-04T05:06:07+00:00"},
+        ),
+    )
+    refused, stored = response.json()["results"]
+    assert refused["result"] == "rejected" and "this server can read" in refused["reason"], refused
+    assert stored["result"] == "stored", stored
+    assert [row["msg_id"] for row in await _rows(db)] == ["b"]
 
 
 @pytest.mark.asyncio

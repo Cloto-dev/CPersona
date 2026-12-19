@@ -646,6 +646,34 @@ async def test_an_outage_before_any_key_is_held_refuses_and_says_so(idp, caplog,
     assert any("OAuth verification degraded" in r.getMessage() for r in caplog.records)
 
 
+class _SilentTimeout(Exception):
+    """A failure whose text is empty, as httpx's timeouts are."""
+
+
+@pytest.mark.asyncio
+async def test_bug_1068_a_fetch_that_fails_without_a_message_is_logged_by_its_kind(idp, caplog):
+    """The outage line says what kind of failure it was.
+
+    In production a key set fetch timed out, and the warning ended at the colon:
+    the exception's text was empty, so the line could not tell a timeout from a
+    refused connection. The kind is named whether or not the text is empty.
+    """
+
+    async def fetch(url):
+        if url == idp.jwks_uri:
+            raise _SilentTimeout()
+        return await idp.fetch(url)
+
+    verifier = _verifier(idp, fetch=fetch)
+    with caplog.at_level("WARNING", logger="cpersona"):
+        assert await verifier.verify_token(idp.mint()) is None
+    lines = [r.getMessage() for r in caplog.records if "could not fetch the key set" in r.getMessage()]
+    assert lines and lines[0].endswith(f"from {idp.jwks_uri}: _SilentTimeout")
+
+    caplog.clear()
+    assert oauth._failure(ConnectionRefusedError(61, "refused")) == "ConnectionRefusedError: [Errno 61] refused"
+
+
 # ---------------------------------------------------------------------------
 # 7. Configuration: the key set override
 # ---------------------------------------------------------------------------

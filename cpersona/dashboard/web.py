@@ -176,14 +176,82 @@ def _err(code: int, message: str) -> tuple[int, dict]:
     return code, {"ok": False, "error": message}
 
 
+#: The data requests that read or draw the whole of what a viewer sees.
+HEAVY_ROUTES = frozenset({"/api/overview", "/api/search", "/api/graph", "/api/map"})
+#: Heavy requests this process computes at once; the others wait for a turn.
+HEAVY_AT_ONCE = 2
+#: How long a heavy request waits for a turn before it is refused with 429.
+HEAVY_WAIT_SECONDS = 15.0
+
+_heavy_turns = threading.BoundedSemaphore(HEAVY_AT_ONCE)
+_flights_lock = threading.Lock()
+# (viewer, route, query) -> the request being answered for it
+_flights: dict[tuple, "_Flight"] = {}
+
+
+class _Flight:
+    """A heavy request being answered, whose answer identical requests share."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: tuple[int, object] | None = None
+        self.error: BaseException | None = None
+
+
 def answer(db_path: str, route: str, q: dict, name: str, scope=None) -> tuple[int, object]:
     """One data request: (status, JSON value). Shared by the loopback server and
     the remote one, so both answer every route the same way.
 
     ``scope`` narrows the connection to one viewer's agents (remote only), and keys
     the caches of computed pictures so they are never shared across viewers.
+
+    bug-1070: a heavy request (``HEAVY_ROUTES``) was computed as often as it was
+    asked, all at once, so a viewer could keep every core of the server busy by
+    asking. Now at most ``HEAVY_AT_ONCE`` are computed at a time in this process, a
+    request that finds no turn within ``HEAVY_WAIT_SECONDS`` is refused, and a
+    request asked again while it is being answered, by the same viewer with the same
+    query, waits for that answer instead of computing its own.
     """
-    key = db_path if scope is None else f"{db_path}#scope={scope.key}"
+    if route not in HEAVY_ROUTES:
+        return _answer(db_path, route, q, name, scope)
+    at = (_viewer(db_path, scope), route, tuple(sorted(q.items())))
+    with _flights_lock:
+        flight = _flights.get(at)
+        leads = flight is None
+        if leads:
+            flight = _flights[at] = _Flight()
+    if not leads:
+        flight.done.wait()
+        if flight.error is not None:
+            raise flight.error
+        return flight.result
+    try:
+        if not _heavy_turns.acquire(timeout=HEAVY_WAIT_SECONDS):
+            flight.result = _err(429, "The dashboard is busy with other large requests; ask again in a moment.")
+        else:
+            try:
+                flight.result = _answer(db_path, route, q, name, scope)
+            finally:
+                _heavy_turns.release()
+    except BaseException as e:
+        flight.error = e
+        raise
+    finally:
+        with _flights_lock:
+            _flights.pop(at, None)
+        flight.done.set()
+    return flight.result
+
+
+def _viewer(db_path: str, scope) -> str:
+    """What names a viewer's view of the store, in the caches and among the requests
+    being answered: the store, and the viewer's scope when it is narrowed."""
+    return db_path if scope is None else f"{db_path}#scope={scope.key}"
+
+
+def _answer(db_path: str, route: str, q: dict, name: str, scope=None) -> tuple[int, object]:
+    """``answer``, computed."""
+    key = _viewer(db_path, scope)
     try:
         path = json.loads(q.get("path") or "[]")
         if not isinstance(path, list):

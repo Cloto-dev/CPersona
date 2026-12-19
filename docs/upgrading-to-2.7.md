@@ -174,6 +174,39 @@ the entities map draw at most 2,000 of the lines agents declared, and give how
 many there are in `lines` ([Dashboard](dashboard.md),
 [the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)).
 
+**The remote dashboard needs a usable public address to be served (2.7.0b1).**
+With `CPERSONA_DASHBOARD_REMOTE=true`, the HTTP transport serves `/dashboard/`
+only when `CPERSONA_DASHBOARD_PUBLIC_URL` is an address `open_dashboard` makes
+links for: https, or plain http at the loopback address and port the server
+listens on. Without one, nobody could open a session on it, yet its prefix was
+let past the bearer check; now it is not served, and the server's log says why
+when it starts. The server still starts, and the read API under `/api/v1/` is
+still served to a caller with the bearer token ([Dashboard](dashboard.md),
+[Configuration](configuration.md)).
+
+**The dashboard computes at most two large requests at a time (2.7.0b1).** The
+overview, a search, a network picture and a map are computed two at a time in a
+server, for every viewer together. One that waits more than 15 seconds for a turn
+is answered `429` (ask again), and the same request asked again by the same
+viewer while it is being answered shares that answer
+([Dashboard](dashboard.md)).
+
+**`store` refuses a time it cannot read (2.7.0b1).** A `timestamp` this server's
+own parser cannot place, such as `now`, a Julian-day number, 30 February or a
+lower-case `z`, used to be stored as it was given and left to `check_health`.
+`store` now answers `result: "rejected"` with a reason that names the form to
+send: an ISO-8601 time, read as UTC when it has no offset. Leaving `timestamp`
+out still stores the time of the write. A restore (`import_memories`) still
+takes such a stamp, so an export comes back as it left
+([Configuration](configuration.md)).
+
+**Every tool takes an agent id, a channel and a project id of at most 256
+characters (2.7.0b1).** The tools that write already refused a longer
+`agent_id`, and `store` and `archive_episode` a longer `channel` or
+`project_id`. Every tool's schema now states the bound on each of them, so a
+read such as `recall` refuses a longer one as a write does, as every tool
+already did for `session_key`.
+
 **`migrate_channel_axis` is removed (2.7.0b1).** It was a one-time repair for
 memories a chat bridge had filed under the channel `discord`, and it let any
 caller with write access re-file or move those memories in bulk. A store that

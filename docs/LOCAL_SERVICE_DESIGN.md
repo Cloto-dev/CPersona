@@ -472,6 +472,13 @@ The key is a hash of the store path. A service also holds the `.alive` file of
 the key 2.7.0a1 used for the same store (a hash of the path and the version)
 ([why](#which-service-a-client-uses)).
 
+Every folder the package creates on the way is owner-only too, so making
+`~/.cpersona/services/` on a new account makes `~/.cpersona` owner-only as well.
+A folder that already exists keeps its mode. While the services' records or the
+dashboard's list of stores are kept in `~/.cpersona`, `check_health` reports that
+folder when other accounts can reach it, and its `file_permissions` repair
+narrows it to `0700`, since only this package writes there.
+
 ## What is not here yet
 
 - **2.7.0b1**: the in-process stdio server and `CPERSONA_LOCAL_SERVICE` are removed,

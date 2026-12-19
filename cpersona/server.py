@@ -1264,7 +1264,7 @@ registry.auto_tool(
             "timestamp": {
                 "type": "string",
                 "maxLength": config.MAX_TIMESTAMP_LENGTH,
-                "description": "ISO-8601 with an offset, e.g. '2026-07-22T12:00:00+00:00'. Default: now.",
+                "description": "ISO-8601 with an offset, e.g. '2026-07-22T12:00:00+00:00'; one this server cannot read is refused. Default: now.",
             },
             "metadata": {
                 "type": "object",
@@ -3328,6 +3328,44 @@ def _dashboard_sign_in(oauth, acl_config, verifier):
     )
 
 
+def _public_address_problem() -> str | None:
+    """Why people cannot reach the remote dashboard at CPERSONA_DASHBOARD_PUBLIC_URL,
+    or None when they can: the checks open_dashboard makes before it gives a link."""
+    url = config.DASHBOARD_PUBLIC_URL
+    if not url:
+        return "CPERSONA_DASHBOARD_PUBLIC_URL is not set"
+    if _misread_address(url):
+        return "CPERSONA_DASHBOARD_PUBLIC_URL names a user or holds a backslash"
+    if not _secure_origin(url):
+        return (
+            "CPERSONA_DASHBOARD_PUBLIC_URL is neither an https address nor the loopback "
+            "address and port this server listens on"
+        )
+    return None
+
+
+def _serves_remote_dashboard() -> bool:
+    """Whether this HTTP server serves the remote dashboard.
+
+    bug-1026: it was mounted, and let past the bearer check, whenever it was turned
+    on, although without a usable public address no link opens a session on it, so
+    nobody could use it while the parts of it that need no session stayed reachable
+    by anyone who reaches the port. It is now served only with such an address; a
+    server without one starts all the same and says why in its log.
+    """
+    if not (config.DASHBOARD and config.DASHBOARD_REMOTE):
+        return False
+    problem = _public_address_problem()
+    if problem is not None:
+        logger.warning(
+            "The remote dashboard is not served: %s. Set it to the https address people "
+            "reach this server at to serve it.",
+            problem,
+        )
+        return False
+    return True
+
+
 def _public_scheme() -> str:
     """The scheme of CPERSONA_DASHBOARD_PUBLIC_URL, in lower case, as a browser reads it."""
     from urllib.parse import urlsplit
@@ -3619,6 +3657,34 @@ def _operations(tools) -> dict[str, _Operation]:
             operations[tool.name] = _Operation(tool.name, tool.name, _gateway_of(tool), tool.inputSchema, summary)
     return operations
 
+
+KEY_ARGUMENTS = ("agent_id", "source_agent_id", "target_agent_id", "channel", "project_id")
+
+
+def _bound_keys(schema: dict) -> None:
+    """Publish the key bound on every agent id, channel and project id ``schema`` takes, at any depth.
+
+    bug-1066: these are keys, and the write paths already refused one past
+    MAX_KEY_FIELD_LENGTH (bug-1017), but only store and archive_episode said so
+    in their schemas: every other tool took an agent id of any length, and the
+    reads took a channel or a project id of any length. The bound is set here,
+    once, rather than in each definition, so a tool added later carries it too;
+    the MCP layer and the write route then refuse a longer key before any
+    handler runs, read or write alike.
+    """
+    for name, prop in (schema.get("properties") or {}).items():
+        if not isinstance(prop, dict):
+            continue
+        if name in KEY_ARGUMENTS and prop.get("type") == "string":
+            prop["maxLength"] = config.MAX_KEY_FIELD_LENGTH
+        _bound_keys(prop)
+    if isinstance(schema.get("items"), dict):
+        _bound_keys(schema["items"])
+
+
+# Before the gateways copy any schema, so their operations carry the bound too.
+for _tool in registry._tools:
+    _bound_keys(_tool.inputSchema)
 
 _OPERATIONS = _operations(registry._tools)
 _TOOLS_BY_NAME = {tool.name: tool for tool in registry._tools}
@@ -4702,7 +4768,7 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
     oauth = _oauth_discovery()
     verifier = _oauth_verifier(oauth, acl_config)
     routes = [Mount("/mcp", app=mcp_endpoint), Mount("/", app=mcp_endpoint)]
-    remote_dashboard = config.DASHBOARD and config.DASHBOARD_REMOTE
+    remote_dashboard = _serves_remote_dashboard()
     write_route = config.HTTP_WRITE_ROUTE
     _dashboard_signing_in = _dashboard_sign_in(oauth, acl_config, verifier)
     ahead = []
@@ -4714,9 +4780,10 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
             Mount(dashboard_remote.PREFIX, app=_remote_dashboard_app(auth_token, _dashboard_signing_in)),
             Route(f"{dashboard_api.PREFIX}/dashboard/link", _remote_dashboard_link, methods=["POST"]),
         ]
-    if remote_dashboard or write_route:
+    if (config.DASHBOARD and config.DASHBOARD_REMOTE) or write_route:
         # The read API, behind the bearer check: a caller reads what the dashboard
-        # would show them. It goes with the dashboard, and with the write route
+        # would show them. It goes with the dashboard's setting, served or not (a
+        # caller with a token reads it at any address), and with the write route
         # (`cpersona import --write --remote`), which reads back the rows it wrote.
         # The write route is its own setting: each of its operations is the tool
         # call the MCP endpoint would take from the same caller, under the same
