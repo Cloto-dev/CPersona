@@ -146,15 +146,20 @@ class _Listing:
         return getattr(os, attr)
 
 
-def test_another_name_of_the_same_file_is_not_its_spelling(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("given", "listed", "spelled"),
+    [("A.DB", ["b.db", "a.db"], "a.db"), ("B.DB", ["a.db", "b.db"], "b.db")],
+)
+def test_another_name_of_the_same_file_is_not_its_spelling(tmp_path, monkeypatch, given, listed, spelled):
     # A hard link is the same file under another name; only a name that differs in
-    # case or Unicode form is the given one spelled otherwise.
+    # case or Unicode form is the given one spelled otherwise. The other name is
+    # listed first, and sorts after the spelling in one case and before it in the other.
     (tmp_path / "a.db").write_bytes(b"")
     os.link(tmp_path / "a.db", tmp_path / "b.db")
     real = os.path.realpath(tmp_path)
     monkeypatch.setattr(service, "_same_file", lambda a, b: True)
-    monkeypatch.setattr(service, "os", _Listing(real, ["b.db", "a.db"]))
-    assert service.canonical_store(str(tmp_path / "A.DB")) == os.path.join(real, "a.db")
+    monkeypatch.setattr(service, "os", _Listing(real, listed))
+    assert service.canonical_store(str(tmp_path / given)) == os.path.join(real, spelled)
 
 
 def test_a_listed_name_is_not_taken_for_a_spelling_that_names_nothing(tmp_path, monkeypatch):
