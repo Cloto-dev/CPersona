@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/design/index.md@blob:97b2fc1d2e79e36a54d6316f84738ba5c2e5fa4c -->
+<!-- i18n-source: docs/design/index.md@blob:36feb2f7d31cd7ccfd72d38e1f8e62c10b85dc59 -->
 
 # 設計と研究 { #design-and-research }
 
@@ -11,7 +11,7 @@
 
 [ロードマップ](../roadmap.md) は、各系の目的、何を破壊し得るか、および計画中の各機能がどの計測済み課題に対処するかを記録しています。対象とするのは、系、ランタイムとスケール、サポートティアの 3 つの軸です。記載されているのは意図であり、提供時期ではありません。出荷済みの内容は [リリースノート](https://github.com/Cloto-dev/cpersona/releases) および [SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md) に記載されています。
 
-2.6 系には専用ページの [Reliable Recall](../RELIABLE_RECALL_2_6.md) があり、1 回の呼び出し内で反復する recall ループ、cue の契約、prior 関数、再構築の終了条件とその件数ウィンドウ、失敗の分類体系、および完了条件を扱っています。[この系の現在状況](../PROGRESS_2_6.md) では、それらの各条件を根拠と照合して追跡しています。その次の系にも専用ページがあり、[Memory Intelligence](../MEMORY_INTELLIGENCE_2_7.md) (2.7) では、訂正と矛盾、時間的状態、根拠重み付き信頼度、保持ポリシー、および recall フィードバックを扱っています。これは設計のみであり、未決定の問いは open として印が付けられています。
+2.6 系には専用ページの [Reliable Recall](../RELIABLE_RECALL_2_6.md) があり、1 回の呼び出し内で反復する recall ループ、cue の契約、prior 関数、再構築の終了条件とその件数ウィンドウ、失敗の分類体系、および完了条件を扱っています。[この系の現在状況](../PROGRESS_2_6.md) では、それらの各条件を根拠と照合して追跡しています。また、[認定記録](../CERTIFICATION_2_6.md) では Stable と認定される前に本番の soak で検証した内容を記載しています。その次の系にも専用ページがあり、[Memory Intelligence](../MEMORY_INTELLIGENCE_2_7.md) (2.7) では、訂正と矛盾、時間的状態、根拠重み付き信頼度、保持ポリシー、および recall フィードバックを扱っています。これは設計のみであり、未決定の問いは open として印が付けられています。
 
 ## プロジェクト標準 { #project-standards }
 
