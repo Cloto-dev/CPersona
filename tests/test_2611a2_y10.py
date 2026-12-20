@@ -394,6 +394,8 @@ def stop_after_validation(monkeypatch):
     unfixed main() fails the test there instead of opening a database and serving.
     """
     monkeypatch.delenv("CPERSONA_ACL_FILE", raising=False)
+    # A server main() starts: stdio is a relay and refused here (2.7.0b1).
+    monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
 
     def _sentinel():
         raise _PastStartupValidation("server.main() went past its configuration checks")
