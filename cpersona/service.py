@@ -11,8 +11,10 @@ Design: ``docs/LOCAL_SERVICE_DESIGN.md``.
 
 What decides which service a client uses
 ----------------------------------------
-The service is keyed by the store (the absolute database path) alone, so one
-service runs for a store whatever the versions of the clients that use it. A relay
+The service is keyed by the store alone, so one service runs for a store whatever
+the versions of the clients that use it. The store is the database file, however a
+client spells its path (:func:`canonical_store`): through a link, or in another case
+on a file system that ignores case, two spellings of one file are one store. A relay
 that finds the service of an older version asks it to stop and starts its own once
 it has let go of the store; one that finds a newer version's service uses it. Two
 versions writing one store at the same time is what the key keeps from happening:
@@ -87,6 +89,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
 
@@ -266,11 +269,57 @@ def _absolute(name: str, value: str) -> str:
 
 
 def store_path(environ: dict[str, str] | None = None) -> str:
-    """The absolute path of the database a client with ``environ`` opens
-    (``:memory:`` and a ``file:`` name as given)."""
+    """The absolute path of the database a client with ``environ`` opens, as the
+    client spells it (``:memory:`` and a ``file:`` name as given)."""
     env = os.environ if environ is None else environ
     path = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
     return path if _not_a_path(path) else os.path.abspath(path)
+
+
+def canonical_store(store: str) -> str:
+    """The one spelling of the database file ``store`` (an absolute path) names,
+    which every client that names that file computes alike: links resolved, each part
+    that exists spelled as its folder lists it, and in the case the system folds to
+    where it ignores case (Windows). A part that does not exist yet stays as given.
+
+    Without it two clients that named one file differently (``/var`` and
+    ``/private/var`` on macOS, ``Data`` and ``data`` on a file system that ignores
+    case) got two keys, two services and two writers on one database.
+    """
+    if _not_a_path(store):
+        return store
+    return os.path.normcase(_as_listed(os.path.realpath(store)))
+
+
+def _as_listed(path: str) -> str:
+    """``path`` with each part that exists spelled as its folder lists it; a part
+    that does not exist, or whose folder cannot be listed, as given."""
+    drive, rest = os.path.splitdrive(path)
+    found = drive + os.sep
+    for part in (part for part in rest.split(os.sep) if part):
+        try:
+            names = os.listdir(found)
+        except OSError:
+            names = []
+        if part not in names:
+            # Another case, or another Unicode form (macOS keeps either), of a name
+            # the folder lists, if it is the same file: not another name for it.
+            here = os.path.join(found, part)
+            same = (n for n in names if _folded(n) == _folded(part) and _same_file(os.path.join(found, n), here))
+            part = next(same, part)
+        found = os.path.join(found, part)
+    return found
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 #: Settings read with a default that is not empty, so that set to "" they are not
@@ -293,7 +342,8 @@ def store_settings(environ: dict[str, str] | None = None) -> dict[str, str]:
         and name not in CONNECTION_SETTINGS
         and (value != "" or name in EMPTY_IS_A_VALUE)
     }
-    settings["CPERSONA_DB_PATH"] = store_path(env)
+    # The file, not its spelling: clients that name one file differently share it.
+    settings["CPERSONA_DB_PATH"] = canonical_store(store_path(env))
     return settings
 
 
@@ -315,7 +365,11 @@ def differing_settings(mine: dict[str, str], theirs: dict[str, str]) -> list[str
 
 
 def service_key(store: str) -> str:
-    return hashlib.sha256(store.encode()).hexdigest()[:16]
+    return _hash(canonical_store(store))
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 #: The released versions whose services were keyed by the store and the version, so
@@ -326,9 +380,27 @@ def service_key(store: str) -> str:
 LEGACY_KEYED_VERSIONS = ("2.7.0a1",)
 
 
+#: The released version whose services were keyed by the store as their client
+#: spelled it, not by the file (:func:`canonical_store`). Where the two differ, a
+#: relay of this version stops that service and a service of this version holds its
+#: lock, as for :data:`LEGACY_KEYED_VERSIONS`.
+SPELLING_KEYED_VERSION = "2.7.0a2"
+
+
+def _legacy(store: str) -> list[tuple[str, str, bool]]:
+    """The keys earlier versions' services had for ``store`` as this client spells
+    it, each with that version and whether its service can prove itself."""
+    keys = [(_hash(f"{store}\0{version}"), version, False) for version in LEGACY_KEYED_VERSIONS]
+    spelled = _hash(store)
+    if spelled != service_key(store):
+        keys.append((spelled, SPELLING_KEYED_VERSION, True))
+    return keys
+
+
 def legacy_keys(store: str) -> list[str]:
-    """The keys the services of :data:`LEGACY_KEYED_VERSIONS` had for ``store``."""
-    return [hashlib.sha256(f"{store}\0{version}".encode()).hexdigest()[:16] for version in LEGACY_KEYED_VERSIONS]
+    """The keys the services of earlier versions had for ``store``
+    (:data:`LEGACY_KEYED_VERSIONS`, :data:`SPELLING_KEYED_VERSION`)."""
+    return [key for key, _, _ in _legacy(store)]
 
 
 def _older(theirs: object, mine: str = __version__) -> bool:
@@ -563,23 +635,24 @@ def _legacy_locked(store: str):
 
 
 def _stop_legacy(key: str, store: str, patient: bool) -> None:
-    """Stop the services :data:`LEGACY_KEYED_VERSIONS` run for ``store``, under
-    :func:`_legacy_locked`, and remove their records.
+    """Stop the services earlier versions run for ``store`` under keys this version
+    no longer uses (:func:`legacy_keys`), under :func:`_legacy_locked`, and remove
+    their records.
 
     A legacy lock held while ``key``'s is held is this scheme's service's own: it
     holds the legacy locks of its store, so none of those services runs.
     """
-    for legacy in legacy_keys(store):
+    for legacy, version, proves in _legacy(store):
         if _liveness_held(legacy):
             if _liveness_held(key):
                 return
             info = _read_info(legacy)
             if info is not None:
-                # 2.7.0a1 cannot prove itself (_replace, proven=False).
-                _ask_to_stop(info["port"], info["token"], proven=False)
+                # 2.7.0a1 cannot prove itself (_replace, proven=False); 2.7.0a2 can.
+                _ask_to_stop(info["port"], info["token"], proven=proves)
             if not _ended(legacy, REPLACE_WAIT_SECS if patient else 0.0):
                 raise ServiceError(
-                    f"a CPersona service of an earlier version (2.7.0a1) is running for {store} (it holds "
+                    f"a CPersona service of an earlier version ({version}) is running for {store} (it holds "
                     f"{alive_path(legacy)}) and has not stopped, so this version did not start its own: two "
                     f"would both write the store. Update every client of the store; to stop it now, "
                     f"{_how_to_end(legacy)}."

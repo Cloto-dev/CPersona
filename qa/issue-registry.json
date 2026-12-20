@@ -15561,7 +15561,7 @@
       "discovered": "2026-12-12T00:00:00Z",
       "version": "2.7.0a1",
       "file": "cpersona/service.py",
-      "pattern": "^    return hashlib\\.sha256\\(store\\.encode\\(\\)\\)\\.hexdigest\\(\\)\\[:16\\]$",
+      "pattern": "^    return _hash\\(canonical_store\\(store\\)\\)$",
       "expected": "present",
       "status": "fixed",
       "category": "concurrency",
@@ -16250,6 +16250,22 @@
       "fix_sketch": "A relay that is its namespace's first process asks its store's service to stop, and waits for it, before it exits, and exits through that step on SIGTERM.",
       "note": "Found by an external review of the plan to remove the in-process stdio path, 2026-12-20, and confirmed by reading the code, the Dockerfile and pid_namespaces(7). SQLite's own recovery keeps committed data; what was lost is the orderly shutdown.",
       "fix_note": "When os.getpid() == 1 (POSIX), run_relay relays under service._stop_on_exit: after its client closes, it posts /api/v1/stop to the store's service and waits up to END_WAIT_SECS for the liveness lock to be let go. While it relays, a SIGTERM handler raises SystemExit, so docker stop takes the same path; the handler before is put back after. The relay keeps using the shared service, so another relay in the container and cpersona import --write still join it. A relay's own service, for a store that is not a path, is ended the same way on SIGTERM. A SIGKILL sent to the container still kills every process in it. tests/test_270b1_own_service.py covers the stop, the SIGTERM path and the handler's restore.",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1074",
+      "summary": "(MEDIUM) Two clients that named one database file differently each got a service of their own, so two services wrote one store. The local service was keyed by the hash of the store's absolute path as the client spelled it, with no link resolved and no case or Unicode form compared: a path through a link (/var and /private/var on macOS), in another case on a file system that ignores case (APFS by default, NTFS), or with a name in another Unicode form (APFS keeps NFC and NFD alike) gave another key, another liveness lock and another service on the same file. The check that refuses a client with other settings did not apply either, since the two services were not the same service.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-20T00:00:00Z",
+      "version": "2.7.0a2",
+      "file": "cpersona/service.py",
+      "pattern": "^    return os\\.path\\.normcase\\(_as_listed\\(os\\.path\\.realpath\\(store\\)\\)\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "concurrency",
+      "fix_sketch": "Key the service, and compare the CPERSONA_DB_PATH setting, by one spelling of the file that every client computes alike: links resolved, each existing part spelled as its folder lists it, and the case the system folds to. Stop a 2.7.0a2 service keyed by the client's own spelling where it differs, and hold its lock.",
+      "note": "Found by an external review of the plan to remove the in-process stdio path, 2026-12-20, and confirmed by reading service.store_path and service.service_key. The list of stores the dashboard reads already matched a store by the file (known_stores.settings_of compares with os.path.samefile), so only the key and the setting needed it.",
+      "fix_note": "service.canonical_store returns os.path.normcase(_as_listed(os.path.realpath(store))) for a store named by a path: realpath resolves links; _as_listed takes, for each part the folder does not list as given, the listed name that folds alike (NFC, then casefold) and is the same file (os.path.samefile), and keeps a part that does not exist or whose folder cannot be listed as given; normcase folds case on Windows. service_key hashes it, and store_settings puts it in CPERSONA_DB_PATH. service._legacy adds the key 2.7.0a2 gave the client's spelling where it differs from the new key: a relay stops that service with proof (2.7.0a2 can prove itself) and a service holds its liveness lock, as for 2.7.0a1. tests/test_270b1_service_key.py covers the spellings and the earlier key; tests/test_local_service.py starts real services for two spellings and for a 2.7.0a2 service under the old key. Not covered: a 2.7.0a2 client whose spelling no client of this version uses, as its service's key is one this version never computes.",
       "fixed_in": "2.7.0b1"
     }
   ]

@@ -14,7 +14,8 @@ and the rules it keeps, are in the [design record](LOCAL_SERVICE_DESIGN.md).
 ## What a client start does
 
 1. The `cpersona` command works out the store: the absolute path of
-   `CPERSONA_DB_PATH`.
+   `CPERSONA_DB_PATH`. Two clients that name one file differently, through a link
+   or in another case where the file system ignores case, name one store.
 2. If a service runs for that store, the command relays the client's messages to
    it over loopback HTTP. If none runs, it starts one in the background and then
    relays.
@@ -96,8 +97,8 @@ moves it), which only the owner can read:
 | `<key>.alive` | held by the service for as long as it runs |
 | `<key>.log` | the service's output, started afresh when it passes 5 MiB at a start |
 
-The key is a hash of the store path. When a service fails to start, or a client
-cannot reach it, the error names the log to read.
+The key is a hash of the store's path as the file is spelled. When a service
+fails to start, or a client cannot reach it, the error names the log to read.
 
 The service picks its own port. Before a client sends the service anything on a
 new connection, the service proves it holds the token in its record, so a program
