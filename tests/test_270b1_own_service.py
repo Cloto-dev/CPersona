@@ -1,10 +1,11 @@
 """A service of a relay's own (cpersona/service.py, ``own_service`` and ``start_own``).
 
 From 2.7.0b1 nothing serves a stdio client in the client's own process. A client
-that cannot share its store's service -- a store not named by a path, or a relay
-that is the first process of a container -- gets a service started for it alone:
-the relay's child, recorded nowhere, stopped by the relay before it exits and
-stopping by itself when the relay is gone. What has to hold:
+that cannot share its store's service -- a store not named by a path -- gets a
+service started for it alone: the relay's child, recorded nowhere, stopped by the
+relay before it exits and stopping by itself when the relay is gone. A relay that
+is the first process of a container uses its store's service, and stops it before
+it exits. What has to hold:
 
 - the decision: which clients get one;
 - it is started with what it needs and records itself nowhere (no record, no lock,
@@ -55,17 +56,17 @@ def _gone(pid: int, within: float = 15.0) -> bool:
 # --- which clients get one ---------------------------------------------------------
 
 
-@pytest.mark.parametrize(("pid", "own"), [(1, True), (2, False), (4242, False)])
-def test_the_first_process_of_a_container_gets_a_service_of_its_own(monkeypatch, pid, own):
-    # docker run -i: the relay is the container's first process, and when it exits
-    # the system kills every other process there at once. A shared service it
-    # started would be killed in the middle of a write instead of stopped.
+@pytest.mark.parametrize(("pid", "first"), [(1, True), (2, False), (4242, False)])
+def test_the_first_process_of_a_container_is_known_by_its_pid_and_shares_its_store_s_service(monkeypatch, pid, first):
+    # docker run -i: the relay is the container's first process. It uses its store's
+    # service like any other relay (another relay in the container can join it), and
+    # stops it before it exits.
     with monkeypatch.context() as m:
         # Only while asked: the test runner reads the process id too.
         m.setattr(service.os, "getpid", lambda: pid)
-        first, decided = service._first_process(), service.own_service({"CPERSONA_DB_PATH": "/data/cpersona.db"})
-    assert first is (os.name != "nt" and own)
-    assert decided is (os.name != "nt" and own)
+        found, decided = service._first_process(), service.own_service({"CPERSONA_DB_PATH": "/data/cpersona.db"})
+    assert found is (os.name != "nt" and first)
+    assert decided is False
 
 
 def test_a_store_not_named_by_a_path_gets_one_wherever_the_relay_runs(monkeypatch):
@@ -291,21 +292,6 @@ def test_two_clients_of_memory_get_two_services_recorded_nowhere(tmp_path):
     assert not (tmp_path / "stores.json").exists()
 
 
-def test_a_service_of_a_container_s_relay_leaves_its_store_unnoted(tmp_path):
-    # A store named by a path, as in a container (the relay is its first process):
-    # the list of stores would send the dashboard to a service nobody else can use.
-    own = service.start_own(_env(tmp_path, CPERSONA_DB_PATH=str(tmp_path / "a.db")))
-    try:
-        port = int(own.service.url.rsplit(":", 1)[1].split("/", 1)[0])
-        assert service.instance(port, own.service.token)["store"] == str(tmp_path / "a.db")
-    finally:
-        own.end()
-    assert own.proc.returncode == 0
-    assert (tmp_path / "a.db").exists()
-    assert not (tmp_path / "svc").exists()
-    assert not (tmp_path / "stores.json").exists()
-
-
 _RELAY = r"""
 import sys
 from cpersona import service
@@ -348,9 +334,7 @@ class _Own:
         self.ended.append(wait)
 
 
-@pytest.mark.parametrize(
-    ("db", "first"), [(":memory:", False), ("file:a.db", False), ("/data/a.db", True)]
-)
+@pytest.mark.parametrize(("db", "first"), [(":memory:", False), ("file:a.db", False), ("file:a.db", True)])
 def test_the_relay_uses_a_service_of_its_own_and_stops_it_before_returning(monkeypatch, caplog, db, first):
     monkeypatch.setenv("CPERSONA_DB_PATH", db)
     monkeypatch.setenv("CPERSONA_LOCAL_SERVICE", "off")
@@ -754,9 +738,22 @@ async def test_main_serves_the_store_s_service_held_and_noted_with_its_settings(
 
 
 @pytest.mark.asyncio
-async def test_main_serves_a_relay_s_own_service_neither_held_nor_noted(monkeypatch):
+async def test_main_serves_a_relay_s_own_service_without_holding_its_store(monkeypatch):
     did = await _drive_main(monkeypatch, "local-service", own=True)
-    assert did == {"held": 0, "noted": [], "served": "local"}
+    assert did == {"held": 0, "noted": [(server.config.DB_PATH, service.store_settings())], "served": "local"}
+
+
+@pytest.mark.parametrize("db", [":memory:", "file:a.db", "file:a.db?mode=memory&cache=shared"])
+def test_a_store_that_is_not_a_path_is_never_noted(tmp_path, monkeypatch, db):
+    from cpersona import known_stores
+
+    monkeypatch.setattr(server.config, "DASHBOARD_STORES", True)
+    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / "stores.json"))
+    known_stores.remember(str(tmp_path / "a.db"), None)
+    assert (tmp_path / "stores.json").exists()
+    (tmp_path / "stores.json").unlink()
+    known_stores.remember(db, {"CPERSONA_DB_PATH": db})
+    assert not (tmp_path / "stores.json").exists()
 
 
 def test_a_service_slow_to_answer_is_asked_again_until_it_does(tmp_path, monkeypatch):
@@ -829,3 +826,108 @@ async def test_a_message_sent_to_the_service_it_replaced_is_told_even_while_the_
     # Sent with the token of the one before: what that one held is gone, and the client is told.
     assert await recover(_Target(current.service.url, "t2"), "t1") == service.OWN_RESTARTED
     assert holder["own"] is current and current.ended == []
+
+
+# --- the first process of a container -----------------------------------------------
+
+
+def _relay_as(monkeypatch, first, during=None):
+    """run_relay to the store's service at port 9, as the first process or not; what it asked."""
+    import signal
+
+    monkeypatch.setenv("CPERSONA_DB_PATH", "/data/a.db")
+    monkeypatch.setattr(service, "_first_process", lambda: first)
+    monkeypatch.setattr(service, "start_own", lambda **kw: pytest.fail("started a service of its own"))
+    found = service.Service("k", "http://127.0.0.1:9/mcp/", "shared", 7, False, 30)
+    monkeypatch.setattr(service, "ensure", lambda **kw: found)
+    did = {"asked": [], "waited": [], "handler": None}
+    monkeypatch.setattr(service, "_ask_to_stop", lambda port, token, proven=True: did["asked"].append((port, token)))
+    monkeypatch.setattr(service, "_ended", lambda key, wait: did["waited"].append((key, wait)) or True)
+
+    async def relay(target, connection, interval):
+        did["handler"] = signal.getsignal(signal.SIGTERM)
+        did["asked_while_relaying"] = list(did["asked"])
+        if during:
+            await during()
+
+    monkeypatch.setattr(service, "_relay", relay)
+    return did
+
+
+def test_a_first_process_relay_stops_the_store_s_service_before_it_exits(monkeypatch):
+    import signal
+
+    def placed_here(*_):
+        pass
+
+    original = signal.signal(signal.SIGTERM, placed_here)
+    try:
+        did = _relay_as(monkeypatch, True)
+        service.run_relay()
+        after = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, original)
+    # Not while it relays: when its client has closed, and then it waits for the stop.
+    assert did["asked_while_relaying"] == [] and did["asked"] == [(9, "shared")]
+    assert did["waited"] == [(service.service_key("/data/a.db"), service.END_WAIT_SECS)]
+    # SIGTERM exits it while it relays, and what was there is put back after.
+    assert did["handler"] is service._exit_when_told and after is placed_here
+
+
+def test_any_other_relay_leaves_the_store_s_service_running(monkeypatch):
+    import signal
+
+    before = signal.getsignal(signal.SIGTERM)
+    did = _relay_as(monkeypatch, False)
+    service.run_relay()
+    assert did["asked"] == [] and did["waited"] == [] and did["handler"] is before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.kill with SIGTERM ends a Windows process at once")
+def test_sigterm_ends_a_first_process_relay_through_its_stop(monkeypatch):
+    import signal
+
+    async def told_to_stop():
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(5)
+        pytest.fail("SIGTERM did not end the relay")
+
+    did = _relay_as(monkeypatch, True, told_to_stop)
+    with pytest.raises(SystemExit) as ended:
+        service.run_relay()
+    assert ended.value.code == 128 + signal.SIGTERM
+    assert did["asked"] == [(9, "shared")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.kill with SIGTERM ends a Windows process at once")
+def test_sigterm_ends_a_first_process_relay_s_own_service_too(monkeypatch):
+    import signal
+
+    monkeypatch.setenv("CPERSONA_DB_PATH", "file:a.db")
+    monkeypatch.setattr(service, "_first_process", lambda: True)
+    own = _Own()
+    monkeypatch.setattr(service, "start_own", lambda **kw: own)
+
+    async def relay(target, connection, interval):
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(5)
+        pytest.fail("SIGTERM did not end the relay")
+
+    monkeypatch.setattr(service, "_relay", relay)
+    with pytest.raises(SystemExit):
+        service.run_relay()
+    # A file: store is on disk: it is stopped, not killed with the namespace.
+    assert own.ended == [service.END_WAIT_SECS]
+
+
+def test_a_relay_whose_store_cannot_be_resolved_does_not_wait_on_it(monkeypatch):
+    did = _relay_as(monkeypatch, True)
+    monkeypatch.setattr(service, "_store_key", lambda: "")
+    service.run_relay()
+    assert did["asked"] == [(9, "shared")] and did["waited"] == []
+
+
+def test_a_store_key_needs_a_working_directory(monkeypatch):
+    monkeypatch.setenv("CPERSONA_DB_PATH", "rel/a.db")
+    monkeypatch.setattr(service.os, "getcwd", lambda: (_ for _ in ()).throw(FileNotFoundError("gone")))
+    assert service._store_key() == ""

@@ -55,13 +55,21 @@ held, and a service that finds it held exits rather than serve.
 
 A service of a relay's own
 --------------------------
-Some clients cannot share a service (:func:`own_service`): a store not named by a
-path, and a relay that is the first process of a container. Such a relay starts a
-service for itself alone (:func:`start_own`), as its child, and stops it before it
-exits. That service is the same server on the same loopback HTTP; it only records
-itself nowhere, tells its relay its port on its output, and stops when its input
-closes. There is no second way of serving a client: up to 2.7.0a2 such clients
-were served in the client's own process.
+A client whose store is not named by a path cannot share a service
+(:func:`own_service`). Its relay starts a service for itself alone
+(:func:`start_own`), as its child, and stops it before it exits. That service is
+the same server on the same loopback HTTP; it only records itself nowhere, tells
+its relay its port on its output, and stops when its input closes. There is no
+second way of serving a client: up to 2.7.0a2 such clients were served in the
+client's own process.
+
+The first process of a container
+--------------------------------
+When the first process of a process namespace exits, the system kills every
+other process in it at once. A relay that is that process (``docker run -i`` with
+no init process) uses its store's service like any other, and stops it before it
+exits -- when its client closes, and when it is told to stop -- so the service is
+not killed in the middle of a write (:func:`_stop_on_exit`).
 """
 
 from __future__ import annotations
@@ -197,6 +205,45 @@ def _first_process() -> bool:
     return os.name != "nt" and os.getpid() == 1
 
 
+def _exit_when_told(signum, _frame) -> None:
+    # The first process of a namespace receives SIGTERM only through a handler:
+    # without one, `docker stop` is ignored until its SIGKILL. Exiting runs the
+    # relay's cleanup, which stops the service first.
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def _stop_on_exit(target, key: str):
+    """For a relay that is the first process of its namespace (:func:`_first_process`),
+    stop the service ``target`` points at, and wait for it, before the relay exits:
+    when its client closes, and when it is told to stop (SIGTERM). Otherwise the
+    system kills that service with the relay, wherever it is in a write. Other
+    relays may use it (``docker exec``); they end with the namespace anyway."""
+    if not _first_process():
+        yield
+        return
+    with _exit_on_sigterm():
+        try:
+            yield
+        finally:
+            if target.url:
+                logger.info("stopping the CPersona service before this relay, the first process here, exits")
+                _ask_to_stop(httpx.URL(target.url).port, target.token)
+                if key and not _ended(key, END_WAIT_SECS):
+                    logger.warning("the CPersona service has not stopped within %.0f s", END_WAIT_SECS)
+
+
+@contextlib.contextmanager
+def _exit_on_sigterm():
+    """Exit on SIGTERM while this runs, so the cleanup around it runs; then put back
+    what was there."""
+    before = signal.signal(signal.SIGTERM, _exit_when_told)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def own_service(environ: dict[str, str] | None = None) -> bool:
     """Whether a relay starts a service of its own instead of using its store's.
 
@@ -205,14 +252,9 @@ def own_service(environ: dict[str, str] | None = None) -> bool:
     each the others' memories and keep them after the clients close. A ``file:``
     name cannot be made absolute without deciding what it names, so two clients
     that open different stores with it could not be told apart.
-
-    And for a relay that is the first process of its namespace: when it exits, the
-    system kills every other process there at once, so a shared service it started
-    would be killed in the middle of whatever it was writing instead of stopped. A
-    service of its own is stopped by the relay before the relay exits.
     """
     env = os.environ if environ is None else environ
-    return _not_a_path(env.get("CPERSONA_DB_PATH") or "") or _first_process()
+    return _not_a_path(env.get("CPERSONA_DB_PATH") or "")
 
 
 def _absolute(name: str, value: str) -> str:
@@ -1132,7 +1174,16 @@ def run_relay() -> None:
     else:
         target.url, target.token = service.url, service.token
         interval = heartbeat_secs(service.idle_minutes)
-    asyncio.run(_relay(target, connection, interval))
+    with _stop_on_exit(target, _store_key()):
+        asyncio.run(_relay(target, connection, interval))
+
+
+def _store_key() -> str:
+    """This relay's store's key, or "" when the working directory to resolve it is gone."""
+    try:
+        return service_key(store_path(dict(os.environ)))
+    except OSError:
+        return ""
 
 
 #: What a request is answered with when the service it was for had stopped and a
@@ -1166,6 +1217,11 @@ def _relay_to_own(connection: str) -> None:
         trust_env=False,
         prove=True,
     )
+    if _first_process():
+        # Ended by the finally below when it is told to stop: a file: store is on disk.
+        exiting = _exit_on_sigterm()
+    else:
+        exiting = contextlib.nullcontext()
     try:
         holder["own"] = start_own(connection=connection)
     except ServiceError as e:
@@ -1174,8 +1230,9 @@ def _relay_to_own(connection: str) -> None:
     else:
         target.url, target.token = holder["own"].service.url, holder["own"].service.token
     try:
-        # No heartbeat: the service does not stop while its relay runs.
-        asyncio.run(_relay(target, connection, None))
+        with exiting:
+            # No heartbeat: the service does not stop while its relay runs.
+            asyncio.run(_relay(target, connection, None))
     finally:
         if "own" in holder:
             holder["own"].end()

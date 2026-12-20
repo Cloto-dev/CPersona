@@ -5821,15 +5821,13 @@ async def main():
         # Note the database for `cpersona dashboard`, which a terminal or a desktop
         # shortcut runs without the MCP client's configuration (known_stores.py).
         # A local service notes the settings it runs with too: the dashboard starts
-        # the service with them when none is running.
-        # A service a relay started for itself alone is not noted: no other client
-        # may use it, and the dashboard would start the store's shared one.
+        # the service with them when none is running. A service a relay started for
+        # itself alone serves a store that is not a path, which is never noted.
         from cpersona import known_stores
 
         transport = config.transport()
         noted = transport == "local-service"
-        if not service.is_own():
-            known_stores.remember(config.DB_PATH, service.store_settings() if noted else None)
+        known_stores.remember(config.DB_PATH, service.store_settings() if noted else None)
 
         if transport == "streamable-http":
             await _run_http_server()
