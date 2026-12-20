@@ -40,8 +40,21 @@ def _env(tmp_path, **extra) -> dict[str, str]:
         "CPERSONA_UPDATE_CHECK": "false",
         "CPERSONA_DASHBOARD_STORES": "true",
         "CPERSONA_DASHBOARD_STORES_PATH": str(tmp_path / "stores.json"),
+        "STAND_IN_ALIVE_WHILE": str(tmp_path / "stand-ins-alive"),
     }
     return env | extra
+
+
+@pytest.fixture(autouse=True)
+def _stand_ins_end_with_the_test(tmp_path):
+    """_STAND_IN, started with _env's settings, watches this file and ends when it is
+    removed at teardown. On Windows, in a virtual environment, the process a relay
+    starts is a launcher with the interpreter as its child, and ending it ends
+    only the launcher."""
+    alive = tmp_path / "stand-ins-alive"
+    alive.touch()
+    yield
+    alive.unlink()
 
 
 def _gone(pid: int, within: float = 15.0) -> bool:
@@ -144,6 +157,14 @@ _STAND_IN = r"""
 import http.server, json, os, sys, threading, time
 from cpersona import service
 from cpersona._vendored_mcp_common import service_proof
+# Ends with the test that started it, when STAND_IN_ALIVE_WHILE is gone (see the fixture).
+alive_while = os.environ.get("STAND_IN_ALIVE_WHILE")
+if alive_while:
+    def end_with_the_test():
+        while os.path.exists(alive_while):
+            time.sleep(0.1)
+        os._exit(0)
+    threading.Thread(target=end_with_the_test, daemon=True).start()
 token = os.environ["CPERSONA_SERVICE_TOKEN"]
 key = os.environ.get("STAND_IN_KEY") or os.environ["CPERSONA_SERVICE_KEY"]
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -524,6 +545,7 @@ def test_its_window_is_hidden_on_windows_only(tmp_path, monkeypatch):
         raise OSError("not started here")
 
     monkeypatch.setattr(service.subprocess, "Popen", popen)
+    monkeypatch.setattr(service, "os", _Os("posix"))
     with pytest.raises(service.ServiceError):
         service.start_own(_env(tmp_path))
     assert seen["creationflags"] == 0
@@ -548,6 +570,7 @@ def test_its_token_carries_32_random_bytes(tmp_path, monkeypatch):
     assert len(seen["env"]["CPERSONA_SERVICE_TOKEN"]) == 43
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not let the working directory of a process be removed")
 def test_a_store_that_cannot_be_made_a_path_is_named_as_given(tmp_path, monkeypatch):
     # With the working directory gone a relative store cannot be made absolute,
     # and the error names the store the client set.
@@ -585,7 +608,13 @@ def _probed(monkeypatch, answer):
         return seen["proc"]
 
     monkeypatch.setattr(service.subprocess, "Popen", popen)
-    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: answer(seen["env"]["CPERSONA_SERVICE_KEY"]))
+    seen["timeouts"] = []
+
+    def probe(port, token, connection, timeout):
+        seen["timeouts"].append(timeout)
+        return answer(seen["env"]["CPERSONA_SERVICE_KEY"])
+
+    monkeypatch.setattr(service, "_probe", probe)
     monkeypatch.setattr(service.Own, "end", lambda self, wait=service.END_WAIT_SECS: ended.append(wait))
     return seen, ended
 
@@ -943,6 +972,91 @@ def test_sigterm_ends_a_first_process_relay_s_own_service_too(monkeypatch):
     assert own.ended == [service.END_WAIT_SECS]
 
 
+# A first-process relay whose service is found at a port nothing listens on: it
+# answers a request with an error, and says when its cleanup asks the service to stop.
+_TOLD_TO_STOP = r"""
+import socket, sys
+from cpersona import entry, service
+
+free = socket.socket()
+free.bind(("127.0.0.1", 0))
+port = free.getsockname()[1]
+free.close()
+service._first_process = lambda: True
+service.ensure = lambda **kw: service.Service("k", f"http://127.0.0.1:{port}/mcp/", "t", 7, False, 30)
+service._ask_to_stop = lambda *a, **k: print("asked the service to stop", file=sys.stderr, flush=True)
+service._ended = lambda key, wait: True
+sys.argv = ["cpersona"]
+entry.run()
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.kill with SIGTERM ends a Windows process at once")
+def test_a_first_process_relay_told_to_stop_with_its_input_open_exits_as_told(tmp_path):
+    # docker stop: SIGTERM while the client still holds the relay's input. The
+    # thread that reads it waits holding the lock of sys.stdin.buffer, and Python's
+    # shutdown aborted on that lock after the cleanup had stopped the service: 133
+    # in a container, -6 (SIGABRT) here.
+    import signal
+
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    with open(tmp_path / "stderr.txt", "w") as err:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _TOLD_TO_STOP],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=err,
+            env=_env(tmp_path, CPERSONA_DB_PATH=str(tmp_path / "a.db")),
+        )
+        try:
+            proc.stdin.write(json.dumps(request).encode() + b"\n")
+            proc.stdin.flush()
+            # Answered, so the reader has gone back to waiting for the next line.
+            assert proc.stdout.readline()
+            time.sleep(0.2)
+            proc.send_signal(signal.SIGTERM)
+            code = proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdin.close()
+            proc.stdout.close()
+    logged = (tmp_path / "stderr.txt").read_text()
+    assert "asked the service to stop" in logged and "Fatal Python error" not in logged, logged[-2000:]
+    assert code == 128 + signal.SIGTERM
+
+
+def _entry_relay_raising(monkeypatch, raised):
+    """entry.run as the stdio entry, with a relay that raises ``raised``; the codes
+    it ended the process with, through os._exit."""
+    from cpersona import entry
+
+    monkeypatch.setattr(sys, "argv", ["cpersona"])
+    monkeypatch.delenv("CPERSONA_TRANSPORT", raising=False)
+
+    def relay():
+        raise raised
+
+    monkeypatch.setattr(service, "run_relay", relay)
+    exited = []
+    monkeypatch.setattr(entry.os, "_exit", exited.append)
+    return entry.run, exited
+
+
+def test_the_entry_ends_a_relay_told_to_stop_with_the_code_it_was_told(monkeypatch):
+    run, exited = _entry_relay_raising(monkeypatch, service.ToldToStop(143))
+    run()
+    assert exited == [143]
+
+
+def test_any_other_exit_of_a_relay_is_left_to_python(monkeypatch):
+    run, exited = _entry_relay_raising(monkeypatch, SystemExit(1))
+    with pytest.raises(SystemExit) as ended:
+        run()
+    assert ended.value.code == 1 and exited == []
+
+
 def test_a_relay_whose_store_cannot_be_resolved_does_not_wait_on_it(monkeypatch):
     did = _relay_as(monkeypatch, True)
     monkeypatch.setattr(service, "_store_key", lambda: "")
@@ -950,6 +1064,7 @@ def test_a_relay_whose_store_cannot_be_resolved_does_not_wait_on_it(monkeypatch)
     assert did["asked"] == [(9, "shared")] and did["waited"] == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not let the working directory of a process be removed")
 def test_a_store_key_needs_a_working_directory(monkeypatch):
     monkeypatch.setenv("CPERSONA_DB_PATH", "rel/a.db")
     monkeypatch.setattr(service.os, "getcwd", lambda: (_ for _ in ()).throw(FileNotFoundError("gone")))
@@ -969,8 +1084,11 @@ class _Clock:
         return getattr(time, attr)
 
 
-def test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_longer(tmp_path, monkeypatch):
-    clock = _Clock(1000.0)
+# A clock read long after boot, and one read just after: the time left is the
+# deadline less the clock, which no other arithmetic of the two gives at both.
+@pytest.mark.parametrize("start", [1000.0, 1.0])
+def test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_longer(tmp_path, monkeypatch, start):
+    clock = _Clock(start)
     monkeypatch.setattr(service, "time", clock)
     monkeypatch.setattr(service, "START_TIMEOUT_SECS", 3.0)
     asked = []
@@ -987,5 +1105,8 @@ def test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_long
     with pytest.raises(service.ServiceError, match="did not answer on port 5"):
         service.start_own(_env(tmp_path))
     seen["proc"].done.set()
-    # The deadline is 1003: asked at 1003, which is not past it, and not after.
-    assert asked == [1000.0, 1001.0, 1002.0, 1003.0] and ended == [0]
+    # The deadline is 3 seconds on: asked then, which is not past it, and not after.
+    assert asked == [start, start + 1, start + 2, start + 3] and ended == [0]
+    # Each time given what is left until the deadline, and never less than the
+    # 2 seconds after which Windows refuses a port nothing listens on.
+    assert seen["timeouts"] == [3.0, service.PROBE_TIMEOUT_SECS, service.PROBE_TIMEOUT_SECS, service.PROBE_TIMEOUT_SECS]

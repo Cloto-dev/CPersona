@@ -16267,6 +16267,38 @@
       "note": "Found by an external review of the plan to remove the in-process stdio path, 2026-12-20, and confirmed by reading service.store_path and service.service_key. The list of stores the dashboard reads already matched a store by the file (known_stores.settings_of compares with os.path.samefile), so only the key and the setting needed it.",
       "fix_note": "service.canonical_store returns os.path.normcase(_as_listed(os.path.realpath(store))) for a store named by a path: realpath resolves links; _as_listed takes, for each part the folder does not list as given, the listed name that folds alike (NFC, then casefold) and is the same file (os.path.samefile), and keeps a part that does not exist or whose folder cannot be listed as given; normcase folds case on Windows. service_key hashes it, and store_settings puts it in CPERSONA_DB_PATH. service._legacy adds the key 2.7.0a2 gave the client's spelling where it differs from the new key: a relay stops that service with proof (2.7.0a2 can prove itself) and a service holds its liveness lock, as for 2.7.0a1. That key is looked at before 2.7.0a1's: a 2.7.0a2 service also holds 2.7.0a1's lock for its spelling with no record under it, so a relay that looked there first found it held with nothing to ask and refused once its wait ran out (found by running a real 2.7.0a2 service on Windows before release); stopping the 2.7.0a2 service through its own record lets go of both. tests/test_270b1_service_key.py covers the spellings and the earlier key; tests/test_local_service.py starts real services for two spellings and for a 2.7.0a2 service under the old key. Not covered: a 2.7.0a2 client whose spelling no client of this version uses, as its service's key is one this version never computes.",
       "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1075",
+      "summary": "(LOW) A relay that is the first process of its container, told to stop by SIGTERM (`docker stop`) while its client still held its input, stopped the store's service and then aborted: the container ended with 133 and 'Fatal Python error: _enter_buffered_busy: could not acquire lock for <_io.BufferedReader name='<stdin>'> at interpreter shutdown, possibly due to daemon threads'. The relay reads its input in a daemon thread that waits for a line holding the lock of sys.stdin.buffer; the SIGTERM handler exits by raising SystemExit, and Python's shutdown closes stdin, waits a second for that lock and aborts. The service had stopped and the store was intact; the exit looked like a crash to anything watching the container.",
+      "severity": "LOW",
+      "discovered": "2026-12-20T00:00:00Z",
+      "version": "2.7.0a2",
+      "file": "cpersona/entry.py",
+      "pattern": "^            os\\._exit\\(told\\.code\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "robustness",
+      "fix_sketch": "End a relay told to stop with os._exit once its cleanup has run, not through Python's shutdown.",
+      "note": "Found by running the image of the development line in a container before release, 2026-12-20: three times out of three, `docker stop -t 20` took 1.3 seconds and ended with 133 while the service's record was removed and the store passed its integrity check. Reproduced outside a container by a relay whose first-process check is replaced, with its input left open: SIGABRT after 1.27 seconds.",
+      "fix_note": "The SIGTERM handler of a first-process relay raises service.ToldToStop, a SystemExit; the cleanup around the relay runs as before (the service is asked to stop and waited for), and entry.run ends the process with os._exit and the code it was told. The relay writes each answer and each log record as it goes, so the shutdown it skips had nothing left to write. tests/test_270b1_own_service.py starts a real relay as a first process, answers one request, sends SIGTERM with its input open and requires exit 143 with no fatal error.",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1076",
+      "summary": "(LOW) On Windows, a relay whose own service (for a store not named by a path, such as :memory:) gave a port nothing listened on reported it only at the start deadline, 60 seconds later. The relay checked the port with a 2-second wait and asked again while the check timed out; Windows refuses a connection to a closed port on 127.0.0.1 only after about 2 seconds (measured 2.02 to 2.04 seconds), so every check timed out, was read as a busy service and was asked again until the deadline. On macOS and Linux the refusal is immediate.",
+      "severity": "LOW",
+      "discovered": "2026-12-20T00:00:00Z",
+      "version": "2.7.0a2",
+      "file": "cpersona/service.py",
+      "pattern": "^            left = max\\(deadline - time\\.monotonic\\(\\), PROBE_TIMEOUT_SECS\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "robustness",
+      "fix_sketch": "Give each check of a relay's own service the time left until the start deadline, and never less than the usual 2 seconds, so a late refusal is seen as a refusal.",
+      "note": "Found by running the local-service tests on Windows 11 before release, 2026-12-20: test_a_service_that_does_not_start_is_ended_and_reported_at_once[port 1] took 31 seconds against its 15-second bound. A connection to a closed port on 127.0.0.1 was refused after 2.02 to 2.04 seconds there, so httpx with a 2.0-second timeout raised ConnectTimeout. The shared service's start asks a second time with a 30-second wait and was not affected the same way. The test file did not run on the Windows CI job.",
+      "fix_note": "start_own gives each probe max(time left until the deadline, PROBE_TIMEOUT_SECS); a refusal after 2 seconds now ends the first probe as absent. The fake-clock test of a slow service requires the timeouts [3.0, 2.0, 2.0, 2.0] for a 3-second deadline, and the Windows CI job now runs tests/test_270b1_own_service.py, where the port-1 case is bounded at 15 seconds.",
+      "fixed_in": "2.7.0b1"
     }
   ]
 }

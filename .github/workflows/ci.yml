@@ -264,7 +264,22 @@ jobs:
         # The thread timeout is named because pytest-timeout's signal method needs SIGALRM; Windows has none.
         run: uv run pytest tests/test_vector_index_rebuild_while_loaded.py tests/test_vector_index_builder.py tests/test_agent_plugin.py tests/test_dashboard_shortcut.py::test_a_block_spanning_lines_runs_in_windows_powershell -q -o timeout_method=thread
       - name: Run the local-service tests
-        run: uv run pytest tests/test_local_service.py -q -o timeout_method=thread
+        run: uv run pytest tests/test_local_service.py tests/test_270b1_own_service.py -q -o timeout_method=thread
+      - name: Nothing the tests started is still running
+        # A service a test started and did not end outlives the tests, here and on
+        # a developer's machine. On Windows a service is started through a launcher
+        # and, in a virtual environment, runs as the child of another launcher, so a
+        # test that ends the process it started may not end the service.
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 20; $i++) {
+            $left = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -match 'cpersona' })
+            if ($left.Count -eq 0) { exit 0 }
+            Start-Sleep -Milliseconds 500
+          }
+          $left | ForEach-Object { "$($_.ProcessId) parent=$($_.ParentProcessId) $(($_.CommandLine -split "`n")[0])" }
+          exit 1
 
   docs-facts:
     # Goal: hand-written numbers in current-state docs (README, the bundled

@@ -1601,25 +1601,35 @@ def no_spawn(monkeypatch):
 
 
 @pytest.fixture
-def stand_in(monkeypatch):
+def stand_in(monkeypatch, tmp_path_factory):
     """Run ``python -c <code>`` as the service and keep each child started, ended at teardown."""
     children = []
     real_spawn = service._spawn
+    # _STAND_IN watches this file and ends when it is removed at teardown. On
+    # Windows the relay starts the service through a launcher that has exited, so
+    # there is no process to end, and the process the launcher started is, in a
+    # virtual environment, another launcher with the interpreter as its child.
+    alive = tmp_path_factory.mktemp("stand-ins") / "alive"
+    alive.touch()
 
     def use(code):
         monkeypatch.setattr(service, "_service_argv", lambda: [sys.executable, "-c", code])
 
     def spawn(env, log):
-        child = real_spawn(env, log)
+        child = real_spawn(env | {"STAND_IN_ALIVE_WHILE": str(alive)}, log)
         children.append(child)
         return child
 
     monkeypatch.setattr(service, "_spawn", spawn)
     yield use, children
+    alive.unlink()
     for child in children:
         if child.proc is not None and child.proc.poll() is None:
-            child.proc.kill()
-            child.proc.wait(5)
+            try:
+                child.proc.wait(2)
+            except subprocess.TimeoutExpired:
+                child.proc.kill()
+                child.proc.wait(5)
 
 
 # A service as far as a relay can tell: it holds the store's liveness lock, listens on
@@ -1634,9 +1644,17 @@ def stand_in(monkeypatch):
 # names more liveness locks it holds for its life, comma-separated, as a service holds
 # those of the keys earlier versions had for its store.
 _STAND_IN = r"""
-import http.server, json, os, sys, threading
+import http.server, json, os, sys, threading, time
 from cpersona import service
 from cpersona._vendored_mcp_common import service_proof
+# Ends with the test that started it, when STAND_IN_ALIVE_WHILE is gone (see the fixture).
+alive_while = os.environ.get("STAND_IN_ALIVE_WHILE")
+if alive_while:
+    def end_with_the_test():
+        while os.path.exists(alive_while):
+            time.sleep(0.1)
+        os._exit(0)
+    threading.Thread(target=end_with_the_test, daemon=True).start()
 key, token = os.environ["CPERSONA_SERVICE_KEY"], os.environ["CPERSONA_SERVICE_TOKEN"]
 held = service.hold_liveness(key)
 if held is None:
