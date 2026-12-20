@@ -1816,6 +1816,58 @@ def test_a_2_7_0a1_service_of_the_store_is_stopped_before_this_version_starts(is
     assert not os.path.exists(service._info_path(legacy))
 
 
+def _spellings(tmp_path):
+    """One store named two ways: through its folder, and through a link to it."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    return str(real / "a.db"), str(tmp_path / "link" / "a.db")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link to a folder needs a privilege on Windows")
+def test_two_spellings_of_one_store_share_its_service(isolated, stand_in, tmp_path):
+    # Up to 2.7.0a2 the key was the spelling: the second client started a second
+    # service, and so a second writer, on the same file.
+    use, children = stand_in
+    use(_STAND_IN)
+    as_is, through_link = _spellings(tmp_path)
+    first = service.ensure(isolated | {"CPERSONA_DB_PATH": through_link})
+    again = service.ensure(isolated | {"CPERSONA_DB_PATH": as_is})
+    assert first.started and (again.started, again.pid, again.url) == (False, first.pid, first.url)
+    assert len(children) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link to a folder needs a privilege on Windows")
+def test_a_2_7_0a2_service_keyed_by_its_client_s_spelling_is_stopped_first(isolated, stand_in, tmp_path, monkeypatch):
+    use, children = stand_in
+    use(_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    as_is, through_link = _spellings(tmp_path)
+    env = isolated | {"CPERSONA_DB_PATH": through_link}
+    fileperms.makedirs_private(service.service_dir())
+    # As 2.7.0a2 keyed it: the hash of the path as the client spelled it.
+    old, token = hashlib.sha256(through_link.encode()).hexdigest()[:16], "a2-token"
+    assert old != service.service_key(through_link)
+    service._spawn(
+        env
+        | {
+            "STAND_IN_VERSION": "2.7.0a2",
+            "CPERSONA_SERVICE_KEY": old,
+            "CPERSONA_SERVICE_TOKEN": token,
+            "CPERSONA_SERVICE_SALT": "s",
+            "CPERSONA_SERVICE_SETTINGS": "{}",
+        },
+        service.log_path(old),
+    )
+    deadline = time.monotonic() + 30
+    while (service._read_info(old) or {}).get("token") != token:
+        assert time.monotonic() < deadline, service._log_tail(old)
+        time.sleep(0.05)
+    new = service.ensure(env)
+    assert new.started and new.key == service.service_key(as_is) and len(children) == 2
+    assert _has_ended(children[0]) and not os.path.exists(service._info_path(old))
+
+
 def test_a_relay_holds_the_2_7_0a1_start_lock_while_it_looks_and_starts(isolated, no_spawn, monkeypatch):
     # A 2.7.0a1 relay takes that lock before it starts its service; held here, none
     # starts one between this relay stopping it and this version's service taking
