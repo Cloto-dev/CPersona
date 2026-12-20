@@ -56,7 +56,8 @@ def test_relative_paths_are_compared_as_the_files_they_name(tmp_path, monkeypatc
     first = service.store_settings(env)
     monkeypatch.chdir(tmp_path / "two")
     second = service.store_settings(env)
-    assert first["CPERSONA_DB_PATH"] == str(tmp_path / "one" / "x.db")
+    # The file it names, spelled as the file is (on Windows in folded case).
+    assert first["CPERSONA_DB_PATH"] == service.canonical_store(str(tmp_path / "one" / "x.db"))
     assert service.differing_settings(first, second) == ["CPERSONA_ACL_FILE", "CPERSONA_DB_PATH"]
 
 
@@ -83,11 +84,21 @@ def test_the_digest_is_keyed_by_the_service_salt():
 
 def test_the_key_names_the_store_and_not_the_version():
     # bug-1040: one key, and so one liveness lock, per store whatever the version.
-    assert service.service_key("/a.db") == hashlib.sha256(b"/a.db").hexdigest()[:16]
-    assert service.service_key("/a.db") != service.service_key("/b.db")
+    store = os.path.abspath("/a.db")
+    spelled = service.canonical_store(store)
+    assert service.service_key(store) == hashlib.sha256(spelled.encode()).hexdigest()[:16]
+    assert service.service_key(store) != service.service_key(os.path.abspath("/b.db"))
     # What 2.7.0a1 computed for the same store, which its relays and services
     # still use: the key named the version too.
-    assert service.legacy_keys("/a.db") == [hashlib.sha256(b"/a.db\x002.7.0a1").hexdigest()[:16]]
+    a1 = hashlib.sha256(f"{store}\0" "2.7.0a1".encode()).hexdigest()[:16]
+    if os.name == "nt":
+        # Windows folds the case, so the key 2.7.0a2 gave this spelling is an
+        # earlier version's as well.
+        assert spelled == store.lower()
+        assert service.legacy_keys(store) == [a1, hashlib.sha256(store.encode()).hexdigest()[:16]]
+    else:
+        assert spelled == store == "/a.db"
+        assert service.legacy_keys(store) == [a1]
 
 
 def test_the_replacement_wait_is_the_one_the_design_doc_promises():
