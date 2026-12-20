@@ -31,7 +31,8 @@ before launches the relay now.
 ## What a stdio launch does
 
 1. Work out the store: the absolute path of `CPERSONA_DB_PATH` (or of the relative
-   default, `data/cpersona.db`, against the client's working directory).
+   default, `data/cpersona.db`, against the client's working directory), spelled
+   as the file is ([which service](#which-service-a-client-uses)).
 2. Under a lock for that store, ask whether a service runs for it: a running
    service holds the store's liveness lock (`<key>.alive`) for its whole life. If
    none does, whatever the record names is not a service, and nothing is sent to
@@ -102,8 +103,20 @@ SIGKILL sent to the container still kills every process in it.
 ## Which service a client uses
 
 A service is keyed by the **store** alone, so one service runs for a store
-whatever the versions of the clients that use it. Which version serves is decided
-by version:
+whatever the versions of the clients that use it.
+
+The store is the database file, not the way a client spells its path. From 2.7.0b1
+the key, and the `CPERSONA_DB_PATH` setting a client is compared on, use one
+spelling that every client of the file computes alike (`canonical_store` in
+`cpersona/service.py`): links resolved, each part that exists spelled as its
+folder lists it (in its case, and in its Unicode form, which macOS keeps either
+way), and in the case the system folds to on Windows. A part that does not exist
+yet stays as given. Up to 2.7.0a2 the key was the path as the client spelled it,
+so two clients that named one file through a link (`/var` and `/private/var` on
+macOS) or in another case on a file system that ignores case got two services,
+and two writers.
+
+Which version serves is decided by version:
 
 - a relay that finds the service of an **older** version asks it to stop, waits
   for it to let go of the store (up to 60 seconds: it finishes the requests it is
@@ -125,6 +138,13 @@ update both versions wrote the store.
 holds the liveness lock a 2.7.0a1 service of its store would hold: a client still on
 2.7.0a1 is refused with an error while the newer service runs, rather than
 starting a second writer. Update every client of a store past 2.7.0a1.
+
+2.7.0a2 keyed the service by the path as its client spelled it. Where that
+spelling is not the file's, a relay of a later version stops the 2.7.0a2 service
+it names, asking with proof, before it starts its own, and a later service holds
+that key's liveness lock too, so a 2.7.0a2 client of the same spelling is refused
+rather than starting a second writer. A 2.7.0a2 client that spells the store in a
+way no client of the later version does is not covered.
 
 The client's **settings** travel with it. Every `CPERSONA_*` and `EMBEDDING_*`
 variable is part of the store's configuration except the few that describe one
@@ -510,9 +530,10 @@ the design was fixed.
 | `<key>.alive` | held by the service for as long as it runs; whether it is held is how a relay tells that a service runs |
 | `<key>.log` | the service's output; started afresh when it passes 5 MB at a start |
 
-The key is a hash of the store path. A service also holds the `.alive` file of
-the key 2.7.0a1 used for the same store (a hash of the path and the version)
-([why](#which-service-a-client-uses)).
+The key is a hash of the store's path as the file is spelled. A service also holds
+the `.alive` file of the key 2.7.0a1 used for the same store (a hash of the path
+and the version), and of the key 2.7.0a2 used for its client's spelling where that
+differs ([why](#which-service-a-client-uses)).
 
 Every folder the package creates on the way is owner-only too, so making
 `~/.cpersona/services/` on a new account makes `~/.cpersona` owner-only as well.

@@ -239,6 +239,15 @@ that service, wherever it was in a write, the moment the container's command
 exited.
 No client's MCP entry changes ([The local service](local-service.md#what-a-client-start-does)).
 
+**Two spellings of one database file share its service (2.7.0b1).** The service
+was keyed by the database path as each client spelled it, so two clients that
+named one file through a link (`/var` and `/private/var` on macOS) or in another
+case on a file system that ignores case each started a service, and both wrote
+the file. The key, and the `CPERSONA_DB_PATH` setting clients are compared on, now
+name the file. A 2.7.0a2 service started under a spelling that is not the file's
+is stopped by the first client of this version that spells the store the same
+way, and is then not started again beside the new service.
+
 ## New commands
 
 | Command | What it does | From |
