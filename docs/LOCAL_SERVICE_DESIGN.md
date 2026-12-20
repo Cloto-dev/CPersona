@@ -1,6 +1,6 @@
 # The local service
 
-- **Status**: 2.7.0a2, and 2.7.0b1 where a section says so. Every stdio launch
+- **Status**: 2.7.0b1. Every stdio launch
   relays to a service. From 2.7.0b1 nothing serves a client in its own process:
   `CPERSONA_LOCAL_SERVICE=off`, which kept the old in-process server up to
   2.7.0a2, is not read, and the clients that cannot share their store's service
