@@ -232,6 +232,14 @@ def test_the_key_2_7_0a2_gave_another_spelling_is_an_earlier_version_s(tmp_path)
     assert service.service_key(canonical) == _hash(canonical)
 
 
+def test_2_7_0a2_s_key_comes_before_every_key_named_by_a_version(tmp_path, monkeypatch):
+    # However many versions keyed their services by the version, 2.7.0a2's key, the
+    # one with a record to ask through, is looked at first.
+    _, through_link = _spellings(tmp_path)
+    monkeypatch.setattr(service, "LEGACY_KEYED_VERSIONS", ("2.7.0a1", "2.7.0a0"))
+    assert [version for _, version, _ in service._legacy(through_link)] == ["2.7.0a2", "2.7.0a1", "2.7.0a0"]
+
+
 @pytest.mark.parametrize("stops", [True, False])
 def test_an_earlier_version_s_service_is_asked_as_it_can_be_and_named(tmp_path, monkeypatch, stops):
     _, through_link = _spellings(tmp_path)
