@@ -2,7 +2,7 @@
 
 > **Applies to: CPersona {{ version_line }}.**
 
-2.7 is in pre-release. 2.7.0a1 and 2.7.0a2 are published, and each change below
+2.7 is in pre-release. 2.7.0a1, 2.7.0a2 and 2.7.0b1 are published, and each change below
 names the pre-release that brought it.
 This page lists what changes for an existing 2.6 install and what to do about it.
 The [support policy](https://github.com/Cloto-dev/CPersona/blob/master/SUPPORT.md)
@@ -18,7 +18,7 @@ exact version.
    choose a pre-release:
 
    ```sh
-   pip install 'cpersona==2.7.0a2'
+   pip install 'cpersona==2.7.0b1'
    pip show cpersona | grep Version
    ```
 
