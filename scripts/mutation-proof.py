@@ -17301,7 +17301,7 @@ MUTATIONS += [
         target='earlier versions — a 2.7.0a2 service under the old spelling is stopped first',
         file='cpersona/service.py',
         find='        keys.append((spelled, SPELLING_KEYED_VERSION, True))\n',
-        replace='',
+        replace='        pass\n',
         breaks="a 2.7.0a2 service keyed by the client's spelling keeps writing beside the new version's",
         expect='test_local_service.py::test_a_2_7_0a2_service_keyed_by_its_client_s_spelling_is_stopped_first',
     ),
