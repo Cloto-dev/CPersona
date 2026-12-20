@@ -325,7 +325,7 @@ def test_it_stops_by_itself_when_its_relay_is_killed(tmp_path):
 
 class _Own:
     def __init__(self, token="t1", url="http://127.0.0.1:9/mcp/", running=False):
-        self.service = service.Service("k", url, token, 7, True, 0)
+        self.service = service.Service("key-m", url, token, 7, True, 0)
         self.ended = []
         # poll(): None while it runs, its exit status once it has exited.
         self.proc = type("P", (), {"poll": staticmethod(lambda: None if running else 0)})()
@@ -782,16 +782,23 @@ def test_a_service_still_slow_at_the_deadline_is_given_up(tmp_path, monkeypatch)
 @pytest.mark.asyncio
 async def test_a_message_its_running_service_refused_goes_to_it_again(monkeypatch):
     holder, recover = _recovery(monkeypatch, [])
-    running = _Own("t1", running=True)
+    running = _Own("token-1", running=True)
     holder["own"] = running
-    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: (service.ANSWERED, {"key": _copy("k")}) if (port, token) == (9, "t1") else pytest.fail((port, token)))
+
+    def probe(port, token, connection, timeout):
+        assert (port, token) == (9, "token-1")
+        return _copy(service.ANSWERED), {"key": _copy("key-m")}
+
+    monkeypatch.setattr(service, "_probe", probe)
     # Nothing ended, nothing started: the store it holds in memory is kept.
-    assert await recover(_Target(running.service.url, "t1"), "t1") is None
+    assert await recover(_Target(running.service.url, "token-1"), _copy("token-1")) is None
     assert holder["own"] is running and running.ended == []
 
 
 @pytest.mark.parametrize(
-    "probed", [(service.ABSENT, None), (service.BUSY, None), (service.ANSWERED, {"key": "another"})], ids=["absent", "busy", "another-key"]
+    "probed",
+    [(service.ABSENT, None), (service.BUSY, None), (service.ANSWERED, {"key": "key-a"}), (service.ANSWERED, {"key": "key-z"})],
+    ids=["absent", "busy", "a-key-before-its-own", "a-key-after-its-own"],
 )
 @pytest.mark.asyncio
 async def test_a_running_service_that_does_not_answer_as_itself_is_started_again(monkeypatch, probed):
@@ -817,21 +824,22 @@ def test_the_store_s_service_never_inherits_the_own_setting(monkeypatch):
     assert seen["CPERSONA_TRANSPORT"] == "local-service" and service.OWN_SETTING not in seen
 
 
+@pytest.mark.parametrize(("now", "before"), [("t2", "t1"), ("t1", "t2")], ids=["after", "before"])
 @pytest.mark.asyncio
-async def test_a_message_sent_to_the_service_it_replaced_is_told_even_while_the_new_one_answers(monkeypatch):
+async def test_a_message_sent_to_the_service_it_replaced_is_told_even_while_the_new_one_answers(monkeypatch, now, before):
     holder, recover = _recovery(monkeypatch, [])
-    current = _Own("t2", "http://127.0.0.1:10/mcp/", running=True)
+    current = _Own(now, "http://127.0.0.1:10/mcp/", running=True)
     holder["own"] = current
-    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: (service.ANSWERED, {"key": "k"}))
+    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: (service.ANSWERED, {"key": "key-m"}))
     # Sent with the token of the one before: what that one held is gone, and the client is told.
-    assert await recover(_Target(current.service.url, "t2"), "t1") == service.OWN_RESTARTED
+    assert await recover(_Target(current.service.url, now), before) == service.OWN_RESTARTED
     assert holder["own"] is current and current.ended == []
 
 
 # --- the first process of a container -----------------------------------------------
 
 
-def _relay_as(monkeypatch, first, during=None):
+def _relay_as(monkeypatch, first, during=None, stopped=True):
     """run_relay to the store's service at port 9, as the first process or not; what it asked."""
     import signal
 
@@ -842,7 +850,7 @@ def _relay_as(monkeypatch, first, during=None):
     monkeypatch.setattr(service, "ensure", lambda **kw: found)
     did = {"asked": [], "waited": [], "handler": None}
     monkeypatch.setattr(service, "_ask_to_stop", lambda port, token, proven=True: did["asked"].append((port, token)))
-    monkeypatch.setattr(service, "_ended", lambda key, wait: did["waited"].append((key, wait)) or True)
+    monkeypatch.setattr(service, "_ended", lambda key, wait: did["waited"].append((key, wait)) or stopped)
 
     async def relay(target, connection, interval):
         did["handler"] = signal.getsignal(signal.SIGTERM)
@@ -872,6 +880,15 @@ def test_a_first_process_relay_stops_the_store_s_service_before_it_exits(monkeyp
     assert did["waited"] == [(service.service_key("/data/a.db"), service.END_WAIT_SECS)]
     # SIGTERM exits it while it relays, and what was there is put back after.
     assert did["handler"] is service._exit_when_told and after is placed_here
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_a_service_that_has_not_stopped_in_time_is_reported(monkeypatch, caplog, stopped):
+    _relay_as(monkeypatch, True, stopped=stopped)
+    with caplog.at_level("WARNING", logger=service.logger.name):
+        service.run_relay()
+    warned = [r for r in caplog.records if "has not stopped" in r.getMessage()]
+    assert len(warned) == (0 if stopped else 1)
 
 
 def test_any_other_relay_leaves_the_store_s_service_running(monkeypatch):
@@ -935,3 +952,38 @@ def test_a_store_key_needs_a_working_directory(monkeypatch):
     monkeypatch.setenv("CPERSONA_DB_PATH", "rel/a.db")
     monkeypatch.setattr(service.os, "getcwd", lambda: (_ for _ in ()).throw(FileNotFoundError("gone")))
     assert service._store_key() == ""
+
+
+class _Clock:
+    """``time`` as service.py sees it, with a monotonic clock the test moves."""
+
+    def __init__(self, now):
+        self.now = now
+
+    def monotonic(self):
+        return self.now
+
+    def __getattr__(self, attr):
+        return getattr(time, attr)
+
+
+def test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_longer(tmp_path, monkeypatch):
+    clock = _Clock(1000.0)
+    monkeypatch.setattr(service, "time", clock)
+    monkeypatch.setattr(service, "START_TIMEOUT_SECS", 3.0)
+    asked = []
+
+    def answer(key):
+        asked.append(clock.now)
+        if len(asked) > 20:
+            pytest.fail("asked long past the deadline")
+        clock.now += 1.0
+        # Not the constant itself: busy is told by its value.
+        return _copy(service.BUSY), None
+
+    seen, ended = _probed(monkeypatch, answer)
+    with pytest.raises(service.ServiceError, match="did not answer on port 5"):
+        service.start_own(_env(tmp_path))
+    seen["proc"].done.set()
+    # The deadline is 1003: asked at 1003, which is not past it, and not after.
+    assert asked == [1000.0, 1001.0, 1002.0, 1003.0] and ended == [0]
