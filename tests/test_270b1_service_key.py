@@ -26,7 +26,10 @@ import pytest
 
 from cpersona import server, service
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="links to folders need a privilege on Windows")
+# The expected spellings here keep case, as POSIX does, and Windows folds it; the rules
+# that differ there (the drive, the folded case) are tested here through a stand-in
+# ``os``. A link to a folder also needs a privilege on Windows.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the expected spellings keep case, which Windows folds")
 
 
 def _spellings(tmp_path):
