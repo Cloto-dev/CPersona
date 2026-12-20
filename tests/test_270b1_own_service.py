@@ -1064,6 +1064,7 @@ def test_a_relay_whose_store_cannot_be_resolved_does_not_wait_on_it(monkeypatch)
     assert did["asked"] == [(9, "shared")] and did["waited"] == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not let the working directory of a process be removed")
 def test_a_store_key_needs_a_working_directory(monkeypatch):
     monkeypatch.setenv("CPERSONA_DB_PATH", "rel/a.db")
     monkeypatch.setattr(service.os, "getcwd", lambda: (_ for _ in ()).throw(FileNotFoundError("gone")))
@@ -1083,8 +1084,11 @@ class _Clock:
         return getattr(time, attr)
 
 
-def test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_longer(tmp_path, monkeypatch):
-    clock = _Clock(1000.0)
+# A clock read long after boot, and one read just after: the time left is the
+# deadline less the clock, which no other arithmetic of the two gives at both.
+@pytest.mark.parametrize("start", [1000.0, 1.0])
+def test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_longer(tmp_path, monkeypatch, start):
+    clock = _Clock(start)
     monkeypatch.setattr(service, "time", clock)
     monkeypatch.setattr(service, "START_TIMEOUT_SECS", 3.0)
     asked = []
@@ -1101,8 +1105,8 @@ def test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_long
     with pytest.raises(service.ServiceError, match="did not answer on port 5"):
         service.start_own(_env(tmp_path))
     seen["proc"].done.set()
-    # The deadline is 1003: asked at 1003, which is not past it, and not after.
-    assert asked == [1000.0, 1001.0, 1002.0, 1003.0] and ended == [0]
+    # The deadline is 3 seconds on: asked then, which is not past it, and not after.
+    assert asked == [start, start + 1, start + 2, start + 3] and ended == [0]
     # Each time given what is left until the deadline, and never less than the
     # 2 seconds after which Windows refuses a port nothing listens on.
     assert seen["timeouts"] == [3.0, service.PROBE_TIMEOUT_SECS, service.PROBE_TIMEOUT_SECS, service.PROBE_TIMEOUT_SECS]
