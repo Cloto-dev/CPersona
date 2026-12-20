@@ -40,8 +40,21 @@ def _env(tmp_path, **extra) -> dict[str, str]:
         "CPERSONA_UPDATE_CHECK": "false",
         "CPERSONA_DASHBOARD_STORES": "true",
         "CPERSONA_DASHBOARD_STORES_PATH": str(tmp_path / "stores.json"),
+        "STAND_IN_ALIVE_WHILE": str(tmp_path / "stand-ins-alive"),
     }
     return env | extra
+
+
+@pytest.fixture(autouse=True)
+def _stand_ins_end_with_the_test(tmp_path):
+    """_STAND_IN, started with _env's settings, watches this file and ends when it is
+    removed at teardown. On Windows, in a virtual environment, the process a relay
+    starts is a launcher with the interpreter as its child, and ending it ends
+    only the launcher."""
+    alive = tmp_path / "stand-ins-alive"
+    alive.touch()
+    yield
+    alive.unlink()
 
 
 def _gone(pid: int, within: float = 15.0) -> bool:
@@ -144,6 +157,14 @@ _STAND_IN = r"""
 import http.server, json, os, sys, threading, time
 from cpersona import service
 from cpersona._vendored_mcp_common import service_proof
+# Ends with the test that started it, when STAND_IN_ALIVE_WHILE is gone (see the fixture).
+alive_while = os.environ.get("STAND_IN_ALIVE_WHILE")
+if alive_while:
+    def end_with_the_test():
+        while os.path.exists(alive_while):
+            time.sleep(0.1)
+        os._exit(0)
+    threading.Thread(target=end_with_the_test, daemon=True).start()
 token = os.environ["CPERSONA_SERVICE_TOKEN"]
 key = os.environ.get("STAND_IN_KEY") or os.environ["CPERSONA_SERVICE_KEY"]
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -524,6 +545,7 @@ def test_its_window_is_hidden_on_windows_only(tmp_path, monkeypatch):
         raise OSError("not started here")
 
     monkeypatch.setattr(service.subprocess, "Popen", popen)
+    monkeypatch.setattr(service, "os", _Os("posix"))
     with pytest.raises(service.ServiceError):
         service.start_own(_env(tmp_path))
     assert seen["creationflags"] == 0
@@ -548,6 +570,7 @@ def test_its_token_carries_32_random_bytes(tmp_path, monkeypatch):
     assert len(seen["env"]["CPERSONA_SERVICE_TOKEN"]) == 43
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not let the working directory of a process be removed")
 def test_a_store_that_cannot_be_made_a_path_is_named_as_given(tmp_path, monkeypatch):
     # With the working directory gone a relative store cannot be made absolute,
     # and the error names the store the client set.
@@ -585,7 +608,13 @@ def _probed(monkeypatch, answer):
         return seen["proc"]
 
     monkeypatch.setattr(service.subprocess, "Popen", popen)
-    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: answer(seen["env"]["CPERSONA_SERVICE_KEY"]))
+    seen["timeouts"] = []
+
+    def probe(port, token, connection, timeout):
+        seen["timeouts"].append(timeout)
+        return answer(seen["env"]["CPERSONA_SERVICE_KEY"])
+
+    monkeypatch.setattr(service, "_probe", probe)
     monkeypatch.setattr(service.Own, "end", lambda self, wait=service.END_WAIT_SECS: ended.append(wait))
     return seen, ended
 
@@ -1074,3 +1103,6 @@ def test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_long
     seen["proc"].done.set()
     # The deadline is 1003: asked at 1003, which is not past it, and not after.
     assert asked == [1000.0, 1001.0, 1002.0, 1003.0] and ended == [0]
+    # Each time given what is left until the deadline, and never less than the
+    # 2 seconds after which Windows refuses a port nothing listens on.
+    assert seen["timeouts"] == [3.0, service.PROBE_TIMEOUT_SECS, service.PROBE_TIMEOUT_SECS, service.PROBE_TIMEOUT_SECS]

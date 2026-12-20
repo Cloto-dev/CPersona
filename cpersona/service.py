@@ -1151,7 +1151,12 @@ def start_own(environ: dict[str, str] | None = None, *, connection: str | None =
         except (ValueError, TypeError, KeyError) as e:
             raise ServiceError(f"a CPersona service for {store} gave no port it listens on: {e}") from None
         while True:
-            state, seen = _probe(port, token, connection, timeout=PROBE_TIMEOUT_SECS)
+            # Given the time left until the deadline, not 2 seconds: on Windows a
+            # port nothing listens on is refused only after about 2 seconds, and a
+            # shorter wait took that for a busy service and asked again until the
+            # deadline before saying the service did not answer.
+            left = max(deadline - time.monotonic(), PROBE_TIMEOUT_SECS)
+            state, seen = _probe(port, token, connection, timeout=left)
             # Not answered in time -- a busy machine -- is asked again until the
             # deadline, as _start does; anything else is the answer.
             if state != BUSY or proc.poll() is not None or time.monotonic() > deadline:

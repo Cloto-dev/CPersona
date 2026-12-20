@@ -17325,6 +17325,26 @@ MUTATIONS += [
         breaks="docker stop ends the container with 133: the entry does not know the relay was told to stop",
         expect='test_270b1_own_service.py::test_a_first_process_relay_told_to_stop_with_its_input_open_exits_as_told',
     ),
+    Mutation(
+        id='M1913',
+        tests=('tests/test_270b1_own_service.py',),
+        target="a relay's own service — each probe is given the time left until the deadline",
+        file='cpersona/service.py',
+        find='            left = max(deadline - time.monotonic(), PROBE_TIMEOUT_SECS)\n',
+        replace='            left = min(deadline - time.monotonic(), PROBE_TIMEOUT_SECS)\n',
+        breaks="on Windows a port nothing listens on is taken for a busy service, and the relay waits until the deadline to say so",
+        expect='test_270b1_own_service.py::test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_longer',
+    ),
+    Mutation(
+        id='M1914',
+        tests=('tests/test_270b1_own_service.py',),
+        target="a relay's own service — a probe near the deadline is still given 2 seconds",
+        file='cpersona/service.py',
+        find='            left = max(deadline - time.monotonic(), PROBE_TIMEOUT_SECS)\n',
+        replace='            left = deadline - time.monotonic()\n',
+        breaks='the last probe before the deadline gives up at once, or is given no time at all',
+        expect='test_270b1_own_service.py::test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_longer',
+    ),
 ]
 
 
