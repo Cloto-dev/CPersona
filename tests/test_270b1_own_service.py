@@ -779,15 +779,17 @@ def test_a_service_still_slow_at_the_deadline_is_given_up(tmp_path, monkeypatch)
     assert ended == [0] and time.monotonic() - started < 10
 
 
+# The state as _probe gives it, and an equal copy: it is told by its value either way.
+@pytest.mark.parametrize("state", [service.ANSWERED, _copy(service.ANSWERED)], ids=["constant", "copy"])
 @pytest.mark.asyncio
-async def test_a_message_its_running_service_refused_goes_to_it_again(monkeypatch):
+async def test_a_message_its_running_service_refused_goes_to_it_again(monkeypatch, state):
     holder, recover = _recovery(monkeypatch, [])
     running = _Own("token-1", running=True)
     holder["own"] = running
 
     def probe(port, token, connection, timeout):
         assert (port, token) == (9, "token-1")
-        return _copy(service.ANSWERED), {"key": _copy("key-m")}
+        return state, {"key": _copy("key-m")}
 
     monkeypatch.setattr(service, "_probe", probe)
     # Nothing ended, nothing started: the store it holds in memory is kept.
