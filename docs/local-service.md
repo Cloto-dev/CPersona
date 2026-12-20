@@ -21,21 +21,20 @@ and the rules it keeps, are in the [design record](LOCAL_SERVICE_DESIGN.md).
 3. The service keeps running when the client that started it exits, so closing
    one editor does not stop the memory of another.
 
-Some clients get a service of their own instead, started for that client alone
-(from 2.7.0b1; until then they were served in the client's own process):
+A client whose store is not named by a path gets a service of its own instead,
+started for that client alone (from 2.7.0b1; until then such a client was served
+in its own process). `:memory:` is private to its client and ends with it, and a
+`file:` name cannot be made the absolute path of one file. Such a service is the
+client's own child. It is recorded nowhere, so `cpersona service list` does not
+show it and no other client joins it. It runs in the client's working directory,
+and it stops when its client exits.
 
-- a client whose store is not named by a path: `:memory:`, which is private to
-  its client and ends with it, or a `file:` name, which cannot be made the
-  absolute path of one file;
-- a client whose `cpersona` is the first process of a container, as with
-  `docker run -i`. When that process exits, the system kills every other process
-  in the container at once, so a shared service would be killed in the middle of
-  a write instead of stopped.
-
-Such a service is the client's own child. It is recorded nowhere, so
-`cpersona service list` does not show it and no other client joins it. It runs
-in the client's working directory, and it stops when its client exits, however
-the client exits.
+A `cpersona` that is the first process of a container, as with `docker run -i`,
+uses its store's service like any other client, so another client in the
+container (`docker exec`) and `cpersona import --write` join it. When that
+process exits, the system kills every other process in the container at once, so
+from 2.7.0b1 it asks the service to stop and waits for it first: when its client
+exits, and when the container is stopped (`docker stop`).
 
 ## Clients of one store share its settings
 

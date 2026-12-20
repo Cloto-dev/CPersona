@@ -233,8 +233,10 @@ path (`:memory:`, or a `file:` name) was served in its own process up to
 2.7.0a2; it now gets a service started for it alone, which stops when the client
 exits. A store held in memory is still private to its client and still ends with
 it. A client whose `cpersona` is the first process of a container
-(`docker run -i`) gets one too: until now the system killed its shared service
-the moment the container's command exited, and now the relay stops it first.
+(`docker run -i`) still uses the store's service, and now stops it before it
+exits, when its client exits and on `docker stop`: until now the system killed
+that service, wherever it was in a write, the moment the container's command
+exited.
 No client's MCP entry changes ([The local service](local-service.md#what-a-client-start-does)).
 
 ## New commands

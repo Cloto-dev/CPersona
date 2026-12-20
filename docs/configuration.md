@@ -222,8 +222,9 @@ From 2.7 a client that launches `cpersona` over stdio is relayed to one server p
 store on the same machine, started on first use and stopped when idle. See
 [the local service](LOCAL_SERVICE_DESIGN.md) for what decides which service a
 client uses and why a client with other settings is refused. A client whose
-store is not named by a path (`:memory:`, or a `file:` name), or whose `cpersona`
-is the first process of a container, gets a service started for it alone
+store is not named by a path (`:memory:`, or a `file:` name) gets a service
+started for it alone, and a `cpersona` that is the first process of a container
+stops its store's service before it exits
 ([the local service](local-service.md#what-a-client-start-does)). Nothing serves
 a client in its own process: `CPERSONA_LOCAL_SERVICE=off`, which did up to
 2.7.0a2, is not read from 2.7.0b1.

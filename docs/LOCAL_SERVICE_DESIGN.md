@@ -57,33 +57,47 @@ small fraction of the server's own start.
 
 ## A service of a client's own
 
-From 2.7.0b1, two kinds of client get a service started for them alone instead of
-the store's (`own_service` in `cpersona/service.py`):
+From 2.7.0b1, a client whose store is not named by a path gets a service started
+for it alone instead of the store's (`own_service` in `cpersona/service.py`).
+`:memory:` is private to its client and ends with it; one service shared by every
+such client would show each the others' memories and keep them after the clients
+close. A `file:` name cannot be made the absolute path of one file: whether
+SQLite reads it as a URI or as a file of that very name depends on how the
+library was built.
 
-- **A store that is not named by a path.** `:memory:` is private to its client
-  and ends with it; one service shared by every such client would show each the
-  others' memories and keep them after the clients close. A `file:` name cannot
-  be made the absolute path of one file: whether SQLite reads it as a URI or as a
-  file of that very name depends on how the library was built.
-- **A relay that is the first process of its namespace**, as the command of a
-  container run without an init process (`docker run -i`). When it exits, the
-  system kills every other process in the namespace at once, so a shared service
-  it started would be killed in the middle of a write instead of stopped.
-
-Such a service is the same server on the same loopback HTTP, with the same token
-and proof; only its life differs. The relay starts it as its own child, not
-detached, in the client's working directory, where a relative `file:` name names
-the same file as it did in the client's process. It records itself nowhere (no
-record, no liveness lock, no note in the dashboard's list of stores), so no other
-client finds it and it needs no writable service directory. It tells its relay
-its port on its output, never stops while idle, and stops when its input closes:
-when the relay closes it before exiting, or when the relay exits however it
-exits, as the system closes the pipe then. If it stops while the client is open,
-the relay starts another and answers the request that failed with what was lost:
-a store held in memory starts empty.
+Such a service is the same server on the same loopback HTTP, proven the same way
+with a token of its own; only its life differs. The relay starts it as its own
+child, not detached, in the client's working directory, where a relative `file:`
+name names the same file as it did in the client's process. It records itself
+nowhere (no record, no liveness lock, no note in the dashboard's list of
+stores), so no other client finds it and it needs no writable service directory.
+It tells its relay its port on its output, never stops while idle, and stops
+when its input closes: when the relay closes it before exiting, or when the
+relay exits however it exits, as the system closes the pipe then. If it stops,
+or no longer answers as itself, while the client is open, the relay starts
+another and answers the request that failed with what was lost: a store held in
+memory starts empty. A request it refuses unread while it runs and answers as
+itself is sent to it again.
 
 Up to 2.7.0a2 such clients were served in the client's own process, a second
 processing path beside the service. That path is gone.
+
+## The first process of a container
+
+When the first process of a process namespace exits, the system kills every other
+process in the namespace at once. A relay that is that process, as the command of
+a container run without an init process (`docker run -i`), uses the store's
+service like any other relay, so another client in the container
+(`docker exec -i <container> cpersona`) and `cpersona import --write` join it.
+Before it exits, it asks that service to stop and waits up to 10 seconds for it
+to let go of the store (`_stop_on_exit` in `cpersona/service.py`): when its
+client closes its input, and when it receives SIGTERM. Without a handler the first
+process of a namespace ignores SIGTERM, and `docker stop` would wait for its
+SIGKILL, which kills the service in the middle of a write; the relay installs one
+only while it relays, and puts back the one before. The service stops for any
+other client in the container too, which ends with the container. A relay's own
+service, for a store that is not a path, is stopped on SIGTERM the same way. A
+SIGKILL sent to the container still kills every process in it.
 
 ## Which service a client uses
 
@@ -517,7 +531,7 @@ narrows it to `0700`, since only this package writes there.
 - **A container that runs `cpersona` under an init process** (`docker run --init`)
   uses the store's shared service, which the system kills when the container's
   command exits, as it did for every container up to 2.7.0a2. Only a relay that
-  is itself the container's first process starts a service of its own.
+  is itself the container's first process stops the service before it exits.
 - Not planned for 2.7: registering the service with the operating system's service
   manager. It starts when a client needs it.
 
@@ -546,5 +560,8 @@ narrows it to `0700`, since only this package writes there.
    starting a service sends nothing to any port until the service has recorded
    itself (`tests/test_service_proof.py`, `tests/test_local_service.py`).
 9. No client is served in its own process. A service of a client's own serves that
-   client alone, is recorded nowhere, and stops when its relay ends, however the
-   relay ends (`tests/test_270b1_own_service.py`).
+   client alone, is recorded nowhere, and stops when its relay ends
+   (`tests/test_270b1_own_service.py`).
+10. A relay that is the first process of its namespace stops its store's service,
+    and waits for it, before it exits: when its client closes, and on SIGTERM
+    (`tests/test_270b1_own_service.py`).
