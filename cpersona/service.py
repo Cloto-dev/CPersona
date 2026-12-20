@@ -389,11 +389,16 @@ SPELLING_KEYED_VERSION = "2.7.0a2"
 
 def _legacy(store: str) -> list[tuple[str, str, bool]]:
     """The keys earlier versions' services had for ``store`` as this client spells
-    it, each with that version and whether its service can prove itself."""
+    it, each with that version and whether its service can prove itself.
+
+    2.7.0a2's comes first: a 2.7.0a2 service also holds the lock 2.7.0a1 had for its
+    spelling, with no record under it, so the 2.7.0a1 key looked at first is held with
+    nothing to ask. Stopping the 2.7.0a2 service through its own record lets go of both.
+    """
     keys = [(_hash(f"{store}\0{version}"), version, False) for version in LEGACY_KEYED_VERSIONS]
     spelled = _hash(store)
     if spelled != service_key(store):
-        keys.append((spelled, SPELLING_KEYED_VERSION, True))
+        keys.insert(0, (spelled, SPELLING_KEYED_VERSION, True))
     return keys
 
 

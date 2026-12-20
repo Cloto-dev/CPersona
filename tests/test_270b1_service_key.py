@@ -221,9 +221,10 @@ def test_the_key_2_7_0a2_gave_another_spelling_is_an_earlier_version_s(tmp_path)
     as_is, through_link = _spellings(tmp_path)
     a1 = (_hash(f"{through_link}\0" "2.7.0a1"), "2.7.0a1", False)
     # Spelled otherwise than the file: 2.7.0a2's key for that spelling, a service
-    # that can prove itself.
-    assert service._legacy(through_link) == [a1, (_hash(through_link), "2.7.0a2", True)]
-    assert service.legacy_keys(through_link) == [a1[0], _hash(through_link)]
+    # that can prove itself. It comes first: a 2.7.0a2 service also holds 2.7.0a1's
+    # lock for its spelling, with no record under it.
+    assert service._legacy(through_link) == [(_hash(through_link), "2.7.0a2", True), a1]
+    assert service.legacy_keys(through_link) == [_hash(through_link), a1[0]]
     # Spelled as the file: 2.7.0a2's key was this version's, and its service is
     # replaced as any older version's is.
     canonical = service.canonical_store(as_is)
@@ -246,15 +247,16 @@ def test_an_earlier_version_s_service_is_asked_as_it_can_be_and_named(tmp_path, 
     monkeypatch.setattr(service, "_ended", lambda key, wait: stops)
     if stops:
         service._stop_legacy("new", through_link, patient=True)
-        # 2.7.0a1 is asked on a connection it cannot prove; 2.7.0a2 proves itself first.
-        assert asked == [(1, False), (2, True)]
+        # 2.7.0a2 first, which proves itself before it is asked; 2.7.0a1 is asked on a
+        # connection it cannot prove.
+        assert asked == [(1, True), (2, False)]
         # Their records go with them: no relay of this version reads them.
         assert not any(os.path.exists(service._info_path(k)) for k in keys)
     else:
-        with pytest.raises(service.ServiceError, match=r"earlier version \(2\.7\.0a1\)"):
+        with pytest.raises(service.ServiceError, match=r"earlier version \(2\.7\.0a2\)"):
             service._stop_legacy("new", through_link, patient=True)
         monkeypatch.setattr(service, "_liveness_held", lambda key: key == keys[1])
-        with pytest.raises(service.ServiceError, match=r"earlier version \(2\.7\.0a2\)"):
+        with pytest.raises(service.ServiceError, match=r"earlier version \(2\.7\.0a1\)"):
             service._stop_legacy("new", through_link, patient=True)
 
 
