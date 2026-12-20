@@ -866,6 +866,9 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
     token, salt = secrets.token_urlsafe(32), secrets.token_hex(16)
     digest = settings_digest(settings, salt)
     child = dict(env)
+    # The store's service is never one of a relay's own, whatever the relay inherited:
+    # one that took itself for that would record nothing and stop at once.
+    child.pop(OWN_SETTING, None)
     child.update(
         {
             "CPERSONA_TRANSPORT": "local-service",
@@ -1007,6 +1010,7 @@ def start_own(environ: dict[str, str] | None = None, *, connection: str | None =
         ports.put(None)
 
     threading.Thread(target=read, name="cpersona-own-service-output", daemon=True).start()
+    deadline = time.monotonic() + START_TIMEOUT_SECS
     try:
         try:
             ready = ports.get(timeout=START_TIMEOUT_SECS)
@@ -1018,7 +1022,12 @@ def start_own(environ: dict[str, str] | None = None, *, connection: str | None =
             port = int(json.loads(ready)["port"])
         except (ValueError, TypeError, KeyError) as e:
             raise ServiceError(f"a CPersona service for {store} gave no port it listens on: {e}") from None
-        state, seen = _probe(port, token, connection, timeout=PROBE_TIMEOUT_SECS)
+        while True:
+            state, seen = _probe(port, token, connection, timeout=PROBE_TIMEOUT_SECS)
+            # Not answered in time -- a busy machine -- is asked again until the
+            # deadline, as _start does; anything else is the answer.
+            if state != BUSY or proc.poll() is not None or time.monotonic() > deadline:
+                break
         if state != ANSWERED or seen is None or seen.get("key") != key:
             raise ServiceError(f"a CPersona service for {store} did not answer on port {port}, the port it gave")
     except BaseException:
@@ -1172,9 +1181,19 @@ def _relay_to_own(connection: str) -> None:
             holder["own"].end()
 
 
+def _answers_as_itself(own: Own, connection: str | None) -> bool:
+    """Whether a service of a relay's own still runs and answers with its key."""
+    if own.proc.poll() is not None:
+        return False
+    state, seen = _probe(httpx.URL(own.service.url).port, own.service.token, connection, timeout=PROBE_TIMEOUT_SECS)
+    return state == ANSWERED and seen is not None and seen.get("key") == own.service.key
+
+
 def _own_recoverer(holder: dict, connection: str):
     """:func:`_recoverer` for a relay with a service of its own: only this relay
-    starts that service, so the one to start again is always the one in ``holder``."""
+    starts that service, so the one to start again is always the one in ``holder``.
+    It is started again only when it has stopped or no longer answers as itself; a
+    message it refused while running goes to it again."""
     import asyncio
 
     lock = asyncio.Lock()
@@ -1184,6 +1203,11 @@ def _own_recoverer(holder: dict, connection: str):
             if sent_with is None and target.url:
                 return None  # another message of this client started it first
             own = holder.get("own")
+            if own is not None and own.service.token == sent_with and await asyncio.to_thread(_answers_as_itself, own, connection):
+                # The message failed on it, yet it runs and answers as itself: the
+                # message goes to it again, as _recoverer sends it to the store's
+                # service it finds. Starting another would lose a store in memory.
+                return None
             if own is None or own.service.token == sent_with:
                 # None, or the service this message failed on: started (again).
                 if own is not None:

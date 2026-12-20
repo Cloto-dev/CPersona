@@ -338,9 +338,11 @@ def test_it_stops_by_itself_when_its_relay_is_killed(tmp_path):
 
 
 class _Own:
-    def __init__(self, token="t1", url="http://127.0.0.1:9/mcp/"):
+    def __init__(self, token="t1", url="http://127.0.0.1:9/mcp/", running=False):
         self.service = service.Service("k", url, token, 7, True, 0)
         self.ended = []
+        # poll(): None while it runs, its exit status once it has exited.
+        self.proc = type("P", (), {"poll": staticmethod(lambda: None if running else 0)})()
 
     def end(self, wait=service.END_WAIT_SECS):
         self.ended.append(wait)
@@ -582,6 +584,9 @@ class _Proc:
         self.stdin = open(os.devnull, "wb")
         self.pid = 99
 
+    def poll(self):
+        return None
+
     def _output(self, port):
         yield (service.READY_PREFIX + json.dumps({"port": port}) + "\n").encode()
         self.done.wait(10)
@@ -624,10 +629,9 @@ def test_a_service_that_answers_with_its_key_is_used(tmp_path, monkeypatch):
         lambda key: (service.ANSWERED, {"key": key + "0"}),
         lambda key: (service.ANSWERED, {"key": key[:-1]}),
         lambda key: (service.ABSENT, {"key": key}),
-        lambda key: (service.BUSY, {"key": key}),
         lambda key: (service.ANSWERED, None),
     ],
-    ids=["a-longer-key", "a-shorter-key", "absent", "busy", "no-answer"],
+    ids=["a-longer-key", "a-shorter-key", "absent", "no-answer"],
 )
 def test_a_service_that_does_not_answer_as_itself_is_ended_at_once(tmp_path, monkeypatch, answer):
     seen, ended = _probed(monkeypatch, answer)
@@ -753,3 +757,75 @@ async def test_main_serves_the_store_s_service_held_and_noted_with_its_settings(
 async def test_main_serves_a_relay_s_own_service_neither_held_nor_noted(monkeypatch):
     did = await _drive_main(monkeypatch, "local-service", own=True)
     assert did == {"held": 0, "noted": [], "served": "local"}
+
+
+def test_a_service_slow_to_answer_is_asked_again_until_it_does(tmp_path, monkeypatch):
+    answers = []
+
+    def answer(key):
+        answers.append(key)
+        return (service.BUSY, {"key": key}) if len(answers) < 3 else (service.ANSWERED, {"key": key})
+
+    seen, ended = _probed(monkeypatch, answer)
+    own = service.start_own(_env(tmp_path))
+    seen["proc"].done.set()
+    assert len(answers) == 3 and own.service.url == "http://127.0.0.1:5/mcp/" and ended == []
+
+
+def test_a_service_still_slow_at_the_deadline_is_given_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.3)
+    seen, ended = _probed(monkeypatch, lambda key: (service.BUSY, {"key": key}))
+    started = time.monotonic()
+    with pytest.raises(service.ServiceError, match="did not answer on port 5"):
+        service.start_own(_env(tmp_path))
+    seen["proc"].done.set()
+    assert ended == [0] and time.monotonic() - started < 10
+
+
+@pytest.mark.asyncio
+async def test_a_message_its_running_service_refused_goes_to_it_again(monkeypatch):
+    holder, recover = _recovery(monkeypatch, [])
+    running = _Own("t1", running=True)
+    holder["own"] = running
+    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: (service.ANSWERED, {"key": _copy("k")}) if (port, token) == (9, "t1") else pytest.fail((port, token)))
+    # Nothing ended, nothing started: the store it holds in memory is kept.
+    assert await recover(_Target(running.service.url, "t1"), "t1") is None
+    assert holder["own"] is running and running.ended == []
+
+
+@pytest.mark.parametrize(
+    "probed", [(service.ABSENT, None), (service.BUSY, None), (service.ANSWERED, {"key": "another"})], ids=["absent", "busy", "another-key"]
+)
+@pytest.mark.asyncio
+async def test_a_running_service_that_does_not_answer_as_itself_is_started_again(monkeypatch, probed):
+    second = _Own("t2", "http://127.0.0.1:10/mcp/")
+    holder, recover = _recovery(monkeypatch, [second])
+    running = _Own("t1", running=True)
+    holder["own"] = running
+    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: probed)
+    assert await recover(_Target(running.service.url, "t1"), "t1") == service.OWN_RESTARTED
+    assert holder["own"] is second and running.ended == [0.0]
+
+
+def test_the_store_s_service_never_inherits_the_own_setting(monkeypatch):
+    seen = {}
+
+    def spawn(child, log):
+        seen.update(child)
+        raise OSError("not started here")
+
+    monkeypatch.setattr(service, "_spawn", spawn)
+    with pytest.raises(service.ServiceError):
+        service._start("k", "/data/a.db", {}, {service.OWN_SETTING: "1", "CPERSONA_DB_PATH": "/data/a.db"}, None)
+    assert seen["CPERSONA_TRANSPORT"] == "local-service" and service.OWN_SETTING not in seen
+
+
+@pytest.mark.asyncio
+async def test_a_message_sent_to_the_service_it_replaced_is_told_even_while_the_new_one_answers(monkeypatch):
+    holder, recover = _recovery(monkeypatch, [])
+    current = _Own("t2", "http://127.0.0.1:10/mcp/", running=True)
+    holder["own"] = current
+    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: (service.ANSWERED, {"key": "k"}))
+    # Sent with the token of the one before: what that one held is gone, and the client is told.
+    assert await recover(_Target(current.service.url, "t2"), "t1") == service.OWN_RESTARTED
+    assert holder["own"] is current and current.ended == []
