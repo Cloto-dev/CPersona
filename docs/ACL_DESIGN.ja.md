@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/ACL_DESIGN.md@blob:741b9dd9b535c923ed1ed683a73a71c9b8cf6ad0 -->
+<!-- i18n-source: docs/ACL_DESIGN.md@blob:4971efe896ea2f5d1b0404e3ea84456d40625d89 -->
 
 # クライアント別ケーパビリティ / ACL 設計
 
@@ -310,6 +310,12 @@ stdio トランスポートには、解決すべき資格情報がありませ�
 `"local"` が無ければ、stdio 呼び出しは権限の無い他の principal と同様に拒否され
 ます。ACL モードを有効にする運用者は、ローカルのものも含め、すべての principal を
 明示的に述べるからです。レガシーモードでは、stdio は現在と同じく無制限です。
+
+2.7 から stdio クライアントはローカルサービス
+([ローカルサービス](LOCAL_SERVICE_DESIGN.md)) へ中継されます。ローカルサービスは
+中継されたすべてのリクエストを `"local"` として処理し、`CPERSONA_ACL_FILE` が
+設定されているのに有効な設定が無いときは、HTTP トランスポートと同様に起動を拒否
+します。
 
 ## 6. ツール分類とエージェントスコープの解決 { #6-tool-classification-and-agent-scope-resolution }
 
