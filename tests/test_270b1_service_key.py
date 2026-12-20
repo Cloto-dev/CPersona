@@ -75,8 +75,8 @@ def test_a_spelling_in_another_case_is_the_file_its_folder_lists(tmp_path, monke
 
 def test_a_name_in_another_unicode_form_is_the_file_its_folder_lists(tmp_path, monkeypatch):
     _ignoring_case(monkeypatch)
-    # "記憶が" with the voiced mark apart (as macOS's Finder once wrote names), and
-    # as one character (as a person types it).
+    # "記憶が" with the voiced mark apart (as HFS+ stored names, and as a copy from it
+    # keeps them), and as one character (as a person types it).
     apart, joined = unicodedata.normalize("NFD", "記憶が"), unicodedata.normalize("NFC", "記憶が")
     assert apart != joined
     (tmp_path / apart).mkdir()
