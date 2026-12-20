@@ -498,3 +498,258 @@ async def test_the_service_stops_once_its_input_closes(monkeypatch):
     os.close(write)
     await asyncio.wait_for(stopped.wait(), 5)
     stdin.close()
+
+
+# --- the same, held line by line in this process ------------------------------------
+#
+# The tests above that start real services see these lines only from a subprocess,
+# and some of the in-process ones passed whatever the line chose. The ones below
+# run each line here and check what it chose.
+
+
+class _Os:
+    """``os`` as service.py sees it, with another ``name`` and ``getpid``. Patched in
+    the module only: os.name itself, changed for the whole process, makes pathlib
+    build Windows paths, which breaks pytest's own reporting."""
+
+    def __init__(self, name, pid=None):
+        self.name, self._pid = name, pid
+
+    def getpid(self):
+        return self._pid if self._pid is not None else os.getpid()
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
+def test_pid_1_on_windows_is_not_the_first_process_of_a_container(monkeypatch):
+    # The name compared by value: one built at run time is not the interned literal.
+    monkeypatch.setattr(service, "os", _Os("".join(["n", "t"]), 1))
+    assert service._first_process() is False
+    monkeypatch.setattr(service, "os", _Os("posix", 1))
+    assert service._first_process() is True
+
+
+def test_its_window_is_hidden_on_windows_only(tmp_path, monkeypatch):
+    seen = {}
+
+    def popen(argv, **kwargs):
+        seen.update(kwargs)
+        raise OSError("not started here")
+
+    monkeypatch.setattr(service.subprocess, "Popen", popen)
+    with pytest.raises(service.ServiceError):
+        service.start_own(_env(tmp_path))
+    assert seen["creationflags"] == 0
+    monkeypatch.setattr(service.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(service, "os", _Os("".join(["n", "t"])))
+    with pytest.raises(service.ServiceError):
+        service.start_own(_env(tmp_path))
+    assert seen["creationflags"] == 0x08000000
+
+
+def test_its_token_carries_32_random_bytes(tmp_path, monkeypatch):
+    seen = {}
+
+    def popen(argv, **kwargs):
+        seen.update(kwargs)
+        raise OSError("not started here")
+
+    monkeypatch.setattr(service.subprocess, "Popen", popen)
+    with pytest.raises(service.ServiceError):
+        service.start_own(_env(tmp_path))
+    # secrets.token_urlsafe(32): 43 characters of base64 with no padding.
+    assert len(seen["env"]["CPERSONA_SERVICE_TOKEN"]) == 43
+
+
+def test_a_store_that_cannot_be_made_a_path_is_named_as_given(tmp_path, monkeypatch):
+    # With the working directory gone a relative store cannot be made absolute,
+    # and the error names the store the client set.
+    monkeypatch.setattr(service.os, "getcwd", lambda: (_ for _ in ()).throw(FileNotFoundError("gone")))
+    monkeypatch.setattr(service.subprocess, "Popen", lambda *a, **k: pytest.fail("started"))
+    with pytest.raises(service.ServiceError, match="for rel/a.db could not be started"):
+        service.start_own(_env(tmp_path, CPERSONA_DB_PATH="rel/a.db"))
+
+
+class _Proc:
+    """A started service as start_own sees it: its output, its input, its pid."""
+
+    def __init__(self, port=5):
+        import threading
+
+        self.done = threading.Event()  # its output stays open until this is set
+        self.stdout = self._output(port)
+        self.stdin = open(os.devnull, "wb")
+        self.pid = 99
+
+    def _output(self, port):
+        yield (service.READY_PREFIX + json.dumps({"port": port}) + "\n").encode()
+        self.done.wait(10)
+
+
+def _probed(monkeypatch, answer):
+    """start_own on a stand-in process whose probe gives ``answer(key)``; the ends asked for."""
+    seen, ended = {}, []
+
+    def popen(argv, **kwargs):
+        seen.update(kwargs, proc=_Proc())
+        return seen["proc"]
+
+    monkeypatch.setattr(service.subprocess, "Popen", popen)
+    monkeypatch.setattr(service, "_probe", lambda port, token, connection, timeout: answer(seen["env"]["CPERSONA_SERVICE_KEY"]))
+    monkeypatch.setattr(service.Own, "end", lambda self, wait=service.END_WAIT_SECS: ended.append(wait))
+    return seen, ended
+
+
+def _copy(s: str) -> str:
+    return "".join(list(s))  # equal, and not the same object
+
+
+def test_a_service_that_answers_with_its_key_is_used(tmp_path, monkeypatch):
+    seen, ended = _probed(monkeypatch, lambda key: (_copy(service.ANSWERED), {"key": _copy(key), "pid": 4242}))
+    own = service.start_own(_env(tmp_path))
+    assert own.service.url == "http://127.0.0.1:5/mcp/" and own.service.pid == 4242
+    assert own.service.token == seen["env"]["CPERSONA_SERVICE_TOKEN"] and ended == []
+    # Its output is read on a thread that does not hold the relay open at exit.
+    import threading
+
+    readers = [t for t in threading.enumerate() if t.name == "cpersona-own-service-output"]
+    seen["proc"].done.set()
+    assert readers and all(t.daemon for t in readers)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda key: (service.ANSWERED, {"key": key + "0"}),
+        lambda key: (service.ANSWERED, {"key": key[:-1]}),
+        lambda key: (service.ABSENT, {"key": key}),
+        lambda key: (service.BUSY, {"key": key}),
+        lambda key: (service.ANSWERED, None),
+    ],
+    ids=["a-longer-key", "a-shorter-key", "absent", "busy", "no-answer"],
+)
+def test_a_service_that_does_not_answer_as_itself_is_ended_at_once(tmp_path, monkeypatch, answer):
+    seen, ended = _probed(monkeypatch, answer)
+    with pytest.raises(service.ServiceError, match="did not answer on port 5"):
+        service.start_own(_env(tmp_path))
+    seen["proc"].done.set()
+    # Ended without waiting: it is not the service this relay started, or not yet.
+    assert ended == [0]
+
+
+def test_the_relay_trusts_no_proxy_and_asks_its_service_to_prove_itself(monkeypatch):
+    monkeypatch.setenv("CPERSONA_DB_PATH", ":memory:")
+    monkeypatch.setattr(service, "start_own", lambda **kw: _Own())
+    relayed = {}
+
+    async def relay(target, connection, interval):
+        relayed.update(trust_env=target.trust_env, prove=target.prove)
+
+    monkeypatch.setattr(service, "_relay", relay)
+    service.run_relay()
+    assert relayed == {"trust_env": False, "prove": True}
+
+
+@pytest.mark.asyncio
+async def test_the_service_a_message_failed_on_is_known_by_its_token_s_value(monkeypatch):
+    first, second = _Own("t1"), _Own("t2", "http://127.0.0.1:10/mcp/")
+    holder, recover = _recovery(monkeypatch, [second])
+    holder["own"] = first
+    assert await recover(_Target(first.service.url, "t1"), _copy("t1")) == service.OWN_RESTARTED
+    assert holder["own"] is second and first.ended == [0.0]
+
+
+@pytest.mark.asyncio
+async def test_a_message_sent_to_an_older_service_starts_none(monkeypatch):
+    # Its token sorts after the current one's: only the same token restarts.
+    holder, recover = _recovery(monkeypatch, [])
+    current = _Own("a")
+    holder["own"] = current
+    assert await recover(_Target(current.service.url, "a"), "b") == service.OWN_RESTARTED
+    assert holder["own"] is current and current.ended == []
+
+
+@pytest.mark.asyncio
+async def test_input_is_read_to_its_end_however_much_comes_first(monkeypatch):
+    import threading
+
+    read, write = os.pipe()
+    stdin = os.fdopen(read, "r")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    stopped = asyncio.Event()
+    server._stop_when_input_ends(stopped.set, asyncio.get_running_loop())
+    try:
+        # More than one read's worth: a reader that stopped after the first would stop here.
+        await asyncio.to_thread(os.write, write, b"x" * 70000)
+        await asyncio.sleep(0.3)
+        assert not stopped.is_set()
+        # A thread that does not hold the service open at exit.
+        reader = [t for t in threading.enumerate() if t.name == "cpersona-relay-input"]
+        assert reader and all(t.daemon for t in reader)
+    finally:
+        os.close(write)  # lets the reader end whatever was asserted
+    await asyncio.wait_for(stopped.wait(), 5)
+    stdin.close()
+
+
+class _Served(Exception):
+    pass
+
+
+async def _drive_main(monkeypatch, transport, own=False):
+    """Run main() up to serving under ``transport``; what it held, noted and served."""
+    from cpersona import known_stores, tasks
+
+    monkeypatch.setenv("CPERSONA_TRANSPORT", transport)
+    monkeypatch.setenv("CPERSONA_AUTH_TOKEN", "t")
+    monkeypatch.setenv("CPERSONA_SERVICE_TOKEN", "s")
+    monkeypatch.delenv("CPERSONA_ACL_FILE", raising=False)
+    if own:
+        monkeypatch.setenv(service.OWN_SETTING, "1")
+    else:
+        monkeypatch.delenv(service.OWN_SETTING, raising=False)
+    did = {"held": 0, "noted": [], "served": None}
+
+    async def nothing():
+        pass
+
+    def held():
+        did["held"] += 1
+
+    def serve(name):
+        async def run():
+            did["served"] = name
+            raise _Served(name)
+
+        return run
+
+    monkeypatch.setattr(server, "init_db", nothing)
+    monkeypatch.setattr(server, "close_db", nothing)
+    monkeypatch.setattr(server, "install_mgp_validation_filter", lambda: None)
+    monkeypatch.setattr(server, "_hold_service_liveness", held)
+    monkeypatch.setattr(known_stores, "remember", lambda path, settings: did["noted"].append((path, settings)))
+    monkeypatch.setattr(server, "_run_http_server", serve("http"))
+    monkeypatch.setattr(server, "_run_local_service", serve("local"))
+    monkeypatch.setattr(tasks, "_task_queue", tasks._task_queue)
+    with pytest.raises(_Served):
+        await server.main()
+    return did
+
+
+@pytest.mark.asyncio
+async def test_main_serves_http_and_notes_the_store_with_no_settings(monkeypatch):
+    did = await _drive_main(monkeypatch, "streamable-http")
+    assert did == {"held": 0, "noted": [(server.config.DB_PATH, None)], "served": "http"}
+
+
+@pytest.mark.asyncio
+async def test_main_serves_the_store_s_service_held_and_noted_with_its_settings(monkeypatch):
+    did = await _drive_main(monkeypatch, "local-service")
+    assert did == {"held": 1, "noted": [(server.config.DB_PATH, service.store_settings())], "served": "local"}
+
+
+@pytest.mark.asyncio
+async def test_main_serves_a_relay_s_own_service_neither_held_nor_noted(monkeypatch):
+    did = await _drive_main(monkeypatch, "local-service", own=True)
+    assert did == {"held": 0, "noted": [], "served": "local"}
