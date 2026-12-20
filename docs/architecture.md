@@ -360,10 +360,7 @@ proof and the dashboard's page carries its token, which only the owner can
 read ([what the service accepts](LOCAL_SERVICE_DESIGN.md#what-the-service-accepts)).
 The dashboard's page is the read-only dashboard, served on that same port
 behind a sign-in of its own, and the `open_dashboard` tool returns a one-time
-link to it, so the tool opens no port. With `CPERSONA_LOCAL_SERVICE=off`, which
-2.7.0b1 removes, there is no service: called, the tool starts the dashboard on
-another free port on the same loopback addresses, behind a token made at each
-start, and the listener runs until the server stops.
+link to it, so the tool opens no port.
 `CPERSONA_DASHBOARD=false` removes the tool. The server is not entirely offline, though. By
 default it makes one *outbound* connection per process start, to `pypi.org`,
 asking for this project's public package index and reading the answer. That is

@@ -14448,7 +14448,7 @@
       "discovered": "2026-12-01T00:00:00Z",
       "version": "2.7.0a1",
       "file": "cpersona/server.py",
-      "pattern": "^                service\\.advertise\\($",
+      "pattern": "^                    service\\.advertise\\($",
       "expected": "present",
       "status": "open",
       "category": "robustness",
@@ -16234,6 +16234,22 @@
       "fix_sketch": "Read each list the newest few hundred at a time with how many there are, the rest on request, and draw a bounded number of declared lines with their total; leave writes unlimited.",
       "note": "Found by a review of the 2.7.0a2 dashboard on 2026-12-18. Writes stay unlimited: the reading side is bounded instead, so the tools' contracts do not change.",
       "fix_note": "dashboard.store gives an entity's mentions and relations and an episode's entities DETAIL_ROWS (500) at a time, newest first, with their totals; `part` and `offset` on the entity and episode routes read the rest, and the page shows how many there are with Show more. dashboard.graph reads and draws at most MAX_LINES (2,000) declared lines in a picture, the mentions of the newest memories first and then the newest relations between the drawn points, and counts every one in `lines`; the entities map reads only the relations between the entities it draws, the newest MAX_LINES, filled with the pairs mentioned together most often. Reverting any bound makes tests/test_270b1_dashboard_lists.py fail.",
+      "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1073",
+      "summary": "(LOW) A relay that is the first process of its container (the stdio launch the getting-started page documents, `docker run -i --rm -e CPERSONA_TRANSPORT=stdio ...`, with the image's `CMD [\"cpersona\"]` and no init process) started the store's shared service detached and exited when its client closed stdin without asking that service to stop. When the first process of a PID namespace exits, the kernel kills every other process in it with SIGKILL (pid_namespaces(7)), so the service was killed wherever it was in a write rather than stopped: no shutdown, no WAL checkpoint, its record left behind. Being the first process, the relay also ignored SIGTERM, since it installed no handler, so `docker stop` waited for its SIGKILL and the service was killed the same way.",
+      "severity": "LOW",
+      "discovered": "2026-12-20T00:00:00Z",
+      "version": "2.7.0a2",
+      "file": "cpersona/service.py",
+      "pattern": "with _stop_on_exit\\(target, _store_key\\(\\)\\):$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "robustness",
+      "fix_sketch": "A relay that is its namespace's first process asks its store's service to stop, and waits for it, before it exits, and exits through that step on SIGTERM.",
+      "note": "Found by an external review of the plan to remove the in-process stdio path, 2026-12-20, and confirmed by reading the code, the Dockerfile and pid_namespaces(7). SQLite's own recovery keeps committed data; what was lost is the orderly shutdown.",
+      "fix_note": "When os.getpid() == 1 (POSIX), run_relay relays under service._stop_on_exit: after its client closes, it posts /api/v1/stop to the store's service and waits up to END_WAIT_SECS for the liveness lock to be let go. While it relays, a SIGTERM handler raises SystemExit, so docker stop takes the same path; the handler before is put back after. The relay keeps using the shared service, so another relay in the container and cpersona import --write still join it. A relay's own service, for a store that is not a path, is ended the same way on SIGTERM. A SIGKILL sent to the container still kills every process in it. tests/test_270b1_own_service.py covers the stop, the SIGTERM path and the handler's restore.",
       "fixed_in": "2.7.0b1"
     }
   ]

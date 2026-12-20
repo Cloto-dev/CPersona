@@ -67,7 +67,7 @@ def test_main_installs_the_mgp_validation_filter():
         "the installer call is missing, or nested inside a conditional"
     )
     install_at = source.index("install_mgp_validation_filter()")
-    transport_at = source.index("stdio_server()")
+    transport_at = source.index("await _run_http_server()")
     assert install_at < transport_at, "the filter must be installed before serving"
 
 

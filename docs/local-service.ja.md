@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/local-service.md@blob:93dd9d6185ef183de45658b9050fd5bc65ddb6c6 -->
+<!-- i18n-source: docs/local-service.md@blob:414d1dc79ce5278c7962eacf561703c55bc07e7b -->
 
 # ローカルサービス { #the-local-service }
 
@@ -17,13 +17,15 @@
 2. そのストア用のサービスが稼働していれば、コマンドはループバック HTTP 経由でクライアントのメッセージをそのサービスへ中継します。稼働していなければ、バックグラウンドでサービスを 1 つ起動してから中継します。
 3. サービスを起動したクライアントが終了してもサービスは稼働を続けるため、1 つのエディタを閉じても別のエディタの記憶は停止しません。
 
-パスで指定されていないストア (`:memory:` または `file:` 形式の名前) は、2.7 より前と同様にクライアント自身のプロセス内で処理されます。
+パスで指定されていないストアを使用するクライアントには、代わりにそのクライアントだけのサービスを起動します (2.7.0b1 以降。それより前はクライアント自身のプロセス内で処理していました)。`:memory:` はそのクライアント専用でクライアントとともに終了し、`file:` 形式の名前は 1 つのファイルの絶対パスにできません。このようなサービスはクライアント自身の子プロセスです。どこにも記録されないため、`cpersona service list` には表示されず、他のクライアントが参加することもありません。クライアントの作業ディレクトリで稼働し、クライアントの終了とともに停止します。
+
+`docker run -i` のようにコンテナの最初のプロセスとなる `cpersona` は、他のクライアントと同様にそのストアのサービスを使用するため、コンテナ内の別のクライアント (`docker exec`) と `cpersona import --write` がそのサービスに参加します。そのプロセスが終了すると、システムはコンテナ内の他のすべてのプロセスを直ちに強制終了します。そのため 2.7.0b1 以降、そのプロセスはクライアントが終了したときとコンテナが停止されたとき (`docker stop`) に、まずサービスに停止を要求し、その停止を待機します。
 
 ## 1 つのストアのクライアント間での設定共有 { #clients-of-one-store-share-its-settings }
 
 サービスは、それを起動したクライアントの設定で稼働します。ストアに関する設定が異なるクライアントは拒否され、送信したすべてのリクエストに対して、異なる設定の名前を示し、その値は決して含まないエラーが返されます。1 つのストアのすべてのクライアントに同じ `CPERSONA_*` および `EMBEDDING_*` の値を設定するか、稼働中のサービスを停止して次のクライアントが自身の設定でサービスを起動するようにしてください ([トラブルシューティング](troubleshooting.md#a-client-is-refused-because-the-service-is-running-with-other-settings))。
 
-1 つの接続に関する次の設定は、クライアント間で異なっていてもかまいません: `CPERSONA_TRANSPORT`、`CPERSONA_REMOTE_URL`、`CPERSONA_AUTH_TOKEN`、`CPERSONA_PROXY_MAX_INFLIGHT`、`CPERSONA_HTTP_HOST`、`CPERSONA_HTTP_PORT`、`CPERSONA_LOCAL_SERVICE`、`CPERSONA_SERVICE_DIR`。
+1 つの接続に関する次の設定は、クライアント間で異なっていてもかまいません: `CPERSONA_TRANSPORT`、`CPERSONA_REMOTE_URL`、`CPERSONA_AUTH_TOKEN`、`CPERSONA_PROXY_MAX_INFLIGHT`、`CPERSONA_HTTP_HOST`、`CPERSONA_HTTP_PORT`、`CPERSONA_SERVICE_DIR`。
 
 ## サービスの一覧表示と停止 { #listing-and-stopping-services }
 
@@ -64,5 +66,5 @@ cpersona service stop KEY      # ask one service to stop
 
 - **ツールに渡す相対パス。** サービスはクライアントの作業ディレクトリではなく、サービスディレクトリで稼働します。`export_memories` または `import_memories` に渡された相対パスの `output_path` または `input_path` はそこで解決されるため、これらのツールには絶対パスを渡してください。
 - **`session_key` を宣言しない呼び出し元**には、以前独自のプロセスを持っていたのと同様に、接続ごとに独自のバケットが割り当てられます。あるクライアントによるキーなしの `pause_persistence` が、別のクライアントの書き込みをスキップすることはありません。
-- **`CPERSONA_LOCAL_SERVICE=off`** は、2.7 より前と同様にクライアント自身のプロセス内でクライアントを処理します。これはプレリリース期間中にサービスの問題を報告するために用意されており、2.7.0b1 で削除されます。
+- **自身のプロセス内で処理されるクライアントはありません**。2.7.0a2 までは、サービスの問題を報告するために `CPERSONA_LOCAL_SERVICE=off` でその動作を行っていました。2.7.0b1 以降、この設定は読み込まれません。この設定を残しているクライアントも他のクライアントと同様に中継され、中継はその設定を無視したことをログに記録します。
 - **別のマシン上のサーバー**はローカルサービスではありません。複数のマシンで 1 つのストアを共有するには、HTTP トランスポートを実行してください ([HTTP 経由での利用](http.md))。

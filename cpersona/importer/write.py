@@ -801,9 +801,8 @@ class ServiceStore(ApiStore):
             # the store's own clients afterwards.
             raise WriteError(
                 f"{db_path} is written through its CPersona service, and the settings that service runs with "
-                "are not known here: either the local service is turned off (CPERSONA_LOCAL_SERVICE=off), or no "
-                "client has used this store through it yet. Open the store once from the client that uses it, "
-                "then run this again."
+                "are not known here: no client has used this store through it yet. Open the store once from "
+                "the client that uses it, then run this again."
             )
 
     def _ask(self, method: str, route: str, **request):

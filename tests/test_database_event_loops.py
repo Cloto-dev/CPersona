@@ -293,7 +293,8 @@ class _Client:
 
 
 async def _drive_main_with_a_queue_that_fails_to_stop(monkeypatch, client):
-    monkeypatch.setenv("CPERSONA_TRANSPORT", "stdio")
+    monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("CPERSONA_AUTH_TOKEN", "t")
 
     async def stop_instead_of_serving():
         raise ValueError("stopped in place of serving")
@@ -309,7 +310,7 @@ async def _drive_main_with_a_queue_that_fails_to_stop(monkeypatch, client):
     async def spy_close_db():
         closed.append(True)
 
-    monkeypatch.setattr(server, "_run_stdio_server", stop_instead_of_serving)
+    monkeypatch.setattr(server, "_run_http_server", stop_instead_of_serving)
     monkeypatch.setattr(server, "init_db", no_db)
     monkeypatch.setattr(server, "close_db", spy_close_db)
     monkeypatch.setattr(server, "install_mgp_validation_filter", lambda: None)
