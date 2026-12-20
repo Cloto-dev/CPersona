@@ -307,6 +307,11 @@ If `"local"` is absent, stdio calls are denied like any ungranted principal. An
 operator who turns ACL mode on states every principal explicitly, the local one
 included. In legacy mode, stdio is unrestricted, as today.
 
+From 2.7 a stdio client is relayed to a local service
+([The local service](LOCAL_SERVICE_DESIGN.md)), which serves every request it is
+relayed as `"local"`, and refuses to start when `CPERSONA_ACL_FILE` is set but no
+configuration is active, as the HTTP transport does.
+
 ## 6. Tool classification and agent-scope resolution
 
 Classification is an explicit table in cpersona code (`ACL_CLASSIFICATION`), not

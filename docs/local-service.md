@@ -21,8 +21,21 @@ and the rules it keeps, are in the [design record](LOCAL_SERVICE_DESIGN.md).
 3. The service keeps running when the client that started it exits, so closing
    one editor does not stop the memory of another.
 
-A store that is not named by a path (`:memory:`, or a `file:` name) is served in
-the client's own process, as before 2.7.
+Some clients get a service of their own instead, started for that client alone
+(from 2.7.0b1; until then they were served in the client's own process):
+
+- a client whose store is not named by a path: `:memory:`, which is private to
+  its client and ends with it, or a `file:` name, which cannot be made the
+  absolute path of one file;
+- a client whose `cpersona` is the first process of a container, as with
+  `docker run -i`. When that process exits, the system kills every other process
+  in the container at once, so a shared service would be killed in the middle of
+  a write instead of stopped.
+
+Such a service is the client's own child. It is recorded nowhere, so
+`cpersona service list` does not show it and no other client joins it. It runs
+in the client's working directory, and it stops when its client exits, however
+the client exits.
 
 ## Clients of one store share its settings
 
@@ -35,8 +48,8 @@ running service so that the next client starts one with its own
 
 The settings that describe one connection may differ between clients:
 `CPERSONA_TRANSPORT`, `CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`,
-`CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT`,
-`CPERSONA_LOCAL_SERVICE` and `CPERSONA_SERVICE_DIR`.
+`CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT` and
+`CPERSONA_SERVICE_DIR`.
 
 ## Listing and stopping services
 
@@ -101,8 +114,9 @@ that takes the port after the service stops receives nothing from the client
 - **A caller that declares no `session_key`** gets a bucket of its own per
   connection, as it had its own process before. One client's keyless
   `pause_persistence` does not skip another client's writes.
-- **`CPERSONA_LOCAL_SERVICE=off`** serves the client in its own process, as
-  before 2.7. It exists for reporting problems with the service during the
-  pre-releases, and 2.7.0b1 removes it.
+- **No client is served in its own process.** `CPERSONA_LOCAL_SERVICE=off` did
+  that up to 2.7.0a2, for reporting problems with the service. From 2.7.0b1 it
+  is not read: a client that still sets it is relayed like any other, and the
+  relay logs that the setting was ignored.
 - **A server on another machine** is not a local service. To share one store
   across machines, run the [HTTP transport](http.md).

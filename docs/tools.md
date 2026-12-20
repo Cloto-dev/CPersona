@@ -202,8 +202,9 @@ The key is compared, never verified, so it partitions keys rather than callers:
 anyone sending the same string shares the pause.
 
 Without the key, the pause applies to the bucket that every keyless caller shares
-(`scope: "process"`). Under stdio, where the client owns its own process, that
-bucket is the session. On a streamable-HTTP deployment one process serves every
+(`scope: "process"`). Under stdio each client's keyless calls have a bucket of
+their own, that of the client's connection to its local service, so that bucket
+is the session. On a streamable-HTTP deployment one process serves every
 client, so a keyless pause silences writes for every other keyless session —
 and those sessions are not told.
 

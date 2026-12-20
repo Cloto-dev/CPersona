@@ -50,7 +50,6 @@ async def _schema():
 @pytest.fixture(autouse=True)
 def _fresh(tmp_path, monkeypatch):
     monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / "stores.json"))
-    monkeypatch.setenv("CPERSONA_LOCAL_SERVICE", "off")
     monkeypatch.setattr(config, "DASHBOARD_SESSION_KEY", "")
     remote.clear()
     yield

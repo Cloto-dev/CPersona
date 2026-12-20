@@ -61,8 +61,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   that come after it until it stops. The settings include API keys, so the list is
   used only when it is your own private file; otherwise the dashboard stops and
   says how to fix it (`chmod 600`). With no settings noted (no AI app has used the
-  store through its service yet), or with `CPERSONA_LOCAL_SERVICE=off`, it starts
-  no service: `cpersona dashboard` serves the page itself, reading the file
+  store through its service yet), it starts no service: `cpersona dashboard`
+  serves the page itself, reading the file
   read-only, until Ctrl-C, at an address that carries a token made for that start
   after `#t=` in place of the sign-in.
 - **A shortcut, and an app**: `cpersona dashboard --install-shortcut` makes a

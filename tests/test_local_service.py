@@ -115,22 +115,18 @@ def test_only_a_readable_older_version_is_replaced(theirs, mine, older):
     assert service._older(theirs, mine) is older
 
 
-@pytest.mark.parametrize(("value", "on"), [("", True), ("on", True), ("off", False), ("OFF", False), ("0", False), ("false", False)])
-def test_the_in_process_escape(monkeypatch, value, on):
-    monkeypatch.setenv("CPERSONA_LOCAL_SERVICE", value)
-    assert service.enabled() is on
-
-
 @pytest.mark.parametrize("name", [":memory:", "file:x.db", "file:x.db?mode=rwc"])
-def test_a_store_that_is_not_a_path_is_kept_as_given_and_served_in_process(tmp_path, monkeypatch, name):
+def test_a_store_that_is_not_a_path_is_kept_as_given_and_gets_a_service_of_its_own(tmp_path, monkeypatch, name):
     # Not <cwd>/:memory:, and not a file: name turned into a path. A private
     # in-memory store shared by every client would show each the others' memories.
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(service, "_first_process", lambda: False)
     assert service.store_path({"CPERSONA_DB_PATH": name}) == name
     assert service.store_settings({"CPERSONA_DB_PATH": name})["CPERSONA_DB_PATH"] == name
-    assert service.enabled({"CPERSONA_DB_PATH": name}) is False
-    assert service.enabled({"CPERSONA_DB_PATH": "x.db"}) is True
-    assert service.enabled({}) is True
+    assert service.own_service({"CPERSONA_DB_PATH": name}) is True
+    assert service.own_service({"CPERSONA_DB_PATH": "x.db"}) is False
+    assert service.own_service({"CPERSONA_DB_PATH": "memory.db"}) is False
+    assert service.own_service({}) is False
 
 
 def test_an_empty_setting_is_the_setting_unset(tmp_path):
@@ -1099,10 +1095,12 @@ async def test_a_failed_recovery_tells_the_client_why(monkeypatch):
     [
         ({}, "relay"),
         ({"CPERSONA_TRANSPORT": "stdio"}, "relay"),
-        ({"CPERSONA_LOCAL_SERVICE": "off"}, "serve"),
+        # 2.7.0b1: no longer read; the client is relayed all the same.
+        ({"CPERSONA_LOCAL_SERVICE": "off"}, "relay"),
         ({"CPERSONA_TRANSPORT": "streamable-http"}, "serve"),
         ({"CPERSONA_TRANSPORT": "local-service"}, "serve"),
-        ({"CPERSONA_DB_PATH": ":memory:"}, "serve"),
+        # Relayed too, to a service of its own (test_270b1_own_service.py).
+        ({"CPERSONA_DB_PATH": ":memory:"}, "relay"),
     ],
 )
 def test_the_command_relays_only_a_stdio_launch(monkeypatch, env, expected):
@@ -1119,7 +1117,9 @@ def test_the_command_relays_only_a_stdio_launch(monkeypatch, env, expected):
 
 
 @pytest.mark.parametrize("launch", ["server.py", "python -m cpersona"])
-@pytest.mark.parametrize(("env", "expected"), [({}, "relay"), ({"CPERSONA_LOCAL_SERVICE": "off"}, "serve")])
+@pytest.mark.parametrize(
+    ("env", "expected"), [({}, "relay"), ({"CPERSONA_LOCAL_SERVICE": "off"}, "relay"), ({"CPERSONA_TRANSPORT": "streamable-http"}, "serve")]
+)
 def test_every_documented_launch_makes_the_command_s_choice(monkeypatch, launch, env, expected):
     """A git-clone install starts ``python server.py`` from the repository root, and
     ``python -m cpersona`` is the other documented launch. Both must make the choice

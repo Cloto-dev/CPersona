@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 import webbrowser
 from collections.abc import Callable
@@ -36,7 +37,6 @@ from typing import NamedTuple
 from urllib.parse import urlparse
 
 import jsonschema
-from mcp.server.stdio import stdio_server
 from mcp.types import ListToolsRequest, ServerResult, ToolAnnotations
 from pydantic import AnyHttpUrl, ValidationError
 from starlette.requests import ClientDisconnect, Request
@@ -5295,14 +5295,28 @@ async def _run_local_service():
     holds the port between being told it and listening there. The record is removed as it
     ends. A service that cannot record itself does not serve: no relay would
     find it, and the next would start a second writer on the store.
+
+    A service a relay started for itself alone (service.is_own) records itself
+    nowhere: it tells its relay the port on its output, and stops when its input
+    closes, which is when its relay closes it or exits.
     """
     import contextlib
     from collections.abc import AsyncIterator
 
     from starlette.applications import Starlette
 
+    if os.environ.get("CPERSONA_ACL_FILE", "") and not acl.is_active():
+        # The invariant the HTTP transport keeps (and the in-process stdio server
+        # kept, review finding on PR #112): the operator asked for ACL mode but
+        # nothing activated a configuration, and serving now would run every call
+        # of every stdio client unrestricted.
+        raise RuntimeError(
+            "CPERSONA_ACL_FILE is set but no ACL configuration is active; "
+            "refusing to serve the local service unrestricted"
+        )
     token = os.environ.get("CPERSONA_SERVICE_TOKEN", "")
     key = os.environ.get("CPERSONA_SERVICE_KEY", "")
+    own = service.is_own()
     # bug-1019: bound here, by the process that serves on it; never a port another
     # process chose and let go of. On ::1 as well, where a browser looks first for
     # the dashboard's page name: when that cannot be held, no link to it is given.
@@ -5331,13 +5345,18 @@ async def _run_local_service():
             try:
                 # The socket already listens: a relay that reads the record and
                 # connects at once waits in its backlog until serving begins.
-                service.advertise(
-                    key, port, token, os.environ.get("CPERSONA_SERVICE_SALT", ""), _local_service_settings()
-                )
+                if own:
+                    _stop_when_input_ends(stop, asyncio.get_running_loop())
+                    _tell_relay_the_port(port)
+                else:
+                    service.advertise(
+                        key, port, token, os.environ.get("CPERSONA_SERVICE_SALT", ""), _local_service_settings()
+                    )
                 logger.info("CPersona local service ready on 127.0.0.1:%d (pid %d)", port, os.getpid())
                 yield
             finally:
-                service.withdraw(key, token)
+                if not own:
+                    service.withdraw(key, token)
                 watch.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await watch
@@ -5362,6 +5381,27 @@ async def _run_local_service():
             sock.close()
     if not server.started:
         raise SystemExit("the CPersona local service did not start; the lines above say why")
+
+
+def _tell_relay_the_port(port: int) -> None:
+    """Tell the relay that started this service for itself alone the port it listens on."""
+    sys.stdout.write(f"{service.READY_PREFIX}{json.dumps({'port': port})}\n")
+    sys.stdout.flush()
+
+
+def _stop_when_input_ends(stop, loop: asyncio.AbstractEventLoop) -> None:
+    """Stop a service a relay started for itself once its input closes: the relay
+    closed it to stop the service, or the relay exited, however it exited, and the
+    system closed it. The service reads nothing else there."""
+
+    def wait() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            while sys.stdin.buffer.read(65536):
+                pass
+        with contextlib.suppress(RuntimeError):  # the loop has closed: stopped already
+            loop.call_soon_threadsafe(stop)
+
+    threading.Thread(target=wait, name="cpersona-relay-input", daemon=True).start()
 
 
 def _service_server(app, holder: dict):
@@ -5519,32 +5559,6 @@ def _schedule_startup_update_check() -> asyncio.Task:
     return task
 
 
-async def _run_stdio_server():
-    """Run the stdio transport, entering the ACL "local" principal first.
-
-    §5.4 (docs/ACL_DESIGN.md): the stdio peer is whoever spawned the process —
-    it resolves to the reserved "local" principal, whose grants come from the
-    same file (and default to none if unlisted). Set in this task's context so
-    every handler inherits it. Factored out of ``main()`` so the principal
-    entry is testable — a dropped set_principal here turns every stdio call in
-    ACL mode into a "no principal resolved" denial, a wholesale outage no
-    other test observes (review finding on PR #112).
-    """
-    if os.environ.get("CPERSONA_ACL_FILE", "") and not acl.is_active():
-        # Same invariant as the HTTP transport, kept symmetric: the operator
-        # asked for ACL mode but nothing activated a configuration, and
-        # serving now would run every stdio call unrestricted (review finding
-        # on PR #112, second pass).
-        raise RuntimeError(
-            "CPERSONA_ACL_FILE is set but no ACL configuration is active; "
-            "refusing to serve the stdio transport unrestricted"
-        )
-    if acl.is_active():
-        acl.set_principal(acl.Principal(acl.LOCAL_CLIENT_ID))
-    async with stdio_server() as (read_stream, write_stream):
-        await registry.server.run(read_stream, write_stream, registry.server.create_initialization_options())
-
-
 async def _assert_no_reserved_agent_ids() -> None:
     """Refuse startup when per-subject reserved names are already in use.
 
@@ -5644,6 +5658,13 @@ async def main():
     config.validate_block_gates()
     config.validate_content_caps()
     config.validate_transport()
+    if config.transport() == "stdio":
+        # Since 2.7.0b1 a stdio launch is a relay (cpersona/entry.py), and the
+        # client is served by a CPersona service; nothing serves stdio in process.
+        raise RuntimeError(
+            "the stdio transport is not served in process: the `cpersona` command relays "
+            "a stdio client to a CPersona service (docs/local-service.md)"
+        )
 
     # ACL mode (docs/ACL_DESIGN.md): load and validate the grant table before
     # anything expensive, failing closed on any defect — the server refuses to
@@ -5684,8 +5705,9 @@ async def main():
     # Before the database, the embedding backend and the queue — see the
     # docstring for what a restart loop costs when this runs last instead.
     _preflight_http_auth()
-    if config.transport() == "local-service":
+    if config.transport() == "local-service" and not service.is_own():
         # Before the database too: a second service for the store opens nothing.
+        # A service of a relay's own is not the store's: no client looks for it.
         _hold_service_liveness()
 
     # bug-275: before the client, because an unsupported mode is a startup
@@ -5800,16 +5822,16 @@ async def main():
         # shortcut runs without the MCP client's configuration (known_stores.py).
         # A local service notes the settings it runs with too: the dashboard starts
         # the service with them when none is running.
+        # A service a relay started for itself alone is not noted: no other client
+        # may use it, and the dashboard would start the store's shared one.
         from cpersona import known_stores
-        from cpersona import service as local_service
 
         transport = config.transport()
         noted = transport == "local-service"
-        known_stores.remember(config.DB_PATH, local_service.store_settings() if noted else None)
+        if not service.is_own():
+            known_stores.remember(config.DB_PATH, service.store_settings() if noted else None)
 
-        if transport == "stdio":
-            await _run_stdio_server()
-        elif transport == "streamable-http":
+        if transport == "streamable-http":
             await _run_http_server()
         elif transport == "local-service":
             await _run_local_service()

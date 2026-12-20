@@ -1,8 +1,10 @@
 # The local service
 
-- **Status**: 2.7.0a2. The stdio entry relays to the service by default;
-  `CPERSONA_LOCAL_SERVICE=off` keeps the old in-process server until 2.7.0b1,
-  which removes it.
+- **Status**: 2.7.0a2, and 2.7.0b1 where a section says so. Every stdio launch
+  relays to a service. From 2.7.0b1 nothing serves a client in its own process:
+  `CPERSONA_LOCAL_SERVICE=off`, which kept the old in-process server up to
+  2.7.0a2, is not read, and the clients that cannot share their store's service
+  get one of their own ([below](#a-service-of-a-clients-own)).
 - **Scope**: how a stdio launch finds or starts the one server for its store, what
   that server accepts, and when it stops; from 2.7.0a2 also the versioned
   `/api/v1` it serves and the dashboard's sign-in. What 2.7 has not added yet is
@@ -53,9 +55,35 @@ The relay does not import the server: the command decides what to run from its
 arguments and environment before anything heavy is loaded, so relaying costs a
 small fraction of the server's own start.
 
-A store that is not named by a path is served in process, as before 2.7:
-`:memory:` is private to its client and ends with it, and a `file:` name cannot be
-made absolute without deciding what it names.
+## A service of a client's own
+
+From 2.7.0b1, two kinds of client get a service started for them alone instead of
+the store's (`own_service` in `cpersona/service.py`):
+
+- **A store that is not named by a path.** `:memory:` is private to its client
+  and ends with it; one service shared by every such client would show each the
+  others' memories and keep them after the clients close. A `file:` name cannot
+  be made the absolute path of one file: whether SQLite reads it as a URI or as a
+  file of that very name depends on how the library was built.
+- **A relay that is the first process of its namespace**, as the command of a
+  container run without an init process (`docker run -i`). When it exits, the
+  system kills every other process in the namespace at once, so a shared service
+  it started would be killed in the middle of a write instead of stopped.
+
+Such a service is the same server on the same loopback HTTP, with the same token
+and proof; only its life differs. The relay starts it as its own child, not
+detached, in the client's working directory, where a relative `file:` name names
+the same file as it did in the client's process. It records itself nowhere (no
+record, no liveness lock, no note in the dashboard's list of stores), so no other
+client finds it and it needs no writable service directory. It tells its relay
+its port on its output, never stops while idle, and stops when its input closes:
+when the relay closes it before exiting, or when the relay exits however it
+exits, as the system closes the pipe then. If it stops while the client is open,
+the relay starts another and answers the request that failed with what was lost:
+a store held in memory starts empty.
+
+Up to 2.7.0a2 such clients were served in the client's own process, a second
+processing path beside the service. That path is gone.
 
 ## Which service a client uses
 
@@ -88,8 +116,8 @@ The client's **settings** travel with it. Every `CPERSONA_*` and `EMBEDDING_*`
 variable is part of the store's configuration except the few that describe one
 connection: `CPERSONA_TRANSPORT`, `CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`,
 `CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT`,
-`CPERSONA_LOCAL_SERVICE`, `CPERSONA_SERVICE_DIR`, and the variables the relay
-itself passes to the service. A path setting (a name ending in `_PATH`, `_FILE`
+`CPERSONA_SERVICE_DIR`, `CPERSONA_LOCAL_SERVICE` (not read from 2.7.0b1), and the
+variables the relay itself passes to the service. A path setting (a name ending in `_PATH`, `_FILE`
 or `_DIR`) is compared as the absolute file it names.
 
 A client whose settings differ from those of the running service is **refused**,
@@ -481,8 +509,15 @@ narrows it to `0700`, since only this package writes there.
 
 ## What is not here yet
 
-- **2.7.0b1**: the in-process stdio server and `CPERSONA_LOCAL_SERVICE` are removed,
-  with `open_dashboard` and the dashboard's own server and sign-in.
+- **The dashboard's own server and sign-in** are removed once a desktop app can be
+  installed and does what the dashboard does, remote servers included. Until then
+  the dashboard gets security fixes only; `open_dashboard`, `cpersona dashboard`
+  and `cpersona dashboard --remote` stay, and will open the app
+  ([Upgrading to 2.7](upgrading-to-2.7.md)).
+- **A container that runs `cpersona` under an init process** (`docker run --init`)
+  uses the store's shared service, which the system kills when the container's
+  command exits, as it did for every container up to 2.7.0a2. Only a relay that
+  is itself the container's first process starts a service of its own.
 - Not planned for 2.7: registering the service with the operating system's service
   manager. It starts when a client needs it.
 
@@ -510,3 +545,6 @@ narrows it to `0700`, since only this package writes there.
    port until what listens there has proven it holds the service's token; a relay
    starting a service sends nothing to any port until the service has recorded
    itself (`tests/test_service_proof.py`, `tests/test_local_service.py`).
+9. No client is served in its own process. A service of a client's own serves that
+   client alone, is recorded nowhere, and stops when its relay ends, however the
+   relay ends (`tests/test_270b1_own_service.py`).

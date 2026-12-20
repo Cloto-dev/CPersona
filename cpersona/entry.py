@@ -13,8 +13,9 @@ arguments and the environment alone.
 - ``cpersona import ROOT --profile NAME`` reads another system's memories and
   reports what bringing them in would carry; with ``--write`` it sends them to
   the store's local service.
-- ``cpersona`` under stdio (the default transport) relays to the local service,
-  unless ``CPERSONA_LOCAL_SERVICE=off``.
+- ``cpersona`` under stdio (the default transport) relays to the local service:
+  the store's own, or one started for this client alone (cpersona/service.py,
+  ``own_service``).
 - Anything else starts the server in this process, as before.
 """
 
@@ -88,7 +89,7 @@ def run() -> None:
             raise
     from cpersona import service
 
-    if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio" and service.enabled():
+    if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio":
         service.run_relay()
         return
     from cpersona.server import serve

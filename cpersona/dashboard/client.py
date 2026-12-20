@@ -14,13 +14,11 @@ started without them would refuse every client that comes after it. When the lis
 that would hold them cannot be trusted, the command stops and says so rather than
 guess.
 
-No service is used in two cases, and the dashboard then serves the page itself,
-reading the file read-only. With no settings noted (no client has used the store
-through a service yet, as right after an upgrade), a service started here would
-have only the terminal's settings: the clients that come after it would be
-refused, and the service would run its start-up work on those settings. And with
-``CPERSONA_LOCAL_SERVICE=off``, as the clients then serve themselves (until
-2.7.0b1 removes the setting).
+No service is used when no settings are noted for the store, and the dashboard
+then serves the page itself, reading the file read-only. No client has used the
+store through a service yet (as right after an upgrade), and a service started
+here would have only the terminal's settings: the clients that come after it
+would be refused, and the service would run its start-up work on those settings.
 
 A remote server is named as the stdio proxy is given it (``CPERSONA_REMOTE_URL``,
 its MCP address), and its token goes only to an https address: over plain http,
@@ -75,15 +73,12 @@ def remote_name(remote_url: str) -> str:
 
 def reader_for(db_path: str, environ: dict[str, str] | None = None) -> "ServiceReader | None":
     """The reader of ``db_path``'s service, or None when no service is used (the
-    dashboard then serves the file itself): the service is turned off, or no
-    settings are noted for the store.
+    dashboard then serves the file itself): no settings are noted for the store.
 
     Raises ``known_stores.UnusableNote`` when the list that would note them cannot
     be trusted.
     """
     env = os.environ if environ is None else environ
-    if not service.enabled(env):
-        return None
     noted = known_stores.settings_of(db_path)
     if noted is None:
         return None

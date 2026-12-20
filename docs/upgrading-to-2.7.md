@@ -225,6 +225,18 @@ section). Until then all three work as they do now. `open_dashboard` is no longe
 longer say it is removed in 2.7, its answer has no `deprecated` field, and its
 `hint` says how the person opens the dashboard without an agent.
 
+**No client is served in its own process (2.7.0b1).** `CPERSONA_LOCAL_SERVICE=off`,
+which kept a client served in its own process for reporting problems during the
+pre-releases, is no longer read: the client is relayed like any other, and the
+relay logs that it ignored the setting. A client whose store is not named by a
+path (`:memory:`, or a `file:` name) was served in its own process up to
+2.7.0a2; it now gets a service started for it alone, which stops when the client
+exits. A store held in memory is still private to its client and still ends with
+it. A client whose `cpersona` is the first process of a container
+(`docker run -i`) gets one too: until now the system killed its shared service
+the moment the container's command exited, and now the relay stops it first.
+No client's MCP entry changes ([The local service](local-service.md#what-a-client-start-does)).
+
 ## New commands
 
 | Command | What it does | From |

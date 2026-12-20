@@ -263,7 +263,8 @@ class _StartupBackend(Backend):
 
 def _drive_main_to_init_db(monkeypatch, backend):
     monkeypatch.delenv("CPERSONA_ACL_FILE", raising=False)
-    monkeypatch.setenv("CPERSONA_TRANSPORT", "stdio")
+    monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("CPERSONA_AUTH_TOKEN", "t")
     monkeypatch.setattr(server.vector, "build_embedding_client", lambda: backend)
     monkeypatch.setattr(vector, "_embedding_client", None)
     reached: dict = {}
