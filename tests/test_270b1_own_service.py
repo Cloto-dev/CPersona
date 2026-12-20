@@ -888,6 +888,8 @@ def test_sigterm_ends_a_first_process_relay_through_its_stop(monkeypatch):
     import signal
 
     async def told_to_stop():
+        # Sent only to a handler that exits: without one, SIGTERM would end the test run.
+        assert signal.getsignal(signal.SIGTERM) is service._exit_when_told
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.sleep(5)
         pytest.fail("SIGTERM did not end the relay")
@@ -909,6 +911,8 @@ def test_sigterm_ends_a_first_process_relay_s_own_service_too(monkeypatch):
     monkeypatch.setattr(service, "start_own", lambda **kw: own)
 
     async def relay(target, connection, interval):
+        # Sent only to a handler that exits: without one, SIGTERM would end the test run.
+        assert signal.getsignal(signal.SIGTERM) is service._exit_when_told
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.sleep(5)
         pytest.fail("SIGTERM did not end the relay")
