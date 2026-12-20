@@ -93,9 +93,9 @@ def test_the_key_names_the_store_and_not_the_version():
     a1 = hashlib.sha256(f"{store}\0" "2.7.0a1".encode()).hexdigest()[:16]
     if os.name == "nt":
         # Windows folds the case, so the key 2.7.0a2 gave this spelling is an
-        # earlier version's as well.
+        # earlier version's as well, and comes first (its service holds 2.7.0a1's lock too).
         assert spelled == store.lower()
-        assert service.legacy_keys(store) == [a1, hashlib.sha256(store.encode()).hexdigest()[:16]]
+        assert service.legacy_keys(store) == [hashlib.sha256(store.encode()).hexdigest()[:16], a1]
     else:
         assert spelled == store == "/a.db"
         assert service.legacy_keys(store) == [a1]
@@ -1259,7 +1259,7 @@ def test_clients_of_one_store_share_one_service(isolated, monkeypatch):
     # writer beside it, and a relay of this version does not take that lock for a
     # 2.7.0a1 service to stop.
     store = service.store_path(isolated)
-    legacy = service.legacy_keys(store)[0]
+    legacy = _a1_key(store)
     assert service._liveness_held(legacy)
     with pytest.raises(service.ServiceError, match="was not started"):
         service._running(legacy, store, service.store_settings(isolated), None, patient=False)
@@ -1429,7 +1429,7 @@ def test_a_service_finding_a_2_7_0a1_service_of_its_store_exits(monkeypatch, tmp
     monkeypatch.setenv("CPERSONA_SERVICE_KEY", "k2")
     monkeypatch.setattr(server, "_liveness_fd", None)
     monkeypatch.setattr(server, "_legacy_liveness_fds", [])
-    legacy = service.legacy_keys(store)[0]
+    legacy = _a1_key(store)
     other = service.hold_liveness(legacy)
     try:
         with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exited:
@@ -1630,7 +1630,9 @@ def stand_in(monkeypatch):
 # service of a version before services proved themselves (2.7.0a1): it answers the
 # proof route 404, its record does not carry the mark, and it leaves the record
 # behind, as such a service did (its relay wrote it). STAND_IN_ANSWERS_SETTINGS
-# makes it answer with other settings than it was started with.
+# makes it answer with other settings than it was started with. STAND_IN_ALSO_HOLDS
+# names more liveness locks it holds for its life, comma-separated, as a service holds
+# those of the keys earlier versions had for its store.
 _STAND_IN = r"""
 import http.server, json, os, sys, threading
 from cpersona import service
@@ -1639,6 +1641,7 @@ key, token = os.environ["CPERSONA_SERVICE_KEY"], os.environ["CPERSONA_SERVICE_TO
 held = service.hold_liveness(key)
 if held is None:
     sys.exit(1)
+also = [service.hold_liveness(k) for k in os.environ.get("STAND_IN_ALSO_HOLDS", "").split(",") if k]
 settings = json.loads(os.environ["CPERSONA_SERVICE_SETTINGS"])
 answer = {
     "service": "cpersona",
@@ -1745,12 +1748,18 @@ def _port(found) -> int:
     return int(found.url.rsplit(":", 1)[1].split("/", 1)[0])
 
 
+def _a1_key(store: str) -> str:
+    """The key 2.7.0a1 had for ``store``, wherever it sits among the earlier keys
+    (2.7.0a2's comes first where the spelling is not the file's, as on Windows)."""
+    return next(key for key, version, _ in service._legacy(store) if version == "2.7.0a1")
+
+
 def _start_2_7_0a1(env, extra=None):
     """Start the stand-in as the 2.7.0a1 service of ``env``'s store: under that
     version's key, unable to prove itself. Returns once it has recorded itself."""
     fileperms.makedirs_private(service.service_dir())
     store = service.store_path(env)
-    legacy, token = service.legacy_keys(store)[0], "a1-token"
+    legacy, token = _a1_key(store), "a1-token"
     child = env | (extra or {}) | {
         "STAND_IN_VERSION": "2.7.0a1",
         "STAND_IN_PROVES": "0",
@@ -1856,13 +1865,18 @@ def test_a_2_7_0a2_service_keyed_by_its_client_s_spelling_is_stopped_first(isola
     as_is, through_link = _spellings(tmp_path)
     env = isolated | {"CPERSONA_DB_PATH": through_link}
     fileperms.makedirs_private(service.service_dir())
-    # As 2.7.0a2 keyed it: the hash of the path as the client spelled it.
+    # As 2.7.0a2 keyed it: the hash of the path as the client spelled it. Like
+    # 2.7.0a2's own, the service also holds the lock 2.7.0a1 had for that spelling,
+    # and has no record under it: a relay that looked there first found the lock
+    # held, nothing to ask, and refused once its wait ran out.
     old, token = hashlib.sha256(through_link.encode()).hexdigest()[:16], "a2-token"
+    a1 = hashlib.sha256(f"{through_link}\0" "2.7.0a1".encode()).hexdigest()[:16]
     assert old != service.service_key(through_link)
     service._spawn(
         env
         | {
             "STAND_IN_VERSION": "2.7.0a2",
+            "STAND_IN_ALSO_HOLDS": a1,
             "CPERSONA_SERVICE_KEY": old,
             "CPERSONA_SERVICE_TOKEN": token,
             "CPERSONA_SERVICE_SALT": "s",
@@ -1874,6 +1888,7 @@ def test_a_2_7_0a2_service_keyed_by_its_client_s_spelling_is_stopped_first(isola
     while (service._read_info(old) or {}).get("token") != token:
         assert time.monotonic() < deadline, service._log_tail(old)
         time.sleep(0.05)
+    assert service._liveness_held(a1)
     new = service.ensure(env)
     assert new.started and new.key == service.service_key(as_is) and len(children) == 2
     assert _has_ended(children[0]) and not os.path.exists(service._info_path(old))
@@ -1884,7 +1899,7 @@ def test_a_relay_holds_the_2_7_0a1_start_lock_while_it_looks_and_starts(isolated
     # starts one between this relay stopping it and this version's service taking
     # its liveness lock.
     store = service.store_path(isolated)
-    lock = os.path.join(service.service_dir(), f"{service.legacy_keys(store)[0]}.lock")
+    lock = os.path.join(service.service_dir(), f"{_a1_key(store)}.lock")
     free = []
 
     def look(key, store, patient):
