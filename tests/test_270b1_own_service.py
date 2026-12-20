@@ -943,6 +943,91 @@ def test_sigterm_ends_a_first_process_relay_s_own_service_too(monkeypatch):
     assert own.ended == [service.END_WAIT_SECS]
 
 
+# A first-process relay whose service is found at a port nothing listens on: it
+# answers a request with an error, and says when its cleanup asks the service to stop.
+_TOLD_TO_STOP = r"""
+import socket, sys
+from cpersona import entry, service
+
+free = socket.socket()
+free.bind(("127.0.0.1", 0))
+port = free.getsockname()[1]
+free.close()
+service._first_process = lambda: True
+service.ensure = lambda **kw: service.Service("k", f"http://127.0.0.1:{port}/mcp/", "t", 7, False, 30)
+service._ask_to_stop = lambda *a, **k: print("asked the service to stop", file=sys.stderr, flush=True)
+service._ended = lambda key, wait: True
+sys.argv = ["cpersona"]
+entry.run()
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.kill with SIGTERM ends a Windows process at once")
+def test_a_first_process_relay_told_to_stop_with_its_input_open_exits_as_told(tmp_path):
+    # docker stop: SIGTERM while the client still holds the relay's input. The
+    # thread that reads it waits holding the lock of sys.stdin.buffer, and Python's
+    # shutdown aborted on that lock after the cleanup had stopped the service: 133
+    # in a container, -6 (SIGABRT) here.
+    import signal
+
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    with open(tmp_path / "stderr.txt", "w") as err:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _TOLD_TO_STOP],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=err,
+            env=_env(tmp_path, CPERSONA_DB_PATH=str(tmp_path / "a.db")),
+        )
+        try:
+            proc.stdin.write(json.dumps(request).encode() + b"\n")
+            proc.stdin.flush()
+            # Answered, so the reader has gone back to waiting for the next line.
+            assert proc.stdout.readline()
+            time.sleep(0.2)
+            proc.send_signal(signal.SIGTERM)
+            code = proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdin.close()
+            proc.stdout.close()
+    logged = (tmp_path / "stderr.txt").read_text()
+    assert "asked the service to stop" in logged and "Fatal Python error" not in logged, logged[-2000:]
+    assert code == 128 + signal.SIGTERM
+
+
+def _entry_relay_raising(monkeypatch, raised):
+    """entry.run as the stdio entry, with a relay that raises ``raised``; the codes
+    it ended the process with, through os._exit."""
+    from cpersona import entry
+
+    monkeypatch.setattr(sys, "argv", ["cpersona"])
+    monkeypatch.delenv("CPERSONA_TRANSPORT", raising=False)
+
+    def relay():
+        raise raised
+
+    monkeypatch.setattr(service, "run_relay", relay)
+    exited = []
+    monkeypatch.setattr(entry.os, "_exit", exited.append)
+    return entry.run, exited
+
+
+def test_the_entry_ends_a_relay_told_to_stop_with_the_code_it_was_told(monkeypatch):
+    run, exited = _entry_relay_raising(monkeypatch, service.ToldToStop(143))
+    run()
+    assert exited == [143]
+
+
+def test_any_other_exit_of_a_relay_is_left_to_python(monkeypatch):
+    run, exited = _entry_relay_raising(monkeypatch, SystemExit(1))
+    with pytest.raises(SystemExit) as ended:
+        run()
+    assert ended.value.code == 1 and exited == []
+
+
 def test_a_relay_whose_store_cannot_be_resolved_does_not_wait_on_it(monkeypatch):
     did = _relay_as(monkeypatch, True)
     monkeypatch.setattr(service, "_store_key", lambda: "")

@@ -16267,6 +16267,22 @@
       "note": "Found by an external review of the plan to remove the in-process stdio path, 2026-12-20, and confirmed by reading service.store_path and service.service_key. The list of stores the dashboard reads already matched a store by the file (known_stores.settings_of compares with os.path.samefile), so only the key and the setting needed it.",
       "fix_note": "service.canonical_store returns os.path.normcase(_as_listed(os.path.realpath(store))) for a store named by a path: realpath resolves links; _as_listed takes, for each part the folder does not list as given, the listed name that folds alike (NFC, then casefold) and is the same file (os.path.samefile), and keeps a part that does not exist or whose folder cannot be listed as given; normcase folds case on Windows. service_key hashes it, and store_settings puts it in CPERSONA_DB_PATH. service._legacy adds the key 2.7.0a2 gave the client's spelling where it differs from the new key: a relay stops that service with proof (2.7.0a2 can prove itself) and a service holds its liveness lock, as for 2.7.0a1. tests/test_270b1_service_key.py covers the spellings and the earlier key; tests/test_local_service.py starts real services for two spellings and for a 2.7.0a2 service under the old key. Not covered: a 2.7.0a2 client whose spelling no client of this version uses, as its service's key is one this version never computes.",
       "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1075",
+      "summary": "(LOW) A relay that is the first process of its container, told to stop by SIGTERM (`docker stop`) while its client still held its input, stopped the store's service and then aborted: the container ended with 133 and 'Fatal Python error: _enter_buffered_busy: could not acquire lock for <_io.BufferedReader name='<stdin>'> at interpreter shutdown, possibly due to daemon threads'. The relay reads its input in a daemon thread that waits for a line holding the lock of sys.stdin.buffer; the SIGTERM handler exits by raising SystemExit, and Python's shutdown closes stdin, waits a second for that lock and aborts. The service had stopped and the store was intact; the exit looked like a crash to anything watching the container.",
+      "severity": "LOW",
+      "discovered": "2026-12-20T00:00:00Z",
+      "version": "2.7.0a2",
+      "file": "cpersona/entry.py",
+      "pattern": "^            os\\._exit\\(told\\.code\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "robustness",
+      "fix_sketch": "End a relay told to stop with os._exit once its cleanup has run, not through Python's shutdown.",
+      "note": "Found by running the image of the development line in a container before release, 2026-12-20: three times out of three, `docker stop -t 20` took 1.3 seconds and ended with 133 while the service's record was removed and the store passed its integrity check. Reproduced outside a container by a relay whose first-process check is replaced, with its input left open: SIGABRT after 1.27 seconds.",
+      "fix_note": "The SIGTERM handler of a first-process relay raises service.ToldToStop, a SystemExit; the cleanup around the relay runs as before (the service is asked to stop and waited for), and entry.run ends the process with os._exit and the code it was told. The relay writes each answer and each log record as it goes, so the shutdown it skips had nothing left to write. tests/test_270b1_own_service.py starts a real relay as a first process, answers one request, sends SIGTERM with its input open and requires exit 143 with no fatal error.",
+      "fixed_in": "2.7.0b1"
     }
   ]
 }

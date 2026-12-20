@@ -90,7 +90,11 @@ def run() -> None:
     from cpersona import service
 
     if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio":
-        service.run_relay()
+        try:
+            service.run_relay()
+        except service.ToldToStop as told:
+            # Not through Python's shutdown, which aborts on the input still open.
+            os._exit(told.code)
         return
     from cpersona.server import serve
 

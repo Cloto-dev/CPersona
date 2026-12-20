@@ -95,7 +95,10 @@ to let go of the store (`_stop_on_exit` in `cpersona/service.py`): when its
 client closes its input, and when it receives SIGTERM. Without a handler the first
 process of a namespace ignores SIGTERM, and `docker stop` would wait for its
 SIGKILL, which kills the service in the middle of a write; the relay installs one
-only while it relays, and puts back the one before. The service stops for any
+only while it relays, and puts back the one before. Told to stop that way, the relay ends its
+process with `os._exit` once the service has stopped: the client still holds its
+input, the thread reading it holds the lock of `sys.stdin.buffer`, and Python's
+shutdown would abort on that lock. The service stops for any
 other client in the container too, which ends with the container. A relay's own
 service, for a store that is not a path, is stopped on SIGTERM the same way. A
 SIGKILL sent to the container still kills every process in it.

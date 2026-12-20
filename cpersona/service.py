@@ -208,11 +208,24 @@ def _first_process() -> bool:
     return os.name != "nt" and os.getpid() == 1
 
 
+class ToldToStop(SystemExit):
+    """The exit of a relay told to stop by SIGTERM (:func:`_exit_when_told`).
+
+    The process is ended with ``os._exit`` once the relay's cleanup has run, not
+    through Python's shutdown: the client has not closed the relay's input, and
+    the thread that reads it waits for a line holding the lock of
+    ``sys.stdin.buffer``. The shutdown closes stdin, waits a second for that lock,
+    and then aborts the process ("could not acquire lock ... at interpreter
+    shutdown"): `docker stop` ended with 133 although the service had stopped.
+    Nothing is lost by it: the relay writes its output and its log as it goes.
+    """
+
+
 def _exit_when_told(signum, _frame) -> None:
     # The first process of a namespace receives SIGTERM only through a handler:
     # without one, `docker stop` is ignored until its SIGKILL. Exiting runs the
     # relay's cleanup, which stops the service first.
-    raise SystemExit(128 + signum)
+    raise ToldToStop(128 + signum)
 
 
 @contextlib.contextmanager
