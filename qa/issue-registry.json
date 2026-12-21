@@ -14245,6 +14245,21 @@
       "status": "fixed",
       "category": "doc-drift",
       "fix_note": "Documentation only, after 2.6.19: The page, in English and Japanese, names the standard without a version, which only went stale."
+    },
+    {
+      "id": "bug-1077",
+      "summary": "(MEDIUM) The compose file stopped starting on a fresh build: the embedding container exits at startup with \"AttributeError: 'tokenizers.Tokenizer' object has no attribute 'enable_padding'\", and CPersona, which waits for it to be healthy, never starts. compose.yaml pins the embedding server to a commit of its 0.7.0, whose dependencies are installed fresh at build time and give tokenizers no upper bound. tokenizers 1.0.0 (2026-12-15) removed the calls the server sets its tokenizer up with. Images built before that date keep working.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-22T00:00:00Z",
+      "version": "2.6.19",
+      "file": "compose.yaml",
+      "pattern": "CEmbedding\\.git#2c724393acac8a51c59bc1543c829f7d1337513b",
+      "expected": "absent",
+      "status": "fixed",
+      "category": "packaging",
+      "fix_sketch": "Pin the embedding server to the commit of its 0.9.3, which keeps tokenizers below 1.0.",
+      "note": "Found by the weekly run of the Compose workflow on 2026-12-21, the first after the tokenizers release; the run of 2026-12-14 passed with the same files.",
+      "fix_note": "compose.yaml pins the commit of CEmbedding v0.9.3. The Compose workflow, which builds both images, stores a memory and finds it by a query that shares no word with it, runs on every pull request that changes compose.yaml."
     }
   ]
 }
