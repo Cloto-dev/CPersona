@@ -9,9 +9,9 @@ technically feasible.
 
 | Line | Security fixes |
 | --- | --- |
-| Stable (2.4.x) | ✅ |
+| Stable (2.6.x) | ✅ |
 | Current / Experimental (next-line releases and pre-releases) | ✅ shipped in the next release / pre-release |
-| Lines in the 30-day grace window | ✅ |
+| Lines in the 30-day grace window (2.4.x and 2.5.x, until 2027-01-20) | ✅ |
 | Candidate (a line whose certification has not concluded) | ✅ backported when technically feasible |
 | EOL lines | ❌ maintainer discretion only |
 
