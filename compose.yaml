@@ -29,12 +29,13 @@ name: cpersona
 
 services:
   embedding:
-    # Pinned to a commit rather than a branch or a release: the bind address of
-    # the REST surface only became configurable at this revision, and before it
-    # a second container could not reach the endpoint at all. A tag would be
-    # nicer to read and does not exist yet.
+    # Pinned to the commit of v0.9.3 rather than to a branch, so nothing moves
+    # under it. Do not pin an earlier one: the image installs that revision's
+    # dependencies fresh, and before 0.9.3 they accept tokenizers 1.0, which
+    # removed the calls the server sets its tokenizer up with, so the container
+    # exits at startup.
     build:
-      context: https://github.com/Cloto-dev/CEmbedding.git#2c724393acac8a51c59bc1543c829f7d1337513b
+      context: https://github.com/Cloto-dev/CEmbedding.git#3dd9186e038d3fe3c9e0719fbe4a5e9ad14196f8
     environment:
       # bge-m3 (its int8 ONNX conversion, MIT) is the model CPersona recommends.
       # Changing it here means changing what the download line above fetches, and
