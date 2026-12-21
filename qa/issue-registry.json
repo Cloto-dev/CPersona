@@ -16299,6 +16299,22 @@
       "note": "Found by running the local-service tests on Windows 11 before release, 2026-12-20: test_a_service_that_does_not_start_is_ended_and_reported_at_once[port 1] took 31 seconds against its 15-second bound. A connection to a closed port on 127.0.0.1 was refused after 2.02 to 2.04 seconds there, so httpx with a 2.0-second timeout raised ConnectTimeout. The shared service's start asks a second time with a 30-second wait and was not affected the same way. The test file did not run on the Windows CI job.",
       "fix_note": "start_own gives each probe max(time left until the deadline, PROBE_TIMEOUT_SECS); a refusal after 2 seconds now ends the first probe as absent. The fake-clock test of a slow service requires the timeouts [3.0, 2.0, 2.0, 2.0] for a 3-second deadline, and the Windows CI job now runs tests/test_270b1_own_service.py, where the port-1 case is bounded at 15 seconds.",
       "fixed_in": "2.7.0b1"
+    },
+    {
+      "id": "bug-1077",
+      "summary": "(MEDIUM) The compose file stopped starting on a fresh build: the embedding container exits at startup with \"AttributeError: 'tokenizers.Tokenizer' object has no attribute 'enable_padding'\", and CPersona, which waits for it to be healthy, never starts. compose.yaml pins the embedding server to a commit of its 0.7.0, whose dependencies are installed fresh at build time and give tokenizers no upper bound. tokenizers 1.0.0 (2026-12-15) removed the calls the server sets its tokenizer up with. Images built before that date keep working.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-22T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "compose.yaml",
+      "pattern": "CEmbedding\\.git#2c724393acac8a51c59bc1543c829f7d1337513b",
+      "expected": "absent",
+      "status": "fixed",
+      "category": "packaging",
+      "fix_sketch": "Pin the embedding server to the commit of its 0.9.3, which keeps tokenizers below 1.0.",
+      "note": "Found by the weekly run of the Compose workflow on 2026-12-21, the first after the tokenizers release; the run of 2026-12-14 passed with the same files.",
+      "fix_note": "compose.yaml pins the commit of CEmbedding v0.9.3. The Compose workflow, which builds both images, stores a memory and finds it by a query that shares no word with it, runs on every pull request that changes compose.yaml.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }
