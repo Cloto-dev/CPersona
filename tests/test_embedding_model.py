@@ -488,6 +488,21 @@ def test_status_exits_0_only_when_ready(model, host, monkeypatch, capsys):
     assert code == 1 and "incomplete" in out and "missing: model.onnx" in out
 
 
+@pytest.mark.parametrize(
+    ("state", "exit_code"),
+    [
+        # A state this version does not name, sorting after "ready": still not ready.
+        ("verifying", 1),
+        # "ready" built at run time, as a state read back from JSON would be: equal, not the same object.
+        ("".join(["re", "ady"]), 0),
+    ],
+)
+def test_status_compares_the_state_by_value(state, exit_code, monkeypatch, capsys):
+    monkeypatch.setattr(em, "status", lambda verify=False: {"state": state, "model": em.MODEL, "dir": "d"})
+    code, _, _ = _run(monkeypatch, capsys, ["status", "--json"])
+    assert code == exit_code
+
+
 def test_an_answer_that_never_comes_is_not_an_agreement(model, host, monkeypatch, capsys):
     code, _, err = _run(monkeypatch, capsys, ["install"], answer="", tty=True)  # input() meets EOF
     assert code == 2 and "Nothing was fetched" in err and host.requests == []
