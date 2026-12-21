@@ -15,7 +15,7 @@ worth anything next to "and the index answered".
 
 Every path that writes, copies or deletes a record, and what each does to the log:
 store / import / a merge's copy insert above every watermark and log nothing;
-update_memory, the NULL-embedding repair, migrate_channel_axis, the timestamp
+update_memory, the NULL-embedding repair, the timestamp
 repairs and a merge's move (its delete) are logged by the triggers; export reads
 and carries no log; delete_agent_data's deletes are logged, and under a grant on
 every agent it drops the files as well; a build turns the log on and prunes it.
@@ -23,7 +23,6 @@ every agent it drops the files as well; a build turns the log on and prunes it.
 
 from __future__ import annotations
 
-import json
 import os
 import random
 
@@ -232,28 +231,6 @@ async def test_a_retagged_memory_moves_with_its_tag(clean, taken):
     await db.commit()
 
     for kw in ({}, {"channel": "c2"}, {"project_id": "p2"}, {"project_id": ""}, {"agent_id": OTHER}):
-        assert await _search(db, **kw) == await _search_without_index(db, **kw), kw
-    assert taken["memories_fallback"] == 0
-
-
-@pytest.mark.asyncio
-async def test_migrate_channel_axis_is_followed(clean, taken):
-    db = clean
-    ids = await _corpus(db)
-    await db.execute(
-        "UPDATE memories SET channel = 'discord', metadata = ? WHERE id = ?",
-        (json.dumps({"session_id": "123456789012345678:42:0"}), ids[0]),
-    )
-    await db.commit()
-    await _build(db, "memories")
-
-    result = await maintenance_handlers.do_migrate_channel_axis(AGENT, dry_run=False)
-    assert result.get("recoverable_total") == 1, result
-    moved = (await db.execute_fetchall("SELECT channel FROM memories WHERE id = ?", (ids[0],)))[0][0]
-    assert moved == "123456789012345678", result
-    assert ("mem", ids[0]) in await _log_rows(db)
-
-    for kw in ({"channel": "discord"}, {"channel": moved}):
         assert await _search(db, **kw) == await _search_without_index(db, **kw), kw
     assert taken["memories_fallback"] == 0
 

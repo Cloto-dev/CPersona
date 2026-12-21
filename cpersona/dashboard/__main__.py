@@ -169,23 +169,9 @@ def _remote_link(remote_url: str, token: str) -> str:
     The token goes only to an https address, as the proxy sends it (bug-1050), and a
     redirect is not followed: it would send the token on to wherever it points.
     """
-    url = remote_url.strip()
-    try:
-        parts = httpx.URL(url)
-        host = parts.raw_host
-    except (httpx.InvalidURL, TypeError, ValueError):
-        parts, host = None, b""
-    if parts is None or parts.scheme != "https" or not host:
-        raise RuntimeError(
-            "CPERSONA_REMOTE_URL is not the server's https address. The token is sent only over "
-            "https: over plain http, whatever listens at the address would receive it."
-        )
+    endpoint = client.remote_api(remote_url, "dashboard/link")
     if not token:
         raise RuntimeError("CPERSONA_AUTH_TOKEN is not set: the server gives a link only to a caller with its token.")
-    path = parts.path.rstrip("/")
-    if path.endswith("/mcp"):
-        path = path[: -len("/mcp")]
-    endpoint = parts.copy_with(path=f"{path}/api/v1/dashboard/link", query=None, fragment=None)
     try:
         with httpx.Client(timeout=REMOTE_SECONDS, follow_redirects=False) as http:
             response = http.post(endpoint, headers={"Authorization": f"Bearer {token}"})

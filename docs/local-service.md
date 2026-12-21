@@ -14,15 +14,28 @@ and the rules it keeps, are in the [design record](LOCAL_SERVICE_DESIGN.md).
 ## What a client start does
 
 1. The `cpersona` command works out the store: the absolute path of
-   `CPERSONA_DB_PATH`.
+   `CPERSONA_DB_PATH`. Two clients that name one file differently, through a link
+   or in another case where the file system ignores case, name one store.
 2. If a service runs for that store, the command relays the client's messages to
    it over loopback HTTP. If none runs, it starts one in the background and then
    relays.
 3. The service keeps running when the client that started it exits, so closing
    one editor does not stop the memory of another.
 
-A store that is not named by a path (`:memory:`, or a `file:` name) is served in
-the client's own process, as before 2.7.
+A client whose store is not named by a path gets a service of its own instead,
+started for that client alone (from 2.7.0b1; until then such a client was served
+in its own process). `:memory:` is private to its client and ends with it, and a
+`file:` name cannot be made the absolute path of one file. Such a service is the
+client's own child. It is recorded nowhere, so `cpersona service list` does not
+show it and no other client joins it. It runs in the client's working directory,
+and it stops when its client exits.
+
+A `cpersona` that is the first process of a container, as with `docker run -i`,
+uses its store's service like any other client, so another client in the
+container (`docker exec`) and `cpersona import --write` join it. When that
+process exits, the system kills every other process in the container at once, so
+from 2.7.0b1 it asks the service to stop and waits for it first: when its client
+exits, and when the container is stopped (`docker stop`).
 
 ## Clients of one store share its settings
 
@@ -35,8 +48,8 @@ running service so that the next client starts one with its own
 
 The settings that describe one connection may differ between clients:
 `CPERSONA_TRANSPORT`, `CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`,
-`CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT`,
-`CPERSONA_LOCAL_SERVICE` and `CPERSONA_SERVICE_DIR`.
+`CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT` and
+`CPERSONA_SERVICE_DIR`.
 
 ## Listing and stopping services
 
@@ -84,8 +97,8 @@ moves it), which only the owner can read:
 | `<key>.alive` | held by the service for as long as it runs |
 | `<key>.log` | the service's output, started afresh when it passes 5 MiB at a start |
 
-The key is a hash of the store path. When a service fails to start, or a client
-cannot reach it, the error names the log to read.
+The key is a hash of the store's path as the file is spelled. When a service
+fails to start, or a client cannot reach it, the error names the log to read.
 
 The service picks its own port. Before a client sends the service anything on a
 new connection, the service proves it holds the token in its record, so a program
@@ -101,8 +114,9 @@ that takes the port after the service stops receives nothing from the client
 - **A caller that declares no `session_key`** gets a bucket of its own per
   connection, as it had its own process before. One client's keyless
   `pause_persistence` does not skip another client's writes.
-- **`CPERSONA_LOCAL_SERVICE=off`** serves the client in its own process, as
-  before 2.7. It exists for reporting problems with the service during the
-  pre-releases, and 2.7.0b1 removes it.
+- **No client is served in its own process.** `CPERSONA_LOCAL_SERVICE=off` did
+  that up to 2.7.0a2, for reporting problems with the service. From 2.7.0b1 it
+  is not read: a client that still sets it is relayed like any other, and the
+  relay logs that the setting was ignored.
 - **A server on another machine** is not a local service. To share one store
   across machines, run the [HTTP transport](http.md).

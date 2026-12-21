@@ -2,6 +2,14 @@
 
 > **Applies to: CPersona {{ version_line }}.**
 
+> **Maintenance only.** The dashboard gets security fixes and follows the read
+> API, and gains no new pages or features. A desktop app will replace it. Once
+> the app can be installed and does what this dashboard does, remote servers
+> included, `cpersona dashboard`, `cpersona dashboard --remote` and the
+> `open_dashboard` tool open the app instead, or say where to get it, and this
+> web dashboard is removed with its browser sign-in
+> ([Upgrading to 2.7](upgrading-to-2.7.md)).
+
 `cpersona dashboard` opens a read-only page of a store in the browser: an
 overview of what it holds and when it was written, with the five memories stored
 last and the five recalled most (a memory never recalled is not listed there),
@@ -53,8 +61,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   that come after it until it stops. The settings include API keys, so the list is
   used only when it is your own private file; otherwise the dashboard stops and
   says how to fix it (`chmod 600`). With no settings noted (no AI app has used the
-  store through its service yet), or with `CPERSONA_LOCAL_SERVICE=off`, it starts
-  no service: `cpersona dashboard` serves the page itself, reading the file
+  store through its service yet), it starts no service: `cpersona dashboard`
+  serves the page itself, reading the file
   read-only, until Ctrl-C, at an address that carries a token made for that start
   after `#t=` in place of the sign-in.
 - **A shortcut, and an app**: `cpersona dashboard --install-shortcut` makes a
@@ -70,8 +78,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   and keeps nothing in the browser. The page on this machine cannot: its address
   changes with each start of the service, and an installed app would reopen an
   address another program may hold by then.
-- **From your agent** (deprecated; `open_dashboard` is removed in 2.7, and
-  `cpersona dashboard` above opens the dashboard without an agent): ask it to open the dashboard. Under the stdio transport the
+- **From your agent** (`cpersona dashboard` above opens the dashboard without
+  one): ask it to open the dashboard. Under the stdio transport the
   server registers `open_dashboard`, which returns an address of the page for the
   database the server already uses, so nobody has to look the path up: in the
   local service (2.7's default) a one-time link to the service's own page.
@@ -86,7 +94,10 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
 - **On a server people reach remotely** (off by default): with
   `CPERSONA_DASHBOARD_REMOTE=true` and `CPERSONA_DASHBOARD_PUBLIC_URL` set to the
   address people reach the server at, the HTTP transport serves the page under
-  `/dashboard/` and registers `open_dashboard` too. Asked by an authenticated
+  `/dashboard/` and registers `open_dashboard` too. Without a usable address (one
+  `open_dashboard` would make a link for, below) it serves no page and lets nothing
+  under `/dashboard/` past its bearer check, and says why in its log when it
+  starts; it still starts (2.7.0b1). Asked by an authenticated
   client, the tool returns a new link each time, which opens once within ten
   minutes; the tool tells the agent to give it to the person, or to open it in
   their browser through a file only they can read, and never to pass it to a
@@ -164,7 +175,10 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   - **The read API**: the same switch serves the dashboard's reads under
     `/api/v1/` to a caller with the bearer token, for a program rather than a
     browser, with the same reach as the page
-    ([the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)).
+    ([the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)). The
+    [write route](LOCAL_SERVICE_DESIGN.md#the-write-route) beside it has its own
+    setting, `CPERSONA_HTTP_WRITE_ROUTE`, off by default; the dashboard's session
+    does not reach it.
   - **On https the session is the cookie**, signed by the server: it names the client and
     when it ends, and its signature covers the client's current bearer token
     (the server's token without an ACL). A restart keeps it. Replacing the
@@ -179,6 +193,14 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     never another client's.
   - **Memory**: pictures computed for the page are cached per set of grants, so a
     server whose clients hold many different grants holds a cache for each.
+  - **Load** (2.7.0b1): the requests that read or draw the whole of what a viewer
+    sees (the overview, a search, a network picture, a map) are computed at most
+    two at a time in the server, for every viewer together, as on the dashboard a
+    machine opens for itself. One that finds no turn within 15 seconds is answered
+    `429`; one asked again while the same viewer's identical request is being
+    answered waits for that answer instead of computing its own. The server keeps
+    up to 16 network pictures, and a picture pushes out only one that took no
+    longer to draw.
 
 - **Which database**: the one `--db` names, else `CPERSONA_DB_PATH`, else the
   one a CPersona server opened last, as `~/.cpersona/stores.json` records it.
@@ -297,7 +319,10 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   concluded, and the entities declared as mentioned in it. Entities come the most
   mentioned first, searched in their names and aliases; an entity shows the
   memories and episodes that mention it and the relations it takes part in, and
-  each of those opens from there. A record a relation names that cannot be read
+  each of those opens from there. Each of these lists, and an episode's entities,
+  shows its newest 500 with how many there are, and *Show more* reads the next
+  500 (2.7.0b1). A network picture draws at most 2,000 of the lines agents
+  declared, and says how many there are when it draws fewer. A record a relation names that cannot be read
   (outside what the viewer may see, or gone) is named as not found rather than
   shown.
 - **Profiles**: each agent's profile, the summary it keeps of its user, in full

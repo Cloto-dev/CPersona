@@ -988,10 +988,10 @@ def test_pause_persistence_description_names_every_gated_tool():
     )
 
 
-#: Gated tools that keep running under a pause in a reduced form (forced dry run, or
-#: fix downgraded to false) instead of answering with the no-op body; the description
-#: names them in their own sentence, not in the list of write tools.
-_PAUSE_DOWNGRADED_TOOLS = {"migrate_channel_axis", "check_health", "deep_check"}
+#: Gated tools that keep running under a pause in a reduced form (fix downgraded to
+#: false) instead of answering with the no-op body; the description names them in
+#: their own sentence, not in the list of write tools.
+_PAUSE_DOWNGRADED_TOOLS = {"check_health", "deep_check"}
 
 
 def test_a_setting_gated_tool_passes_the_registry_gates_with_its_setting_on(tmp_path):

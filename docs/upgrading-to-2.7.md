@@ -2,8 +2,8 @@
 
 > **Applies to: CPersona {{ version_line }}.**
 
-2.7 is in pre-release. 2.7.0a1 is published, and the changes after it are on the
-development line, listed here with 2.7.0a2, the release planned to bring them.
+2.7 is in pre-release. 2.7.0a1, 2.7.0a2 and 2.7.0b1 are published, and each change below
+names the pre-release that brought it.
 This page lists what changes for an existing 2.6 install and what to do about it.
 The [support policy](https://github.com/Cloto-dev/CPersona/blob/master/SUPPORT.md)
 lists 2.7 as Experimental: its releases are opt-in pre-releases, installed by
@@ -18,7 +18,7 @@ exact version.
    choose a pre-release:
 
    ```sh
-   pip install 'cpersona==2.7.0a1'
+   pip install 'cpersona==2.7.0b1'
    pip show cpersona | grep Version
    ```
 
@@ -153,16 +153,107 @@ another machine, or in a container or virtual machine such as the bundled compos
 setup, serve it over https and write its https address
 ([HTTP transport](http.md)).
 
+**An HTTP server can take several writes in one request (2.7.0a2).**
+With `CPERSONA_HTTP_WRITE_ROUTE` on (it is off by default), an HTTP server serves
+`POST /api/v1/batch` beside its read API, behind the same bearer check. The
+remote dashboard does not open it. Each operation in it is the
+tool call the MCP endpoint would take from the same token, so a caller can write
+nothing there it could not write through the tools
+([the write route](LOCAL_SERVICE_DESIGN.md#the-write-route)).
+`cpersona import --write --remote` uses it.
+
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
 started with the repository's `server.py` relays to the local service under
 stdio, as the `cpersona` command does.
+
+**The dashboard reads long lists and many lines in parts (2.7.0b1).** An
+entity's mentions and relations and an episode's entities show the newest 500
+with how many there are, and *Show more* reads the next 500; the read API takes
+`part` and `offset` on `entity` and `episode` for the rest. A network picture and
+the entities map draw at most 2,000 of the lines agents declared, and give how
+many there are in `lines` ([Dashboard](dashboard.md),
+[the read API](LOCAL_SERVICE_DESIGN.md#the-read-api)).
+
+**The remote dashboard needs a usable public address to be served (2.7.0b1).**
+With `CPERSONA_DASHBOARD_REMOTE=true`, the HTTP transport serves `/dashboard/`
+only when `CPERSONA_DASHBOARD_PUBLIC_URL` is an address `open_dashboard` makes
+links for: https, or plain http at the loopback address and port the server
+listens on. Without one, nobody could open a session on it, yet its prefix was
+let past the bearer check; now it is not served, and the server's log says why
+when it starts. The server still starts, and the read API under `/api/v1/` is
+still served to a caller with the bearer token ([Dashboard](dashboard.md),
+[Configuration](configuration.md)).
+
+**The dashboard computes at most two large requests at a time (2.7.0b1).** The
+overview, a search, a network picture and a map are computed two at a time in a
+server, for every viewer together. One that waits more than 15 seconds for a turn
+is answered `429` (ask again), and the same request asked again by the same
+viewer while it is being answered shares that answer
+([Dashboard](dashboard.md)).
+
+**`store` refuses a time it cannot read (2.7.0b1).** A `timestamp` this server's
+own parser cannot place, such as `now`, a Julian-day number, 30 February or a
+lower-case `z`, used to be stored as it was given and left to `check_health`.
+`store` now answers `result: "rejected"` with a reason that names the form to
+send: an ISO-8601 time, read as UTC when it has no offset. Leaving `timestamp`
+out still stores the time of the write. A restore (`import_memories`) still
+takes such a stamp, so an export comes back as it left
+([Configuration](configuration.md)).
+
+**Every tool takes an agent id, a channel and a project id of at most 256
+characters (2.7.0b1).** The tools that write already refused a longer
+`agent_id`, and `store` and `archive_episode` a longer `channel` or
+`project_id`. Every tool's schema now states the bound on each of them, so a
+read such as `recall` refuses a longer one as a write does, as every tool
+already did for `session_key`.
+
+**`migrate_channel_axis` is removed (2.7.0b1).** It was a one-time repair for
+memories a chat bridge had filed under the channel `discord`, and it let any
+caller with write access re-file or move those memories in bulk. A store that
+still needs the repair can run it with 2.6 before upgrading. A call by the
+tool's name now fails as a call to any tool the server does not have, and
+`destructive_ops` answers that it has no such operation.
+
+**The dashboard is kept for maintenance only (2.7.0b1).** It gets security
+fixes and follows the read API, and gains no new pages or features. A desktop
+app will replace it. Once the app can be installed and does what the dashboard
+does, remote servers included, `cpersona dashboard`, `cpersona dashboard --remote`
+and the `open_dashboard` tool open the app instead of a web page, or say where to
+get the app when it is not installed. The web dashboard is then removed, and with
+it the remote dashboard's browser sign-in (the access table's `dashboard_sign_in`
+section). Until then all three work as they do now. `open_dashboard` is no longer deprecated: its descriptions no
+longer say it is removed in 2.7, its answer has no `deprecated` field, and its
+`hint` says how the person opens the dashboard without an agent.
+
+**No client is served in its own process (2.7.0b1).** `CPERSONA_LOCAL_SERVICE=off`,
+which kept a client served in its own process for reporting problems during the
+pre-releases, is no longer read: the client is relayed like any other, and the
+relay logs that it ignored the setting. A client whose store is not named by a
+path (`:memory:`, or a `file:` name) was served in its own process up to
+2.7.0a2; it now gets a service started for it alone, which stops when the client
+exits. A store held in memory is still private to its client and still ends with
+it. A client whose `cpersona` is the first process of a container
+(`docker run -i`) still uses the store's service, and now stops it before it
+exits, when its client exits and on `docker stop`: until now the system killed
+that service, wherever it was in a write, the moment the container's command
+exited.
+No client's MCP entry changes ([The local service](local-service.md#what-a-client-start-does)).
+
+**Two spellings of one database file share its service (2.7.0b1).** The service
+was keyed by the database path as each client spelled it, so two clients that
+named one file through a link (`/var` and `/private/var` on macOS) or in another
+case on a file system that ignores case each started a service, and both wrote
+the file. The key, and the `CPERSONA_DB_PATH` setting clients are compared on, now
+name the file. A 2.7.0a2 service started under a spelling that is not the file's
+is stopped by the first client of this version that spells the store the same
+way, and is then not started again beside the new service.
 
 ## New commands
 
 | Command | What it does | From |
 | --- | --- | --- |
 | `cpersona service list` / `stop [KEY]` | Lists or stops the local services on this machine | 2.7.0a1 |
-| `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service | 2.7.0a2 |
+| `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service, or with `--remote` to a server | 2.7.0a2 |
 | `cpersona hook <event>` | Runs the agent plugin's hook with the package's own Python, for a host with no other Python | 2.7.0a2 |
 | `cpersona dashboard --remote` | Opens the dashboard of the remote server the stdio proxy reaches (`CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`), without an agent | 2.7.0a2 |
 

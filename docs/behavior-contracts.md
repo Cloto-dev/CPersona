@@ -318,12 +318,10 @@ always be *in context*", use deterministic injection — and see §7 for the
 profile caveat.
 
 A lock freezes a row's content and blocks its deletion; it does not pin the
-row's agent or channel. The operator tools that re-scope rows move locked rows
-like any other and keep the lock on them: `migrate_channel_axis` re-channels
-them (with `globalize_unrecoverable=true`, onto channel `''`, which every
-channel-scoped recall matches), and `merge_memories` with `mode="move"` carries
-them to the target agent. Leaving them behind would strand exactly the rows
-that must not be lost on a channel or agent nothing reads any more.
+row's agent or channel. The operator tool that re-scopes rows moves locked rows
+like any other and keeps the lock on them: `merge_memories` with `mode="move"`
+carries them to the target agent. Leaving them behind would strand exactly the
+rows that must not be lost under an agent nothing reads any more.
 `delete_agent_data` removes an agent outright, locked rows included.
 
 ## 10. Response shapes: how to tell success from failure

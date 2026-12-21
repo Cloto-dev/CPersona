@@ -170,26 +170,33 @@ async def test_reject_refuses_a_stamp_only_sqlite_reads_as_ahead(db, monkeypatch
 
     res = await memory_handlers.do_store(AGENT, {"content": f"spelled {stamp}", "timestamp": stamp})
     assert res["ok"] is False and res["result"] == "rejected", res
-    assert "ahead of this clock" in res["reason"], res
+    # Since bug-1065 store refuses a stamp its parser cannot read before the
+    # future verdict is taken, so the reason is that one, in every mode.
+    assert "this server can read" in res["reason"], res
     assert await _stamps(db) == [], "a refused write must leave no row"
 
 
 @pytest.mark.asyncio
-async def test_warn_reports_a_stamp_only_sqlite_reads_as_ahead(db):
+async def test_warn_refuses_a_stamp_only_sqlite_reads_as_ahead(db):
+    """Since bug-1065 warn no longer stores this stamp with a report: store refuses
+    any stamp its parser cannot read, ahead of the clock or not. A restore still
+    takes it and counts it (the test below)."""
     res = await memory_handlers.do_store(AGENT, {"content": "julian day", "timestamp": "2500000"})
-    assert res["result"] == "stored", res
-    assert res.get("timestamp_ahead_of_clock") is not None, (
-        "warn must report this stamp on the write's own answer, as it does for its ISO twin"
-    )
+    assert res["result"] == "rejected" and "this server can read" in res["reason"], res
+    assert await _stamps(db) == []
 
 
 @pytest.mark.asyncio
-async def test_reject_still_stores_a_past_stamp_only_sqlite_reads(db, monkeypatch):
-    """Guards the fix rather than the defect: reject refuses what is ahead of the
-    clock. A stamp no reader places ahead is invalid_timestamp's, as before."""
-    monkeypatch.setattr(config, "FUTURE_TIMESTAMP_MODE", "reject")
-    res = await memory_handlers.do_store(AGENT, {"content": "an old julian day", "timestamp": "2460000.5"})
-    assert res["result"] == "stored", res
+async def test_store_refuses_a_past_stamp_only_sqlite_reads_in_every_mode(db, monkeypatch):
+    """Superseded by bug-1065: store used to keep a past stamp only SQLite reads
+    and leave it to invalid_timestamp. It now refuses it in every mode; such a row
+    reaches the column only through a restore or from before the change, and
+    invalid_timestamp still repairs it (the tests below)."""
+    for mode in ("reject", "warn", "off"):
+        monkeypatch.setattr(config, "FUTURE_TIMESTAMP_MODE", mode)
+        res = await memory_handlers.do_store(AGENT, {"content": "an old julian day", "timestamp": "2460000.5"})
+        assert res["result"] == "rejected" and "this server can read" in res["reason"], (mode, res)
+    assert await _stamps(db) == []
 
 
 @pytest.mark.asyncio

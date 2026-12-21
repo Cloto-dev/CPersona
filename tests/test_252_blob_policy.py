@@ -220,7 +220,7 @@ def _writer_policy(monkeypatch, mode: str, store_blob: bool):
 async def _store_and_read_blob(content: str) -> tuple[dict, bytes | None]:
     """Drive the real do_store and return its response plus the stored BLOB."""
     session.reset_pauses_for_tests()
-    res = await memory_handlers.do_store(AGENT, {"content": content, "timestamp": "t"})
+    res = await memory_handlers.do_store(AGENT, {"content": content, "timestamp": "2026-07-22T00:00:00+00:00"})
     assert res["result"] == "stored", res
     db = await get_db()
     row = await db.execute_fetchall("SELECT embedding FROM memories WHERE id = ?", (res["id"],))

@@ -202,64 +202,86 @@ def _nearest_across(conn, db_path, seeds: list[int], width: int, seed_vecs) -> d
 
 #: Ids asked for at a time, under SQLite's oldest limit on bound parameters.
 _ID_BATCH = 900
+#: Lines an agent declared (a mention, a relation, or for the entities' map two names
+#: one memory mentions) read and drawn at most in one picture; the picture says how
+#: many there are in all (bug-1072).
+MAX_LINES = 2_000
 
 
-def _declared(conn, mem_ids: set[int]) -> tuple[list[dict], list[dict]]:
-    """Entity points and declared lines that touch the shown memories."""
+def _declared(conn, mem_ids: set[int]) -> tuple[list[dict], list[dict], int]:
+    """Entity points and declared lines that touch the shown memories, and how many
+    such lines there are in all.
+
+    bug-1072: every mention of the shown memories and every relation of their
+    entities was read and drawn, so a memory declared to mention many entities, or
+    an entity with many relations, made a picture of any size. At most MAX_LINES are
+    read: the mentions of the newest memories first, then the newest relations
+    between the points drawn. The total counts the relations between every entity
+    the shown memories mention, drawn or not.
+    """
     if not mem_ids or not store._has_table(conn, "entity_mentions"):
-        return [], []
-    # bug-820: every read below is batched, under SQLite's limit on bound parameters.
-    refs = [f"mem:{i}" for i in sorted(mem_ids)]
-    mentions = []
-    for at in range(0, len(refs), _ID_BATCH):
-        part = refs[at : at + _ID_BATCH]
-        mentions += conn.execute(
-            f"SELECT entity_id, ref FROM entity_mentions WHERE ref IN ({','.join('?' * len(part))})",
-            part,
-        ).fetchall()
-    ent_ids = sorted({m[0] for m in mentions})
-    entities = []
-    for at in range(0, len(ent_ids), _ID_BATCH):
-        part = ent_ids[at : at + _ID_BATCH]
-        entities += conn.execute(
-            f"SELECT id, name, agent_id FROM entities WHERE id IN ({','.join('?' * len(part))}) ORDER BY id",
-            part,
-        ).fetchall()
-    known = {e[0] for e in entities}
-    links = [
-        {"s": f"e:{m[0]}", "t": "m:" + m[1][4:], "kind": "declared", "label": "mentions"}
-        for m in mentions
-        if m[0] in known
-    ]
-    ends = {("entity", i) for i in known} | {("mem", i) for i in mem_ids}
-    # Through the subject index: a relation is drawn only when both of its ends are.
-    rels = []
-    for kind, subjects in (("entity", sorted(known)), ("mem", sorted(mem_ids))):
-        for at in range(0, len(subjects), _ID_BATCH):
-            part = subjects[at : at + _ID_BATCH]
-            rels += conn.execute(
-                "SELECT id, subject_kind, subject_id, predicate, object_kind, object_id FROM relations "
-                f"WHERE subject_kind = ? AND subject_id IN ({','.join('?' * len(part))})",
-                [kind, *part],
-            ).fetchall()
-    rels.sort(key=lambda r: r[0])  # in declaration order, as one query read them
-    for _rid, *r in rels:
-        a, b = (r[0], r[1]), (r[3], r[4])
-        if a in ends and b in ends:
-            name = {"entity": "e", "mem": "m"}
+        return [], [], 0
+    # bug-820: the ids go as one JSON parameter, so no read binds more parameters
+    # than SQLite allows however many memories are drawn.
+    refs = json.dumps([f"mem:{i}" for i in sorted(mem_ids)])
+    named = (
+        "FROM entity_mentions em JOIN entities e ON e.id = em.entity_id "
+        "WHERE em.ref IN (SELECT value FROM json_each(?))"
+    )
+    total = conn.execute(f"SELECT count(*) {named}", (refs,)).fetchone()[0]
+    mentions = conn.execute(
+        f"SELECT em.entity_id, em.ref {named} ORDER BY CAST(substr(em.ref, 5) AS INTEGER) DESC, em.entity_id LIMIT ?",
+        (refs, MAX_LINES),
+    ).fetchall()
+    known = sorted({m[0] for m in mentions})
+    entities = conn.execute(
+        "SELECT id, name, agent_id FROM entities WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        (json.dumps(known),),
+    ).fetchall()
+    links = [{"s": f"e:{m[0]}", "t": "m:" + m[1][4:], "kind": "declared", "label": "mentions"} for m in mentions]
+    mems = json.dumps(sorted(mem_ids))
+    every_entity = f"SELECT em.entity_id {named}"
+    total += _relations_between(conn, every_entity, (refs,), mems, count=True)
+    room = MAX_LINES - len(links)
+    if room:
+        name = {"entity": "e", "mem": "m"}
+        for r in _relations_between(conn, "SELECT value FROM json_each(?)", (json.dumps(known),), mems, limit=room):
             links.append(
                 {
-                    "s": f"{name[a[0]]}:{a[1]}",
-                    "t": f"{name[b[0]]}:{b[1]}",
+                    "s": f"{name[r[1]]}:{r[2]}",
+                    "t": f"{name[r[4]]}:{r[5]}",
                     "kind": "declared",
-                    "label": r[2],
+                    "label": r[3],
                 }
             )
     nodes = [
         {"id": f"e:{e[0]}", "kind": "entity", "entity": e[0], "label": e[1], "agent": e[2]}
         for e in entities
     ]
-    return nodes, links
+    return nodes, links, total
+
+
+def _relations_between(conn, entity_ids: str, entity_args: tuple, mems: str, *, count=False, limit=0):
+    """The relations both of whose ends are a memory of ``mems`` (a JSON list) or an
+    entity ``entity_ids`` (a query of ids, with ``entity_args``) selects: how many,
+    or the newest ``limit`` in declaration order. Each kind of subject goes through
+    the subject index on its own."""
+    ends = (
+        "((r.object_kind = 'entity' AND r.object_id IN ({e})) "
+        "OR (r.object_kind = 'mem' AND r.object_id IN (SELECT value FROM json_each(?))))"
+    ).format(e=entity_ids)
+    parts, args = [], []
+    for kind, ids, ids_args in (("entity", entity_ids, entity_args), ("mem", "SELECT value FROM json_each(?)", (mems,))):
+        parts.append(
+            "SELECT r.id, r.subject_kind, r.subject_id, r.predicate, r.object_kind, r.object_id FROM relations r "
+            f"WHERE r.subject_kind = '{kind}' AND r.subject_id IN ({ids}) AND {ends}"
+        )
+        args += [*ids_args, *entity_args, mems]
+    union = " UNION ALL ".join(parts)
+    if count:
+        return conn.execute(f"SELECT count(*) FROM ({union})", args).fetchone()[0]
+    rows = conn.execute(f"SELECT * FROM ({union}) ORDER BY id DESC LIMIT ?", [*args, limit]).fetchall()
+    return rows[::-1]
 
 
 def _points(conn, rows, similar: dict, hops: dict | None = None) -> dict:
@@ -289,8 +311,12 @@ def _points(conn, rows, similar: dict, hops: dict | None = None) -> dict:
         {"s": f"m:{a}", "t": f"m:{b}", "kind": "similar", "w": round(w, 3)}
         for (a, b), w in sorted(similar.items())
     ]
-    ent_nodes, declared = _declared(conn, {r["id"] for r in rows})
-    return {"nodes": nodes + ent_nodes, "links": links + declared}
+    ent_nodes, declared, in_all = _declared(conn, {r["id"] for r in rows})
+    return {
+        "nodes": nodes + ent_nodes,
+        "links": links + declared,
+        "lines": {"shown": len(declared), "total": in_all, "max": MAX_LINES},
+    }
 
 
 def folder(conn, path: list[str] | None = None, month: str = "") -> dict:
@@ -438,11 +464,12 @@ def around(conn, db_path: str, memory_id: int, hops: int = DEFAULT_HOPS) -> dict
 #: A kept picture is recomputed in the background at least this often, to catch a
 #: record changed in place, which the signature below does not see.
 PICTURE_SECONDS = 600
-#: Pictures kept at once (viewer, folder and month); the least recently used goes first.
+#: Pictures kept at once (viewer, folder and month). When one more is kept, the
+#: least recently used of those that took no longer to draw goes (bug-1071).
 PICTURE_MAX = 16
 
 _pictures_lock = threading.Lock()
-# (cache key, path, month) -> (signature, made at, picture)
+# (cache key, path, month) -> (signature, made at, picture, seconds it took to draw)
 _pictures: dict[tuple, tuple] = {}
 _refreshing: set[tuple] = set()
 
@@ -459,12 +486,26 @@ def _picture_signature(conn) -> tuple:
     return tuple(sig)
 
 
-def _keep(at: tuple, sig: tuple, picture: dict) -> None:
+def _keep(at: tuple, sig: tuple, picture: dict, cost: float) -> None:
+    """Keep ``picture``, which took ``cost`` seconds to draw.
+
+    bug-1071: the least recently used picture went first, so a few requests for
+    small folders, each drawn at once, pushed out the store's whole picture that took
+    seconds, and the next viewer of it waited for it again. A picture now pushes out
+    only one that took no longer to draw, and is not kept when every other did."""
     with _pictures_lock:
         _pictures.pop(at, None)
-        _pictures[at] = (sig, time.monotonic(), picture)
+        _pictures[at] = (sig, time.monotonic(), picture, cost)
         while len(_pictures) > PICTURE_MAX:
-            _pictures.pop(next(iter(_pictures)))
+            cheaper = next((k for k, v in _pictures.items() if k != at and v[3] <= cost), at)
+            del _pictures[cheaper]
+
+
+def _timed_folder(conn, path: list, month: str) -> tuple[dict, float]:
+    """``folder``, and the seconds it took."""
+    began = time.monotonic()
+    picture = folder(conn, path, month)
+    return picture, time.monotonic() - began
 
 
 def _refresh(at: tuple, db_path: str, scope, path: list, month: str) -> None:
@@ -475,7 +516,8 @@ def _refresh(at: tuple, db_path: str, scope, path: list, month: str) -> None:
             if scope is not None:
                 scope.apply(conn)
             with conn:
-                _keep(at, _picture_signature(conn), folder(conn, path, month))
+                sig = _picture_signature(conn)
+                _keep(at, sig, *_timed_folder(conn, path, month))
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - the kept picture stays; the next request tries again
@@ -499,8 +541,8 @@ def folder_picture(conn, db_path: str, key: str, scope, path: list, month: str) 
                 _refreshing.add(at)
                 threading.Thread(target=_refresh, args=(at, db_path, scope, path, month), daemon=True).start()
             return kept[2]
-    picture = folder(conn, path, month)
-    _keep(at, sig, picture)
+    picture, cost = _timed_folder(conn, path, month)
+    _keep(at, sig, picture, cost)
     return picture
 
 

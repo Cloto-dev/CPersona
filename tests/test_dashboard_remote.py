@@ -232,6 +232,8 @@ def test_the_grants_are_read_again_on_every_request(db):
 def _app(monkeypatch, on=True):
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", on)
     monkeypatch.setattr(config, "DASHBOARD", True)
+    if not config.DASHBOARD_PUBLIC_URL:  # bug-1026: served only where people can reach it
+        monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "https://memory.example.com")
     reached = []
 
     async def endpoint(scope, receive, send):
@@ -345,7 +347,7 @@ async def test_the_tool_needs_a_public_address_and_returns_a_one_time_link(db, m
     assert out["ok"] and out["url"].startswith("https://memory.example.com/dashboard/#c=")
     code = out["url"].split("#c=", 1)[1]
     assert remote.redeem(code, database.DB_PATH) is not None
-    assert out["deprecated"] == server._REMOTE_DEPRECATED
+    assert "deprecated" not in out and out["hint"].endswith(server._REMOTE_WITHOUT_AN_AGENT)
 
 
 @pytest.mark.asyncio

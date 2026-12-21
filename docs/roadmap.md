@@ -181,11 +181,14 @@ with its own caches and calibration, and the dashboard reads the SQLite file
 directly. In 2.7.0 a resident service — the server that already runs over
 HTTP — holds the database and answers a versioned API. The stdio entrance
 relays to it, starting it when it is not running, and the dashboard is a
-client of the same API, so one path handles every request.
+client of the same API, so one path handles every request. The dashboard itself
+is kept for maintenance only: a desktop app on the same API will replace it, and
+`cpersona dashboard` and `open_dashboard` will then open the app.
 
-**What it may break.** The tool contract, through the pre-release ladder:
-`open_dashboard`, deprecated in 2.6.16, is removed. The path on which a stdio
-server answers requests itself is replaced by the relay, on one condition: a
+**What it may break.** The tool contract, through the pre-release ladder. The
+web dashboard and its browser sign-in, once the desktop app replaces it. The
+path on which a stdio server answers requests itself is replaced by the relay,
+on one condition: a
 user's existing MCP configuration keeps working without being edited. Not the
 database schema: a 2.6 database is used as it is, as the rule above requires.
 Not the remote HTTP transport or OAuth.
@@ -204,7 +207,12 @@ question in each, and what "done" means — is
 [Memory Intelligence — the 2.7 line](MEMORY_INTELLIGENCE_2_7.md).
 
 The line's first pre-release, 2.7.0a1, shipped the local service on
-2026-12-01. None of the Memory Intelligence items is released yet.
+2026-12-01. The second, 2.7.0a2, added the versioned read API the dashboard
+uses, the sign-in on the dashboard's page, and a write route for bringing in
+memories, which an HTTP server opens only with its own setting. The third,
+2.7.0b1, relays every stdio client to a service, removes
+`migrate_channel_axis`, and keeps the dashboard for maintenance only. None of
+the Memory Intelligence items is released yet.
 
 ### 2.8 — a candidate, not a line
 

@@ -177,7 +177,8 @@ def _stop_after_the_startup_checks(monkeypatch) -> None:
         raise _ReachedTheNextStep
 
     monkeypatch.setattr(server, "_preflight_http_auth", stop)
-    monkeypatch.delenv("CPERSONA_TRANSPORT", raising=False)
+    # A server main() starts: stdio is a relay and refused before these checks (2.7.0b1).
+    monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
     monkeypatch.delenv("CPERSONA_AUTH_TOKEN", raising=False)
 
 

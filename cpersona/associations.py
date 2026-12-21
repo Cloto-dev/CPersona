@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from cpersona._vendored_mcp_common.isolation import coerce_for_write
+from cpersona import database as _database
 from cpersona.database import connection, transaction
 from cpersona.isolation import isolation_where, source_id_where
 from cpersona.utils import episode_timestamp, fits_sqlite_integer
@@ -221,13 +222,92 @@ class _ScopeNames:
 
     def wrote(self, scope: _Scope, normalized: str, entity_id: int) -> None:
         """An entity of exactly `scope` now answers to `normalized`: the carry wrote it."""
-        names = self._read.get((scope.agent_id, scope.project_id, scope.channel))
+        self._note((scope.agent_id, scope.project_id, scope.channel), normalized, entity_id)
+
+    def _note(self, key: tuple[str, str, str], normalized: str, entity_id: int) -> None:
+        names = self._read.get(key)
         if names is not None:  # a scope not read yet is read with this row in it
             names[normalized] = min(entity_id, names.get(normalized, entity_id))
 
 
+class _ReadAhead(_ScopeNames):
+    """A declaration's scopes, read before the write lock and brought up to date under it.
+
+    bug-989: a declaration resolved every name and alias it carries inside its write
+    transaction, each by reading every entity of the scope, so one call holding many
+    aliases held the lock every writer of every agent waits on for seconds. The
+    scopes are read here on the read connection instead, and under the lock only
+    what changed since is read: entity ids only grow (AUTOINCREMENT), and no entity
+    or alias row is ever updated, so a row added since has an id past the mark taken
+    before the read; a row removed since is found by asking for each entity the read
+    answers with before it is used. The alias table's rowid can be reused once its
+    last row is removed, so that row is checked too, and the read is abandoned when
+    it changed.
+    """
+
+    def __init__(self, entity_mark: int, alias_mark: tuple | None) -> None:
+        super().__init__()
+        self._entity_mark = entity_mark
+        self._alias_mark = alias_mark  # (rowid, entity_id, normalized) of the last alias, or None
+        self._confirmed: set[int] = set()
+
+    @classmethod
+    async def read(cls, scope: _Scope) -> "_ReadAhead | None":
+        """The scopes `scope` resolves in, as the read connection sees them; None when it is the writer."""
+        async with connection() as db:
+            if db is _database._db:  # an in-memory store reads on its writer: nothing to gain
+                return None
+            # The marks first: a row added between them and the scopes' reads is
+            # read twice, which is harmless, where the other order could miss it.
+            (entity_mark,) = (await db.execute_fetchall("SELECT COALESCE(MAX(id), 0) FROM entities"))[0]
+            last = await db.execute_fetchall(
+                "SELECT rowid, entity_id, normalized FROM entity_aliases ORDER BY rowid DESC LIMIT 1"
+            )
+            ahead = cls(entity_mark, tuple(last[0]) if last else None)
+            for project_id, channel in _visible_scopes(scope):
+                await ahead._of(db, (scope.agent_id, project_id, channel))
+        return ahead
+
+    async def catch_up(self, db, scope: _Scope) -> bool:
+        """Under the write lock: add the rows committed since the read; False when it cannot be trusted."""
+        if self._alias_mark is not None:
+            rows = await db.execute_fetchall(
+                "SELECT entity_id, normalized FROM entity_aliases WHERE rowid = ?", (self._alias_mark[0],)
+            )
+            if not rows or tuple(rows[0]) != self._alias_mark[1:]:
+                return False
+        for normalized, entity_id, project_id, channel in await db.execute_fetchall(
+            "SELECT normalized, id, project_id, channel FROM entities WHERE id > ? AND agent_id = ?",
+            (self._entity_mark, scope.agent_id),
+        ):
+            self._note((scope.agent_id, project_id, channel), normalized, entity_id)
+        for normalized, entity_id, project_id, channel in await db.execute_fetchall(
+            "SELECT a.normalized, e.id, e.project_id, e.channel FROM entity_aliases a "
+            "JOIN entities e ON e.id = a.entity_id WHERE a.rowid > ? AND e.agent_id = ?",
+            (self._alias_mark[0] if self._alias_mark else 0, scope.agent_id),
+        ):
+            self._note((scope.agent_id, project_id, channel), normalized, entity_id)
+        return True
+
+    async def resolve(self, db, scope: _Scope, normalized: str, *, exact: bool = False) -> int | None:
+        found = await super().resolve(db, scope, normalized, exact=exact)
+        if found is None or found in self._confirmed:
+            return found
+        if await db.execute_fetchall("SELECT 1 FROM entities WHERE id = ?", (found,)):
+            self._confirmed.add(found)
+            return found
+        # Removed since the read, with its aliases: read the scopes again, under the lock.
+        self._read.clear()
+        return await super().resolve(db, scope, normalized, exact=exact)
+
+    def wrote(self, scope: _Scope, normalized: str, entity_id: int) -> None:
+        self._confirmed.add(entity_id)
+        super().wrote(scope, normalized, entity_id)
+
+
 async def _register_entity(
-    db, scope: _Scope, name: str, declared_by: str, now: str, *, exact: bool = False
+    db, scope: _Scope, name: str, declared_by: str, now: str, *, exact: bool = False,
+    names: _ScopeNames | None = None,
 ) -> tuple[int, bool]:
     """The entity for `name`, registering it in the exact scope when new.
 
@@ -236,9 +316,15 @@ async def _register_entity(
     scope, so an alias added to an entity of a wider scope would be read in every
     scope that entity is (bug-448): a declaration that carries aliases gets an
     entity of its own scope, which its reader sees beside the wider one.
+
+    `names` is the declaration's reading of its scopes, asked in place of the store
+    and told of the entity this registers.
     """
     normalized = normalize(name)
-    existing = await _resolve_entity(db, scope, normalized, exact=exact)
+    if names is not None:
+        existing = await names.resolve(db, scope, normalized, exact=exact)
+    else:
+        existing = await _resolve_entity(db, scope, normalized, exact=exact)
     if existing is not None:
         return existing, False
     cur = await db.execute(
@@ -246,6 +332,8 @@ async def _register_entity(
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         (scope.agent_id, scope.project_id, scope.channel, name, normalized, declared_by, now),
     )
+    if names is not None:
+        names.wrote(scope, normalized, cur.lastrowid)
     return cur.lastrowid, True
 
 
@@ -290,7 +378,9 @@ async def _add_mention(db, entity_id: int, ref: str, declared_by: str, now: str)
     )
 
 
-async def _endpoint(db, scope: _Scope, value, declared_by: str, now: str) -> tuple[str, int] | str:
+async def _endpoint(
+    db, scope: _Scope, value, declared_by: str, now: str, names: _ScopeNames | None = None
+) -> tuple[str, int] | str:
     """Resolve a relation endpoint: a record ref or an entity name (registered if new)."""
     parsed = parse_ref(value)
     if parsed is not None:
@@ -305,7 +395,7 @@ async def _endpoint(db, scope: _Scope, value, declared_by: str, now: str) -> tup
     name = _text(value)
     if name is None:
         return "endpoint must be an entity name or a record ref"
-    entity_id, _ = await _register_entity(db, scope, name, declared_by, now)
+    entity_id, _ = await _register_entity(db, scope, name, declared_by, now, names=names)
     return "entity", entity_id
 
 
@@ -349,7 +439,13 @@ async def declare(
         relations = []
     now = _now()
 
+    # bug-989: the names this call resolves are read before the write lock; under
+    # it only what changed since is read (see _ReadAhead). A store that reads on
+    # its writer reads them under the lock, each scope once.
+    names: _ScopeNames | None = await _ReadAhead.read(scope) if entities or relations else None
     async with transaction() as db:
+        if not isinstance(names, _ReadAhead) or not await names.catch_up(db, scope):
+            names = _ScopeNames()
         anchor = anchor_ref.strip() if isinstance(anchor_ref, str) else ""
         if anchor:
             parsed = parse_ref(anchor)
@@ -370,12 +466,14 @@ async def declare(
                 aliases = []
             carries_aliases = any(_text(a) is not None for a in aliases[:MAX_ALIASES])
             entity_id, created = await _register_entity(
-                db, scope, name, declared_by, now, exact=carries_aliases
+                db, scope, name, declared_by, now, exact=carries_aliases, names=names
             )
             entry = {"id": entity_id, "name": name, "created": created}
             for a_index, alias in enumerate(aliases[:MAX_ALIASES]):
                 text = _text(alias)
-                reason = "must be a nonempty string" if text is None else await _add_alias(db, scope, entity_id, text)
+                reason = (
+                    "must be a nonempty string" if text is None else await _add_alias(db, scope, entity_id, text, names)
+                )
                 if reason:
                     dropped.append({"item": f"entities[{index}].aliases[{a_index}]", "reason": reason})
             dropped.extend(_excess(f"entities[{index}].aliases", aliases, MAX_ALIASES, "alias"))
@@ -394,11 +492,11 @@ async def declare(
             if predicate is None or not normalize(predicate):
                 dropped.append({"item": label, "reason": "predicate must be a nonempty string"})
                 continue
-            subject = await _endpoint(db, scope, item.get("subject"), declared_by, now)
+            subject = await _endpoint(db, scope, item.get("subject"), declared_by, now, names)
             if isinstance(subject, str):
                 dropped.append({"item": f"{label}.subject", "reason": subject})
                 continue
-            obj = await _endpoint(db, scope, item.get("object"), declared_by, now)
+            obj = await _endpoint(db, scope, item.get("object"), declared_by, now, names)
             if isinstance(obj, str):
                 dropped.append({"item": f"{label}.object", "reason": obj})
                 continue
@@ -477,9 +575,8 @@ async def retract(
 # A declaration names its records by `mem:<id>` / `ep:<id>`, it is filed in the scope
 # columns of its entity or relation, and the delete triggers take it with any record
 # it names. So every path that gives a record a new identity -- a new id when merge or
-# import copies it, the survivor's id when a dedup repair deletes it, a new channel
-# when migrate_channel_axis re-files it -- has to bring the declarations along through
-# one map from the record's old ref to its new one. Without that the declaration is
+# import copies it, the survivor's id when a dedup repair deletes it -- has to bring
+# the declarations along through one map from the record's old ref to its new one. Without that the declaration is
 # deleted with the old row, or left where no reader of the record can see it, and
 # retraction stops being the only way a declaration leaves the store (§2).
 #
@@ -776,123 +873,6 @@ async def repoint(db, agent_id: str, ref_map: dict) -> None:
             (kind, before[1], after[1], kind, before[1], after[1], old_ref, new_ref,
              agent_id, kind, before[1], kind, before[1], old_ref),
         )
-
-
-def _landing(relation: dict, landing: dict[str, str]) -> str | None:
-    """The channel a relation follows: its anchor's, else that of a record it names."""
-    if relation["anchor_ref"]:
-        return landing.get(relation["anchor_ref"])
-    for kind, end_id in ((relation["subject_kind"], relation["subject_id"]),
-                         (relation["object_kind"], relation["object_id"])):
-        if kind in RECORD_KINDS and f"{kind}:{end_id}" in landing:
-            return landing[f"{kind}:{end_id}"]
-    return None
-
-
-async def follow_rechannelled(db, moved: dict[int, tuple[str, str]], *, from_channel: str) -> None:
-    """Take the `from_channel` declarations about re-channelled memories to their new channel.
-
-    `moved` maps a memory id to (its agent, the channel it now has). A reader sees
-    its own channel and the global one, so a mention of a moved memory and a
-    relation anchored on it (or, unanchored, naming it) stop being visible to the
-    memory's readers while they stay filed in `from_channel`. Each moves to the
-    memory's channel, and the `from_channel` entities they name are carried there
-    with their aliases -- into every channel their records went to, when those
-    differ. A relation between two entities with no record behind it is copied to
-    every channel one of them went to where the other is visible too.
-
-    An original entity nothing in `from_channel` names any more is removed; one that
-    lost an alias on the way, or that something left behind still names, stays.
-    """
-    by_agent: dict[str, dict[str, str]] = {}
-    for mem_id, (agent_id, channel) in moved.items():
-        if channel != from_channel:
-            by_agent.setdefault(agent_id, {})[f"mem:{mem_id}"] = channel
-    for agent_id, landing in sorted(by_agent.items()):
-        graph = await read_graph(db, agent_id, channel=from_channel)
-        per_channel: dict[str, Graph] = {}
-        gone_mentions: list[tuple[int, str]] = []
-        gone_relations: list[int] = []
-
-        def take(channel: str, entity_id) -> Graph:
-            into = per_channel.setdefault(channel, Graph())
-            if entity_id in graph.entities:
-                into.entities[entity_id] = {**graph.entities[entity_id], "channel": channel}
-            return into
-
-        for mention in graph.mentions:
-            channel = landing.get(mention["ref"])
-            if channel is not None:
-                take(channel, mention["entity"]).mentions.append(mention)
-                gone_mentions.append((mention["entity"], mention["ref"]))
-        for relation in graph.relations:
-            channel = _landing(relation, landing)
-            if channel is None:
-                continue
-            for kind, end_id in ((relation["subject_kind"], relation["subject_id"]),
-                                 (relation["object_kind"], relation["object_id"])):
-                if kind == "entity":
-                    take(channel, end_id)
-            # bug-814: a relation between two records carries no entity, so take()
-            # may not have created this channel's graph yet.
-            per_channel.setdefault(channel, Graph()).relations.append({**relation, "channel": channel})
-            gone_relations.append(relation["id"])
-        if not per_channel:
-            continue
-        copied = set(gone_relations)
-        for relation in graph.relations:
-            if relation["anchor_ref"] or relation["subject_kind"] != "entity" or relation["object_kind"] != "entity":
-                continue
-            ends = (relation["subject_id"], relation["object_id"])
-            for channel, into in per_channel.items():
-                # Copied where one end was carried and the other is there too, or is
-                # filed outside `from_channel` (the global pool) and so already seen.
-                if any(e in into.entities for e in ends) and all(
-                    e in into.entities or e not in graph.entities for e in ends
-                ):
-                    into.relations.append({**relation, "channel": channel})
-                    copied.add(relation["id"])
-
-        incomplete: set[int] = set()
-        for channel, into in sorted(per_channel.items()):
-            # An endpoint filed outside `from_channel` (the global pool) is already
-            # visible in the new channel; the copy names it as it is.
-            in_place = {
-                end_id
-                for relation in into.relations
-                for kind, end_id in ((relation["subject_kind"], relation["subject_id"]),
-                                     (relation["object_kind"], relation["object_id"]))
-                if kind == "entity" and end_id not in into.entities
-            }
-            done = await carry(db, into, None, entity_map={e: e for e in in_place})
-            if done.dropped:
-                # Something could not be written: keep every original, a duplicate
-                # costs less than a declaration lost.
-                logger.warning(
-                    "migrate_channel_axis: %d declarations of %s could not follow their records to %r; "
-                    "the originals stay in %r", done.dropped, agent_id, channel, from_channel,
-                )
-                gone_mentions, gone_relations, incomplete = [], [], set(graph.entities)
-            incomplete |= done.incomplete
-
-        for entity_id, ref in gone_mentions:
-            await db.execute("DELETE FROM entity_mentions WHERE entity_id = ? AND ref = ?", (entity_id, ref))
-        for relation_id in gone_relations:
-            await db.execute("DELETE FROM relations WHERE id = ?", (relation_id,))
-        carried_entities = {e for into in per_channel.values() for e in into.entities}
-        for entity_id in sorted(carried_entities - incomplete):
-            if await db.execute_fetchall("SELECT 1 FROM entity_mentions WHERE entity_id = ? LIMIT 1", (entity_id,)):
-                continue
-            touching = {
-                r[0]
-                for r in await db.execute_fetchall(
-                    "SELECT id FROM relations WHERE (subject_kind = 'entity' AND subject_id = ?) "
-                    "OR (object_kind = 'entity' AND object_id = ?)",
-                    (entity_id, entity_id),
-                )
-            }
-            if touching <= copied:
-                await db.execute("DELETE FROM entities WHERE id = ?", (entity_id,))
 
 
 # ------------------------------------------------------------------------------------

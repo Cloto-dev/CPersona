@@ -102,7 +102,6 @@ matters when you tighten `limit`.
 | `export_memories` | Write memories, episodes, profiles and the declared associations (entities, aliases, mentions, relations) to JSONL. It is schema-version independent, so it doubles as a logical backup ([backup runbook](operations.md#backup-and-restore)). A `source` or `metadata` value that is not JSON is carried as its own text and restored as it was |
 | `import_memories` | Read that JSONL back, with the declared associations pointed at the restored records. Idempotent, though not by one key: memories dedup on `msg_id` **and** on identical content within the project/channel scope, while episodes dedup on an identical summary (they carry no `msg_id`). A line with a value it cannot store is refused and reported in `errors`; the rest of the file is restored. An export written by 2.4.37 or earlier carries no project or channel axis, so its rows are restored into the global pool, and `errors` says how many |
 | `merge_memories` | Move or copy one agent's data into another, declared associations included, atomically and with deduplication. The merge is one transaction that every other write waits behind, so a source of more than 50,000 rows is refused; `export_memories` and `import_memories` move a larger agent |
-| `migrate_channel_axis` | Re-channel bridge-type memories onto their concrete channel, together with the associations declared about them. A one-time repair, not a routine operation |
 
 ## Health and maintenance
 
@@ -203,20 +202,19 @@ The key is compared, never verified, so it partitions keys rather than callers:
 anyone sending the same string shares the pause.
 
 Without the key, the pause applies to the bucket that every keyless caller shares
-(`scope: "process"`). Under stdio, where the client owns its own process, that
-bucket is the session. On a streamable-HTTP deployment one process serves every
+(`scope: "process"`). Under stdio each client's keyless calls have a bucket of
+their own, that of the client's connection to its local service, so that bucket
+is the session. On a streamable-HTTP deployment one process serves every
 client, so a keyless pause silences writes for every other keyless session —
 and those sessions are not told.
 
-Two paths do not fit the `persisted: false` shape. `check_health` and
-`deep_check` are not blocked, but downgrade to `fix=false`.
-`migrate_channel_axis` is forced into dry-run and reports `repairs_skipped`,
-with no `persisted` key at all.
+`check_health` and `deep_check` do not fit the `persisted: false` shape: they
+are not blocked, but downgrade to `fix=false` and report `repairs_skipped`.
 
 ## Isolation arguments
 
 The three isolation axes are not offered uniformly. `agent_id` is accepted by
-most tools (25), `project_id` by nine, and `channel` by exactly seven: `store`,
+most tools (24), `project_id` by nine, and `channel` by exactly seven: `store`,
 `declare_associations`, `recall`, `recall_with_context`, `reconstruct`,
 `traverse` and `archive_episode`.
 

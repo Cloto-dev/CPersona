@@ -50,7 +50,6 @@ async def _schema():
 @pytest.fixture(autouse=True)
 def _fresh(tmp_path, monkeypatch):
     monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / "stores.json"))
-    monkeypatch.setenv("CPERSONA_LOCAL_SERVICE", "off")
     monkeypatch.setattr(config, "DASHBOARD_SESSION_KEY", "")
     remote.clear()
     yield
@@ -212,6 +211,8 @@ def remote_app(monkeypatch):
     monkeypatch.setattr(config, "DASHBOARD_SESSION_KEY", "key-for-tests")
     monkeypatch.setattr(config, "DASHBOARD", True)
     monkeypatch.setattr(config, "DASHBOARD_REMOTE", True)
+    # bug-1026: served only where people can reach it.
+    monkeypatch.setattr(config, "DASHBOARD_PUBLIC_URL", "https://memory.example.com")
 
     def build(token=TOKEN):
         async def endpoint(scope, receive, send):

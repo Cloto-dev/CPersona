@@ -99,13 +99,14 @@ async def test_main_actually_calls_the_filter_installer(monkeypatch):
     vehicle; it is now refused before startup begins.)
     """
     called = []
-    monkeypatch.setenv("CPERSONA_TRANSPORT", "stdio")
+    monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("CPERSONA_AUTH_TOKEN", "t")
     monkeypatch.setattr(server, "install_mgp_validation_filter", lambda: called.append(True))
 
     async def stop_instead_of_serving():
         raise ValueError("Unknown transport: stopped in place of serving")
 
-    monkeypatch.setattr(server, "_run_stdio_server", stop_instead_of_serving)
+    monkeypatch.setattr(server, "_run_http_server", stop_instead_of_serving)
 
     async def spy_init_db():
         pass

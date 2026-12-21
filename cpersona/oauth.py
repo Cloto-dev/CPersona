@@ -112,6 +112,18 @@ def _numeric_date_seconds(claim):
     return int(claim)
 
 
+def _failure(exc: BaseException) -> str:
+    """A failed fetch as a log line names it: the exception's kind, then its text.
+
+    bug-1068: the text alone is often empty. httpx's timeouts carry no message,
+    so an outage was logged as "could not fetch ... from <url>:" with nothing
+    after the colon, and the line could not tell a timeout from a refused
+    connection or a name that did not resolve.
+    """
+    text = str(exc)
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
 def _is_oidc_discovery(url: str) -> bool:
     """Is this the spelling OIDC requires ``subject_types_supported`` in?
 
@@ -602,7 +614,7 @@ class IdpTokenVerifier:
             status, body = await self._fetch(url)
         except Exception as exc:
             if not quiet:
-                self._log_outage(issuer, "could not fetch the %s from %s: %s", what, url, exc)
+                self._log_outage(issuer, "could not fetch the %s from %s: %s", what, url, _failure(exc))
             return None
         if status != 200:
             if not quiet:

@@ -3,8 +3,7 @@
 What has to hold: the page is served by the store's service and reads through it,
 not the file; when no service runs, the dashboard starts one configured as the
 store's clients configured theirs, so a client that comes after it is not
-refused; and with no settings noted, or the service turned off, the dashboard
-serves the file itself. One test starts real services in subprocesses; the rest
+refused; and with no settings noted the dashboard serves the file itself. One test starts real services in subprocesses; the rest
 drive the pieces.
 """
 
@@ -176,20 +175,17 @@ def test_the_command_line_reports_a_service_it_cannot_use(monkeypatch, tmp_path,
     assert "no room" in capsys.readouterr().err
 
 
-def test_with_the_service_turned_off_the_dashboard_reads_the_file(monkeypatch, tmp_path):
+def test_the_setting_that_turned_the_service_off_is_no_longer_read(stores_file, monkeypatch, tmp_path):
+    # Up to 2.7.0a2, CPERSONA_LOCAL_SERVICE=off made the dashboard read the file
+    # itself, as the clients then served themselves. Its clients are always served
+    # by a service now, so the page reads through the store's.
     monkeypatch.setenv("CPERSONA_LOCAL_SERVICE", "off")
     db = str(tmp_path / "a.db")
-    monkeypatch.setattr(store, "open_store", lambda path: type("C", (), {"close": lambda self: None})())
-    monkeypatch.setattr(known_stores, "remember", lambda *a, **k: None)
-    seen = {}
-    monkeypatch.setattr(web, "make_server", lambda path, *a, **kw: seen.update(kw, path=path) or (_ for _ in ()).throw(OSError("stop here")))
-    assert dashboard_cli.main(["--db", db, "--no-browser"]) == 2
-    # It serves the page itself and reads the file: no reader is handed to it.
-    assert seen == {"path": db}
+    known_stores.remember(db, {"CPERSONA_DB_PATH": db})
+    assert client.reader_for(db) is not None
 
 
 def test_a_service_the_page_starts_later_gets_the_settings_noted_by_then(stores_file, monkeypatch, tmp_path):
-    monkeypatch.delenv("CPERSONA_LOCAL_SERVICE", raising=False)
     db = str(tmp_path / "a.db")
     known_stores.remember(db, {"CPERSONA_DB_PATH": db, "EMBEDDING_API_URL": "http://127.0.0.1:18000"})
     reader = client.reader_for(db, {})
@@ -210,7 +206,6 @@ def test_a_service_the_page_starts_later_gets_the_settings_noted_by_then(stores_
 
 @pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
 def test_a_list_this_user_does_not_keep_private_stops_the_dashboard_before_it_is_written(stores_file, monkeypatch, tmp_path, capsys):
-    monkeypatch.delenv("CPERSONA_LOCAL_SERVICE", raising=False)
     db = str(tmp_path / "a.db")
     known_stores.remember(db, {"CPERSONA_DB_PATH": db, "EMBEDDING_API_URL": "http://127.0.0.1:18000"})
     os.chmod(stores_file, 0o644)

@@ -26,7 +26,7 @@
   "lines_without_docs": [
     {
       "line": "2.4.x",
-      "reason": "The 2.4.x branch carries no scripts/build-docs.sh and only two files under docs/, so there is no mkdocs tree for the assembler to build. The Stable line's documentation is its README, SUPPORT.md and the two design records on that branch; publishing it here would mean back-porting the documentation site to a frozen line."
+      "reason": "The 2.4.x branch carries no scripts/build-docs.sh and only two files under docs/, so there is no mkdocs tree for the assembler to build. The 2.4.x line's documentation is its README, SUPPORT.md and the two design records on that branch; publishing it here would mean back-porting the documentation site to a frozen line."
     }
   ],
   "versions": [

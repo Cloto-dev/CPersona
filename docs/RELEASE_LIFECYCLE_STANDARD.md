@@ -100,7 +100,7 @@ line superseded before certification. All dates are calendar days in UTC.
    takes freeze-eligible fixes only (§2.6), and a feature release withdraws the
    freeze.
 2. **Soak.** The frozen line runs in the repository's named soak environment
-   (for cpersona, the production ClotoCore deployment) for **21 days**. The
+   (for cpersona, the maintainer's production deployment) for **21 days**. The
    assessment covers the line as of its newest release on the decision date.
 3. **Decision.** On freeze plus 21 days, the maintainer records one of two
    outcomes. The line is **certified** unless a critical or high-severity
@@ -325,6 +325,9 @@ cycle passes.
 
 ## 8. Changelog
 
+- **v1.4, editorial (2026-12-21)** — §2.3 names cpersona's soak environment
+  as the maintainer's production deployment, where its first certification
+  soak ran. The text had named a ClotoCore deployment. No rule changed.
 - **v1.4 (2026-09-02)** — Bounded certification (§2.3): a dated freeze, a
   21-day soak, a decision that is negative rather than deferred, a test
   against the deployed artifact rather than issue closure, and at most one

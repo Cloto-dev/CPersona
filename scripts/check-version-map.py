@@ -209,8 +209,18 @@ def check_declarations(config: dict, config_name: str, support_path: pathlib.Pat
     # exclusivity of the Current tier on purpose, so a table with two of them is
     # a supported state and must not be read as a defect here.
     current_lines = sorted(line for line, tier in supported.items() if tier == "Current")
+    stable_lines = sorted(line for line, tier in supported.items() if tier == "Stable")
     if not current_lines:
-        problems.append(f"{support_path.name}: no line is on the Current tier")
+        # Between a line's certification and its successor's first final release
+        # no line is Current: certifying moves the newest final line to Stable.
+        # The root then keeps serving that line, which is the Stable one.
+        if not stable_lines:
+            problems.append(f"{support_path.name}: no line is on the Current tier, and none is Stable")
+        elif current_title not in stable_lines:
+            problems.append(
+                f"no line is on the Current tier in {support_path.name}, and the site serves "
+                f"{current_title!r} at its root instead of the Stable line {', '.join(stable_lines)}"
+            )
     elif current_title not in current_lines:
         problems.append(
             f"the site serves {current_title!r} at its root, but the Current tier in "

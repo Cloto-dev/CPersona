@@ -229,7 +229,6 @@ def test_merge_grant_matrix():
 
 def test_empty_agent_id_resolves_to_wildcard(tmp_path, monkeypatch):
     assert _demands("check_health", {"agent_id": ""}) == [("*", acl.PERM_READ)]
-    assert _demands("migrate_channel_axis", {}) == [("*", acl.PERM_WRITE)]
     assert _demands("import_memories", {"target_agent_id": ""}) == [("*", acl.PERM_WRITE)]
     assert _demands("export_memories", {"agent_id": ""}) == [("*", acl.PERM_WRITE)]
 
@@ -827,48 +826,16 @@ async def test_run_http_server_hands_the_acl_config_to_the_factory(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_stdio_transport_enters_the_local_principal(tmp_path, monkeypatch):
-    """M13 pin: a dropped set_principal turns every stdio call in ACL mode
-    into a wholesale 'no principal resolved' outage."""
-    observed = {}
-
-    @contextlib.asynccontextmanager
-    async def fake_stdio_server():
-        observed["principal"] = acl.current_principal()
-        yield (None, None)
-
-    async def fake_run(*args, **kwargs):
-        pass
-
-    monkeypatch.setattr(server, "stdio_server", fake_stdio_server)
-    monkeypatch.setattr(server.registry.server, "run", fake_run)
-    monkeypatch.setattr(
-        server.registry.server, "create_initialization_options", lambda: None
-    )
-
-    import asyncio
-
-    # Each run in its own task: set_principal is deliberately context-sticky
-    # for the process lifetime in production (main() runs once), so the test
-    # isolates the two scenarios the way separate processes would be.
-    acl.activate(_load(tmp_path))
-    await asyncio.create_task(server._run_stdio_server())
-    assert observed["principal"] == acl.Principal(acl.LOCAL_CLIENT_ID)
-
-    acl.activate(None)
-    observed.clear()
-    await asyncio.create_task(server._run_stdio_server())
-    assert observed["principal"] is None  # legacy mode: no principal, no ACL
-
-
-@pytest.mark.asyncio
-async def test_stdio_refuses_env_activation_mismatch(tmp_path, monkeypatch):
-    """The stdio transport carries the same fail-closed invariant as HTTP:
-    ACL requested by env but nothing active must not serve unrestricted."""
+async def test_the_local_service_refuses_env_activation_mismatch(tmp_path, monkeypatch):
+    """The local service carries the same fail-closed invariant as HTTP (and as the
+    in-process stdio server did, which every stdio client used before 2.7): ACL
+    requested by env but nothing active must not serve unrestricted. Refused before
+    it binds a port or records itself."""
     monkeypatch.setenv("CPERSONA_ACL_FILE", "/tmp/acl.json")
+    monkeypatch.setattr(server.listen, "loopback", lambda *a, **k: pytest.fail("bound a port"))
     acl.activate(None)
-    with pytest.raises(RuntimeError, match="stdio transport unrestricted"):
-        await server._run_stdio_server()
+    with pytest.raises(RuntimeError, match="local service unrestricted"):
+        await server._run_local_service()
 
 
 # ---------------------------------------------------------------------------

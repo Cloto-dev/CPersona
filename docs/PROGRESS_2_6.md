@@ -1,6 +1,6 @@
 # Where the 2.6 line stands
 
-Updated: 2026-12-14. This page says how far the 2.6 line has come, item by
+Updated: 2026-12-21. This page says how far the 2.6 line has come, item by
 item, with the evidence for each. The [line's page](RELIABLE_RECALL_2_6.md)
 says what the line builds and what "done" means; the
 [release notes](https://github.com/Cloto-dev/cpersona/releases) say what each
@@ -11,8 +11,10 @@ right.
 next (2026-10-01), 2.6.3 the day after (2026-10-02), 2.6.4 on 2026-10-03,
 2.6.5 on 2026-10-05, 2.6.6 on 2026-10-07, 2.6.7 on 2026-10-08, 2.6.8 and
 2.6.9 on 2026-10-11, 2.6.10 on 2026-10-12, 2.6.11 on 2026-10-19, 2.6.12 on 2026-10-21, 2.6.13 on 2026-10-23, 2.6.14 on 2026-10-26, 2.6.15 on 2026-10-29, 2.6.16 on 2026-11-01, 2.6.17 on 2026-11-21, 2.6.18 on 2026-11-29, and 2.6.19 on 2026-12-11, and a plain install resolves to 2.6.19.
-Its pre-releases are on PyPI with an `aN` or `bN` suffix; the 2.5 line is now
-Candidate ([SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md)).
+Its pre-releases are on PyPI with an `aN` or `bN` suffix. The line was
+certified Stable on 2026-12-21 ([certification record](CERTIFICATION_2_6.md)),
+and the 2.4 and 2.5 lines are in their grace windows until 2027-01-20
+([SUPPORT.md](https://github.com/Cloto-dev/cpersona/blob/master/SUPPORT.md)).
 
 ## The four states
 

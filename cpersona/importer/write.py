@@ -1,6 +1,6 @@
-"""Write a run's records to a store, through the store's local service.
+"""Write a run's records to a store, through the store's local service or a remote server.
 
-The records go to the write route of the service's API (``POST /api/v1/batch``,
+The records go to the write route of the store's API (``POST /api/v1/batch``,
 ``cpersona/batch.py``), a batch at a time. Each operation there is the tool a
 client would have called, so this module decides only which operations a run
 needs:
@@ -697,8 +697,89 @@ def remove(header: dict, lines: list[dict], store: Store, *, dry_run: bool = Fal
 #: How long one request may take: the store computes an embedding per record.
 REQUEST_TIMEOUT_SECS = 600.0
 
+#: Statuses a gateway or a server going away answers with: the request may have run.
+UNFINISHED = frozenset({502, 503, 504})
+UNFINISHED_WRITE = (
+    "it, or a proxy in front of it, did not finish the request. Some of its operations may have run; "
+    "run the command again and it catches up with them. A proxy that ends long requests needs to let "
+    f"/api/v1/batch run for minutes: one request carries up to {BATCH_SIZE} records, each embedded on the server."
+)
 
-class ServiceStore:
+
+class ApiStore:
+    """A store's API, for ``agent_id``'s records: its write route, and the one read a
+    run makes. The two kinds below differ only in how a request reaches the API
+    (``_ask``), so they read every answer the same way.
+
+    ``db_path`` names the store as a records file does: its database file, or the
+    address of the remote server that holds it.
+    """
+
+    db_path: str
+    agent_id: str
+    #: Who a message says answered, and who refused a request whole.
+    ANSWERER = "the CPersona service"
+    TAKER = "the store's service"
+    #: What a 404 from the write route means, when it says more than "not found".
+    NO_ROUTE = ""
+
+    def _ask(self, method: str, route: str, **request) -> tuple[int, object]:
+        """One request to the API: its status and its JSON, or None for an answer that is not JSON."""
+        raise NotImplementedError
+
+    def send(self, ops: list[dict], dry_run: bool) -> list[dict]:
+        if not ops:
+            return []
+        status, answer = self._ask("POST", "batch", json={"agent_id": self.agent_id, "dry_run": dry_run, "ops": ops})
+        said = _said(answer)
+        if status == 413:
+            # The route's own budget, or one in front of it (a proxy's): either way
+            # nothing was run, and a shorter request may be taken.
+            raise NotRun(f"longer than {self.TAKER} takes in one request")
+        # The route's answer: its results, or its refusal. Anything else came from
+        # something that is not the route, and says nothing about the operations.
+        routes = isinstance(answer, dict) and ("results" in answer or answer.get("ok") is False)
+        if status == 400 and routes:
+            raise NotRun(f"{self.TAKER} does not take it: {said or 'bad request'}")
+        if not routes and status in UNFINISHED and self.NO_ROUTE:
+            # A proxy in front of the server that stopped waiting, or a server that
+            # went away: the operations may have run, so this is no missing route.
+            raise WriteError(f"{self.ANSWERER} answered {status}: {UNFINISHED_WRITE}")
+        if (not routes or status == 404) and self.NO_ROUTE:
+            # 404: a server with the read API and no write route (an earlier one).
+            raise WriteError(f"{self.ANSWERER} answered {status}, not as its write route answers: {self.NO_ROUTE}")
+        results = answer.get("results") if isinstance(answer, dict) else None
+        if status != 200 or not isinstance(results, list) or len(results) != len(ops):
+            raise WriteError(f"{self.ANSWERER} answered {status}: {said or 'not as the write route answers'}")
+        return results
+
+    def row(self, row_id: int) -> dict | None:
+        status, answer = self._ask("GET", "memory", params={"id": row_id})
+        # The route's answer: a memory, or its refusal.
+        routes = isinstance(answer, dict) and ("agent_id" in answer or answer.get("ok") is False)
+        if status == 404 and routes:
+            return None
+        if not routes and status in UNFINISHED and self.NO_ROUTE:
+            raise WriteError(f"{self.ANSWERER} answered {status}: it, or a proxy in front of it, did not finish the request")
+        if not routes and self.NO_ROUTE:
+            raise WriteError(f"{self.ANSWERER} answered {status}, not as its read API answers: {self.NO_ROUTE}")
+        if status != 200 or not routes:
+            raise WriteError(f"{self.ANSWERER} answered {status}: {_said(answer) or 'not as the read API answers'}")
+        return answer if answer.get("agent_id") == self.agent_id else None
+
+
+def _said(answer) -> str | None:
+    """The reason an answer gives, when it gives one as text."""
+    said = answer.get("error") if isinstance(answer, dict) else None
+    return said if isinstance(said, str) and said else None
+
+
+def _reason(error: Exception) -> str:
+    """What went wrong, in words: an exception is always true, its text may be empty."""
+    return str(error) or type(error).__name__
+
+
+class ServiceStore(ApiStore):
     """``db_path``'s local service, for ``agent_id``'s records.
 
     Raises :class:`WriteError` when there is no service to write through.
@@ -720,9 +801,8 @@ class ServiceStore:
             # the store's own clients afterwards.
             raise WriteError(
                 f"{db_path} is written through its CPersona service, and the settings that service runs with "
-                "are not known here: either the local service is turned off (CPERSONA_LOCAL_SERVICE=off), or no "
-                "client has used this store through it yet. Open the store once from the client that uses it, "
-                "then run this again."
+                "are not known here: no client has used this store through it yet. Open the store once from "
+                "the client that uses it, then run this again."
             )
 
     def _ask(self, method: str, route: str, **request):
@@ -757,31 +837,64 @@ class ServiceStore:
         except service.ServiceError as error:
             raise WriteError(f"the CPersona service for {self.db_path} could not be used: {error}") from None
         except httpx.HTTPError as error:
-            raise WriteError(f"the CPersona service did not answer: {error or type(error).__name__}") from None
+            raise WriteError(f"the CPersona service did not answer: {_reason(error)}") from None
         try:
             return response.status_code, response.json()
         except ValueError:
             return response.status_code, None
 
-    def send(self, ops: list[dict], dry_run: bool) -> list[dict]:
-        if not ops:
-            return []
-        status, answer = self._ask("POST", "batch", json={"agent_id": self.agent_id, "dry_run": dry_run, "ops": ops})
-        said = answer.get("error") if isinstance(answer, dict) else None
-        if status == 413:
-            raise NotRun("longer than the store's service takes in one request")
-        if status == 400:
-            raise NotRun(f"the store's service does not take it: {said or 'bad request'}")
-        results = answer.get("results") if isinstance(answer, dict) else None
-        if status != 200 or not isinstance(results, list) or len(results) != len(ops):
-            raise WriteError(f"the CPersona service answered {status}: {said or 'not as the write route answers'}")
-        return results
 
-    def row(self, row_id: int) -> dict | None:
-        status, answer = self._ask("GET", "memory", params={"id": row_id})
-        if status == 404:
-            return None
-        if status != 200 or not isinstance(answer, dict):
-            said = answer.get("error") if isinstance(answer, dict) else None
-            raise WriteError(f"the CPersona service answered {status}: {said or 'not as the read API answers'}")
-        return answer if answer.get("agent_id") == self.agent_id else None
+class RemoteStore(ApiStore):
+    """The store of the server whose MCP address is ``remote_url`` (as the stdio proxy
+    is given it), for ``agent_id``'s records, written with the server's ``token``.
+
+    The token goes only to an https address, and a redirect is not followed: it
+    would send the token on to wherever it points (as ``cpersona dashboard
+    --remote`` sends it). Each request is sent once. A request that got no answer
+    may have been run, so it is not sent again, as it is not to a local service.
+
+    Raises :class:`WriteError` when there is no server to write to.
+    """
+
+    ANSWERER = TAKER = "the server"
+    NO_ROUTE = (
+        "a server takes writes here from CPersona 2.7.0a2, when CPERSONA_HTTP_WRITE_ROUTE is on there "
+        "(it is off unless set). Check the server's version and settings, and that CPERSONA_REMOTE_URL "
+        "is the server's MCP address."
+    )
+
+    def __init__(self, remote_url: str, token: str, agent_id: str, transport=None):
+        from cpersona.dashboard import client
+
+        try:
+            self.db_path = client.remote_name(remote_url)
+        except RuntimeError as error:
+            raise WriteError(str(error)) from None
+        if not token:
+            raise WriteError("CPERSONA_AUTH_TOKEN is not set: the server takes writes only from a caller with its token.")
+        self.agent_id = agent_id
+        self._remote_url = remote_url
+        self._token = token
+        #: In place of the network, for tests.
+        self._transport = transport
+
+    def _ask(self, method: str, route: str, **request):
+        import httpx
+
+        from cpersona.dashboard import client
+
+        url = client.remote_api(self._remote_url, route)
+        try:
+            with httpx.Client(timeout=REQUEST_TIMEOUT_SECS, follow_redirects=False, transport=self._transport) as http:
+                response = http.request(method, url, headers={"Authorization": f"Bearer {self._token}"}, **request)
+        except httpx.HTTPError as error:
+            raise WriteError(f"the server did not answer: {_reason(error)}") from None
+        if response.is_redirect:
+            raise WriteError(
+                f"the server answered {response.status_code} with another address, which is not followed: the token "
+                "would go with the request. Set CPERSONA_REMOTE_URL to the address the server's MCP endpoint is at."
+            )
+        try:
+            return response.status_code, response.json()
+        except ValueError:
+            return response.status_code, None

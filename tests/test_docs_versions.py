@@ -557,6 +557,25 @@ def test_the_root_must_serve_a_line_the_table_calls_current(tmp_path):
     assert relaxed == [], relaxed
 
 
+def test_with_no_current_line_the_root_serves_the_stable_line(tmp_path):
+    """Certifying the newest final line leaves no line Current until its successor ships.
+
+    The root keeps serving the certified line, so through that interval the
+    table agrees with the map on the Stable tier instead of the Current one.
+    """
+    gate = _version_map_gate()
+    certified = "| 2.4.x | **Grace** | — | certified | . |\n| 2.5.x | **Stable** | 2026-01-01 | certified | . |"
+    problems = gate.check_declarations(_map(), "map.json", _written_support(tmp_path, certified))
+    assert problems == [], problems
+
+    # Nothing Current and nothing Stable: the table gives no reason for the
+    # root to serve any line, which is a different report from a root that
+    # serves the wrong one.
+    neither = "| 2.4.x | **Grace** | — | certified | . |\n| 2.5.x | **Candidate** | not yet | — | . |"
+    problems = gate.check_declarations(_map(), "map.json", _written_support(tmp_path, neither))
+    assert any("none is Stable" in problem for problem in problems), problems
+
+
 def test_a_title_naming_another_line_is_reported(tmp_path):
     """The id is the path a line is served under; the title is what a reader sees.
 

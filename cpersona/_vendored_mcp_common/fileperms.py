@@ -232,14 +232,34 @@ def temp_beside(path: str, tag: str = ".tmp") -> str:
 
 
 def makedirs_private(path: str) -> None:
-    """``os.makedirs(path, exist_ok=True)`` with a new leaf created owner-only.
+    """``os.makedirs(path, exist_ok=True)`` with every directory it creates owner-only.
 
-    Two limits worth naming rather than discovering. The mode reaches the leaf
-    only — since 3.7 intermediate directories are created at the default — and
-    it is masked by the umask, which can narrow it further but never widen it.
-    An existing directory is left exactly as it is.
+    ``os.makedirs`` applies its mode to the leaf only (since 3.7), so a parent it
+    had to create came out at the default mode: making ``~/.cpersona/services``
+    on a new account left ``~/.cpersona`` open to every local account (bug-1069).
+    Each missing component is created here with the private mode instead. The
+    mode is still masked by the umask, which can narrow it further but never
+    widen it, and a directory that already exists is left exactly as it is: its
+    mode belongs to whoever set it, and it may be one the operator chose.
     """
-    os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)
+    if not path:
+        os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)  # raises, as it always did
+    missing = []
+    head = os.path.abspath(path)
+    while not os.path.isdir(head):
+        missing.append(head)
+        parent = os.path.dirname(head)
+        if parent == head:
+            break
+        head = parent
+    for directory in reversed(missing):
+        try:
+            os.mkdir(directory, PRIVATE_DIR_MODE)
+        except FileExistsError:
+            # Made meanwhile by another process; anything but a directory is the
+            # caller's error, as it is for os.makedirs.
+            if not os.path.isdir(directory):
+                raise
 
 
 # --- Reading a mode back ---------------------------------------------------

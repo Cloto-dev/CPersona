@@ -154,22 +154,35 @@ async def test_do_store_refuses_a_timestamp_past_the_bound():
         "2026-10-12T01:00:00",
         "20261012T010000Z",
         "",  # an undated row, as an import leaves it; recall treats it as unknown age
-        # Unparseable but short: the bound is on length only. Such a row is the
-        # invalid_timestamp check's to report and repair, not the store's to refuse.
-        "not a timestamp",
-        "9999-12-31T23:59:59-05:00",
-        "t" * TIMESTAMP_CAP,  # at the bound
+        "2026-10-12T01:00:00." + "1" * (TIMESTAMP_CAP - 26) + "+00:00",  # readable, at the bound
     ],
-    ids=["offset", "zulu", "naive", "basic", "empty", "unparseable", "out-of-range", "at-bound"],
+    ids=["offset", "zulu", "naive", "basic", "empty", "at-bound"],
 )
 async def test_do_store_keeps_accepting_timestamps_within_the_bound(stamp):
     session.reset_pauses_for_tests()
-    agent = f"w10-ts-ok-{stamp or 'empty'}"
+    agent = f"w10-ts-ok-{len(stamp)}-{stamp.strip() or 'empty'}"
     res = await memory_handlers.do_store(agent, {"content": f"readable stamp {stamp!r}", "timestamp": stamp})
     assert res["result"] == "stored", res
     db = await get_db()
     stored = await db.execute_fetchall("SELECT timestamp FROM memories WHERE id = ?", (res["id"],))
     assert stored[0][0] == stamp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stamp",
+    ["not a timestamp", "9999-12-31T23:59:59-05:00", "t" * TIMESTAMP_CAP],
+    ids=["unparseable", "out-of-range", "at-bound"],
+)
+async def test_do_store_refuses_a_short_stamp_it_cannot_read(stamp):
+    """Within the length bound is not enough since bug-1065: a stamp the server's
+    parser cannot place is refused, by its own reason and not the length's."""
+    session.reset_pauses_for_tests()
+    agent = f"w10-ts-unread-{len(stamp)}-{stamp[:12]}"
+    res = await memory_handlers.do_store(agent, {"content": f"unreadable stamp {stamp!r}", "timestamp": stamp})
+    assert res["result"] == "rejected", res
+    assert "this server can read" in res["reason"] and "too long" not in res["reason"], res
+    assert await _count(agent, "memories") == 0
 
 
 @pytest.mark.asyncio

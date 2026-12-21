@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 import webbrowser
 from collections.abc import Callable
@@ -36,7 +37,6 @@ from typing import NamedTuple
 from urllib.parse import urlparse
 
 import jsonschema
-from mcp.server.stdio import stdio_server
 from mcp.types import ListToolsRequest, ServerResult, ToolAnnotations
 from pydantic import AnyHttpUrl, ValidationError
 from starlette.requests import ClientDisconnect, Request
@@ -120,7 +120,6 @@ from cpersona.maintenance_handlers import (
     do_check_update,
     do_deep_check,
     do_get_session_findings,
-    do_migrate_channel_axis,
 )
 from cpersona.memory_handlers import (
     _key_field_too_long,
@@ -1073,8 +1072,7 @@ registry.auto_tool(
     "`reason` (with the TTL remaining) instead of writing. Branch on `persisted: false`, "
     'not on an id: an `id` reads `"no-persist"` (store, archive_episode), and the '
     "action-specific id keys (deleted_id / updated_id / locked_id / unlocked_id / "
-    "episode_id) are null. migrate_channel_axis is instead forced to dry_run and reports "
-    "repairs_skipped, with no `persisted` key; check_health and deep_check downgrade to "
+    "episode_id) are null. check_health and deep_check instead downgrade to "
     "fix=false (repairs_skipped: true). Read tools answer normally, but recall does not "
     "bump recall_count / last_recalled_at. "
     "**Blast radius follows session_key (response `scope`). Pass the same session_key "
@@ -1266,7 +1264,7 @@ registry.auto_tool(
             "timestamp": {
                 "type": "string",
                 "maxLength": config.MAX_TIMESTAMP_LENGTH,
-                "description": "ISO-8601 with an offset, e.g. '2026-07-22T12:00:00+00:00'. Default: now.",
+                "description": "ISO-8601 with an offset, e.g. '2026-07-22T12:00:00+00:00'; one this server cannot read is refused. Default: now.",
             },
             "metadata": {
                 "type": "object",
@@ -2444,7 +2442,7 @@ registry.auto_tool(
 registry.auto_tool(
     "lock_memory",
     "Lock a memory to prevent deletion and editing (delete_memory, update_memory). Operator re-scoping "
-    "(migrate_channel_axis, merge_memories move) still relocates it, lock kept; delete_agent_data removes it. "
+    "(merge_memories move) still relocates it, lock kept; delete_agent_data removes it. "
     "Ownership enforced when agent_id provided.",
     {
         "type": "object",
@@ -2803,55 +2801,6 @@ registry.auto_tool(
     [("agent_id", str), ("fix", bool, False), ("checks", list, []), ("session_key", str, "")],
     # fix=true deletes every unlocked row the short_content check reports. The
     # hint states that worst case, so no host reads its absence as safe.
-    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
-)
-
-registry.auto_tool(
-    "migrate_channel_axis",
-    "Re-channel bridge-type memories to their concrete channel (knob2 v2 default "
-    "flip prep). Memories the kernel filed under the bridge type ('discord') are "
-    "rewritten to the concrete channel recovered from the stored session_id "
-    "('{channel_id}:{user_id}:{chunk}' | '{channel_id}:shared' → channel_id), so "
-    "per-channel recall can match them. Deletes nothing (only the channel column "
-    "changes) and is idempotent (re-running is a no-op once moved). dry_run=true "
-    "(default) reports the recoverable count, the channels that would be recovered, "
-    "and an unrecoverable bucket (channel='discord' rows with no snowflake "
-    "session_id) without mutating. globalize_unrecoverable=true moves the "
-    "unrecoverable bucket to channel='' (global, matched by every channel-scoped "
-    "recall) so the flip orphans nothing; default false (report only).",
-    {
-        "type": "object",
-        "properties": {
-            "agent_id": {
-                "type": "string",
-                "description": "Agent ID to migrate (empty = all agents)",
-            },
-            "dry_run": {
-                "type": "boolean",
-                "description": "Preview counts only, no mutation (default: true)",
-                "default": True,
-            },
-            "globalize_unrecoverable": {
-                "type": "boolean",
-                "description": "Also move channel='discord' rows with no snowflake session_id to channel='' (global). Default false.",
-                "default": False,
-            },
-            "session_key": _SESSION_KEY_PROPERTY_SHORT,
-        },
-        "required": [],
-    },
-    do_migrate_channel_axis,
-    [
-        ("agent_id", str, ""),
-        ("dry_run", bool, True),
-        ("globalize_unrecoverable", bool, False),
-        ("session_key", str, ""),
-    ],
-    # dry_run=false rewrites the channel of every matching row in one call, and
-    # globalize_unrecoverable=true widens which channel-scoped recalls match the
-    # rows it moves. It deletes nothing, but the rewrite is not additive, and
-    # that is what the hint asks; written out so that no host reads its absence
-    # as safe.
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
 )
 
@@ -3219,36 +3168,26 @@ if config.DECLARED_FOLDERS:
     _enable_declared_folders(registry)
 
 
-# open_dashboard is deprecated in 2.6.16 and goes in 2.7: the dashboard opens without
-# an agent from `cpersona dashboard` (a fixed port, a cookie sign-in, a desktop
-# shortcut). Both descriptions and both answers say so, so an agent can tell the person.
-_DEPRECATED = (
-    "Deprecated: open_dashboard is removed in CPersona 2.7. The person can open the dashboard "
-    "without an agent by running `cpersona dashboard` (and make a desktop shortcut with "
-    "`cpersona dashboard --install-shortcut`)."
-)
+# The dashboard also opens without an agent, from `cpersona dashboard`. Both
+# descriptions and every answer's hint say so, so an agent can tell the person.
+_WITHOUT_AN_AGENT = "The person can also open the dashboard without an agent by running `cpersona dashboard`."
 _OPEN_DASHBOARD_DESCRIPTION = (
-    "Deprecated, removed in CPersona 2.7: the person can run `cpersona dashboard` instead. "
     "Open the read-only dashboard of this memory store and return its address, for "
     "the person to view in a browser: what is stored and when, the logical directory, "
     "each memory in full with how it is split, and the store's health. It runs on "
     "127.0.0.1 behind a per-start token and writes nothing. Give the returned url to "
-    "the person; open_browser=true also opens it on this machine."
+    "the person; open_browser=true also opens it on this machine. " + _WITHOUT_AN_AGENT
 )
 # Over HTTP the person signs in from the command line that has this server's token
 # (the stdio proxy's settings), or on the page where the server offers a sign-in.
-_REMOTE_DEPRECATED = (
-    "Deprecated: open_dashboard is removed in CPersona 2.7. The person can open this server's "
-    "dashboard without an agent: `cpersona dashboard --remote` on a machine set up with "
-    "CPERSONA_REMOTE_URL and CPERSONA_AUTH_TOKEN, or by signing in on the dashboard's page "
-    "where the server offers it."
+_REMOTE_WITHOUT_AN_AGENT = (
+    "The person can also open this server's dashboard without an agent: "
+    "`cpersona dashboard --remote` on a machine set up with CPERSONA_REMOTE_URL and "
+    "CPERSONA_AUTH_TOKEN, or by signing in on the dashboard's page where the server offers it."
 )
 # bug-977: the link signs a browser in, so neither text has the agent put it in a
 # command's arguments.
 _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
-    "Deprecated, removed in CPersona 2.7: the person can open the dashboard without an agent "
-    "(the answer's deprecated note says how), or sign in on the dashboard's page where the "
-    "server offers it. "
     "Make a link to the read-only dashboard of this memory store, for the person to "
     "open in a browser: what is stored and when, the logical directory, and each "
     "memory in full with how it is split. It shows only the agents this connection "
@@ -3259,7 +3198,8 @@ _OPEN_REMOTE_DASHBOARD_DESCRIPTION = (
     "address of the page's sign-in instead. Do not pass it to a command such as `open`: other "
     "accounts on a machine can read a command's arguments. Give it to the person, or "
     "open it in their browser through a file only they can read that forwards to it. "
-    "open_browser is ignored here."
+    "open_browser is ignored here. The person can also open the dashboard without an agent "
+    "(the answer's hint says how), or sign in on the dashboard's page where the server offers it."
 )
 
 
@@ -3310,9 +3250,8 @@ async def do_open_dashboard(open_browser: bool = False) -> dict:
                 "Give this address to the person. It opens only on this machine, once, within two "
                 "minutes. The page asks to be opened again when its session ends or the service "
                 "stops. Do not pass it to a command: other accounts on a machine can read a "
-                "command's arguments."
+                "command's arguments. " + _WITHOUT_AN_AGENT
             ),
-            "deprecated": _DEPRECATED,
         }
     try:
         url = dashboard_embedded.open_for(config.DB_PATH, _dashboard_health(asyncio.get_running_loop()))
@@ -3325,8 +3264,10 @@ async def do_open_dashboard(open_browser: bool = False) -> dict:
         "url": url,
         "read_only": True,
         "opened": opened,
-        "hint": "Give this address to the person. It opens only on this machine and stops when the server stops.",
-        "deprecated": _DEPRECATED,
+        "hint": (
+            "Give this address to the person. It opens only on this machine and stops when the "
+            "server stops. " + _WITHOUT_AN_AGENT
+        ),
     }
 
 
@@ -3385,6 +3326,44 @@ def _dashboard_sign_in(oauth, acl_config, verifier):
         config.DASHBOARD_PUBLIC_URL,
         dashboard_remote.PREFIX,
     )
+
+
+def _public_address_problem() -> str | None:
+    """Why people cannot reach the remote dashboard at CPERSONA_DASHBOARD_PUBLIC_URL,
+    or None when they can: the checks open_dashboard makes before it gives a link."""
+    url = config.DASHBOARD_PUBLIC_URL
+    if not url:
+        return "CPERSONA_DASHBOARD_PUBLIC_URL is not set"
+    if _misread_address(url):
+        return "CPERSONA_DASHBOARD_PUBLIC_URL names a user or holds a backslash"
+    if not _secure_origin(url):
+        return (
+            "CPERSONA_DASHBOARD_PUBLIC_URL is neither an https address nor the loopback "
+            "address and port this server listens on"
+        )
+    return None
+
+
+def _serves_remote_dashboard() -> bool:
+    """Whether this HTTP server serves the remote dashboard.
+
+    bug-1026: it was mounted, and let past the bearer check, whenever it was turned
+    on, although without a usable public address no link opens a session on it, so
+    nobody could use it while the parts of it that need no session stayed reachable
+    by anyone who reaches the port. It is now served only with such an address; a
+    server without one starts all the same and says why in its log.
+    """
+    if not (config.DASHBOARD and config.DASHBOARD_REMOTE):
+        return False
+    problem = _public_address_problem()
+    if problem is not None:
+        logger.warning(
+            "The remote dashboard is not served: %s. Set it to the https address people "
+            "reach this server at to serve it.",
+            problem,
+        )
+        return False
+    return True
 
 
 def _public_scheme() -> str:
@@ -3460,9 +3439,8 @@ def _open_remote_dashboard() -> dict:
             "hint": (
                 "This connection signs in through an identity provider, so the person signs in "
                 "on the dashboard's page: give them this address. The page shows what the "
-                "dashboard's own sign-in client may read."
+                "dashboard's own sign-in client may read. " + _REMOTE_WITHOUT_AN_AGENT
             ),
-            "deprecated": _REMOTE_DEPRECATED,
         }
     code = dashboard_remote.issue_link(owner)
     https = _public_scheme() == "https"
@@ -3481,9 +3459,9 @@ def _open_remote_dashboard() -> dict:
                 if https
                 else "signs in only the tab it opens in, for eight hours at most while it is used, "
             )
-            + "and shows only the agents this connection can read."
+            + "and shows only the agents this connection can read. "
+            + _REMOTE_WITHOUT_AN_AGENT
         ),
-        "deprecated": _REMOTE_DEPRECATED,
     }
 
 
@@ -3621,7 +3599,6 @@ _OPERATION_SUMMARIES = {
     "export_memories": "write an agent's records to a JSONL file",
     "import_memories": "load records from a JSONL file",
     "merge_memories": "copy or move one agent's records into another",
-    "migrate_channel_axis": "re-channel bridge-type memories",
 }
 
 # A tool that only reads when called bare, and whose one argument makes the call
@@ -3680,6 +3657,34 @@ def _operations(tools) -> dict[str, _Operation]:
             operations[tool.name] = _Operation(tool.name, tool.name, _gateway_of(tool), tool.inputSchema, summary)
     return operations
 
+
+KEY_ARGUMENTS = ("agent_id", "source_agent_id", "target_agent_id", "channel", "project_id")
+
+
+def _bound_keys(schema: dict) -> None:
+    """Publish the key bound on every agent id, channel and project id ``schema`` takes, at any depth.
+
+    bug-1066: these are keys, and the write paths already refused one past
+    MAX_KEY_FIELD_LENGTH (bug-1017), but only store and archive_episode said so
+    in their schemas: every other tool took an agent id of any length, and the
+    reads took a channel or a project id of any length. The bound is set here,
+    once, rather than in each definition, so a tool added later carries it too;
+    the MCP layer and the write route then refuse a longer key before any
+    handler runs, read or write alike.
+    """
+    for name, prop in (schema.get("properties") or {}).items():
+        if not isinstance(prop, dict):
+            continue
+        if name in KEY_ARGUMENTS and prop.get("type") == "string":
+            prop["maxLength"] = config.MAX_KEY_FIELD_LENGTH
+        _bound_keys(prop)
+    if isinstance(schema.get("items"), dict):
+        _bound_keys(schema["items"])
+
+
+# Before the gateways copy any schema, so their operations carry the bound too.
+for _tool in registry._tools:
+    _bound_keys(_tool.inputSchema)
 
 _OPERATIONS = _operations(registry._tools)
 _TOOLS_BY_NAME = {tool.name: tool for tool in registry._tools}
@@ -3817,7 +3822,10 @@ async def _tool_call(name: str, arguments: dict) -> dict:
 
 async def _batch_writes(payload) -> tuple[int, dict]:
     """The versioned API's write route (cpersona/batch.py), run by this server's tools."""
-    return await batch.run(payload, refusal=_tool_schema_refusal, call=_tool_call)
+    status, answer = await batch.run(payload, refusal=_tool_schema_refusal, call=_tool_call)
+    principal = acl.current_principal()
+    logger.info("write route: %s", batch.summary(payload, status, answer, principal.client_id if principal else ""))
+    return status, answer
 
 
 _OP_PROPERTY = {"type": "string", "description": "The operation to run, by name."}
@@ -4760,27 +4768,39 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
     oauth = _oauth_discovery()
     verifier = _oauth_verifier(oauth, acl_config)
     routes = [Mount("/mcp", app=mcp_endpoint), Mount("/", app=mcp_endpoint)]
-    remote_dashboard = config.DASHBOARD and config.DASHBOARD_REMOTE
+    remote_dashboard = _serves_remote_dashboard()
+    write_route = config.HTTP_WRITE_ROUTE
     _dashboard_signing_in = _dashboard_sign_in(oauth, acl_config, verifier)
+    ahead = []
     if remote_dashboard:
         # Ahead of Mount("/"), which matches every path. The dashboard checks its
         # own session cookie; the bearer check lets only this prefix through.
-        # The read API goes with it (the same switch, the same reach rules), behind
-        # the bearer check: a caller reads what the dashboard would show them.
         # So does the link a command line signs a browser in with (`cpersona dashboard --remote`).
-        routes = [
+        ahead += [
             Mount(dashboard_remote.PREFIX, app=_remote_dashboard_app(auth_token, _dashboard_signing_in)),
             Route(f"{dashboard_api.PREFIX}/dashboard/link", _remote_dashboard_link, methods=["POST"]),
+        ]
+    if (config.DASHBOARD and config.DASHBOARD_REMOTE) or write_route:
+        # The read API, behind the bearer check: a caller reads what the dashboard
+        # would show them. It goes with the dashboard's setting, served or not (a
+        # caller with a token reads it at any address), and with the write route
+        # (`cpersona import --write --remote`), which reads back the rows it wrote.
+        # The write route is its own setting: each of its operations is the tool
+        # call the MCP endpoint would take from the same caller, under the same
+        # access check, but a request carries up to 100 of them. No cookie reaches it.
+        ahead.append(
             Mount(
                 dashboard_api.PREFIX,
                 app=dashboard_api.make_app(
                     config.DB_PATH,
                     dashboard_api.caller_viewer,
                     _dashboard_health,
-                    beside={"dashboard/link": ("POST",)},
+                    beside={"dashboard/link": ("POST",)} if remote_dashboard else None,
+                    writes=_batch_writes if write_route else None,
                 ),
-            ),
-        ] + routes
+            )
+        )
+    routes = ahead + routes
     if oauth is not None:
         # RFC 9728 (docs/OAUTH_DESIGN.md §7). The SDK builds the route and the
         # document; writing either by hand would be a second implementation of
@@ -5275,14 +5295,28 @@ async def _run_local_service():
     holds the port between being told it and listening there. The record is removed as it
     ends. A service that cannot record itself does not serve: no relay would
     find it, and the next would start a second writer on the store.
+
+    A service a relay started for itself alone (service.is_own) records itself
+    nowhere: it tells its relay the port on its output, and stops when its input
+    closes, which is when its relay closes it or exits.
     """
     import contextlib
     from collections.abc import AsyncIterator
 
     from starlette.applications import Starlette
 
+    if os.environ.get("CPERSONA_ACL_FILE", "") and not acl.is_active():
+        # The invariant the HTTP transport keeps (and the in-process stdio server
+        # kept, review finding on PR #112): the operator asked for ACL mode but
+        # nothing activated a configuration, and serving now would run every call
+        # of every stdio client unrestricted.
+        raise RuntimeError(
+            "CPERSONA_ACL_FILE is set but no ACL configuration is active; "
+            "refusing to serve the local service unrestricted"
+        )
     token = os.environ.get("CPERSONA_SERVICE_TOKEN", "")
     key = os.environ.get("CPERSONA_SERVICE_KEY", "")
+    own = service.is_own()
     # bug-1019: bound here, by the process that serves on it; never a port another
     # process chose and let go of. On ::1 as well, where a browser looks first for
     # the dashboard's page name: when that cannot be held, no link to it is given.
@@ -5311,13 +5345,18 @@ async def _run_local_service():
             try:
                 # The socket already listens: a relay that reads the record and
                 # connects at once waits in its backlog until serving begins.
-                service.advertise(
-                    key, port, token, os.environ.get("CPERSONA_SERVICE_SALT", ""), _local_service_settings()
-                )
+                if own:
+                    _stop_when_input_ends(stop, asyncio.get_running_loop())
+                    _tell_relay_the_port(port)
+                else:
+                    service.advertise(
+                        key, port, token, os.environ.get("CPERSONA_SERVICE_SALT", ""), _local_service_settings()
+                    )
                 logger.info("CPersona local service ready on 127.0.0.1:%d (pid %d)", port, os.getpid())
                 yield
             finally:
-                service.withdraw(key, token)
+                if not own:
+                    service.withdraw(key, token)
                 watch.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await watch
@@ -5342,6 +5381,27 @@ async def _run_local_service():
             sock.close()
     if not server.started:
         raise SystemExit("the CPersona local service did not start; the lines above say why")
+
+
+def _tell_relay_the_port(port: int) -> None:
+    """Tell the relay that started this service for itself alone the port it listens on."""
+    sys.stdout.write(f"{service.READY_PREFIX}{json.dumps({'port': port})}\n")
+    sys.stdout.flush()
+
+
+def _stop_when_input_ends(stop, loop: asyncio.AbstractEventLoop) -> None:
+    """Stop a service a relay started for itself once its input closes: the relay
+    closed it to stop the service, or the relay exited, however it exited, and the
+    system closed it. The service reads nothing else there."""
+
+    def wait() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            while sys.stdin.buffer.read(65536):
+                pass
+        with contextlib.suppress(RuntimeError):  # the loop has closed: stopped already
+            loop.call_soon_threadsafe(stop)
+
+    threading.Thread(target=wait, name="cpersona-relay-input", daemon=True).start()
 
 
 def _service_server(app, holder: dict):
@@ -5499,32 +5559,6 @@ def _schedule_startup_update_check() -> asyncio.Task:
     return task
 
 
-async def _run_stdio_server():
-    """Run the stdio transport, entering the ACL "local" principal first.
-
-    §5.4 (docs/ACL_DESIGN.md): the stdio peer is whoever spawned the process —
-    it resolves to the reserved "local" principal, whose grants come from the
-    same file (and default to none if unlisted). Set in this task's context so
-    every handler inherits it. Factored out of ``main()`` so the principal
-    entry is testable — a dropped set_principal here turns every stdio call in
-    ACL mode into a "no principal resolved" denial, a wholesale outage no
-    other test observes (review finding on PR #112).
-    """
-    if os.environ.get("CPERSONA_ACL_FILE", "") and not acl.is_active():
-        # Same invariant as the HTTP transport, kept symmetric: the operator
-        # asked for ACL mode but nothing activated a configuration, and
-        # serving now would run every stdio call unrestricted (review finding
-        # on PR #112, second pass).
-        raise RuntimeError(
-            "CPERSONA_ACL_FILE is set but no ACL configuration is active; "
-            "refusing to serve the stdio transport unrestricted"
-        )
-    if acl.is_active():
-        acl.set_principal(acl.Principal(acl.LOCAL_CLIENT_ID))
-    async with stdio_server() as (read_stream, write_stream):
-        await registry.server.run(read_stream, write_stream, registry.server.create_initialization_options())
-
-
 async def _assert_no_reserved_agent_ids() -> None:
     """Refuse startup when per-subject reserved names are already in use.
 
@@ -5624,6 +5658,13 @@ async def main():
     config.validate_block_gates()
     config.validate_content_caps()
     config.validate_transport()
+    if config.transport() == "stdio":
+        # Since 2.7.0b1 a stdio launch is a relay (cpersona/entry.py), and the
+        # client is served by a CPersona service; nothing serves stdio in process.
+        raise RuntimeError(
+            "the stdio transport is not served in process: the `cpersona` command relays "
+            "a stdio client to a CPersona service (docs/local-service.md)"
+        )
 
     # ACL mode (docs/ACL_DESIGN.md): load and validate the grant table before
     # anything expensive, failing closed on any defect — the server refuses to
@@ -5664,8 +5705,9 @@ async def main():
     # Before the database, the embedding backend and the queue — see the
     # docstring for what a restart loop costs when this runs last instead.
     _preflight_http_auth()
-    if config.transport() == "local-service":
+    if config.transport() == "local-service" and not service.is_own():
         # Before the database too: a second service for the store opens nothing.
+        # A service of a relay's own is not the store's: no client looks for it.
         _hold_service_liveness()
 
     # bug-275: before the client, because an unsupported mode is a startup
@@ -5779,17 +5821,15 @@ async def main():
         # Note the database for `cpersona dashboard`, which a terminal or a desktop
         # shortcut runs without the MCP client's configuration (known_stores.py).
         # A local service notes the settings it runs with too: the dashboard starts
-        # the service with them when none is running.
+        # the service with them when none is running. A service a relay started for
+        # itself alone serves a store that is not a path, which is never noted.
         from cpersona import known_stores
-        from cpersona import service as local_service
 
         transport = config.transport()
         noted = transport == "local-service"
-        known_stores.remember(config.DB_PATH, local_service.store_settings() if noted else None)
+        known_stores.remember(config.DB_PATH, service.store_settings() if noted else None)
 
-        if transport == "stdio":
-            await _run_stdio_server()
-        elif transport == "streamable-http":
+        if transport == "streamable-http":
             await _run_http_server()
         elif transport == "local-service":
             await _run_local_service()

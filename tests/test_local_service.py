@@ -56,7 +56,8 @@ def test_relative_paths_are_compared_as_the_files_they_name(tmp_path, monkeypatc
     first = service.store_settings(env)
     monkeypatch.chdir(tmp_path / "two")
     second = service.store_settings(env)
-    assert first["CPERSONA_DB_PATH"] == str(tmp_path / "one" / "x.db")
+    # The file it names, spelled as the file is (on Windows in folded case).
+    assert first["CPERSONA_DB_PATH"] == service.canonical_store(str(tmp_path / "one" / "x.db"))
     assert service.differing_settings(first, second) == ["CPERSONA_ACL_FILE", "CPERSONA_DB_PATH"]
 
 
@@ -83,11 +84,21 @@ def test_the_digest_is_keyed_by_the_service_salt():
 
 def test_the_key_names_the_store_and_not_the_version():
     # bug-1040: one key, and so one liveness lock, per store whatever the version.
-    assert service.service_key("/a.db") == hashlib.sha256(b"/a.db").hexdigest()[:16]
-    assert service.service_key("/a.db") != service.service_key("/b.db")
+    store = os.path.abspath("/a.db")
+    spelled = service.canonical_store(store)
+    assert service.service_key(store) == hashlib.sha256(spelled.encode()).hexdigest()[:16]
+    assert service.service_key(store) != service.service_key(os.path.abspath("/b.db"))
     # What 2.7.0a1 computed for the same store, which its relays and services
     # still use: the key named the version too.
-    assert service.legacy_keys("/a.db") == [hashlib.sha256(b"/a.db\x002.7.0a1").hexdigest()[:16]]
+    a1 = hashlib.sha256(f"{store}\0" "2.7.0a1".encode()).hexdigest()[:16]
+    if os.name == "nt":
+        # Windows folds the case, so the key 2.7.0a2 gave this spelling is an
+        # earlier version's as well, and comes first (its service holds 2.7.0a1's lock too).
+        assert spelled == store.lower()
+        assert service.legacy_keys(store) == [hashlib.sha256(store.encode()).hexdigest()[:16], a1]
+    else:
+        assert spelled == store == "/a.db"
+        assert service.legacy_keys(store) == [a1]
 
 
 def test_the_replacement_wait_is_the_one_the_design_doc_promises():
@@ -115,22 +126,18 @@ def test_only_a_readable_older_version_is_replaced(theirs, mine, older):
     assert service._older(theirs, mine) is older
 
 
-@pytest.mark.parametrize(("value", "on"), [("", True), ("on", True), ("off", False), ("OFF", False), ("0", False), ("false", False)])
-def test_the_in_process_escape(monkeypatch, value, on):
-    monkeypatch.setenv("CPERSONA_LOCAL_SERVICE", value)
-    assert service.enabled() is on
-
-
 @pytest.mark.parametrize("name", [":memory:", "file:x.db", "file:x.db?mode=rwc"])
-def test_a_store_that_is_not_a_path_is_kept_as_given_and_served_in_process(tmp_path, monkeypatch, name):
+def test_a_store_that_is_not_a_path_is_kept_as_given_and_gets_a_service_of_its_own(tmp_path, monkeypatch, name):
     # Not <cwd>/:memory:, and not a file: name turned into a path. A private
     # in-memory store shared by every client would show each the others' memories.
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(service, "_first_process", lambda: False)
     assert service.store_path({"CPERSONA_DB_PATH": name}) == name
     assert service.store_settings({"CPERSONA_DB_PATH": name})["CPERSONA_DB_PATH"] == name
-    assert service.enabled({"CPERSONA_DB_PATH": name}) is False
-    assert service.enabled({"CPERSONA_DB_PATH": "x.db"}) is True
-    assert service.enabled({}) is True
+    assert service.own_service({"CPERSONA_DB_PATH": name}) is True
+    assert service.own_service({"CPERSONA_DB_PATH": "x.db"}) is False
+    assert service.own_service({"CPERSONA_DB_PATH": "memory.db"}) is False
+    assert service.own_service({}) is False
 
 
 def test_an_empty_setting_is_the_setting_unset(tmp_path):
@@ -1099,10 +1106,12 @@ async def test_a_failed_recovery_tells_the_client_why(monkeypatch):
     [
         ({}, "relay"),
         ({"CPERSONA_TRANSPORT": "stdio"}, "relay"),
-        ({"CPERSONA_LOCAL_SERVICE": "off"}, "serve"),
+        # 2.7.0b1: no longer read; the client is relayed all the same.
+        ({"CPERSONA_LOCAL_SERVICE": "off"}, "relay"),
         ({"CPERSONA_TRANSPORT": "streamable-http"}, "serve"),
         ({"CPERSONA_TRANSPORT": "local-service"}, "serve"),
-        ({"CPERSONA_DB_PATH": ":memory:"}, "serve"),
+        # Relayed too, to a service of its own (test_270b1_own_service.py).
+        ({"CPERSONA_DB_PATH": ":memory:"}, "relay"),
     ],
 )
 def test_the_command_relays_only_a_stdio_launch(monkeypatch, env, expected):
@@ -1119,7 +1128,9 @@ def test_the_command_relays_only_a_stdio_launch(monkeypatch, env, expected):
 
 
 @pytest.mark.parametrize("launch", ["server.py", "python -m cpersona"])
-@pytest.mark.parametrize(("env", "expected"), [({}, "relay"), ({"CPERSONA_LOCAL_SERVICE": "off"}, "serve")])
+@pytest.mark.parametrize(
+    ("env", "expected"), [({}, "relay"), ({"CPERSONA_LOCAL_SERVICE": "off"}, "relay"), ({"CPERSONA_TRANSPORT": "streamable-http"}, "serve")]
+)
 def test_every_documented_launch_makes_the_command_s_choice(monkeypatch, launch, env, expected):
     """A git-clone install starts ``python server.py`` from the repository root, and
     ``python -m cpersona`` is the other documented launch. Both must make the choice
@@ -1248,7 +1259,7 @@ def test_clients_of_one_store_share_one_service(isolated, monkeypatch):
     # writer beside it, and a relay of this version does not take that lock for a
     # 2.7.0a1 service to stop.
     store = service.store_path(isolated)
-    legacy = service.legacy_keys(store)[0]
+    legacy = _a1_key(store)
     assert service._liveness_held(legacy)
     with pytest.raises(service.ServiceError, match="was not started"):
         service._running(legacy, store, service.store_settings(isolated), None, patient=False)
@@ -1418,7 +1429,7 @@ def test_a_service_finding_a_2_7_0a1_service_of_its_store_exits(monkeypatch, tmp
     monkeypatch.setenv("CPERSONA_SERVICE_KEY", "k2")
     monkeypatch.setattr(server, "_liveness_fd", None)
     monkeypatch.setattr(server, "_legacy_liveness_fds", [])
-    legacy = service.legacy_keys(store)[0]
+    legacy = _a1_key(store)
     other = service.hold_liveness(legacy)
     try:
         with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exited:
@@ -1590,25 +1601,35 @@ def no_spawn(monkeypatch):
 
 
 @pytest.fixture
-def stand_in(monkeypatch):
+def stand_in(monkeypatch, tmp_path_factory):
     """Run ``python -c <code>`` as the service and keep each child started, ended at teardown."""
     children = []
     real_spawn = service._spawn
+    # _STAND_IN watches this file and ends when it is removed at teardown. On
+    # Windows the relay starts the service through a launcher that has exited, so
+    # there is no process to end, and the process the launcher started is, in a
+    # virtual environment, another launcher with the interpreter as its child.
+    alive = tmp_path_factory.mktemp("stand-ins") / "alive"
+    alive.touch()
 
     def use(code):
         monkeypatch.setattr(service, "_service_argv", lambda: [sys.executable, "-c", code])
 
     def spawn(env, log):
-        child = real_spawn(env, log)
+        child = real_spawn(env | {"STAND_IN_ALIVE_WHILE": str(alive)}, log)
         children.append(child)
         return child
 
     monkeypatch.setattr(service, "_spawn", spawn)
     yield use, children
+    alive.unlink()
     for child in children:
         if child.proc is not None and child.proc.poll() is None:
-            child.proc.kill()
-            child.proc.wait(5)
+            try:
+                child.proc.wait(2)
+            except subprocess.TimeoutExpired:
+                child.proc.kill()
+                child.proc.wait(5)
 
 
 # A service as far as a relay can tell: it holds the store's liveness lock, listens on
@@ -1619,15 +1640,26 @@ def stand_in(monkeypatch):
 # service of a version before services proved themselves (2.7.0a1): it answers the
 # proof route 404, its record does not carry the mark, and it leaves the record
 # behind, as such a service did (its relay wrote it). STAND_IN_ANSWERS_SETTINGS
-# makes it answer with other settings than it was started with.
+# makes it answer with other settings than it was started with. STAND_IN_ALSO_HOLDS
+# names more liveness locks it holds for its life, comma-separated, as a service holds
+# those of the keys earlier versions had for its store.
 _STAND_IN = r"""
-import http.server, json, os, sys, threading
+import http.server, json, os, sys, threading, time
 from cpersona import service
 from cpersona._vendored_mcp_common import service_proof
+# Ends with the test that started it, when STAND_IN_ALIVE_WHILE is gone (see the fixture).
+alive_while = os.environ.get("STAND_IN_ALIVE_WHILE")
+if alive_while:
+    def end_with_the_test():
+        while os.path.exists(alive_while):
+            time.sleep(0.1)
+        os._exit(0)
+    threading.Thread(target=end_with_the_test, daemon=True).start()
 key, token = os.environ["CPERSONA_SERVICE_KEY"], os.environ["CPERSONA_SERVICE_TOKEN"]
 held = service.hold_liveness(key)
 if held is None:
     sys.exit(1)
+also = [service.hold_liveness(k) for k in os.environ.get("STAND_IN_ALSO_HOLDS", "").split(",") if k]
 settings = json.loads(os.environ["CPERSONA_SERVICE_SETTINGS"])
 answer = {
     "service": "cpersona",
@@ -1734,12 +1766,18 @@ def _port(found) -> int:
     return int(found.url.rsplit(":", 1)[1].split("/", 1)[0])
 
 
+def _a1_key(store: str) -> str:
+    """The key 2.7.0a1 had for ``store``, wherever it sits among the earlier keys
+    (2.7.0a2's comes first where the spelling is not the file's, as on Windows)."""
+    return next(key for key, version, _ in service._legacy(store) if version == "2.7.0a1")
+
+
 def _start_2_7_0a1(env, extra=None):
     """Start the stand-in as the 2.7.0a1 service of ``env``'s store: under that
     version's key, unable to prove itself. Returns once it has recorded itself."""
     fileperms.makedirs_private(service.service_dir())
     store = service.store_path(env)
-    legacy, token = service.legacy_keys(store)[0], "a1-token"
+    legacy, token = _a1_key(store), "a1-token"
     child = env | (extra or {}) | {
         "STAND_IN_VERSION": "2.7.0a1",
         "STAND_IN_PROVES": "0",
@@ -1816,12 +1854,70 @@ def test_a_2_7_0a1_service_of_the_store_is_stopped_before_this_version_starts(is
     assert not os.path.exists(service._info_path(legacy))
 
 
+def _spellings(tmp_path):
+    """One store named two ways: through its folder, and through a link to it."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    return str(real / "a.db"), str(tmp_path / "link" / "a.db")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link to a folder needs a privilege on Windows")
+def test_two_spellings_of_one_store_share_its_service(isolated, stand_in, tmp_path):
+    # Up to 2.7.0a2 the key was the spelling: the second client started a second
+    # service, and so a second writer, on the same file.
+    use, children = stand_in
+    use(_STAND_IN)
+    as_is, through_link = _spellings(tmp_path)
+    first = service.ensure(isolated | {"CPERSONA_DB_PATH": through_link})
+    again = service.ensure(isolated | {"CPERSONA_DB_PATH": as_is})
+    assert first.started and (again.started, again.pid, again.url) == (False, first.pid, first.url)
+    assert len(children) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link to a folder needs a privilege on Windows")
+def test_a_2_7_0a2_service_keyed_by_its_client_s_spelling_is_stopped_first(isolated, stand_in, tmp_path, monkeypatch):
+    use, children = stand_in
+    use(_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    as_is, through_link = _spellings(tmp_path)
+    env = isolated | {"CPERSONA_DB_PATH": through_link}
+    fileperms.makedirs_private(service.service_dir())
+    # As 2.7.0a2 keyed it: the hash of the path as the client spelled it. Like
+    # 2.7.0a2's own, the service also holds the lock 2.7.0a1 had for that spelling,
+    # and has no record under it: a relay that looked there first found the lock
+    # held, nothing to ask, and refused once its wait ran out.
+    old, token = hashlib.sha256(through_link.encode()).hexdigest()[:16], "a2-token"
+    a1 = hashlib.sha256(f"{through_link}\0" "2.7.0a1".encode()).hexdigest()[:16]
+    assert old != service.service_key(through_link)
+    service._spawn(
+        env
+        | {
+            "STAND_IN_VERSION": "2.7.0a2",
+            "STAND_IN_ALSO_HOLDS": a1,
+            "CPERSONA_SERVICE_KEY": old,
+            "CPERSONA_SERVICE_TOKEN": token,
+            "CPERSONA_SERVICE_SALT": "s",
+            "CPERSONA_SERVICE_SETTINGS": "{}",
+        },
+        service.log_path(old),
+    )
+    deadline = time.monotonic() + 30
+    while (service._read_info(old) or {}).get("token") != token:
+        assert time.monotonic() < deadline, service._log_tail(old)
+        time.sleep(0.05)
+    assert service._liveness_held(a1)
+    new = service.ensure(env)
+    assert new.started and new.key == service.service_key(as_is) and len(children) == 2
+    assert _has_ended(children[0]) and not os.path.exists(service._info_path(old))
+
+
 def test_a_relay_holds_the_2_7_0a1_start_lock_while_it_looks_and_starts(isolated, no_spawn, monkeypatch):
     # A 2.7.0a1 relay takes that lock before it starts its service; held here, none
     # starts one between this relay stopping it and this version's service taking
     # its liveness lock.
     store = service.store_path(isolated)
-    lock = os.path.join(service.service_dir(), f"{service.legacy_keys(store)[0]}.lock")
+    lock = os.path.join(service.service_dir(), f"{_a1_key(store)}.lock")
     free = []
 
     def look(key, store, patient):

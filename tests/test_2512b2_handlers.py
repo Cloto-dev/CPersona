@@ -3184,7 +3184,8 @@ async def test_startup_activates_the_alias_ledger_for_a_per_subject_acl(
     try:
         monkeypatch.setenv("CPERSONA_ACL_FILE", str(_acl_config_file(tmp_path, clients)))
         monkeypatch.setenv("CPERSONA_ALIAS_LEDGER_PATH", str(tmp_path / "alias_ledger.json"))
-        monkeypatch.setenv("CPERSONA_TRANSPORT", "stdio")
+        monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
+        monkeypatch.setenv("CPERSONA_AUTH_TOKEN", "t")
         monkeypatch.setattr(server, "install_mgp_validation_filter", lambda: None)
 
         async def _noop():
@@ -3193,7 +3194,7 @@ async def test_startup_activates_the_alias_ledger_for_a_per_subject_acl(
         async def _stop_instead_of_serving():
             raise ValueError("Unknown transport: stopped in place of serving")
 
-        monkeypatch.setattr(server, "_run_stdio_server", _stop_instead_of_serving)
+        monkeypatch.setattr(server, "_run_http_server", _stop_instead_of_serving)
 
         monkeypatch.setattr(server, "init_db", _noop)
         monkeypatch.setattr(server, "close_db", _noop)

@@ -11,8 +11,10 @@ Design: ``docs/LOCAL_SERVICE_DESIGN.md``.
 
 What decides which service a client uses
 ----------------------------------------
-The service is keyed by the store (the absolute database path) alone, so one
-service runs for a store whatever the versions of the clients that use it. A relay
+The service is keyed by the store alone, so one service runs for a store whatever
+the versions of the clients that use it. The store is the database file, however a
+client spells its path (:func:`canonical_store`): through a link, or in another case
+on a file system that ignores case, two spellings of one file are one store. A relay
 that finds the service of an older version asks it to stop and starts its own once
 it has let go of the store; one that finds a newer version's service uses it. Two
 versions writing one store at the same time is what the key keeps from happening:
@@ -52,6 +54,24 @@ the record: the system drops the lock when the process ends, however it ends,
 while a recorded process id and port outlive it (after a restart of the machine
 they can belong to anything). A relay never starts a service while that lock is
 held, and a service that finds it held exits rather than serve.
+
+A service of a relay's own
+--------------------------
+A client whose store is not named by a path cannot share a service
+(:func:`own_service`). Its relay starts a service for itself alone
+(:func:`start_own`), as its child, and stops it before it exits. That service is
+the same server on the same loopback HTTP; it only records itself nowhere, tells
+its relay its port on its output, and stops when its input closes. There is no
+second way of serving a client: up to 2.7.0a2 such clients were served in the
+client's own process.
+
+The first process of a container
+--------------------------------
+When the first process of a process namespace exits, the system kills every
+other process in it at once. A relay that is that process (``docker run -i`` with
+no init process) uses its store's service like any other, and stops it before it
+exits -- when its client closes, and when it is told to stop -- so the service is
+not killed in the middle of a write (:func:`_stop_on_exit`).
 """
 
 from __future__ import annotations
@@ -62,11 +82,14 @@ import hmac
 import json
 import logging
 import os
+import queue
 import secrets
 import signal
 import subprocess
 import sys
+import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
 
@@ -90,12 +113,16 @@ CONNECTION_SETTINGS = frozenset(
         "CPERSONA_PROXY_MAX_INFLIGHT",
         "CPERSONA_HTTP_HOST",
         "CPERSONA_HTTP_PORT",
+        # Read up to 2.7.0a2, to serve a client in its own process instead. Still
+        # a connection setting: a client whose configuration keeps it shares the
+        # service of one whose configuration does not.
         "CPERSONA_LOCAL_SERVICE",
         "CPERSONA_SERVICE_DIR",
         "CPERSONA_SERVICE_TOKEN",
         "CPERSONA_SERVICE_KEY",
         "CPERSONA_SERVICE_SETTINGS",
         "CPERSONA_SERVICE_SALT",
+        "CPERSONA_SERVICE_OWN",
         # Which tools the client is shown (cpersona/tool_surface.py): a view of
         # the store, so clients of one service may differ in it.
         "CPERSONA_TOOL_SURFACE",
@@ -160,27 +187,90 @@ def service_dir() -> str:
 
 
 def _not_a_path(value: str) -> bool:
-    # ":memory:" names no file, and a "file:" name is not resolved here: the
-    # database is opened without URI handling, so it is not clear what it names.
+    # ":memory:" names no file, and what a "file:" name names depends on how the
+    # SQLite library was built: a URI where it reads names as URIs, a file of that
+    # very name where it does not. Neither is the absolute path of one file.
     return value == ":memory:" or value.startswith("file:")
 
 
-def enabled(environ: dict[str, str] | None = None) -> bool:
-    """Whether a stdio launch relays to the local service rather than serving its
-    client itself.
+#: Set in the environment of a service a relay started for itself (:func:`start_own`).
+OWN_SETTING = "CPERSONA_SERVICE_OWN"
 
-    Not when ``CPERSONA_LOCAL_SERVICE=off`` asks for the in-process server (until
-    2.7.0b1, for reporting problems with the service), and not for a store that
-    is not named by a path. ``:memory:`` is a store private to its client that
-    ends with it; one service shared by every such client would show each the
-    others' memories and keep them after the clients close. A ``file:`` name
-    cannot be made absolute without deciding what it names, so two clients that
-    open different files with it could not be told apart.
+
+def is_own(environ: dict[str, str] | None = None) -> bool:
+    """Whether this process is a service a relay started for itself alone."""
+    return (os.environ if environ is None else environ).get(OWN_SETTING, "") == "1"
+
+
+def _first_process() -> bool:
+    """Whether this process is the first of its process namespace: the command of a
+    container run without an init process (``docker run -i``)."""
+    return os.name != "nt" and os.getpid() == 1
+
+
+class ToldToStop(SystemExit):
+    """The exit of a relay told to stop by SIGTERM (:func:`_exit_when_told`).
+
+    The process is ended with ``os._exit`` once the relay's cleanup has run, not
+    through Python's shutdown: the client has not closed the relay's input, and
+    the thread that reads it waits for a line holding the lock of
+    ``sys.stdin.buffer``. The shutdown closes stdin, waits a second for that lock,
+    and then aborts the process ("could not acquire lock ... at interpreter
+    shutdown"): `docker stop` ended with 133 although the service had stopped.
+    Nothing is lost by it: the relay writes its output and its log as it goes.
+    """
+
+
+def _exit_when_told(signum, _frame) -> None:
+    # The first process of a namespace receives SIGTERM only through a handler:
+    # without one, `docker stop` is ignored until its SIGKILL. Exiting runs the
+    # relay's cleanup, which stops the service first.
+    raise ToldToStop(128 + signum)
+
+
+@contextlib.contextmanager
+def _stop_on_exit(target, key: str):
+    """For a relay that is the first process of its namespace (:func:`_first_process`),
+    stop the service ``target`` points at, and wait for it, before the relay exits:
+    when its client closes, and when it is told to stop (SIGTERM). Otherwise the
+    system kills that service with the relay, wherever it is in a write. Other
+    relays may use it (``docker exec``); they end with the namespace anyway."""
+    if not _first_process():
+        yield
+        return
+    with _exit_on_sigterm():
+        try:
+            yield
+        finally:
+            if target.url:
+                logger.info("stopping the CPersona service before this relay, the first process here, exits")
+                _ask_to_stop(httpx.URL(target.url).port, target.token)
+                if key and not _ended(key, END_WAIT_SECS):
+                    logger.warning("the CPersona service has not stopped within %.0f s", END_WAIT_SECS)
+
+
+@contextlib.contextmanager
+def _exit_on_sigterm():
+    """Exit on SIGTERM while this runs, so the cleanup around it runs; then put back
+    what was there."""
+    before = signal.signal(signal.SIGTERM, _exit_when_told)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def own_service(environ: dict[str, str] | None = None) -> bool:
+    """Whether a relay starts a service of its own instead of using its store's.
+
+    For a store that is not named by a path. ``:memory:`` is a store private to its
+    client that ends with it; one service shared by every such client would show
+    each the others' memories and keep them after the clients close. A ``file:``
+    name cannot be made absolute without deciding what it names, so two clients
+    that open different stores with it could not be told apart.
     """
     env = os.environ if environ is None else environ
-    if env.get("CPERSONA_LOCAL_SERVICE", "").strip().lower() in ("off", "false", "0"):
-        return False
-    return not _not_a_path(env.get("CPERSONA_DB_PATH") or "")
+    return _not_a_path(env.get("CPERSONA_DB_PATH") or "")
 
 
 def _absolute(name: str, value: str) -> str:
@@ -192,11 +282,57 @@ def _absolute(name: str, value: str) -> str:
 
 
 def store_path(environ: dict[str, str] | None = None) -> str:
-    """The absolute path of the database a client with ``environ`` opens
-    (``:memory:`` and a ``file:`` name as given)."""
+    """The absolute path of the database a client with ``environ`` opens, as the
+    client spells it (``:memory:`` and a ``file:`` name as given)."""
     env = os.environ if environ is None else environ
     path = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
     return path if _not_a_path(path) else os.path.abspath(path)
+
+
+def canonical_store(store: str) -> str:
+    """The one spelling of the database file ``store`` (an absolute path) names,
+    which every client that names that file computes alike: links resolved, each part
+    that exists spelled as its folder lists it, and in the case the system folds to
+    where it ignores case (Windows). A part that does not exist yet stays as given.
+
+    Without it two clients that named one file differently (``/var`` and
+    ``/private/var`` on macOS, ``Data`` and ``data`` on a file system that ignores
+    case) got two keys, two services and two writers on one database.
+    """
+    if _not_a_path(store):
+        return store
+    return os.path.normcase(_as_listed(os.path.realpath(store)))
+
+
+def _as_listed(path: str) -> str:
+    """``path`` with each part that exists spelled as its folder lists it; a part
+    that does not exist, or whose folder cannot be listed, as given."""
+    drive, rest = os.path.splitdrive(path)
+    found = drive + os.sep
+    for part in (part for part in rest.split(os.sep) if part):
+        try:
+            names = os.listdir(found)
+        except OSError:
+            names = []
+        if part not in names:
+            # Another case, or another Unicode form (macOS keeps either), of a name
+            # the folder lists, if it is the same file: not another name for it.
+            here = os.path.join(found, part)
+            same = (n for n in names if _folded(n) == _folded(part) and _same_file(os.path.join(found, n), here))
+            part = next(same, part)
+        found = os.path.join(found, part)
+    return found
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 #: Settings read with a default that is not empty, so that set to "" they are not
@@ -219,7 +355,8 @@ def store_settings(environ: dict[str, str] | None = None) -> dict[str, str]:
         and name not in CONNECTION_SETTINGS
         and (value != "" or name in EMPTY_IS_A_VALUE)
     }
-    settings["CPERSONA_DB_PATH"] = store_path(env)
+    # The file, not its spelling: clients that name one file differently share it.
+    settings["CPERSONA_DB_PATH"] = canonical_store(store_path(env))
     return settings
 
 
@@ -241,7 +378,11 @@ def differing_settings(mine: dict[str, str], theirs: dict[str, str]) -> list[str
 
 
 def service_key(store: str) -> str:
-    return hashlib.sha256(store.encode()).hexdigest()[:16]
+    return _hash(canonical_store(store))
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 #: The released versions whose services were keyed by the store and the version, so
@@ -252,9 +393,32 @@ def service_key(store: str) -> str:
 LEGACY_KEYED_VERSIONS = ("2.7.0a1",)
 
 
+#: The released version whose services were keyed by the store as their client
+#: spelled it, not by the file (:func:`canonical_store`). Where the two differ, a
+#: relay of this version stops that service and a service of this version holds its
+#: lock, as for :data:`LEGACY_KEYED_VERSIONS`.
+SPELLING_KEYED_VERSION = "2.7.0a2"
+
+
+def _legacy(store: str) -> list[tuple[str, str, bool]]:
+    """The keys earlier versions' services had for ``store`` as this client spells
+    it, each with that version and whether its service can prove itself.
+
+    2.7.0a2's comes first: a 2.7.0a2 service also holds the lock 2.7.0a1 had for its
+    spelling, with no record under it, so the 2.7.0a1 key looked at first is held with
+    nothing to ask. Stopping the 2.7.0a2 service through its own record lets go of both.
+    """
+    keys = [(_hash(f"{store}\0{version}"), version, False) for version in LEGACY_KEYED_VERSIONS]
+    spelled = _hash(store)
+    if spelled != service_key(store):
+        keys.insert(0, (spelled, SPELLING_KEYED_VERSION, True))
+    return keys
+
+
 def legacy_keys(store: str) -> list[str]:
-    """The keys the services of :data:`LEGACY_KEYED_VERSIONS` had for ``store``."""
-    return [hashlib.sha256(f"{store}\0{version}".encode()).hexdigest()[:16] for version in LEGACY_KEYED_VERSIONS]
+    """The keys the services of earlier versions had for ``store``
+    (:data:`LEGACY_KEYED_VERSIONS`, :data:`SPELLING_KEYED_VERSION`)."""
+    return [key for key, _, _ in _legacy(store)]
 
 
 def _older(theirs: object, mine: str = __version__) -> bool:
@@ -489,23 +653,24 @@ def _legacy_locked(store: str):
 
 
 def _stop_legacy(key: str, store: str, patient: bool) -> None:
-    """Stop the services :data:`LEGACY_KEYED_VERSIONS` run for ``store``, under
-    :func:`_legacy_locked`, and remove their records.
+    """Stop the services earlier versions run for ``store`` under keys this version
+    no longer uses (:func:`legacy_keys`), under :func:`_legacy_locked`, and remove
+    their records.
 
     A legacy lock held while ``key``'s is held is this scheme's service's own: it
     holds the legacy locks of its store, so none of those services runs.
     """
-    for legacy in legacy_keys(store):
+    for legacy, version, proves in _legacy(store):
         if _liveness_held(legacy):
             if _liveness_held(key):
                 return
             info = _read_info(legacy)
             if info is not None:
-                # 2.7.0a1 cannot prove itself (_replace, proven=False).
-                _ask_to_stop(info["port"], info["token"], proven=False)
+                # 2.7.0a1 cannot prove itself (_replace, proven=False); 2.7.0a2 can.
+                _ask_to_stop(info["port"], info["token"], proven=proves)
             if not _ended(legacy, REPLACE_WAIT_SECS if patient else 0.0):
                 raise ServiceError(
-                    f"a CPersona service of an earlier version (2.7.0a1) is running for {store} (it holds "
+                    f"a CPersona service of an earlier version ({version}) is running for {store} (it holds "
                     f"{alive_path(legacy)}) and has not stopped, so this version did not start its own: two "
                     f"would both write the store. Update every client of the store; to stop it now, "
                     f"{_how_to_end(legacy)}."
@@ -834,6 +999,9 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
     token, salt = secrets.token_urlsafe(32), secrets.token_hex(16)
     digest = settings_digest(settings, salt)
     child = dict(env)
+    # The store's service is never one of a relay's own, whatever the relay inherited:
+    # one that took itself for that would record nothing and stop at once.
+    child.pop(OWN_SETTING, None)
     child.update(
         {
             "CPERSONA_TRANSPORT": "local-service",
@@ -881,6 +1049,130 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
     # process this relay started is a launcher (and with a virtual environment the
     # service is the child of another).
     return Service(key, f"http://127.0.0.1:{info['port']}/mcp/", token, info["pid"], True, _idle_minutes(seen))
+
+
+#: What a service of a relay's own writes on its output once it listens, followed by
+#: its port as JSON: it has no record to name the port in.
+READY_PREFIX = "cpersona-service-ready "
+
+
+@dataclass(frozen=True)
+class Own:
+    """A service a relay started for itself alone (:func:`start_own`)."""
+
+    service: Service
+    proc: subprocess.Popen
+
+    def end(self, wait: float = END_WAIT_SECS) -> None:
+        """Stop it and wait for it to exit: closing its input asks it to stop, as a
+        relay that exited would; one that has not stopped within ``wait`` seconds
+        is ended."""
+        with contextlib.suppress(OSError, ValueError):
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(wait)
+        except subprocess.TimeoutExpired:
+            _Child(self.proc.pid, self.proc).end()
+
+
+def start_own(environ: dict[str, str] | None = None, *, connection: str | None = None) -> Own:
+    """Start a service for this relay alone and wait for it to answer.
+
+    It is the relay's child, not detached from it, and it stops when its input
+    closes: when the relay closes it, or exits however it exits, as the system
+    closes the pipe then. It records itself nowhere -- no record, no lock, no note
+    in the list of stores -- as no other client may use it, so it needs no
+    writable directory either. It runs in the relay's working directory, where
+    the client's own process served the client before 2.7: a relative ``file:``
+    name names the same file there.
+
+    Raises :class:`ServiceError` when it does not start; its messages went to the
+    relay's error output, which is the client's log.
+    """
+    env = dict(os.environ if environ is None else environ)
+    store = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
+    token, key = secrets.token_urlsafe(32), secrets.token_hex(8)
+    try:
+        store = store_path(env)
+        cwd = os.getcwd()
+        child = {name: _absolute(name, value) if name.startswith(SETTING_PREFIXES) else value for name, value in env.items()}
+    except OSError as e:
+        # A working directory that has been removed.
+        raise ServiceError(f"a CPersona service for {store} could not be started: {e}") from None
+    child.update(
+        {
+            "CPERSONA_TRANSPORT": "local-service",
+            "CPERSONA_SERVICE_TOKEN": token,
+            "CPERSONA_SERVICE_KEY": key,
+            OWN_SETTING: "1",
+            # It ends with its relay and never before: a store held in memory
+            # would be lost under a client that is still open.
+            "CPERSONA_SERVICE_IDLE_MINUTES": "0",
+            "CPERSONA_DB_PATH": store,
+            # bug-951: -P keeps the working directory off the import path; this
+            # keeps it off for any Python the service starts in turn.
+            "PYTHONSAFEPATH": "1",
+        }
+    )
+    for name in ("CPERSONA_AUTH_TOKEN", "CPERSONA_HTTP_HOST", "CPERSONA_HTTP_PORT", TOOL_SURFACE_SETTING):
+        child.pop(name, None)
+    try:
+        proc = subprocess.Popen(
+            _service_argv(),
+            cwd=cwd,
+            env=child,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            # Its messages go where the relay's go: to the client's log.
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except OSError as e:
+        raise ServiceError(f"a CPersona service for {store} could not be started: {e}") from None
+    ports: queue.Queue = queue.Queue()
+
+    def read() -> None:
+        # Its output carries the ready line; anything else written there is a
+        # message, passed on to the client's log rather than left to fill the pipe.
+        for raw in proc.stdout:
+            line = raw.decode("utf-8", "replace")
+            if line.startswith(READY_PREFIX):
+                ports.put(line[len(READY_PREFIX) :])
+            else:
+                with contextlib.suppress(OSError, ValueError):
+                    sys.stderr.write(line)
+        ports.put(None)
+
+    threading.Thread(target=read, name="cpersona-own-service-output", daemon=True).start()
+    deadline = time.monotonic() + START_TIMEOUT_SECS
+    try:
+        try:
+            ready = ports.get(timeout=START_TIMEOUT_SECS)
+        except queue.Empty:
+            ready = None
+        if ready is None:
+            raise ServiceError(f"a CPersona service for {store} did not start; its messages are in this client's log")
+        try:
+            port = int(json.loads(ready)["port"])
+        except (ValueError, TypeError, KeyError) as e:
+            raise ServiceError(f"a CPersona service for {store} gave no port it listens on: {e}") from None
+        while True:
+            # Given the time left until the deadline, not 2 seconds: on Windows a
+            # port nothing listens on is refused only after about 2 seconds, and a
+            # shorter wait took that for a busy service and asked again until the
+            # deadline before saying the service did not answer.
+            left = max(deadline - time.monotonic(), PROBE_TIMEOUT_SECS)
+            state, seen = _probe(port, token, connection, timeout=left)
+            # Not answered in time -- a busy machine -- is asked again until the
+            # deadline, as _start does; anything else is the answer.
+            if state != BUSY or proc.poll() is not None or time.monotonic() > deadline:
+                break
+        if state != ANSWERED or seen is None or seen.get("key") != key:
+            raise ServiceError(f"a CPersona service for {store} did not answer on port {port}, the port it gave")
+    except BaseException:
+        Own(Service(key, "", token, proc.pid, True), proc).end(wait=0)
+        raise
+    pid = seen.get("pid")
+    return Own(Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid if isinstance(pid, int) else proc.pid, True, 0), proc)
 
 
 def known_services() -> list[dict]:
@@ -945,7 +1237,15 @@ def run_relay() -> None:
     from cpersona import proxy_stdio
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s: %(message)s", stream=sys.stderr)
+    if os.environ.get("CPERSONA_LOCAL_SERVICE", "").strip():
+        logger.warning(
+            "CPERSONA_LOCAL_SERVICE is no longer read: since 2.7.0b1 every stdio client is served "
+            "by a CPersona service, and nothing is served in the client's own process"
+        )
     connection = connection_id()
+    if own_service():
+        _relay_to_own(connection)
+        return
     target = proxy_stdio.Target(
         url="",
         token="",
@@ -970,7 +1270,16 @@ def run_relay() -> None:
     else:
         target.url, target.token = service.url, service.token
         interval = heartbeat_secs(service.idle_minutes)
-    asyncio.run(_relay(target, connection, interval))
+    with _stop_on_exit(target, _store_key()):
+        asyncio.run(_relay(target, connection, interval))
+
+
+def _store_key() -> str:
+    """This relay's store's key, or "" when the working directory to resolve it is gone."""
+    try:
+        return service_key(store_path(dict(os.environ)))
+    except OSError:
+        return ""
 
 
 #: What a request is answered with when the service it was for had stopped and a
@@ -979,6 +1288,98 @@ RESTARTED = (
     "The local CPersona service had stopped and was started again, so in-memory session "
     "state such as a no-persist pause was lost. This request was not sent; it can be sent again."
 )
+
+#: The same for a service of the relay's own, which may have held the store itself.
+OWN_RESTARTED = (
+    "This client's CPersona service had stopped and was started again, so in-memory session "
+    "state such as a no-persist pause was lost, and a store held in memory (:memory:) lost "
+    "everything it held. This request was not sent; it can be sent again."
+)
+
+
+def _relay_to_own(connection: str) -> None:
+    """Relay this client to a service of its own (:func:`own_service`), and stop
+    that service before returning."""
+    import asyncio
+
+    from cpersona import proxy_stdio
+
+    holder: dict[str, Own] = {}
+    target = proxy_stdio.Target(
+        url="",
+        token="",
+        headers={CONNECTION_HEADER: connection, **tool_surface_headers()},
+        recover=_own_recoverer(holder, connection),
+        trust_env=False,
+        prove=True,
+    )
+    if _first_process():
+        # Ended by the finally below when it is told to stop: a file: store is on disk.
+        exiting = _exit_on_sigterm()
+    else:
+        exiting = contextlib.nullcontext()
+    try:
+        holder["own"] = start_own(connection=connection)
+    except ServiceError as e:
+        # As run_relay does when it finds no service: each request asks again.
+        logger.error("%s", e)
+    else:
+        target.url, target.token = holder["own"].service.url, holder["own"].service.token
+    try:
+        with exiting:
+            # No heartbeat: the service does not stop while its relay runs.
+            asyncio.run(_relay(target, connection, None))
+    finally:
+        if "own" in holder:
+            holder["own"].end()
+
+
+def _answers_as_itself(own: Own, connection: str | None) -> bool:
+    """Whether a service of a relay's own still runs and answers with its key."""
+    if own.proc.poll() is not None:
+        return False
+    state, seen = _probe(httpx.URL(own.service.url).port, own.service.token, connection, timeout=PROBE_TIMEOUT_SECS)
+    return state == ANSWERED and seen is not None and seen.get("key") == own.service.key
+
+
+def _own_recoverer(holder: dict, connection: str):
+    """:func:`_recoverer` for a relay with a service of its own: only this relay
+    starts that service, so the one to start again is always the one in ``holder``.
+    It is started again only when it has stopped or no longer answers as itself; a
+    message it refused while running goes to it again."""
+    import asyncio
+
+    lock = asyncio.Lock()
+
+    async def recover(target, sent_with: str | None) -> str | None:
+        async with lock:
+            if sent_with is None and target.url:
+                return None  # another message of this client started it first
+            own = holder.get("own")
+            if own is not None and own.service.token == sent_with and await asyncio.to_thread(_answers_as_itself, own, connection):
+                # The message failed on it, yet it runs and answers as itself: the
+                # message goes to it again, as _recoverer sends it to the store's
+                # service it finds. Starting another would lose a store in memory.
+                return None
+            if own is None or own.service.token == sent_with:
+                # None, or the service this message failed on: started (again).
+                if own is not None:
+                    holder.pop("own")
+                    await asyncio.to_thread(own.end, 0.0)
+                try:
+                    own = await asyncio.to_thread(start_own, connection=connection)
+                except ServiceError as e:
+                    logger.error("%s", e)
+                    if sent_with is None:
+                        return str(e)
+                    return f"This client's CPersona service stopped and could not be started again: {e}"
+                holder["own"] = own
+                target.url, target.token = own.service.url, own.service.token
+            if sent_with is None:
+                return None
+            return OWN_RESTARTED
+
+    return recover
 
 
 def _recoverer(connection: str):
