@@ -7,6 +7,9 @@ arguments and the environment alone.
 
 - ``cpersona dashboard [...]`` opens the read-only dashboard.
 - ``cpersona service list|stop [KEY]`` lists or stops local services.
+- ``cpersona embedding install|status|remove`` fetches the embedding model a local
+  embedding service runs, once the user agrees, says whether it is there, or
+  deletes it.
 - ``cpersona hook session-start|prompt|compact`` runs the agent plugin's hook for
   that event with this package's Python, for a host that has no other Python to
   run the plugin's script with.
@@ -74,6 +77,10 @@ def run() -> None:
         sys.exit(dashboard_main(sys.argv[2:]))
     if sys.argv[1:2] == ["service"]:
         sys.exit(_service_command(sys.argv[2:]))
+    if sys.argv[1:2] == ["embedding"]:
+        from cpersona.embedding_model import main as embedding_main
+
+        sys.exit(embedding_main(sys.argv[2:]))
     if sys.argv[1:2] == ["hook"]:
         sys.exit(_hook_command(sys.argv[2:]))
     if sys.argv[1:2] == ["import"]:
