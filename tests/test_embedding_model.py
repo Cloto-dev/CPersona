@@ -385,6 +385,18 @@ def test_a_wrong_or_missing_file_in_the_directory_is_not_put_in_place(model, hos
 # --- state and removal ------------------------------------------------------------
 
 
+def test_verify_names_every_file_whose_digest_differs_in_either_direction(model, host, monkeypatch):
+    em.install(say=_quiet)
+    first, second = em.FILES[0], em.FILES[1]
+    # One wrong digest sorts before the right one, the other after it: a check that
+    # orders digests instead of comparing them would miss one of the two.
+    wrong = {first.name: "0" * 64, second.name: "f" * 64}
+    assert wrong[first.name] < first.sha256 and wrong[second.name] > second.sha256
+    right = {f.name: f.sha256 for f in em.FILES}
+    monkeypatch.setattr(em, "_digest", lambda path: wrong.get(os.path.basename(path), right[os.path.basename(path)]))
+    assert em.status(verify=True)["damaged"] == [first.name, second.name]
+
+
 def test_the_state_tells_agreement_from_files(model, host):
     # Files without a record have not been agreed to.
     os.makedirs(em.model_dir())
