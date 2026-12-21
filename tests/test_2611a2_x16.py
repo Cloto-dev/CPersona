@@ -513,6 +513,52 @@ def test_a_line_published_recently_is_only_lagging(tmp_path, monkeypatch, capsys
     assert "lagging" in out, out
 
 
+@pytest.mark.parametrize(
+    ("merged_hours_ago", "stalled"),
+    [(3, False), (60, True)],
+    ids=["merged-today", "merged-past-the-bound"],
+)
+def test_a_merged_branch_has_waited_since_its_merge(tmp_path, monkeypatch, capsys, merged_hours_ago, stalled):
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    live = _load("check_docs_live_merge", "check-docs-live.py")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def commit(name: str, hours_ago: int) -> str:
+        (repo / name).write_text(name)
+        _git(repo, "add", name)
+        _git(repo, "commit", "-q", "-m", name, when=now - dt.timedelta(hours=hours_ago))
+        return _git(repo, "rev-parse", "HEAD")
+
+    # The branch's only commit is 88h old, past the 48h bound, and older than the
+    # published commit; only the merge says when it reached the published branch.
+    commit("base", 200)
+    _git(repo, "switch", "-q", "-c", "topic")
+    commit("topic", 88)
+    _git(repo, "switch", "-q", "master")
+    published_commit = commit("published", 70)
+    merged = now - dt.timedelta(hours=merged_hours_ago)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "topic", when=merged)
+    head = _git(repo, "rev-parse", "HEAD")
+
+    site = tmp_path / "public"
+    site.mkdir()
+    (site / "index.html").write_text("<p>page</p>")
+    (site / "versions.json").write_text(
+        json.dumps({"current": "2.7", "versions": [{"id": "2.7", "commit": head}]})
+    )
+    published = json.dumps({"current": "2.7", "versions": [{"id": "2.7", "commit": published_commit}]})
+    monkeypatch.setattr(live, "fetch", lambda url: (published.encode(), None))
+    monkeypatch.chdir(repo)
+    rc = live.main(["--site", str(site), "--base", "https://example.invalid/site/"])
+    out = capsys.readouterr().out
+    assert rc == (1 if stalled else 0), out
+    assert ("waiting to publish" if stalled else "lagging") in out, out
+
+
 # ---------------------------------------------------------------------------
 # Nested docs pages: i18n drift and mermaid
 # ---------------------------------------------------------------------------

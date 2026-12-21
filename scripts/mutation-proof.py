@@ -17355,6 +17355,16 @@ MUTATIONS += [
         breaks='the last probe before the deadline gives up at once, or is given no time at all',
         expect='test_270b1_own_service.py::test_a_slow_service_is_asked_until_the_clock_passes_the_deadline_and_no_longer',
     ),
+    Mutation(
+        id="M1915",
+        tests=("tests/test_2611a2_x16.py",),
+        target="scripts/check-docs-live.py — a merged branch's commits count as waiting from the merge, not from when they were made",
+        file="scripts/check-docs-live.py",
+        find='"rev-list", "--first-parent", "--reverse"',
+        replace='"rev-list", "--reverse"',
+        breaks="merging a branch older than the bound reports that publishing has stopped, hours after the merge",
+        expect="test_2611a2_x16.py::test_a_merged_branch_has_waited_since_its_merge[merged-today]",
+    ),
 ]
 
 

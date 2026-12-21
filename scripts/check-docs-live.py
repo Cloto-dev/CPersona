@@ -150,13 +150,19 @@ def waiting_age_hours(local: str, published: str, now: dt.datetime | None = None
     measuring it would report a publisher that stopped weeks ago as an ordinary
     lag on every run.
 
+    Only the branch's own line of commits is walked. A merged branch brings
+    commits made days before they landed, and nobody was waiting for those to be
+    published until the merge; reading them would report a stall hours after a
+    long-lived branch is merged. A line advanced by fast-forward keeps no record
+    of when its commits landed, so there the commit dates are still what is read.
+
     When the clone cannot order the two commits (the published one is absent,
     or is not an ancestor of the local one) the head's age is used: it is a
     lower bound on how long anything has waited, so it can miss a stall but
     never invents one.
     """
     result = subprocess.run(
-        ("git", "rev-list", "--reverse", f"{published}..{local}"),
+        ("git", "rev-list", "--first-parent", "--reverse", f"{published}..{local}"),
         capture_output=True,
         text=True,
         check=False,
