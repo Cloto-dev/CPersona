@@ -558,11 +558,12 @@ name; every other one is `--name value`, and a yes-or-no one `--name` or
 `--no-name`. The output is the tool's MCP result as JSON, and the exit code
 follows the rule above: 1 when the call failed (`isError`, `ok: false`, or an
 `error`), 2 when it was not run. `--agent_id` defaults to `CPERSONA_AGENT_ID`
-when it is set, except for a destructive tool, which needs it written out. The
+when it is set, except for a destructive tool, which is refused until it is
+written out (`--agent_id ""` for every agent, where the tool allows that). The
 command reaches the local service of the store `CPERSONA_DB_PATH` names, else of
-the only store a CPersona server has opened on this machine, starting it with
-the settings the store's clients last ran it with; a store no client has opened
-through a local service yet is refused. `--remote` calls the server at
+the only store a CPersona server has opened on this machine. When none is
+running it starts one with the settings the store's clients last ran it with,
+and is refused where those are not noted. `--remote` calls the server at
 `CPERSONA_REMOTE_URL` instead. Locally, each command is a connection of its own,
 so a `pause_persistence` carries to the next command only through the same
 `session_key`. With `--remote`, always pass `--session_key`: a keyless pause
@@ -581,7 +582,7 @@ call is asked about first. In Claude Code, for example, list
 `cpersona delete_memory` out of it. Never allow `check_health`, `deep_check` or
 `check_update` by prefix: the same name with `--fix` or `--apply` and `--yes`
 repairs the store or installs a release. Allow only the exact reading command,
-such as `Bash(cpersona check_health --yes)`.
+such as `Bash(cpersona check_health --agent_id my-agent --yes)`.
 
 
 ---

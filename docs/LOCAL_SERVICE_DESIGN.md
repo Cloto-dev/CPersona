@@ -153,9 +153,10 @@ The client's **settings** travel with it. Every `CPERSONA_*` and `EMBEDDING_*`
 variable is part of the store's configuration except the few that describe one
 connection: `CPERSONA_TRANSPORT`, `CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`,
 `CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT`,
-`CPERSONA_SERVICE_DIR`, `CPERSONA_LOCAL_SERVICE` (not read from 2.7.0b1), and the
-variables the relay itself passes to the service. A path setting (a name ending in `_PATH`, `_FILE`
-or `_DIR`) is compared as the absolute file it names.
+`CPERSONA_SERVICE_DIR`, `CPERSONA_AGENT_ID`, `CPERSONA_LOCAL_SERVICE` (not read
+from 2.7.0b1), and the variables the relay itself passes to the service. A path
+setting (a name ending in `_PATH`, `_FILE` or `_DIR`) is compared as the absolute
+file it names.
 
 A client whose settings differ from those of the running service is **refused**,
 and every request it sends is answered with an error naming the settings that
