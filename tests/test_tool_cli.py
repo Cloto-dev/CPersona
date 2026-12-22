@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 
 import httpx
 import pytest
@@ -389,6 +390,22 @@ def test_a_tool_that_answers_it_failed_ends_the_command_with_1(stand_in, capsys,
     assert json.loads(capsys.readouterr().out)["content"][0]["text"] == text
 
 
+@pytest.mark.parametrize(("unanswered", "code"), [("initialize", 2), ("tools/list", 2), ("tools/call", 1)])
+def test_a_server_that_stops_answering_ends_the_command_with_2_until_the_tool_is_called(stand_in, capsys, unanswered, code):
+    # 2 says that the tool did not run; a call that got no answer may have.
+    class Silent(_Server):
+        def __call__(self, message):
+            answers = super().__call__(message)
+            return [] if message["method"] == unanswered else answers
+
+    stand_in["server"] = Silent()
+    assert tool_cli.call_tool(["reconstruct", "q", "--agent_id", "a"]) == code
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"cpersona reconstruct: the server sent no answer to {unanswered}\n"
+    assert ("tools/call" in stand_in["server"].methods()) is (code == 1)
+
+
 def test_only_a_single_text_answer_is_read_for_a_failure():
     text = {"type": "text", "text": '{"ok": false}'}
     assert tool_cli.failed({"content": [text]}) is True
@@ -623,6 +640,55 @@ def test_a_command_that_is_a_container_s_first_process_stops_the_service_before_
             pass
         assert asked == expected
     assert tool_cli._key(store) == service.service_key(store)
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("lost", ["at once", "before the call"])
+def test_a_store_whose_service_cannot_be_reached_ends_the_command_with_2(monkeypatch, tmp_path, capsys, own, lost):
+    # Whether it was never reached, or stopped after the tools were read and could
+    # not be found again: nothing took the call, so the tool did not run.
+    from cpersona._vendored_mcp_common import service_proof
+    from cpersona.dashboard import client
+
+    reached, taken = [], []
+
+    def connect(*args, **kwargs):
+        if lost == "at once" or reached:
+            raise service.ServiceError("no service to use")
+        reached.append(True)
+        return service.Service("key", "http://127.0.0.1:4321/mcp/", "t", 1, True)
+
+    class Started:
+        def __init__(self, *args, **kwargs):
+            self.service = connect()
+
+        def end(self):
+            pass
+
+    def handler(request):
+        message = json.loads(request.content)
+        if message["method"] == "tools/call":
+            raise httpx.ConnectError("refused", request=request)
+        taken.append(message["method"])
+        if "id" not in message:
+            return httpx.Response(202)
+        result = {"tools": list(TOOLS.values())} if message["method"] == "tools/list" else {}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+    monkeypatch.setattr(service, "start_own", Started)
+    monkeypatch.setattr(client, "reader_for", lambda *a, **k: types.SimpleNamespace(connect=connect))
+    monkeypatch.setattr(service_proof, "ProvingTransport", lambda token: httpx.MockTransport(handler))
+    environ = {"CPERSONA_DB_PATH": ":memory:" if own else str(tmp_path / "a.db")}
+
+    assert tool_cli.call_tool(["store", "y", "--agent_id", "a"], environ) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    # A command's own service is not started twice: its store went with it.
+    stopped = "this command's CPersona service stopped before the command ended"
+    assert captured.err == f"cpersona store: {stopped if own and reached else 'no service to use'}\n"
+    assert taken == ([] if lost == "at once" else ["initialize", "notifications/initialized", "tools/list"])
+    if lost == "at once":
+        assert tool_cli.list_tools([], environ) == 2
 
 
 def test_a_remote_server_is_asked_for_the_full_tool_list_with_its_token(monkeypatch):
@@ -883,6 +949,38 @@ def test_a_store_whose_clients_turn_the_notes_off_is_reached_while_its_service_r
     assert refused.returncode == 2 and refused.stdout == ""
     assert "CPERSONA_DASHBOARD_STORES is false, run it while that client is open" in refused.stderr
     assert service.known_services() == []
+
+
+@pytest.mark.parametrize("lost", ["notes", "record"])
+def test_a_command_that_cannot_reach_the_store_s_running_service_ends_with_2(real, monkeypatch, capsys, lost):
+    if lost == "notes" and os.name == "nt":
+        pytest.skip("Windows keeps no permission bits for others")
+    _open(real)
+    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", real["CPERSONA_DASHBOARD_STORES_PATH"])
+    monkeypatch.setattr(service, "END_WAIT_SECS", 0.0)
+    ((key, pid),) = [(row["key"], row["pid"]) for row in service.known_services()]
+    record = service._info_path(key)
+    if lost == "notes":
+        os.chmod(real["CPERSONA_DASHBOARD_STORES_PATH"], 0o644)
+    else:
+        os.rename(record, record + ".aside")
+    try:
+        assert tool_cli.call_tool(["store", "y", "--agent_id", "a"], real) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        said = "is not this user's private file" if lost == "notes" else "it has no record"
+        assert captured.err.startswith("cpersona store: ") and said in captured.err
+        assert tool_cli.list_tools([], real) == 2
+    finally:
+        if lost == "notes":
+            os.chmod(real["CPERSONA_DASHBOARD_STORES_PATH"], 0o600)
+        else:
+            os.rename(record + ".aside", record)
+    # Reached again, the same service holds nothing: the refused command ran nothing.
+    capsys.readouterr()
+    assert tool_cli.call_tool(["list_memories", "--agent_id", "a"], real) == 0
+    assert json.loads(json.loads(capsys.readouterr().out)["content"][0]["text"])["count"] == 0
+    assert [(row["key"], row["pid"]) for row in service.known_services()] == [(key, pid)]
 
 
 def test_the_command_does_not_load_the_server(real):

@@ -75,9 +75,11 @@ SCOPE_ARGUMENTS = ("agent_id", "session_key", "channel", "project_id", "source_a
 #: any service is found or started for it.
 TOOL_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
-#: The exit codes: a call that failed or answered with an error (:func:`failed`),
-#: and a command line that was not run as written (a wrong argument, a destructive
-#: tool without --yes, or a store the command cannot reach).
+#: The exit codes: a call that failed, answered with an error (:func:`failed`) or
+#: got no answer, and a command that called no tool (a wrong argument, a
+#: destructive tool without --yes, or a store the command cannot reach). They are
+#: apart so that a script knows when it may repeat the command without the tool
+#: having run already.
 FAILED, NOT_RUN = 1, 2
 
 #: How long a request may take. A tool call can run for minutes (a deep check of
@@ -268,7 +270,7 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
 
         def connect_own() -> tuple[str, str]:
             if "own" in holder:
-                raise CommandError("this command's CPersona service stopped before the command ended")
+                raise CommandError("this command's CPersona service stopped before the command ended", NOT_RUN)
             holder["own"] = service.start_own(environ, connection=connection)
             return holder["own"].service.url, holder["own"].service.token
 
@@ -279,7 +281,7 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
             finally:
                 sender.close()
         except service.ServiceError as e:
-            raise CommandError(str(e)) from None
+            raise CommandError(str(e), NOT_RUN) from None
         finally:
             if "own" in holder:
                 holder["own"].end()
@@ -299,7 +301,7 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
             else:
                 found = None  # nothing is looked for, or made, for a mistyped path
         except (known_stores.UnusableNote, service.ServiceError) as e:
-            raise CommandError(str(e)) from None
+            raise CommandError(str(e), NOT_RUN) from None
         if found is None:
             raise CommandError(_unnoted(store), NOT_RUN)
         return found.url, found.token
@@ -747,6 +749,7 @@ def call_tool(argv: list[str], environ: dict[str, str] | None = None) -> int:
         # The tools were not read, so whether the word is one is not known; a
         # command close to it may be what was meant.
         hint = f" If you meant a command: {', '.join(f'cpersona {c}' for c in close)}." if close else ""
-        return _fail(command, str(e) + hint, e.code)
+        # Nor was one called: the list is read before the call.
+        return _fail(command, str(e) + hint, NOT_RUN if tools is None else e.code)
     _write(json.dumps(result, ensure_ascii=False), sys.stdout)
     return FAILED if failed(result) else 0
