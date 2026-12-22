@@ -195,6 +195,12 @@ def test_remote_vector_search_asks_for_a_server_of_the_users_own(home, monkeypat
 def test_a_written_mode_or_url_is_used_as_it_says(home, monkeypatch):
     monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", True)
     assert vector.build_embedding_client() is None, "a written `none` (or a URL alone) still means none"
+    # Of a URL alone the user asked for more than they get, and is told what is missing.
+    monkeypatch.setattr(config, "EMBEDDING_MODE_CONFIGURED", False)
+    told = embedding_service.state()
+    assert (told["mode"], told["state"]) == ("none", "off")
+    assert "no embedding mode" in told["reason"] and "CPERSONA_EMBEDDING_MODE to `http`" in told["reason"]
+    monkeypatch.setattr(config, "EMBEDDING_MODE_CONFIGURED", True)
     assert embedding_service.state() == {"mode": "none", "state": "off", "reason": None}
     monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
     monkeypatch.setattr(config, "EMBEDDING_URL", "")
@@ -218,12 +224,24 @@ def test_each_name_of_a_mode_or_a_url_counts_as_configured(name):
     import subprocess
 
     env = {k: v for k, v in os.environ.items() if "EMBEDDING" not in k}
-    code = "from cpersona import config; print(config.EMBEDDING_CONFIGURED)"
+    code = "from cpersona import config; print(config.EMBEDDING_CONFIGURED, config.EMBEDDING_MODE_CONFIGURED)"
     told = [
-        subprocess.run([sys.executable, "-c", code], env=env | more, capture_output=True, text=True).stdout.strip()
+        subprocess.run([sys.executable, "-c", code], env=env | more, capture_output=True, text=True).stdout.split()
         for more in ({}, {name: ""}, {name: "none"})
     ]
-    assert told == ["False", "False", "True"]
+    assert [configured for configured, _ in told] == ["False", "False", "True"]
+    assert [mode for _, mode in told] == ["False", "False", str(name.endswith("_MODE"))]
+
+
+def test_the_registry_entry_fills_in_nothing_that_counts_as_configured():
+    # A client that installs from it writes the defaults it declares, and a written
+    # `none` turns the local service off.
+    root = os.path.dirname(os.path.dirname(os.path.abspath(config.__file__)))
+    with open(os.path.join(root, "server.json"), encoding="utf-8") as fh:
+        (package,) = json.load(fh)["packages"]
+    embedding = {v["name"]: v for v in package["environmentVariables"] if "EMBEDDING" in v["name"]}
+    assert "CPERSONA_EMBEDDING_MODE" in embedding
+    assert [name for name, v in embedding.items() if "default" in v or "value" in v] == []
 
 
 @pytest.mark.parametrize(
@@ -827,12 +845,13 @@ class _FarEnough(Exception):
     [
         ("http", True, True, True, True),
         ("none", True, True, False, False),
+        ("none", "a URL", True, False, False),
         # Asked who it is once it answers, and calibrated against then.
         ("none", False, True, False, True),
         # The same task waits for the agreement.
         ("none", False, False, False, True),
     ],
-    ids=["a server of the user's own", "a written none", "agreed", "not agreed"],
+    ids=["a server of the user's own", "a written none", "a URL and no mode", "agreed", "not agreed"],
 )
 async def test_what_the_server_does_as_it_starts(
     home, monkeypatch, caplog, mode, configured, agreed, asked, calibrates
@@ -852,7 +871,8 @@ async def test_what_the_server_does_as_it_starts(
     monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
     monkeypatch.setenv("CPERSONA_AUTH_TOKEN", "t")
     monkeypatch.setattr(config, "EMBEDDING_MODE", mode)
-    monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", configured)
+    monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", bool(configured))
+    monkeypatch.setattr(config, "EMBEDDING_MODE_CONFIGURED", configured is True)
     monkeypatch.setattr(config, "EMBEDDING_URL", "http://127.0.0.1:1/embed")
     monkeypatch.setattr(vector, "_embedding_client", None)
     monkeypatch.setattr(generation, "refresh", refresh)
@@ -866,6 +886,7 @@ async def test_what_the_server_does_as_it_starts(
         await asyncio.wait_for(server.main(), 10)
     assert did == ["asked who it is"] * asked + ["calibrates"] * calibrates
     assert ("`cpersona embedding install`" in caplog.text) == (not agreed)
+    assert (embedding_service.URL_WITHOUT_MODE in caplog.text) == (configured == "a URL")
 
 
 @pytest.mark.asyncio

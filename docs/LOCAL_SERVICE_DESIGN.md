@@ -300,8 +300,10 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   embedding mode in use (`none`, `http`, `api`, or `local` for the
   [local embedding service](embedding-server.md)), and `state` one of `in_use`,
   `starting`, `idle` (that service stopped after no use; the next request starts it),
-  `failed`, `not_set_up`, `off` (configured as `none`) and `unknown` (a configured
-  server not asked yet). `reason` says why for `failed` and `not_set_up`. `backfill` is
+  `failed`, `not_set_up`, `off` (configured as `none`, or a server's URL without a
+  mode) and `unknown` (a configured server not asked yet). `reason` says why for
+  `failed`, `not_set_up` and a URL without a mode, with the home directory written `~`
+  where the local embedding service is what failed. `backfill` is
   the fill of missing vectors (its `state`, `done`, `total`, `remaining`, `failed` and
   `last_error`), and `repair_busy` whether a repair is filling them instead.
 - **The labels in `state`**: each label in `by_model` (memories and episodes) and

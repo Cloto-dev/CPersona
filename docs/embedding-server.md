@@ -30,9 +30,11 @@ then less often, down to every 5 minutes. Its files, `service.log` among them, a
 in `~/.cembedding`. `GET /api/v1/state` says under `vectors` whether vectors are in
 use, and why not.
 
-A configured `CPERSONA_EMBEDDING_MODE` or `CPERSONA_EMBEDDING_URL` turns this off
-and is used as it says; so does `CPERSONA_VECTOR_SEARCH_MODE=remote`. The rest of
-this page is about a server you run yourself.
+A configured `CPERSONA_EMBEDDING_MODE` or `CPERSONA_EMBEDDING_URL` turns this off,
+and so does `CPERSONA_VECTOR_SEARCH_MODE=remote`. A mode is used as it says. A URL is
+used only with a mode, `CPERSONA_EMBEDDING_MODE=http`; without one there are no
+embeddings at all, and `vectors` in `GET /api/v1/state` says so. The rest of this page
+is about a server you run yourself.
 
 ## The contract
 

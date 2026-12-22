@@ -5,8 +5,9 @@ one user. It keeps its record in ``~/.cembedding``, stops after half an hour wit
 a request, and never downloads a model. CPersona uses it when :func:`missing` finds
 nothing missing:
 
-- no embedding mode and no embedding URL is configured. A written one is the user's
-  own choice of backend and is used as it says;
+- no embedding mode and no embedding URL is configured. A written mode is the user's
+  own choice of backend and is used as it says. A URL without a mode is a choice of
+  another server that is not complete: neither is used, and :func:`state` says so;
 - the user agreed to the model and its files are there (``cpersona embedding
   install``, cpersona/embedding_model.py);
 - the ``cembedding`` package, in a version that has the service, is installed in the
@@ -46,6 +47,12 @@ API_VERSION = 1
 #: transport replaces the host with the port the service's record names.
 LABEL = "the local embedding service"
 URL = "http://local-embedding-service/embed"
+#: Why a configured server is not used when no mode says how to ask it.
+URL_WITHOUT_MODE = (
+    "the URL of an embedding server is configured and no embedding mode, so the server is not used; set "
+    "CPERSONA_EMBEDDING_MODE to `http` (or to `api` for an OpenAI-compatible endpoint), or remove the URL "
+    "and CPersona can run a server itself"
+)
 #: How long the service may take to say which model it runs. It reads the whole model
 #: file for that, once per process.
 IDENTITY_SECS = 60.0
@@ -277,23 +284,24 @@ def state() -> dict:
     ``mode`` is :func:`mode`, and ``state`` one of: ``in_use``; ``starting``; ``idle``
     (the service stopped when nothing used it, and the next request starts it);
     ``failed``; ``not_set_up`` (nothing is configured, and something is missing for
-    the local service); ``off`` (the configuration says none); ``unknown`` (a
-    configured backend that this process has not asked yet). ``reason`` says why for
-    ``failed`` and ``not_set_up``, and is None otherwise.
+    the local service); ``off`` (the configuration says none, or names a server and no
+    mode); ``unknown`` (a configured backend that this process has not asked yet).
+    ``reason`` says why for ``failed``, ``not_set_up`` and a server without a mode, and
+    is None otherwise.
     """
     client = _installed()
     outcome = getattr(client, "last_outcome", None)
-    if client is None:
-        reason = None if config.EMBEDDING_CONFIGURED else missing()
+    if client is None and config.EMBEDDING_CONFIGURED:
+        found, reason = "off", None if config.EMBEDDING_MODE_CONFIGURED else URL_WITHOUT_MODE
+    elif client is None:
+        reason = missing()
         # Nothing missing and no client: the user agreed a moment ago (AGREEMENT_CHECK_SECS).
-        found = "off" if config.EMBEDDING_CONFIGURED else "not_set_up" if reason else "starting"
-    elif isinstance(client, LocalClient) and client.finder.state()[0] != "in_use":
+        found = "not_set_up" if reason else "starting"
+    elif isinstance(client, LocalClient):
         found, reason = client.finder.state()
         found = "not_set_up" if found == "refused" else found
-    elif isinstance(client, LocalClient) and (outcome is None or outcome.ok):
-        found, reason = "in_use", None
-    elif outcome is None:
-        found, reason = "unknown", None
     else:
-        found, reason = ("in_use", None) if outcome.ok else ("failed", outcome.error)
+        found, reason = "in_use" if outcome else "unknown", None
+    if found == "in_use" and outcome and not outcome.ok:
+        found, reason = "failed", outcome.error
     return {"mode": mode(), "state": found, "reason": reason}

@@ -5851,8 +5851,8 @@ async def main():
             )
         _log_vector_fallback_trade()
     else:
-        why = "" if config.EMBEDDING_CONFIGURED else f": {embedding_service.missing()}"
-        logger.info("Embedding disabled (mode=none), using FTS5 + keyword only%s", why)
+        why = embedding_service.state()["reason"]
+        logger.info("Embedding disabled (mode=none), using FTS5 + keyword only%s", f": {why}" if why else "")
 
     await init_db()
 
