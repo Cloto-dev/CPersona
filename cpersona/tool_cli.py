@@ -19,7 +19,9 @@ it the tool is not called; the command says what it would have been called
 with and exits 2. ``--yes`` stops a mistyped command or a script that went
 wrong. It does not stop an agent, which can add it; an agent is held by its
 host's permission for each command, so a host should allow ``cpersona <tool>``
-tool by tool rather than ``cpersona`` as a whole.
+tool by tool rather than ``cpersona`` as a whole. Such a tool also takes no
+default agent id: its command line says whose records it is about
+(:func:`needed_arguments`).
 
 How the call reaches the store is how a stdio client's does (cpersona/service.py):
 the store's local service is found, or started when none runs, and the call goes
@@ -392,6 +394,18 @@ def _required(tool: dict) -> list[str]:
     return [name for name in required if isinstance(name, str)] if isinstance(required, list) else []
 
 
+def needed_arguments(tool: dict) -> list[str]:
+    """The arguments a call of ``tool`` from the command line must have: the ones
+    its schema requires and, for a destructive tool, an ``agent_id`` it takes even
+    where the schema makes it optional. Without it the tool deletes a record
+    whoever owns it, or works on every agent's records; an empty ``agent_id``
+    asks for that outright."""
+    required = _required(tool)
+    if destructive(tool) and "agent_id" in _properties(tool) and "agent_id" not in required:
+        return ["agent_id", *required]
+    return required
+
+
 def main_argument(tool: dict) -> str | None:
     """The argument that may be given without its name: the first required one
     other than ``agent_id``, which has a default (:func:`default_agent_id`). A tool
@@ -506,7 +520,7 @@ def tool_parser(tool: dict) -> argparse.ArgumentParser:
     """The parser of ``cpersona <tool>``, built from the tool's definition alone."""
     name = tool["name"]
     props = _properties(tool)
-    required = set(_required(tool))
+    needed = set(needed_arguments(tool))
     main = main_argument(tool)
     epilog = ["Prints the MCP result of the call as JSON. Arrays take the option once per item, or a JSON list."]
     if destructive(tool):
@@ -529,7 +543,7 @@ def tool_parser(tool: dict) -> argparse.ArgumentParser:
         )
     for prop_name, prop in props.items():
         flags = _option_strings(prop_name)
-        helptext = _help(prop, prop_name in required)
+        helptext = _help(prop, prop_name in needed)
         if _kinds(prop) == {"boolean"}:
             parser.add_argument(*flags, dest=prop_name, action=argparse.BooleanOptionalAction, help=helptext)
         else:
@@ -556,7 +570,8 @@ def tool_arguments(tool: dict, argv: list[str], agent_id: str | None = None) -> 
     if destructive(tool):
         # A destructive call is the one its command line spells, whose records
         # included: a default nobody typed would choose them unseen, and --yes
-        # given at once would never show them.
+        # given at once would never show them. It is asked for, not left out
+        # (needed_arguments).
         agent_id = None
     props = _properties(tool)
     main = main_argument(tool)
@@ -583,12 +598,13 @@ def tool_arguments(tool: dict, argv: list[str], agent_id: str | None = None) -> 
             parser.error(f"--{name}: {e}")
     if "agent_id" in props and "agent_id" not in arguments and agent_id:
         arguments["agent_id"] = agent_id
-    missing = [name for name in _required(tool) if name not in arguments]
+    missing = [name for name in needed_arguments(tool) if name not in arguments]
     if missing:
         how = ""
         if "agent_id" in missing:
             how = (
-                " (a tool marked destructive takes no default agent id: name the agent whose records it changes)"
+                " (a tool marked destructive takes no default agent id: name the agent whose records the call is "
+                'about, or give --agent_id "" for every agent, where the tool allows that)'
                 if destructive(tool)
                 else " (or set CPERSONA_AGENT_ID, the agent id the cpersona plugin's notes name)"
             )

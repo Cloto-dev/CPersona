@@ -203,7 +203,6 @@ def test_the_agent_id_comes_from_the_plugin_s_setting_when_not_given(monkeypatch
 def test_a_destructive_tool_takes_no_default_agent_id(capsys):
     # Its scope is what the command line spells: a default nobody typed would
     # choose whose records are deleted, and with --yes it is never shown.
-    assert "agent_id" not in _args("delete_memory", "12", "--yes", agent="main")[0]
     assert _args("delete_memory", "12", "--agent_id", "a", agent="main")[0]["agent_id"] == "a"
     with pytest.raises(SystemExit) as ended:
         _args("delete_agent_data", "--yes", agent="main")
@@ -212,6 +211,51 @@ def test_a_destructive_tool_takes_no_default_agent_id(capsys):
     assert "required: --agent_id" in err and "takes no default agent id" in err and "CPERSONA_AGENT_ID" not in err
     # A tool that is not destructive still takes it.
     assert _args("get_profile", agent="main")[0] == {"agent_id": "main"}
+
+
+#: Every destructive tool that takes an agent_id, with its other required arguments.
+AGENT_OF_DESTRUCTIVE = {
+    "check_health": [],
+    "declare_associations": [],
+    "deep_check": [],
+    "delete_agent_data": [],
+    "delete_episode": ["12"],
+    "delete_memory": ["12"],
+    "export_memories": ["/tmp/out.jsonl"],
+}
+
+
+@pytest.mark.parametrize("tool", sorted(AGENT_OF_DESTRUCTIVE))
+@pytest.mark.parametrize("agent", ["main", None])
+def test_a_destructive_tool_is_refused_until_the_command_line_names_an_agent(capsys, tool, agent):
+    # Where the schema makes agent_id optional it narrows the call: without it
+    # delete_memory deletes the row whoever owns it, and check_health repairs
+    # every agent's records. Leaving it out is refused, never sent on.
+    assert set(AGENT_OF_DESTRUCTIVE) == {
+        name for name, t in TOOLS.items() if tool_cli.destructive(t) and "agent_id" in t["inputSchema"]["properties"]
+    }
+    rest = AGENT_OF_DESTRUCTIVE[tool]
+    for argv in ([*rest, "--yes"], rest):
+        with pytest.raises(SystemExit) as ended:
+            _args(tool, *argv, agent=agent)
+        assert ended.value.code == 2
+        err = capsys.readouterr().err
+        assert "required: --agent_id (a tool marked destructive takes no default agent id" in err
+        assert '--agent_id ""' in err
+    # An empty one is an answer: every agent, for a tool that takes it so.
+    assert _args(tool, *rest, "--agent_id", "", agent=agent)[0]["agent_id"] == ""
+    assert _args(tool, *rest, "--agent_id=", agent=agent)[0]["agent_id"] == ""
+    # And the help says that it is needed, which the schema alone does not.
+    with pytest.raises(SystemExit):
+        _args(tool, "--help")
+    help_of_agent_id = " ".join(capsys.readouterr().out.split()).split("--agent-id TEXT ")[1]
+    assert help_of_agent_id.startswith("Required. ")
+
+
+def test_a_tool_that_is_not_destructive_may_leave_out_an_optional_agent_id():
+    # lock_memory's agent_id is optional as delete_memory's is, and nothing is lost by it.
+    assert "agent_id" not in TOOLS["lock_memory"]["inputSchema"]["required"]
+    assert _args("lock_memory", "12") == ({"memory_id": 12}, False)
 
 
 def test_without_an_agent_id_a_tool_that_requires_one_says_how_to_give_it(capsys):
@@ -365,6 +409,16 @@ def test_a_destructive_tool_without_yes_is_not_called_and_says_what_it_would_hav
 
     assert tool_cli.call_tool(["delete_memory", "12", "--agent_id", "a", "--yes"]) == 0
     assert stand_in["server"].sent[-1]["params"] == {"name": "delete_memory", "arguments": {"agent_id": "a", "memory_id": 12}}
+
+
+def test_a_destructive_tool_without_an_agent_is_not_called_whatever_the_default(stand_in, monkeypatch, capsys):
+    monkeypatch.setenv("CPERSONA_AGENT_ID", "main")
+    for argv in (["delete_memory", "1", "--yes"], ["check_health", "--fix", "--yes"]):
+        assert tool_cli.call_tool(argv) == 2
+        assert "required: --agent_id" in capsys.readouterr().err
+    assert "tools/call" not in stand_in["server"].methods()
+    assert tool_cli.call_tool(["check_health", "--agent_id", "", "--yes"]) == 0
+    assert stand_in["server"].sent[-1]["params"] == {"name": "check_health", "arguments": {"agent_id": ""}}
 
 
 def test_remote_is_chosen_before_the_list_is_read(stand_in):
@@ -724,6 +778,11 @@ def test_the_command_against_a_real_service(real):
     refused = _run(real, "delete_memory", str(row), "--agent_id", "a")
     assert refused.returncode == 2 and refused.stdout == ""
     assert f'"memory_id": {row}' in refused.stderr
+    assert _text(_run(real, "list_memories", "--agent_id", "a"))["count"] == 1
+
+    # Another agent's terminal, which names no agent: the row is not its own.
+    unnamed = _run(real, "delete_memory", str(row), "--yes", CPERSONA_AGENT_ID="b")
+    assert unnamed.returncode == 2 and "required: --agent_id" in unnamed.stderr
     assert _text(_run(real, "list_memories", "--agent_id", "a"))["count"] == 1
 
     assert _text(_run(real, "delete_memory", str(row), "--agent_id", "a", "--yes"))["deleted_id"] == row
