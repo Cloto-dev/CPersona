@@ -268,7 +268,7 @@ def test_the_package_has_to_be_there_and_have_the_service(tmp_path, monkeypatch,
     if said is not None:
         # An environment of uvx is not one to install into, and a service that runs does
         # not see a client's new entry.
-        for do in ('`--with "cembedding[onnx]"` before `cpersona`', "`cpersona service stop`", "pip install"):
+        for do in ('`--with "cembedding[onnx]"` before `cpersona`', "`uvx cpersona service stop`", "pip install"):
             assert do in found
 
 
