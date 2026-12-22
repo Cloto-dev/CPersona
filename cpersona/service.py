@@ -808,9 +808,10 @@ def release(key: str) -> bool:
     return held
 
 
-def _stop_holder(key: str, deadline: float) -> tuple[bool, bool]:
+def _stop_holder(key: str, store: str, deadline: float) -> bool:
     """Ask the service holding ``key``'s liveness lock to stop, and wait until
-    ``deadline`` for it to let go: ``(ended, asked)``.
+    ``deadline`` for it to let go; return whether one was asked. Raises
+    :class:`ServiceError` when it has not let go by then.
 
     A service records itself only once it listens, so one that holds the lock may
     have no record yet; it is asked as soon as it writes one, and again if a record
@@ -827,9 +828,15 @@ def _stop_holder(key: str, deadline: float) -> tuple[bool, bool]:
             _ask_to_stop(info["port"], info["token"], _proves(info))
             asked = info["token"]
         if time.monotonic() >= deadline:
-            return False, asked is not None
+            why = "was asked to stop and" if asked is not None else "has no record it can be asked through, and"
+            raise ServiceError(
+                f"CPersona for {store} is kept stopped, but the service running for it (it holds "
+                f"{alive_path(key)}) {why} has not stopped within {REPLACE_WAIT_SECS:g} seconds (a service "
+                "finishes the requests it is running first). No client of this version starts it again; if "
+                f"it never stops, {_how_to_end(key)}."
+            )
         time.sleep(0.05)
-    return True, asked is not None
+    return asked is not None
 
 
 def hold(store: str) -> bool:
@@ -855,15 +862,7 @@ def hold(store: str) -> bool:
         deadline = time.monotonic() + REPLACE_WAIT_SECS
         asked = False
         for each in (key, *legacy_keys(store)):
-            ended, did = _stop_holder(each, deadline)
-            asked = asked or did
-            if not ended:
-                raise ServiceError(
-                    f"CPersona for {store} is kept stopped, but its running service was asked to stop and "
-                    f"has not stopped within {REPLACE_WAIT_SECS:g} seconds (it finishes the requests it is "
-                    "running first). No client of this version starts it again; if it never stops, "
-                    f"{_how_to_end(each)}."
-                )
+            asked = _stop_holder(each, store, deadline) or asked
     return asked
 
 

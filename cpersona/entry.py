@@ -179,7 +179,7 @@ def _service_command(args: list[str]) -> int:
         print(SERVICE_USAGE, file=sys.stderr)
         return 2
     try:
-        key, store = _named(names[0]) if names else (None, None)
+        key, store = _named(*names) if names else (None, None)
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2

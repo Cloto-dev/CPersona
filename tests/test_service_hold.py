@@ -253,6 +253,23 @@ def test_hold_stops_the_services_earlier_versions_run_for_the_store(held_env, st
     assert _has_ended(children[0]) and not service._liveness_held(legacy)
 
 
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_a_running_service_whose_record_cannot_be_used_is_reported_not_raised(held_env, monkeypatch):
+    # Its record is not this user's private file, so it is not followed: the
+    # service is not asked, and the hold says so once the wait is over.
+    key = _key(held_env)
+    service._write_info(key, {"key": key, "port": 1, "pid": os.getpid(), "token": "t", "proof": 1})
+    os.chmod(service._info_path(key), 0o644)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.3)
+    alive = service.hold_liveness(key)
+    try:
+        with pytest.raises(service.ServiceError, match="has no record it can be asked through"):
+            service.hold(service.store_path(held_env))
+    finally:
+        os.close(alive)
+    assert service.is_held(key)
+
+
 def test_a_service_that_does_not_stop_is_reported_and_the_store_stays_held(held_env, stand_in, monkeypatch, capsys):
     use, children = stand_in
     use(_HOLDING_STAND_IN)
@@ -399,14 +416,18 @@ def test_release_tries_again_while_a_reader_holds_the_hold(held_env, monkeypatch
     real_remove, refused = os.remove, []
 
     def remove(path):
-        if path == service.hold_path(key) and not refused:
+        # Refused a few times in a row, as while a reader keeps the file open.
+        if path == service.hold_path(key) and len(refused) < 3:
             refused.append(path)
             raise PermissionError(13, "in use")
         real_remove(path)
 
     monkeypatch.setattr(service.os, "remove", remove)
+    started = time.monotonic()
     assert service.release(key) is True
-    assert refused and not service.is_held(key)
+    assert len(refused) == 3 and not service.is_held(key)
+    # Asked again within moments, not once a second.
+    assert time.monotonic() - started < 0.9
 
 
 def test_hold_and_start_at_once_end_in_one_of_the_two_states(held_env, tmp_path):
@@ -570,6 +591,20 @@ def test_a_hold_whose_store_is_not_known_is_lifted_by_its_key(held_env, no_spawn
     assert code == 1 and "No store is known with key" in err
 
 
+def test_a_store_that_is_not_running_is_held_by_its_key_through_the_stores_noted(held_env, tmp_path, capsys):
+    # Paused: no record and no hold name it, so the key is found among the stores
+    # noted, and only the one it is the key of.
+    for name in ("a.db", "b.db", "c.db"):
+        env = held_env | {"CPERSONA_DB_PATH": str(tmp_path / name)}
+        open(service.store_path(env), "w").close()
+        _note(env)
+    key = _key(held_env | {"CPERSONA_DB_PATH": str(tmp_path / "b.db")})
+    code, out, err = _command("hold", key, capsys=capsys)
+    assert code == 0, err
+    assert str(tmp_path / "b.db") in out
+    assert [row["store"] for row in service.known_services() if row["held"]] == [service.store_path(held_env | {"CPERSONA_DB_PATH": str(tmp_path / "b.db")})]
+
+
 def test_plain_stop_is_the_pause_and_leaves_a_hold_alone(held_env, stand_in, capsys):
     use, children = stand_in
     use(_HOLDING_STAND_IN)
@@ -600,15 +635,23 @@ def test_start_with_no_name_starts_every_held_store(held_env, stand_in, capsys, 
     assert len(children) == 2 and not any(row["held"] for row in service.known_services())
 
 
-def test_hold_with_no_name_holds_every_running_store(held_env, stand_in, capsys):
+def test_hold_with_no_name_holds_every_running_store(held_env, stand_in, capsys, tmp_path):
     use, children = stand_in
     use(_HOLDING_STAND_IN)
     code, _, err = _command("hold", capsys=capsys)
     assert code == 1 and "No running local service" in err
     running = service.ensure(held_env)
+    # The record a service left behind as it was killed: its store is not running.
+    stale = held_env | {"CPERSONA_DB_PATH": str(tmp_path / "b.db")}
+    stale_key = _key(stale)
+    service._write_info(
+        stale_key,
+        {"key": stale_key, "store": service.store_path(stale), "port": 1, "pid": 1, "token": "t", "proof": 1},
+    )
     code, out, _ = _command("hold", capsys=capsys)
     assert code == 0 and out.startswith("Stopped the CPersona service for")
     assert _has_ended(children[0]) and service.is_held(running.key)
+    assert not service.is_held(stale_key)
 
 
 # --- real services ------------------------------------------------------------------
