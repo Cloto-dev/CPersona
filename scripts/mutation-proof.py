@@ -17465,7 +17465,7 @@ MUTATIONS += [
         replace='                pass\n            elif is_held(key):\n',
         breaks='the service started for the user finds the hold still there and exits, so start never starts it',
         expect='test_service_hold.py::test_start_lifts_the_hold_before_the_service_looks_for_it',
-        also=(('            return running if running is not None else _start(key, store, settings, env, connection)\n', '            found = running if running is not None else _start(key, store, settings, env, connection)\n            if release:\n                _remove_hold(key)\n            return found\n'),),
+        also=(('            return _start(key, store, settings, env, connection)\n', '            found = _start(key, store, settings, env, connection)\n            if release:\n                _remove_hold(key)\n            return found\n'),),
     ),
     Mutation(
         id='M2151',
