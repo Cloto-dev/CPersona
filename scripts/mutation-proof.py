@@ -17735,6 +17735,16 @@ MUTATIONS += [
         breaks="an agent's memories fall behind other agents' by as many places as its episodes and profiles took",
         expect="test_api_v1_ranked_search.py::test_across_agents_a_row_of_another_kind_holds_no_place",
     ),
+    Mutation(
+        id="M2278",
+        tests=("tests/test_api_v1_ranked_search.py",),
+        target="a ranked search — a request refused for want of a turn leaves the order",
+        file="cpersona/dashboard/ranked.py",
+        find="        if not mine():\n            del self._newest[caller]\n",
+        replace="        if not mine():\n",
+        breaks="after one refusal every other caller's search waits out its time and is refused, with the turn free",
+        expect="test_api_v1_ranked_search.py::test_a_search_that_finds_no_turn_in_time_is_refused",
+    ),
 ]
 
 

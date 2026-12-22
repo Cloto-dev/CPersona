@@ -836,9 +836,11 @@ async def test_a_search_that_finds_no_turn_in_time_is_refused(db, monkeypatch):
     assert busy.status_code == 429 and busy.json()["error"] == ranked.BUSY
     recalls.release.set()
     assert (await asyncio.wait_for(first, 10)).status_code == 200
-    # Once it has finished, the next one runs.
+    # Once it has finished, the next one runs. Another caller asks first: the refused
+    # request holds no place in the order, and its caller's next one would hide it if it did.
+    assert (await _ranked(app, token="tok-v", q="third")).status_code == 200
     assert (await _ranked(app, token="tok-w", q="other")).status_code == 200
-    assert [q for _a, q, _n in recalls.asked] == ["first", "other"]
+    assert [q for _a, q, _n in recalls.asked] == ["first", "third", "other"]
 
 
 @pytest.mark.asyncio
