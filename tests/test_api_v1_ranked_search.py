@@ -10,6 +10,7 @@ and an HTTP server as the server builds each.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
@@ -439,15 +440,20 @@ async def test_across_agents_rows_are_interleaved_by_place_and_a_place_by_cosine
 
 
 @pytest.mark.asyncio
-async def test_at_one_place_without_a_cosine_the_newer_comes_first(db, monkeypatch):
+async def test_at_one_place_without_a_cosine_the_newer_comes_first_and_a_row_without_a_time_last(db, monkeypatch):
+    third = "agent.third"
+    c = await _store(third, CORPUS[2:3])
     a = await _store(AGENT, CORPUS[:1])
     b = await _store(OTHER, CORPUS[1:2])
     _stub(monkeypatch, Recalls({
+        # The row without a time has the lowest id, so only its missing time puts it last.
+        third: _answer(_row(f"mem:{c[0]}")),
         AGENT: _answer(_row(f"mem:{a[0]}", timestamp="2026-01-01T00:00:00+00:00")),
         OTHER: _answer(_row(f"mem:{b[0]}", timestamp="2026-02-01T00:00:00+00:00")),
     }))
     apps, _ = _apps()
-    assert [r["id"] for r in (await _ranked(apps["local"])).json()["rows"]] == [b[0], a[0]]
+    assert c[0] < a[0] < b[0]
+    assert [r["id"] for r in (await _ranked(apps["local"])).json()["rows"]] == [b[0], a[0], c[0]]
 
 
 @pytest.mark.asyncio
@@ -577,8 +583,9 @@ async def test_an_empty_query_runs_no_recall(db, monkeypatch):
     recalls = _stub(monkeypatch, Recalls())
     apps, _ = _apps()
     for q in ("", "   "):
-        body = (await _ranked(apps["local"], q=q)).json()
-        assert body == {"total": 0, "rows": [], "vector": None, "agents": {"searched": 0, "readable": 1}}
+        response = await _ranked(apps["local"], q=q)
+        assert response.status_code == 200
+        assert response.json() == {"total": 0, "rows": [], "vector": None, "agents": {"searched": 0, "readable": 1}}
     assert recalls.asked == []
 
 
@@ -741,3 +748,33 @@ async def test_the_answer_holds_as_many_rows_as_one_recall_returns(db, monkeypat
     # One agent's recall held a place beside its window: as many as that answer holds.
     answers[AGENT] = _answer(*(_row(f"mem:{i}") for i in a))
     assert [r["id"] for r in (await _ranked(apps["local"], limit=2)).json()["rows"]] == [a[0], b[0], a[1]]
+
+
+def test_the_agents_vector_states_make_one():
+    assert ranked._vector([]) is None
+    assert ranked._vector(["used", "used"]) == "used"
+    assert ranked._vector(["used", "unavailable"]) == "partial"
+    assert ranked._vector(["off", "off"]) == "off"
+    assert ranked._vector(["unavailable"]) == "unavailable"
+    # A client set or taken away between two agents' recalls: none of them had a vector.
+    assert ranked._vector(["off", "unavailable"]) == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_search_given_up_on_while_it_waits_leaves_nothing_behind(db, monkeypatch):
+    await _store(AGENT, CORPUS[:1])
+    turns = _turns(monkeypatch)
+    recalls = _stub(monkeypatch, Recalls(hold="first"))
+    apps, _ = _apps()
+    app, local_turns = apps["local"], turns[0]
+    first = asyncio.create_task(_ranked(app, q="first"))
+    await asyncio.wait_for(recalls.held.wait(), 10)
+    waiting = asyncio.create_task(_ranked(app, q="second"))
+    await _until(lambda: len(local_turns._waiting) == 1)
+    waiting.cancel()  # the caller went away and the server cancelled its request
+    with contextlib.suppress(asyncio.CancelledError):
+        await waiting
+    recalls.release.set()
+    await asyncio.wait_for(first, 10)
+    # The caller's newest request is gone, so nothing is kept for it.
+    assert local_turns._newest == {} and not local_turns._busy
