@@ -638,6 +638,9 @@ def test_nothing_is_said_about_a_new_store(unset):
 @pytest.mark.asyncio
 async def test_a_recall_carries_the_notice_and_reconstruct_forwards_it(unset):
     _in_use(unset)
+    # Recorded now: run on its own, the recall creates the suite's shared store, and
+    # that would record this test's path as a new one.
+    assert tool_surface.store_kind() == "existing"
     recalled = await memory_handlers.do_recall(AGENT, "anything at all", 5)
     assert recalled["suggestion"]["kind"] == "tool_surface"
     assert "suggestion" not in await memory_handlers.do_recall(AGENT, "anything at all", 5)
@@ -651,6 +654,7 @@ async def test_a_recall_carries_the_notice_and_reconstruct_forwards_it(unset):
 @pytest.mark.asyncio
 async def test_another_suggestion_goes_first_and_the_notice_keeps_its_turn(unset, monkeypatch):
     _in_use(unset)
+    assert tool_surface.store_kind() == "existing"  # recorded before the recall, as in the test above
 
     async def other(**_):
         return {"kind": "coarse_index", "message": "another thing only the user can decide"}
