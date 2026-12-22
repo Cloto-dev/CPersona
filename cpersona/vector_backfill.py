@@ -187,8 +187,9 @@ _resume_task: asyncio.Task | None = None
 _backoff_step = 0
 # A record may lie behind the cursor of the sweep that exists: go round once more.
 _rescan_wanted = False
-# A sweep is being put on the queue: a second caller must not put another.
-_claimed = False
+# How many are putting a sweep on the queue now: callers, and a parked sweep on its way
+# back. Of several, one queues a sweep.
+_claimed = 0
 
 
 def _now() -> str:
@@ -326,20 +327,25 @@ async def queue_vector_backfill(trigger: str) -> bool:
     ``trigger`` names what asked, for the log and the queued payload: ``startup``,
     ``store_fallback``, ``import``, ``merge``, ``repair``, or ``requeue`` for a
     sweep asked for while the last run was ending (:func:`after_run`).
+
+    Whether a sweep exists, and whether a record lacks a vector, are read under the
+    write lock, which every write of a record and every deletion of a queue row takes
+    as well. Read outside it, a row could be gone (its sweep having looked for a
+    request and found none), or a record could have lost its vector, between the read
+    and what is done about it here, and nothing would visit the record.
     """
     global _rescan_wanted, _claimed, _backoff_step
     kinds = _target_kinds()
     if tasks._task_queue is None or not kinds:
         return False
-    if _claimed or _parked is not None:
-        _rescan_wanted = True
-        return False
-    _claimed = True
+    _claimed += 1
     try:
-        async with connection() as db:
-            if await _pending(db):
+        async with transaction(scope_stats_neutral=True) as db:
+            if await _pending(db) or _parked is not None or _claimed > 1:
                 # Possibly a sweep a restart interrupted, with a cursor past records
                 # that lost their vector since; the round from the start covers them.
+                # A parked sweep has no row, on its way back to the queue either, and
+                # another caller may be about to queue one.
                 _rescan_wanted = True
                 if progress.state == "idle":
                     _set_progress(state="queued")
@@ -367,21 +373,25 @@ async def queue_vector_backfill(trigger: str) -> bool:
         logger.info("vector backfill: a sweep is queued (%s)", trigger)
         return True
     except Exception as e:
+        # Whether a sweep exists was not learned; one that does goes round once more.
+        _rescan_wanted = True
         logger.warning("could not queue the vector backfill: %s", e)
         return False
     finally:
-        _claimed = False
+        _claimed -= 1
 
 
 async def after_run() -> None:
     """Queue the sweep a caller asked for while the run that just ended still had its row.
 
-    The queue deletes a run's row after the run returns. A caller in between (a
+    The queue deletes a run's row after the run returns. A caller before that (a
     store that fell back, say) found the row, asked that sweep to go round once
     more, and queued nothing. A run that queued its continuation, or that waits in
-    memory, carries the request on; one that reached the end had already read it,
-    and with its row gone nothing would visit the record the caller was about until
-    the next trigger. Called by the queue once the row is deleted. Never raises.
+    memory, carries the request on; one that reached the end may have looked for
+    requests before this one came, and one the queue gave up on looks no more. With
+    the row gone nothing would visit the record the caller was about until the next
+    trigger. Called by the queue once it has deleted the row of a run that ended or
+    that it gave up on. Never raises.
     """
     if _rescan_wanted:
         await queue_vector_backfill("requeue")
@@ -527,11 +537,11 @@ async def _resume_after(delay: float, trigger: str) -> None:
     if payload is None:
         return
     _parked = _parked_for = None
-    _claimed = True
+    _claimed += 1
     try:
         queued = await _enqueue({**payload, "trigger": trigger})
     finally:
-        _claimed = False
+        _claimed -= 1
     # Without a queue (the server is stopping) the cursor is let go: the next start
     # queues a sweep from the beginning, which reads only rows without a vector.
     _set_progress(state="queued" if queued else "idle")
@@ -834,7 +844,9 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
         await _enqueue(_payload(kinds[0], 0, point.pass_num + 1, "rescan"))
         _set_progress(state="queued", cursor_kind=kinds[0], cursor_after_id=0)
         return f"round {point.pass_num} done with {remaining} records still without a vector, going round again; {report}"
-    _rescan_wanted = False
+    # A round still asked for is not forgotten here, although no record was left when
+    # they were counted: a caller may have asked during the count, about a record it did
+    # not see. The queue looks again once this run's row is gone (after_run).
     _set_progress(state="idle", cursor_kind=None, cursor_after_id=0)
     return f"swept: {report}; {remaining} records left without a vector"
 
@@ -905,5 +917,5 @@ def _reset() -> None:
     _rescan_wanted = False
     reembed_lock = asyncio.Lock()
     _reembed_lock_loop = None
-    _claimed = False
+    _claimed = 0
     _repairs = 0

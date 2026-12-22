@@ -379,6 +379,12 @@ class MemoryTaskQueue:
                     if retries + 1 >= TASK_MAX_RETRIES:
                         logger.error("MemoryTaskQueue: task %d exceeded max retries, discarding", task_id)
                         await self._delete_task(task_id)
+                        if task_type == vector_backfill.TASK_TYPE:
+                            # A caller that found the row while the sweep was being
+                            # retried asked it for one more round, as above. One new
+                            # sweep per such request: a sweep that keeps failing with
+                            # nobody asking is not queued again.
+                            await vector_backfill.after_run()
                     elif task_type in derived and await self._other_work_waits(task_id, derived):
                         # bug-463: a derived build retried in place held every task behind
                         # it -- profile updates and episode archives included -- for the
