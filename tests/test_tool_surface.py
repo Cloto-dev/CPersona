@@ -669,6 +669,332 @@ def test_the_default_lists_definitions_are_about_a_third_of_the_full_lists():
 
 
 # ---------------------------------------------------------------------------
+# The list a store's owner chose for it
+# ---------------------------------------------------------------------------
+
+
+def _record_on_disk() -> dict:
+    with open(tool_surface.record_path(), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+@pytest.mark.parametrize(
+    "connection, server_setting, own, in_use, decided",
+    [
+        ("full", "", "default", False, ("full", "connection")),
+        ("", "default", "full", True, ("default", "server")),
+        ("", "", "default", True, ("default", "store_choice")),  # before the store's age
+        ("", "", "full", False, ("full", "store_choice")),
+        ("", "", None, True, ("full", "store_age")),
+        ("", "", None, False, ("default", "store_age")),
+    ],
+)
+def test_the_stores_choice_comes_after_the_server_and_before_the_stores_age(
+    unset, monkeypatch, connection, server_setting, own, in_use, decided
+):
+    if in_use:
+        _in_use(unset)
+    assert tool_surface.choose(own) is True
+    monkeypatch.setattr(config, "TOOL_SURFACE", server_setting)
+    monkeypatch.setattr(tool_surface, "_connection_choice", lambda: connection)
+    assert tool_surface.decision() == decided
+    assert tool_surface.surface() == decided[0]
+    assert tool_surface.described(connection) == {"surface": decided[0], "decided_by": decided[1], "store_choice": own}
+
+
+def test_the_choice_is_kept_beside_the_store_with_what_was_known_of_it(unset):
+    _in_use(unset)
+    assert tool_surface.notice(_NOON) is not None
+    assert tool_surface.choose("default") is True
+    assert _record_on_disk() == {"store": "existing", "told_at": _NOON.isoformat(), "chosen": "default"}
+    if fileperms.mode_bits_are_enforced():
+        assert os.stat(tool_surface.record_path()).st_mode & 0o077 == 0
+    tool_surface._reset()  # another process
+    assert tool_surface.decision() == ("default", "store_choice")
+    assert tool_surface.choose(None) is True
+    assert _record_on_disk() == {"store": "existing", "told_at": _NOON.isoformat()}
+    tool_surface._reset()
+    assert tool_surface.decision() == ("full", "store_age")
+    with pytest.raises(ValueError):
+        tool_surface.choose("everything")
+
+
+def test_a_choice_made_for_a_store_not_created_yet_keeps_it_new(unset):
+    assert tool_surface.choose("full") is True
+    assert _record_on_disk() == {"store": "new", "chosen": "full"}
+    tool_surface.store_was_created()
+    assert _record_on_disk() == {"store": "new", "chosen": "full"}
+
+
+@pytest.mark.parametrize("damaged", ["everything", "Full", 1, None, ["full"], {"list": "full"}])
+def test_a_choice_this_version_cannot_read_is_no_choice(unset, damaged):
+    _in_use(unset)
+    with open(tool_surface.record_path(), "w") as handle:
+        json.dump({"store": "existing", "chosen": damaged}, handle)
+    assert tool_surface.decision() == ("full", "store_age")
+    assert tool_surface.described() == {"surface": "full", "decided_by": "store_age", "store_choice": None}
+    assert tool_surface.notice(_NOON) is not None
+    # What a later version wrote is left as it was.
+    assert _record_on_disk() == {"store": "existing", "chosen": damaged, "told_at": _NOON.isoformat()}
+
+
+@pytest.mark.parametrize("own", ["full", "default"])
+def test_nothing_is_said_about_a_store_whose_owner_chose(unset, own):
+    _in_use(unset)
+    tool_surface.choose(own)
+    assert tool_surface.notice(_NOON) is None
+    assert "told_at" not in _record_on_disk()
+    tool_surface.choose(None)
+    assert tool_surface.notice(_NOON) is not None
+
+
+def test_a_choice_another_process_wrote_is_read_by_a_running_one(unset):
+    _in_use(unset)
+    assert tool_surface.surface() == "full"
+    with open(tool_surface.record_path(), "w") as handle:
+        json.dump({"store": "existing", "chosen": "default"}, handle)
+    assert tool_surface.decision() == ("default", "store_choice")
+    # A record that cannot be read leaves what was known.
+    with open(tool_surface.record_path(), "w") as handle:
+        handle.write("{not json")
+    assert tool_surface.decision() == ("default", "store_choice")
+
+
+def _another_process_writes_first(monkeypatch, record: dict) -> None:
+    """Have another process replace the record the moment before this one takes the lock."""
+    real = fileperms.lock_file
+
+    def wait_for_it(fd):
+        with open(tool_surface.record_path(), "w") as handle:
+            json.dump(record, handle)
+        real(fd)
+
+    monkeypatch.setattr(fileperms, "lock_file", wait_for_it)
+
+
+def test_a_told_at_written_meanwhile_does_not_lose_the_choice(unset, monkeypatch):
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"  # this process knows the store, without a choice
+    _another_process_writes_first(monkeypatch, {"store": "existing", "chosen": "default"})
+    tool_surface._keep({"told_at": _NOON.isoformat()})
+    assert _record_on_disk() == {"store": "existing", "chosen": "default", "told_at": _NOON.isoformat()}
+
+
+def test_a_choice_made_meanwhile_does_not_lose_the_told_at(unset, monkeypatch):
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"
+    _another_process_writes_first(monkeypatch, {"store": "existing", "told_at": _NOON.isoformat()})
+    assert tool_surface.choose("full") is True
+    assert _record_on_disk() == {"store": "existing", "told_at": _NOON.isoformat(), "chosen": "full"}
+    # Nor is the told_at a reason to tell again.
+    assert tool_surface.notice(_NOON + timedelta(hours=1)) is None
+
+
+def test_a_choice_that_cannot_take_the_lock_is_not_written(unset, monkeypatch):
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"
+    before = _record_on_disk()
+
+    def refused(fd):
+        raise OSError("the lock could not be taken")
+
+    monkeypatch.setattr(fileperms, "lock_file", refused)
+    assert tool_surface.choose("default") is False
+    assert _record_on_disk() == before
+
+
+@pytest.mark.asyncio
+async def test_a_connection_keeps_the_list_it_was_shown_first(unset):
+    from cpersona import session
+
+    _in_use(unset)
+
+    async def listed_to(name):
+        token = session.CONNECTION.set(name)
+        try:
+            async with create_connected_server_and_client_session(server.registry.server) as client:
+                return client, set(await _listed(client))
+        finally:
+            session.CONNECTION.reset(token)
+
+    token = session.CONNECTION.set("aaaa1111aaaa1111")
+    try:
+        async with create_connected_server_and_client_session(server.registry.server) as connected:
+            before = set(await _listed(connected))
+            assert tool_surface.choose("default") is True
+            during = set(await _listed(connected))
+    finally:
+        session.CONNECTION.reset(token)
+    _, after = await listed_to("bbbb2222bbbb2222")
+    assert before == during == _registered() - GATEWAYS
+    assert after == CORE | GATEWAYS
+    # A request no connection is named for (an HTTP server's) is decided as it comes.
+    assert tool_surface.shown_to(None) == "default"
+    tool_surface.choose(None)
+    assert tool_surface.shown_to(None) == "full"
+    assert tool_surface.shown_to("bbbb2222bbbb2222") == "default"
+
+
+def test_the_oldest_connection_is_forgotten_at_the_bound(unset, monkeypatch):
+    monkeypatch.setattr(tool_surface, "MAX_CONNECTIONS", 2)
+    _in_use(unset)
+    assert [tool_surface.shown_to(name) for name in ("one", "two")] == ["full", "full"]
+    tool_surface.choose("default")
+    assert tool_surface.shown_to("three") == "default"
+    assert set(tool_surface._shown) == {"two", "three"}
+    assert tool_surface.shown_to("two") == "full"
+    assert tool_surface.shown_to("one") == "default"
+
+
+@pytest.mark.asyncio
+async def test_the_server_declares_no_change_to_its_list_and_sends_none(unset):
+    """A client reads the list when it connects, so a choice reaches the next connection."""
+    notices = []
+
+    async def heard(message):
+        notices.append(message)
+
+    async with create_connected_server_and_client_session(server.registry.server, message_handler=heard) as client:
+        initialized = await client.initialize()
+        assert not initialized.capabilities.tools.listChanged
+        await _listed(client)
+        tool_surface.choose("full")
+        await _listed(client)
+    assert notices == []
+
+
+# ---------------------------------------------------------------------------
+# The versioned API's tool-surface route
+# ---------------------------------------------------------------------------
+
+_TOKEN = "bearer-for-tool-surface"
+_PORT = 48781
+_HOST = f"127.0.0.1:{_PORT}"
+
+
+def _apps(stopping=lambda: False):
+    import contextlib
+
+    async def endpoint(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"mcp"})
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+
+    local = server._build_local_service_app(_TOKEN, _PORT, endpoint, lifespan, server._Activity(), lambda: None, stopping)
+    http = server._build_http_app(_TOKEN, endpoint, lifespan, acl_config=acl.active_config())
+    return {"local": local, "remote": http}
+
+
+async def _ask(app, method="GET", body=None, *, token=_TOKEN, raw=None, more=None):
+    import httpx
+
+    headers = {"host": _HOST, **(more or {})}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    content = raw if raw is not None else (json.dumps(body).encode() if body is not None or method == "POST" else None)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{_HOST}") as client:
+        return await client.request(method, "/api/v1/tool-surface", headers=headers, content=content)
+
+
+@pytest.fixture
+def api(unset, monkeypatch):
+    """A store in use, and an HTTP server that has the write route and the read API."""
+    monkeypatch.setattr(config, "HTTP_WRITE_ROUTE", True)
+    monkeypatch.setattr(config, "DASHBOARD_REMOTE", False)
+    _in_use(unset)
+    yield unset
+    acl.activate(None)
+
+
+@pytest.mark.asyncio
+async def test_the_route_says_which_list_a_client_is_shown_next_and_why(api, monkeypatch):
+    for name, app in _apps().items():
+        response = await _ask(app)
+        assert response.status_code == 200, (name, response.text)
+        assert response.json() == {"ok": True, "surface": "full", "decided_by": "store_age", "store_choice": None}
+        # A client that sends a choice is answered with it, as its relay would be.
+        asked = await _ask(app, more={"X-CPersona-Tool-Surface": " Default "})
+        assert asked.json() == {"ok": True, "surface": "default", "decided_by": "connection", "store_choice": None}
+        head = await _ask(app, "HEAD")
+        assert head.status_code == 200 and head.content == b""
+    monkeypatch.setattr(config, "TOOL_SURFACE", "default")
+    assert (await _ask(_apps()["remote"])).json()["decided_by"] == "server"
+
+
+@pytest.mark.asyncio
+async def test_the_local_services_owner_sets_and_clears_the_stores_choice(api):
+    app = _apps()["local"]
+    response = await _ask(app, "POST", {"choice": "default"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True, "surface": "default", "decided_by": "store_choice", "store_choice": "default"}
+    assert _record_on_disk()["chosen"] == "default"
+    assert (await _ask(_apps()["remote"])).json()["store_choice"] == "default"
+    cleared = await _ask(app, "POST", {"choice": None})
+    assert cleared.json() == {"ok": True, "surface": "full", "decided_by": "store_age", "store_choice": None}
+    assert "chosen" not in _record_on_disk()
+
+
+@pytest.mark.asyncio
+async def test_an_http_server_only_reads_the_choice(api):
+    response = await _ask(_apps()["remote"], "POST", {"choice": "default"})
+    assert response.status_code == 405
+    assert response.headers["allow"] == "GET, HEAD"
+    assert tool_surface.store_choice() == ""
+    for method in ("PUT", "DELETE", "PATCH"):
+        refused = await _ask(_apps()["local"], method, {"choice": "default"})
+        assert refused.status_code == 405, method
+        assert refused.headers["allow"] == "GET, HEAD, POST"
+    assert tool_surface.store_choice() == ""
+
+
+@pytest.mark.asyncio
+async def test_the_choice_is_behind_the_checks_the_write_route_is_behind(api, monkeypatch):
+    local = _apps()["local"]
+    for name, app in _apps().items():
+        for token in (None, "wrong"):
+            assert (await _ask(app, token=token)).status_code == 401, (name, token)
+    for token in (None, "wrong"):
+        assert (await _ask(local, "POST", {"choice": "default"}, token=token)).status_code == 401
+    for origin in ("https://elsewhere.example", "null"):
+        assert (await _ask(local, "POST", {"choice": "default"}, more={"origin": origin})).status_code == 403
+    assert (await _ask(_apps(stopping=lambda: True)["local"], "POST", {"choice": "default"})).status_code == 503
+    for raw in (b'{"choice": ', b"[]", b'"default"', b'{"choice": "everything"}', b'{"choice": "default", "also": 1}', b"{}"):
+        refused = await _ask(local, "POST", raw=raw)
+        assert refused.status_code == 400, raw
+        assert "nothing was changed" in refused.json()["error"]
+    monkeypatch.setattr(config, "HTTP_BODY_LIMIT_MODE", "off")  # the route's own budget, not the middleware's
+    monkeypatch.setattr(config, "HTTP_MAX_BODY_BYTES", 40)
+    assert (await _ask(local, "POST", raw=b'{"choice": "default"' + b" " * 40 + b"}")).status_code == 413
+    assert (await _ask(local, "POST", {"choice": "default"})).status_code == 200
+    assert tool_surface.store_choice() == "default"
+
+
+@pytest.mark.asyncio
+async def test_with_an_access_table_only_the_owner_chooses(api):
+    acl.activate(acl.AclConfig(grants_by_client={"local": {"*": acl.PERM_WRITE}}, token_entries=()))
+    local = _apps()["local"]
+    refused = await _ask(local, "POST", {"choice": "default"})
+    assert refused.status_code == 403
+    assert refused.json()["error"] == "Only the store's owner chooses its tool list."
+    assert tool_surface.store_choice() == ""
+    # The local principal still reads it, as it reads the rest of the API.
+    assert (await _ask(local)).json()["surface"] == "full"
+    acl.activate(acl.AclConfig(grants_by_client={"v": {"*": acl.PERM_READ}}, token_entries=(("tok-v", "v"),)))
+    assert (await _ask(_apps()["local"])).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_a_choice_that_could_not_be_written_is_answered_so(api, monkeypatch):
+    monkeypatch.setattr(tool_surface, "choose", lambda own: False)
+    response = await _ask(_apps()["local"], "POST", {"choice": "default"})
+    assert response.status_code == 500
+    assert response.json()["ok"] is False
+
+
+# ---------------------------------------------------------------------------
 # What the shown tools say has to be readable from the list that shows them.
 # ---------------------------------------------------------------------------
 

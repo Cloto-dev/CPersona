@@ -9678,7 +9678,7 @@ MUTATIONS += [
         tests=('tests/test_tool_surface.py',),
         target='tool list notice — the telling is remembered for a day',
         file='cpersona/tool_surface.py',
-        find='    _keep({**record, "told_at": now.isoformat()})',
+        find='    _keep({"told_at": now.isoformat()}, base=record)',
         replace='    pass',
         breaks='the notice rides on every recall',
         expect='test_tool_surface.py::test_a_store_on_the_full_list_by_default_is_told_once_a_day',
