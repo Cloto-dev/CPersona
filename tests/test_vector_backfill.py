@@ -1148,6 +1148,21 @@ async def test_a_round_that_was_asked_for_is_followed_by_a_second_one_as_a_first
 
 
 @pytest.mark.asyncio
+async def test_a_round_that_was_asked_for_sends_several_texts_to_a_request(monkeypatch):
+    """Unlike the round that follows a first one, whose records have all failed before."""
+    async with _Store() as store:
+        texts = _texts(4)
+        ids = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        await vector_backfill._enqueue(
+            {"kind": "mem", "after_id": ids[-1], "scope": "null", "pass_num": 2, "trigger": "rescan"}
+        )
+        assert await vector_backfill.queue_vector_backfill("store_fallback") is False
+        await store.drain()
+        assert client.requests == [texts]
+
+
+@pytest.mark.asyncio
 async def test_a_backend_that_goes_away_again_after_a_recall_is_waited_for_again(monkeypatch):
     async with _Store() as store:
         ids = await _seed("mem", _texts(12))
@@ -1549,6 +1564,21 @@ async def test_a_suspected_memory_does_not_count_against_the_episode_of_the_same
 
 
 @pytest.mark.asyncio
+async def test_a_record_in_front_of_the_suspected_one_is_not_passed_over_for_it(monkeypatch):
+    async with _Store() as store:
+        texts = _texts(2)
+        ids = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        client.takes_down = {texts[0]}.intersection
+        await vector_backfill._enqueue(
+            {"kind": "mem", "after_id": 0, "scope": "null", "alone_through": ids[1], "suspect": ids[1], "trigger": "retry"}
+        )
+        await store.run_next()
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["cursor"], state["failed"]) == ({"kind": "mem", "after_id": 0}, 0)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("requests_a_run", [2, 125])
 async def test_a_record_that_failed_behind_anothers_request_is_not_taken_for_refused(monkeypatch, requests_a_run):
     """A request that times out can keep the backend busy into the next one, which then
@@ -1573,12 +1603,20 @@ async def test_a_record_that_failed_behind_anothers_request_is_not_taken_for_ref
 async def test_a_repair_that_begins_during_the_wait_keeps_what_the_sweep_knows_of_its_records(monkeypatch):
     async with _Store() as store:
         ids = await _seed("mem", _texts(4))
-        _install(monkeypatch)
+        client = _install(monkeypatch)
         known = {"kind": "mem", "after_id": 0, "alone_through": ids[3], "suspect": ids[0]}
         await vector_backfill._enqueue({**known, "scope": "null", "trigger": "retry"})
         async with vector_backfill.repairing():
             await store.drain()
             assert await store.sweeps() == []
+        await _settle()
+        (sweep,) = await store.sweeps()
+        assert {name: sweep[name] for name in known} == known
+
+        # Nor does it forget in a run that meets the backend still away.
+        client.down = True
+        await store.drain()
+        vector_backfill.wake_after_recovery()
         await _settle()
         (sweep,) = await store.sweeps()
         assert {name: sweep[name] for name in known} == known
