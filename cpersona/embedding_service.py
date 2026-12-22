@@ -1,0 +1,299 @@
+"""Using the embedding service of this user, with nothing to set.
+
+A CEmbedding process run with ``EMBEDDING_TRANSPORT=resident`` serves every client of
+one user. It keeps its record in ``~/.cembedding``, stops after half an hour without
+a request, and never downloads a model. CPersona uses it when :func:`missing` finds
+nothing missing:
+
+- no embedding mode and no embedding URL is configured. A written one is the user's
+  own choice of backend and is used as it says;
+- the user agreed to the model and its files are there (``cpersona embedding
+  install``, cpersona/embedding_model.py);
+- the ``cembedding`` package, in a version that has the service, is installed in the
+  environment CPersona runs in.
+
+It is found, and started when none runs, in the background
+(_vendored_mcp_common/resident_client.py): as this process starts, and whenever a
+request finds no service to go to. No store and no recall waits for it. Until it
+answers, a record is stored without its vector, which the background fill writes
+later (cpersona/vector_backfill.py), and a recall ranks by keyword.
+
+There is one answer to whether vectors are in use, and it is the installed embedding
+client. :func:`local_client` decides whether the client is this service's, for every
+process that builds one (``vector.build_embedding_client``), and :func:`mode` names
+the mode that client works in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+
+import httpx
+
+from cpersona import config, embedding_model, generation, service
+from cpersona._vendored_mcp_common import fileperms, resident_client, service_proof
+from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient
+from cpersona._vendored_mcp_common.resident_client import Unavailable
+
+#: The mode of an installed client of this service (:func:`mode`). It is never
+#: written in a configuration.
+LOCAL = "local"
+#: The version of the service's REST contract this client speaks: the record's ``api``.
+API_VERSION = 1
+#: The name of the service in a message, and in the URL a failed request reports. The
+#: transport replaces the host with the port the service's record names.
+LABEL = "the local embedding service"
+URL = "http://local-embedding-service/embed"
+#: How long the service may take to say which model it runs. It reads the whole model
+#: file for that, once per process.
+IDENTITY_SECS = 60.0
+#: How often a process with nothing configured looks whether the user agreed to the
+#: model meanwhile, so that the agreement needs no restart.
+AGREEMENT_CHECK_SECS = 5.0
+
+#: The environment the service is started with: these names of this process's, and
+#: :func:`_settings`. One process serves every client of the user, so what the client
+#: that happened to start it was launched with (a proxy, a GPU choice, another data
+#: directory) must not decide how it serves the others. ``SYSTEMROOT`` is needed for
+#: sockets on Windows, and the home directory is where both sides look for the files.
+PASSED = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "TEMP",
+    "TMP",
+)
+
+
+def missing() -> str | None:
+    """What keeps CPersona from using the local embedding service, for a user to read;
+    None when nothing does. For a process whose configuration names no backend."""
+    if config.VECTOR_SEARCH_MODE == "remote":
+        return "CPERSONA_VECTOR_SEARCH_MODE=remote searches an embedding server of your own, and none is configured"
+    state = embedding_model.status()["state"]
+    if state == "absent":
+        return "the embedding model is not installed; `cpersona embedding install` asks before it fetches it"
+    if state != "ready":
+        return f"the embedding model is {state}; `cpersona embedding install` fetches what is missing"
+    return embedding_model.package_missing()
+
+
+def _settings() -> dict[str, str]:
+    """What the service is told, beside :data:`PASSED`."""
+    settings = {
+        "EMBEDDING_TRANSPORT": "resident",
+        "EMBEDDING_PROVIDER": "onnx_bge_m3",
+        "ONNX_MODEL_DIR": embedding_model.model_dir(),
+        # Each store keeps its own vectors; an index here would be a second copy.
+        "EMBEDDING_INDEX_ENABLED": "false",
+        "PYTHONSAFEPATH": "1",
+    }
+    if os.name == "nt":
+        settings["PYTHONUTF8"] = "1"
+    return settings
+
+
+def _argv() -> list[str]:
+    """The command the service runs. Tests replace it with a stand-in."""
+    return [sys.executable, "-P", "-m", "cembedding"]
+
+
+def log_path() -> str:
+    """Where the output of a service CPersona starts goes."""
+    return os.path.join(os.path.expanduser(embedding_model.DEFAULT_DIR), "service.log")
+
+
+class _Started:
+    """A service this process started, and what it said if it ended."""
+
+    def __init__(self, child, log: str, start: int):
+        self._child, self._log, self._from = child, log, start
+
+    def alive(self) -> bool:
+        return self._child.alive()
+
+    def why(self) -> str:
+        """The last error it logged since it was started, or else its last line."""
+        try:
+            with open(self._log, "rb") as fh:
+                fh.seek(self._from)
+                text = fh.read().decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        said = next((line.partition("ERROR:")[2].strip() for line in reversed(lines) if "ERROR:" in line), "")
+        said = said or (lines[-1] if lines else "it said nothing")
+        # The state route shows it to a client on another machine as well.
+        said = said.replace(os.path.expanduser("~"), "~")[:300]
+        return f"it ended as it started: {said} (log: {embedding_model.DEFAULT_DIR}/service.log)"
+
+
+def _start() -> _Started:
+    log = log_path()
+    directory = os.path.dirname(log)
+    fileperms.makedirs_private(directory)
+    env = {name: os.environ[name] for name in PASSED if name in os.environ} | _settings()
+    try:
+        size = os.path.getsize(log)
+    except OSError:
+        size = 0
+    if size > service.LOG_MAX_BYTES:  # launch() starts it afresh
+        size = 0
+    try:
+        return _Started(service.launch(_argv(), directory, env, log), log, size)
+    except (OSError, service.ServiceError) as e:
+        raise Unavailable(f"it could not be started: {e}") from None
+
+
+def _accept(record: dict) -> bool:
+    """Whether the service ``record`` names is one to use.
+
+    It speaks this client's version of the REST contract and runs the model the user
+    agreed to. Its own version is not asked: a service that is older or newer than the
+    package here serves as well, and stopping it would take it from its other clients.
+    """
+    if record.get("api") != API_VERSION:
+        raise Unavailable(
+            f"the one that is running (cembedding {record.get('version')}) speaks version {record.get('api')} of its "
+            f"interface and this CPersona speaks version {API_VERSION}; update the older of the two"
+        )
+    url = f"http://127.0.0.1:{record['port']}/capabilities"
+    timeout = httpx.Timeout(IDENTITY_SECS, connect=resident_client.CONNECT_SECS)
+    try:
+        response = service_proof.request("GET", url, record["token"], timeout=timeout)
+    except httpx.HTTPError:
+        return False
+    if response.status_code != 200:  # 503 from one that is stopping
+        return False
+    agreed = {f.name: f.sha256 for f in embedding_model.FILES}
+    try:
+        digests = response.json()["identity"]["digests"]
+        runs = (digests.get("graph"), digests.get("tokenizer"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        runs = None  # it could not say
+    if runs != (agreed["model.onnx"], agreed["tokenizer.json"]):
+        raise Unavailable(
+            "the one that is running does not run the model that was agreed to; it stops once nothing has used it "
+            "for half an hour. If the model's files changed, `cpersona embedding status --verify` says so"
+        )
+    return True
+
+
+class LocalClient(EmbeddingClient):
+    """The embedding client of the local embedding service."""
+
+    def __init__(self, backoff, **settings):
+        self.finder = resident_client.Finder(
+            os.path.expanduser(embedding_model.DEFAULT_DIR),
+            "service",
+            label=LABEL,
+            start=_start,
+            accept=_accept,
+            refuse=missing,
+            backoff=backoff,
+            on_found=self._found,
+        )
+        self._answers = asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        transport = resident_client.ResidentTransport(self.finder)
+        super().__init__(mode="http", http_url=URL, transport=transport, **settings)
+
+    async def initialize(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        await super().initialize()
+
+    async def answers(self) -> None:
+        """Wait until the service has been found for the first time."""
+        await self._answers.wait()
+
+    def _found(self) -> None:
+        # Called on the thread that looked.
+        try:
+            self._loop.call_soon_threadsafe(self._answering)
+        except RuntimeError:
+            pass  # the loop has closed: this process is stopping
+
+    def _answering(self) -> None:
+        self._answers.set()
+        self.last_outcome = None  # of a request that did not reach this service
+        # A record stored while the service was starting asked what the backend is and
+        # was told nothing; ask again, or the next vectors would not carry its name.
+        if generation.fingerprint() is None:
+            generation.reset()
+
+
+def local_client(**settings) -> LocalClient | None:
+    """The client of the local embedding service, not yet initialised, or None when the
+    configuration names a backend or none (``config.EMBEDDING_CONFIGURED``), or
+    something is :func:`missing`."""
+    if config.EMBEDDING_CONFIGURED or missing() is not None:
+        return None
+    # Imported here: it imports vector, which imports this module. The waits are the
+    # vector fill's own, so that a service that does not start is tried, and asked
+    # for, at one pace.
+    from cpersona.vector_backfill import BACKOFF_SECS
+
+    return LocalClient(BACKOFF_SECS, **settings)
+
+
+def _installed():
+    from cpersona import vector
+
+    return vector._embedding_client
+
+
+def mode() -> str:
+    """The embedding mode in use: :data:`LOCAL` while the installed client is the local
+    embedding service's, else the configured one."""
+    return LOCAL if isinstance(_installed(), LocalClient) else config.EMBEDDING_MODE
+
+
+def starting() -> bool:
+    """Whether the local embedding service is in use and being found or started now."""
+    client = _installed()
+    return isinstance(client, LocalClient) and client.finder.state()[0] == "starting"
+
+
+def state() -> dict:
+    """Whether vectors are in use now, for ``GET /api/v1/state``.
+
+    ``mode`` is :func:`mode`, and ``state`` one of: ``in_use``; ``starting``; ``idle``
+    (the service stopped when nothing used it, and the next request starts it);
+    ``failed``; ``not_set_up`` (nothing is configured, and something is missing for
+    the local service); ``off`` (the configuration says none); ``unknown`` (a
+    configured backend that this process has not asked yet). ``reason`` says why for
+    ``failed`` and ``not_set_up``, and is None otherwise.
+    """
+    client = _installed()
+    outcome = getattr(client, "last_outcome", None)
+    if client is None:
+        reason = None if config.EMBEDDING_CONFIGURED else missing()
+        # Nothing missing and no client: the user agreed a moment ago (AGREEMENT_CHECK_SECS).
+        found = "off" if config.EMBEDDING_CONFIGURED else "not_set_up" if reason else "starting"
+    elif isinstance(client, LocalClient) and client.finder.state()[0] != "in_use":
+        found, reason = client.finder.state()
+        found = "not_set_up" if found == "refused" else found
+    elif isinstance(client, LocalClient) and (outcome is None or outcome.ok):
+        found, reason = "in_use", None
+    elif outcome is None:
+        found, reason = "unknown", None
+    else:
+        found, reason = ("in_use", None) if outcome.ok else ("failed", outcome.error)
+    return {"mode": mode(), "state": found, "reason": reason}

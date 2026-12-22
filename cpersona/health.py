@@ -27,7 +27,8 @@ States
                 keyword/FTS-only. Detected statically at ``do_recall`` entry
                 (``observe_config``); the vector embed path is never entered when
                 ``mode=none``, so ``hint`` never reaches the probe.
-- ``fault``   : ``mode=http``/``api`` but the endpoint is unreachable. Promoted only after
+- ``fault``   : ``mode=http``/``api``, or the local embedding service, but the endpoint
+                is unreachable. Promoted only after
                 ``FAULT_PROMOTE_THRESHOLD`` consecutive probe failures (single-blip
                 debounce). Promotes only from ``unknown``/``healthy``; ``hint`` never
                 reaches it.
@@ -74,7 +75,7 @@ Versioning: introduced in cloto-mcp-cpersona 2.4.33.
 
 from __future__ import annotations
 
-from cpersona import config
+from cpersona import config, embedding_service
 
 UNKNOWN = "unknown"
 HEALTHY = "healthy"
@@ -188,22 +189,79 @@ HINT_RUNBOOK_SHORT = (
     "Supported as a fallback, not recommended for normal operation."
 )
 
+# The same hint where the configuration names no mode and no server: there the local
+# embedding service (cpersona/embedding_service.py) needs an agreement and a package,
+# not a server to run and settings to write.
+SETUP_RUNBOOK_FULL = (
+    "**Notify the user:** CPersona is running WITHOUT an embedding backend, so recall is "
+    "keyword/FTS-only — semantic similarity search is off. Memories phrased differently from "
+    "the query are silently missed, and so are older ones.\n\n"
+    "What is missing: {missing}.\n\n"
+    "To enable semantic recall: once the user has agreed to the embedding model (`cpersona "
+    "embedding install`, about 0.6 GB; ask the user before running it) and the `cembedding` "
+    "package is installed beside cpersona, CPersona starts its local embedding service "
+    "itself. There is nothing to configure and no server to run. An embedding server of the "
+    "user's own works as well: set CPERSONA_EMBEDDING_MODE=http and CPERSONA_EMBEDDING_URL "
+    "to its /embed endpoint and restart CPersona.\n\n"
+    "Plain version for the user: \"My memory search is in keyword-only mode — with the "
+    "embedding model installed I could recall by meaning, not just exact words.\"\n\n"
+    "To silence this advisory set CPERSONA_DEGRADED_ADVISORY=false."
+)
+
+SETUP_RUNBOOK_SHORT = "Reminder: recall stays keyword/FTS-only: {missing}."
+
+# A fault of the local embedding service. The steps of FAULT_RUNBOOK_FULL (is the
+# server alive, is its port reachable, start it) are CPersona's own to take here.
+LOCAL_RUNBOOK_FULL = (
+    "**Notify the user:** CPersona's semantic (vector) recall is currently DEGRADED and "
+    "has fallen back to keyword/FTS-only search. Measured failure: {evidence}.\n\n"
+    "Impact: recall still returns results, but only on shared keywords — memories phrased "
+    "differently from the query, and older memories, may be silently missed.\n\n"
+    "CPersona starts its local embedding service itself and tries again by itself, so there "
+    "is no server to start by hand. If this stays: `cpersona embedding status --verify` says "
+    "whether the model is whole, the `cembedding` package has to be installed beside cpersona "
+    "with its `onnx` extra, and ~/.cembedding/service.log holds what the service said.\n\n"
+    "Plain version for the user: \"My long-term memory search is running in a reduced mode "
+    "right now, so I might miss things I would normally remember.\"\n\n"
+    "To silence this advisory set CPERSONA_DEGRADED_ADVISORY=false. That stops the report, "
+    "not the degradation."
+)
+
+LOCAL_RUNBOOK_SHORT = (
+    "Reminder: the local embedding service is still not answering ({evidence}); recall "
+    "remains keyword/FTS-only."
+)
+
+# While that service starts there is nothing to report to the user and nothing to do.
+STARTING_REASON = "the local embedding service is starting; recall is keyword/FTS-only until it answers"
+STARTING_RUNBOOK = (
+    "The local embedding service is starting, usually for less than a minute, and recall is "
+    "keyword/FTS-only until it answers: memories phrased differently from the query may be "
+    "missed. Nothing has to be done; recall again later for a search by meaning."
+)
+
 
 def observe_config() -> None:
     """Detect the static ``hint`` case (``mode=none``) at ``do_recall`` entry.
 
-    When ``EMBEDDING_MODE`` is ``none`` the embedding client is never constructed, so the
+    When the mode in use is ``none`` the embedding client is never constructed, so the
     vector embed path (the ``fault`` observe point) is never entered — ``hint`` can only be
     detected here. For ``http``/``api`` this is a pure no-op: it must not clobber a latched
-    ``fault``/``healthy`` driven by the probe (the server's mode is fixed for its lifetime).
+    ``fault``/``healthy`` driven by the probe. The mode changes once at most while a server
+    runs, from ``none`` to the local embedding service when the user agrees to its model
+    (cpersona/embedding_service.py), and that ends the hint.
     """
     global _state, _severity, _reason, _evidence
-    if config.EMBEDDING_MODE == "none":
+    if embedding_service.mode() == "none":
         if _state != HINT:
             _state = HINT
             _severity = "hint"
             _reason = "embeddings disabled (mode=none); recall is keyword/FTS-only"
             _evidence = "mode=none / no embedding backend configured"
+    elif _state == HINT:
+        # The user agreed to the embedding model while this process ran, and it now has
+        # an embedding client: nothing has been observed of it yet.
+        _state, _severity, _reason, _evidence = UNKNOWN, None, None, None
     # http/api: no-op — the probe drives healthy/fault.
 
 
@@ -302,9 +360,13 @@ def maybe_advisory(session_key: str = "", declared: bool = False) -> dict | None
     global _advisory_emitted
     if not config.DEGRADED_ADVISORY_ENABLED:
         return None
+    shared = config.shared_transport()
+    if _consecutive_failures and embedding_service.starting():
+        # Said from the first recall it holds back, as mode=none is, and each time; not
+        # counted as told, since a start that then fails is news.
+        return _payload("hint", STARTING_REASON, _evidence, STARTING_RUNBOOK, shared, declared)
     if _state in (UNKNOWN, HEALTHY):
         return None
-    shared = config.shared_transport()
     # A keyless caller of the local service still has a bucket of its own (its
     # connection's, session.CONNECTION), so it is told once per connection, as each
     # stdio process was.
@@ -335,19 +397,30 @@ def _build_payload(full: bool, shared: bool, declared: bool = False) -> dict:
     keyless caller on a transport whose process serves several sessions.
     """
     evidence = _evidence or "no detail captured"
-    if _severity == "hint":
+    if _severity == "hint" and config.EMBEDDING_CONFIGURED:
         runbook = HINT_RUNBOOK_FULL if full else HINT_RUNBOOK_SHORT
+    elif _severity == "hint":
+        missing = embedding_service.missing() or "nothing; it is used in a few seconds"
+        runbook = (SETUP_RUNBOOK_FULL if full else SETUP_RUNBOOK_SHORT).format(missing=missing)
+    elif embedding_service.mode() == embedding_service.LOCAL:
+        runbook = (LOCAL_RUNBOOK_FULL if full else LOCAL_RUNBOOK_SHORT).format(evidence=evidence)
     else:
         if _fault_kind == "misconfigured":
             template = CONFIG_RUNBOOK_FULL if full else CONFIG_RUNBOOK_SHORT
         else:
             template = FAULT_RUNBOOK_FULL if full else FAULT_RUNBOOK_SHORT
         runbook = template.format(evidence=evidence)
+    return _payload(_severity, _reason, _evidence, runbook, shared, declared)
+
+
+def _payload(
+    severity: str | None, reason: str | None, evidence: str | None, runbook: str, shared: bool, declared: bool
+) -> dict:
     return {
         "degraded": True,
-        "severity": _severity,
-        "reason": _reason,
-        "evidence": _evidence,
+        "severity": severity,
+        "reason": reason,
+        "evidence": evidence,
         "runbook": runbook,
         "advisory_scope": "session" if (declared or not shared) else "process",
     }

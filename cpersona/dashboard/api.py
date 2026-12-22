@@ -5,9 +5,10 @@ client (the dashboard first, the command line and the desktop app later) reads a
 store on this machine and one on a server in the same way. Each answer is the one
 the dashboard's own routes give (``web.answer``), under the same names without the
 dashboard's prefix: ``/api/v1/overview`` answers what ``/api/overview`` does. The
-one answer the dashboard does not give is a search ranked as recall ranks it
-(``search`` with ``sort=relevance``, cpersona/dashboard/ranked.py), which only a
-server that hands this app its recall can give; the dashboard refuses that sort.
+answers the dashboard does not give are those only the running server has: a search
+ranked as recall ranks it (``search`` with ``sort=relevance``,
+cpersona/dashboard/ranked.py), a sort the dashboard refuses, and what ``state`` says
+under ``vectors``.
 
 Who can read it is settled before a request reaches this app, by the server it is
 mounted in: the local service's token and loopback Host check, or an HTTP server's
@@ -160,6 +161,7 @@ def make_app(
     beside: dict[str, tuple[str, ...]] | None = None,
     writes: Callable[[object], Awaitable[tuple[int, dict]]] | None = None,
     recall: ranked.Recall | None = None,
+    vectors: Callable[[], Awaitable[dict]] | None = None,
 ):
     """The ASGI app for ``PREFIX``.
 
@@ -192,6 +194,11 @@ def make_app(
     waits on the server's running loop, so it runs there rather than in a worker
     thread. Without it that sort is answered as the dashboard answers it, refused
     as an unknown sort, never with rows in another order.
+
+    ``vectors`` says whether vectors are in use and how far the fill of the missing
+    ones has come. Only the running server knows, so the ``state`` route adds it to the
+    dashboard's answer, under ``vectors``, for a caller who reads every agent: it
+    describes the whole store.
     """
     name = store_name(db_path)
     checking = OneCheck()
@@ -314,6 +321,9 @@ def make_app(
             )
         passed = None if local and reach.grants is None else reach
         code, out = await asyncio.to_thread(web.answer, db_path, f"/api/{route}", q, name, passed)
+        if route == "state" and code == 200 and vectors is not None and reach.everything:
+            # A new answer: this one may be shared with another caller waiting for it.
+            out = {**out, "vectors": await vectors()}
         return await as_json(code, out)
 
     return app

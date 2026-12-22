@@ -47,6 +47,7 @@ from cpersona import associations as associations_module
 from cpersona import batch
 from cpersona import block_index
 from cpersona import blocks
+from cpersona import embedding_service
 from cpersona import excerpts
 from cpersona import folders as folders_module
 from cpersona.dashboard import api as dashboard_api
@@ -105,7 +106,6 @@ from cpersona.admin_handlers import (
 from cpersona.config import (
     AUTO_CALIBRATE,
     CALIBRATE_ON_MODEL_CHANGE,
-    EMBEDDING_MODE,
     STORE_BLOB,
     TASK_QUEUE_ENABLED,
     VECTOR_SEARCH_MODE,
@@ -732,6 +732,12 @@ def _recall_seats() -> dict:
     passed only when on, so a recall with it off is called exactly as before.
     """
     return {"propagation_seat": True} if config.RECALL_PROPAGATION_SEAT else {}
+
+
+async def _vectors() -> dict:
+    """What ``/api/v1/state`` says under ``vectors``: whether search by meaning is in
+    use, and how far the fill of the vectors that are missing has come."""
+    return {**embedding_service.state(), **await vector_backfill.state()}
 
 
 async def _ranked_recall(agent_id: str, query: str, limit: int) -> dict:
@@ -4848,6 +4854,7 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
                     beside={"dashboard/link": ("POST",)} if remote_dashboard else None,
                     writes=_batch_writes if write_route else None,
                     recall=_ranked_recall,
+                    vectors=_vectors,
                 ),
             )
         )
@@ -5252,6 +5259,7 @@ def _build_local_service_app(
         # route on a public address waits for the review of how callers sign in.
         writes=_batch_writes,
         recall=_ranked_recall,
+        vectors=_vectors,
     )
 
     async def api(scope, receive, send):
@@ -5555,6 +5563,35 @@ def _preflight_http_auth() -> None:
 STARTUP_IDENTITY_PROBE_SECONDS = 3.0
 
 
+async def _embedding_in_use() -> None:
+    """Return once this process has an embedding backend to calibrate against.
+
+    At once for a configured one. Where nothing is configured there may be none yet:
+    this waits until the user agrees to the embedding model, and then begins to use the
+    local embedding service as :func:`main` does when it finds the agreement there. That
+    service is started in the background, and a calibration made before it answers would
+    measure recalls that ranked by keyword alone, so its first answer is waited for too.
+    """
+    if vector._embedding_client is None and not config.EMBEDDING_CONFIGURED:
+        while (client := vector.build_embedding_client()) is None:
+            await asyncio.sleep(embedding_service.AGREEMENT_CHECK_SECS)
+        await _use_embedding_client(client)
+        await vector_backfill.queue_vector_backfill("startup")
+        await blocks.queue_backfill()
+    if isinstance(vector._embedding_client, embedding_service.LocalClient):
+        await vector._embedding_client.answers()
+
+
+async def _use_embedding_client(client) -> None:
+    """Install ``client`` as this process's, ready to embed. The local embedding service
+    is looked for, and started, from here on, in the background."""
+    await client.initialize()
+    vector._embedding_client = client
+    if isinstance(client, embedding_service.LocalClient):
+        client.finder.seek()
+    logger.info("Embedding client ready (mode=%s)", embedding_service.mode())
+
+
 def _schedule_startup_calibration() -> asyncio.Task:
     """Run the startup calibration guard as a background task (bug-258).
 
@@ -5570,6 +5607,7 @@ def _schedule_startup_calibration() -> asyncio.Task:
     """
 
     async def _run():
+        await _embedding_in_use()
         status = await ensure_calibrated_on_startup(AUTO_CALIBRATE, CALIBRATE_ON_MODEL_CHANGE)
         logger.info("Vector threshold startup calibration: %s", status)
 
@@ -5784,12 +5822,11 @@ async def main():
     # contacted.
     config.assert_embedding_mode_supported()
 
-    vector._embedding_client = vector.build_embedding_client()
-    if vector._embedding_client is not None:
-        # Built by the same constructor the checkup CLI uses, so the two run the
-        # check registry against the same backend configuration.
-        await vector._embedding_client.initialize()
-        logger.info("Embedding client ready (mode=%s)", EMBEDDING_MODE)
+    # Built by the same constructor the checkup CLI uses, so the two run the check
+    # registry against the same backend configuration.
+    client = vector.build_embedding_client()
+    if client is not None:
+        await _use_embedding_client(client)
         # Learn what is behind /embed before anything derives a vector from it, so
         # the first node or block written in this process carries the backend's
         # identity rather than this server's configured guess at it. A backend that
@@ -5799,11 +5836,13 @@ async def main():
         # would otherwise hold the database and the transport closed for the whole
         # embedding timeout (30 s by default), long enough for a client to give up
         # on the server. A probe cut off here learns nothing, so the first write
-        # path that needs the identity asks again (every one calls refresh).
+        # path that needs the identity asks again (every one calls refresh). The local
+        # service is not asked before it is found: it has only begun to be looked for.
         try:
-            await asyncio.wait_for(
-                generation.refresh(vector._embedding_client), STARTUP_IDENTITY_PROBE_SECONDS
-            )
+            if embedding_service.mode() != embedding_service.LOCAL:
+                await asyncio.wait_for(
+                    generation.refresh(vector._embedding_client), STARTUP_IDENTITY_PROBE_SECONDS
+                )
         except asyncio.TimeoutError:
             logger.info(
                 "Embedding backend identity: no answer within %.0f s at startup; "
@@ -5812,7 +5851,8 @@ async def main():
             )
         _log_vector_fallback_trade()
     else:
-        logger.info("Embedding disabled (mode=none), using FTS5 + keyword only")
+        why = "" if config.EMBEDDING_CONFIGURED else f": {embedding_service.missing()}"
+        logger.info("Embedding disabled (mode=none), using FTS5 + keyword only%s", why)
 
     await init_db()
 
@@ -5857,7 +5897,10 @@ async def main():
         # never consulted at recall time — _restore_calibration_state is the only
         # reader — so serving during the window cannot apply a gate measured on the
         # wrong scoring function.
-        if EMBEDDING_MODE != "none":
+        #
+        # Where nothing is configured the same task waits for the user's agreement to the
+        # embedding model (_embedding_in_use), so that agreeing needs no restart.
+        if vector._embedding_client is not None or not config.EMBEDDING_CONFIGURED:
             calibration_task = _schedule_startup_calibration()
 
         # One outbound GET per process start, on a task nothing awaits (see

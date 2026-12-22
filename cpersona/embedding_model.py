@@ -12,6 +12,9 @@ agreement and the fetch.
 - ``cpersona embedding status`` says whether the model is there.
 - ``cpersona embedding remove`` deletes it, and with it the agreement.
 
+Once it is agreed to and in place, and the ``cembedding`` package is installed beside
+cpersona, CPersona finds or starts that service by itself (cpersona/embedding_service.py).
+
 The files are pinned: a repository commit and each file's size and SHA-256,
 written here. A fetch that stops part way is continued from where it stopped
 (an HTTP range request), and a file is put in place only once its digest
@@ -27,6 +30,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -170,6 +174,19 @@ def status(verify: bool = False) -> dict:
         if damaged:
             return {**found, "state": "damaged", "damaged": damaged}
     return {**found, "state": "ready"}
+
+
+def package_missing() -> str | None:
+    """Why this environment cannot run the model as a local service, or None.
+
+    ``cembedding`` runs it, installed in the environment CPersona runs in, in a
+    version that has the service. Asked without importing the service.
+    """
+    if importlib.util.find_spec("cembedding") is None:
+        return "the cembedding package is not installed beside cpersona; install `cembedding[onnx]` in its environment"
+    if importlib.util.find_spec("cembedding.service") is None:
+        return "the installed cembedding package has no local service; install a newer version"
+    return None
 
 
 def _fetch(client, f: ModelFile, part: str, say) -> None:
@@ -346,6 +363,11 @@ def _install_command(args) -> int:
         print(f"The embedding model is not in place: {e}", file=sys.stderr)
         return 1
     print(f"The embedding model is in place in {model_dir()}.")
+    lacks = package_missing()
+    if lacks is None:
+        print("CPersona starts the service that runs it when it needs one, unless another embedding backend is configured.")
+    else:
+        print(f"CPersona cannot run it yet: {lacks}.")
     return 0
 
 

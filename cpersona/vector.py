@@ -22,6 +22,7 @@ from cpersona._vendored_mcp_common.embedding_client import (
 from cpersona.isolation import IsolationFilter, isolation_where, source_id_where
 
 from cpersona import config
+from cpersona import embedding_service
 from cpersona import generation
 from cpersona import health
 from cpersona import vector_index
@@ -46,7 +47,9 @@ _embedding_client: EmbeddingClient | None = None
 def build_embedding_client() -> EmbeddingClient | None:
     """The embedding client this configuration calls for, not yet initialised.
 
-    None under ``CPERSONA_EMBEDDING_MODE=none``. One constructor for every process
+    None under ``CPERSONA_EMBEDDING_MODE=none``, and where nothing is configured and
+    the local embedding service cannot be used (cpersona/embedding_service.py, which
+    decides that here and nowhere else). One constructor for every process
     that installs ``_embedding_client``: the server, and the checkup CLI, which runs
     the same check registry. A CLI that never built one ran every client-dependent
     check as if the mode were ``none`` -- dimension drift unchecked, a NULL backlog
@@ -57,17 +60,20 @@ def build_embedding_client() -> EmbeddingClient | None:
     size / TTL / timeout overrides are passed explicitly. Callers validate the mode
     first (``config.assert_embedding_mode_supported``).
     """
+    settings = {
+        "cache_size": config.EMBEDDING_CACHE_SIZE,
+        "cache_ttl": config.EMBEDDING_CACHE_TTL,
+        "timeout": config.embedding_timeout_secs(),
+    }
     if config.EMBEDDING_MODE == "none":
-        return None
+        return embedding_service.local_client(**settings)
     return EmbeddingClient(
         mode=config.EMBEDDING_MODE,
         http_url=config.EMBEDDING_URL,
         api_key=config.EMBEDDING_API_KEY,
         api_url=config.EMBEDDING_API_URL,
         model=config.EMBEDDING_MODEL,
-        cache_size=config.EMBEDDING_CACHE_SIZE,
-        cache_ttl=config.EMBEDDING_CACHE_TTL,
-        timeout=config.embedding_timeout_secs(),
+        **settings,
     )
 
 

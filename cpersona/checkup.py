@@ -131,7 +131,7 @@ def _build_parser() -> argparse.ArgumentParser:
 async def _run(args) -> int:
     # Imported here, after --db has been exported, because cpersona.config
     # resolves CPERSONA_DB_PATH at import time.
-    from cpersona import config, database, vector
+    from cpersona import config, database, embedding_service, vector
     from cpersona.checks import exit_code
     from cpersona.database import close_db
     from cpersona.maintenance_handlers import do_check_health, do_deep_check
@@ -162,6 +162,13 @@ async def _run(args) -> int:
     try:
         if client is not None:
             await client.initialize()
+        if isinstance(client, embedding_service.LocalClient):
+            # Waited for here, as nobody waits for this process's answer. A report uses
+            # the service if one runs and starts none: a check that runs on a timer
+            # would otherwise load the model each time.
+            await asyncio.to_thread(client.finder.find, args.fix)
+            if not args.fix:
+                client.finder.close()
         report = await do_check_health(agent_id=args.agent, fix=args.fix)
 
         if args.deep:
