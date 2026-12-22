@@ -70,9 +70,10 @@ _read_as: dict[str, tuple | None] = {}
 _UNREAD = ("unread",)
 
 # The list each connection of the local service was shown first and what decided
-# it (`decision`), by the name its relay gives it. Bounded, because connections come and go for as long as the
-# service runs; at the bound the one that asked least recently is forgotten, and a
-# client still connected under that name is decided again the next time it asks.
+# it (`decision`), by the name its relay gives it. Bounded, because connections
+# come and go for as long as the service runs; at the bound the one that asked
+# least recently is forgotten, and a client still connected under that name is
+# decided again the next time it asks.
 _shown: dict[str, tuple[str, str]] = {}
 MAX_CONNECTIONS = 256
 
