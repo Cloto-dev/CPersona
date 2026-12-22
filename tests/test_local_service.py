@@ -1815,6 +1815,18 @@ def test_an_older_version_s_service_is_stopped_and_replaced(isolated, stand_in, 
     assert service.instance(_port(new), new.token)["version"] == service.__version__
 
 
+def test_looking_for_the_service_stops_an_older_one_unless_told_not_to(isolated, stand_in, monkeypatch):
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    old = service.ensure(isolated | {"STAND_IN_VERSION": "2.6.0"})
+    store = service.store_path(isolated)
+    assert service._running(old.key, store, None, None, True, replace=False).pid == old.pid
+    assert children[0].alive()
+    assert service._running(old.key, store, None, None, True) is None
+    assert _has_ended(children[0])
+
+
 def test_a_newer_version_s_service_is_used_not_replaced(isolated, stand_in):
     use, children = stand_in
     use(_VERSIONED_STAND_IN)

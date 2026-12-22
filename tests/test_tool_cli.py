@@ -8,6 +8,7 @@ in a subprocess.
 import contextlib
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -126,6 +127,27 @@ def test_the_main_argument(tool, main):
     assert tool_cli.main_argument(TOOLS[tool]) == main
 
 
+def _defined(properties: dict, **schema) -> dict:
+    """A tool with these arguments, read from JSON as the command receives one:
+    its strings are equal to the ones the command looks for, not the same objects."""
+    return json.loads(json.dumps({"name": "t", "inputSchema": {"type": "object", "properties": properties, **schema}}))
+
+
+def test_the_main_argument_is_the_first_required_one_that_is_not_the_agent_id():
+    text = {"type": "string"}
+    # `a_ref` sorts before `agent_id`, `query` after it: the name decides, not its place in the alphabet.
+    for name in ("a_ref", "query"):
+        tool = _defined({"agent_id": text, name: text}, required=["agent_id", name])
+        assert tool_cli.main_argument(tool) == name
+
+
+def test_the_main_argument_of_a_tool_that_requires_none_takes_text_and_only_text():
+    text = {"type": "string"}
+    either, nullable = {"type": ["string", "integer"]}, {"type": ["string", "null"]}
+    assert tool_cli.main_argument(_defined({"any": {}, "either": either, "nullable": nullable, "text": text})) == "text"
+    assert tool_cli.main_argument(_defined({"any": {}, "either": either, "nullable": nullable})) is None
+
+
 def _args(tool: str, *argv: str, agent: str | None = None):
     return tool_cli.tool_arguments(TOOLS[tool], list(argv), agent)
 
@@ -185,6 +207,72 @@ def test_a_value_that_may_be_one_of_several_types_is_read_as_one_of_them():
     # An option of any type makes the whole value any type.
     assert tool_cli._value({"anyOf": [{"type": "integer"}, {}]}, "three") == "three"
     assert tool_cli._value({"type": ["string", "integer"]}, "7") == 7
+    # And an argument of any type takes whatever JSON the text is, and any other text.
+    assert tool_cli._value({}, "7") == 7 and tool_cli._value({}, '"7"') == "7" and tool_cli._value({}, "seven") == "seven"
+
+
+@pytest.mark.parametrize(
+    ("kind", "read"),
+    [
+        ("boolean", {"true": True}),
+        ("integer", {"1": 1}),
+        # A whole number is a number too.
+        ("number", {"1": 1, "1.5": 1.5}),
+        ("array", {"[1]": [1]}),
+        ("object", {'{"a": 1}': {"a": 1}}),
+        ("null", {"null": None}),
+    ],
+)
+def test_a_value_of_another_type_than_the_argument_s_is_refused(kind, read):
+    for text in ("true", "1", "1.5", '"text"', "[1]", '{"a": 1}', "null", "not json"):
+        if text in read:
+            value = tool_cli._value({"type": kind}, text)
+            assert value == read[text] and type(value) is type(read[text])
+        else:
+            with pytest.raises(ValueError, match=f"expected {kind}$"):
+                tool_cli._value({"type": kind}, text)
+
+
+def test_an_argument_of_one_type_among_several_is_neither_a_flag_nor_a_list():
+    properties = {
+        "any": {},
+        "flag": {"type": "boolean"},
+        "maybe_flag": {"type": ["boolean", "null"]},
+        "list": {"type": "array"},
+        "maybe_list": {"type": ["array", "null"]},
+    }
+    tool = _defined(properties, required=[])
+
+    def given(*argv):
+        return tool_cli.tool_arguments(tool, list(argv))[0]
+
+    assert given("--flag", "--list", "1", "--list", "2") == {"flag": True, "list": [1, 2]}
+    assert given("--any", "7", "--maybe_flag", "true", "--maybe_list", "[1]") == {"any": 7, "maybe_flag": True, "maybe_list": [1]}
+    assert given("--maybe_flag", "null", "--maybe_list", "null") == {"maybe_flag": None, "maybe_list": None}
+
+
+@pytest.mark.parametrize("schema", [{}, {"type": ["array", "null"]}])
+def test_a_main_argument_that_need_not_be_a_list_takes_one_word(capsys, schema):
+    tool = _defined({"what": schema}, required=["what"])
+    assert tool_cli.tool_arguments(tool, ["[1]"])[0] == {"what": [1]}
+    assert tool_cli.tool_arguments(tool, ["--", "[1]"])[0] == {"what": [1]}
+    for argv in (["[1]", "[2]"], ["--", "[1]", "[2]"]):
+        with pytest.raises(SystemExit) as refused:
+            tool_cli.tool_arguments(tool, argv)
+        assert refused.value.code == 2
+        assert "unrecognized arguments: " in capsys.readouterr().err
+
+
+def test_an_item_of_a_list_is_typed_as_the_list_s_items_are():
+    texts = {"type": "array", "items": {"type": "string"}}
+    assert tool_cli._list_value(texts, ["42", "true"]) == ["42", "true"]
+    # A word that only begins like a JSON list is an item.
+    assert tool_cli._list_value(texts, ["[draft] notes", "[1, 2"]) == ["[draft] notes", "[1, 2"]
+    with pytest.raises(ValueError, match="expected integer"):
+        tool_cli._list_value({"type": "array", "items": {"type": "integer"}}, ["one"])
+    # Items the schema says nothing of are of any type.
+    for schema in ({"type": "array"}, {"type": "array", "items": True}):
+        assert tool_cli._list_value(schema, ["42", "word"]) == [42, "word"]
 
 
 @pytest.mark.parametrize(
@@ -309,6 +397,21 @@ def test_help_is_built_from_the_definition_and_survives_a_percent_sign(capsys):
     assert "runs only with --yes" in out
 
 
+def test_help_shows_choices_defaults_and_types_as_the_definition_has_them(capsys):
+    properties = {
+        "tone": {"type": "string", "enum": ["丁寧", "plain"], "default": "丁寧"},
+        "any": {},
+        "either": {"type": ["string", "integer"]},
+    }
+    with pytest.raises(SystemExit) as ended:
+        tool_cli.tool_arguments(_defined(properties, required=[]), ["--help"])
+    assert ended.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert '--tone TEXT One of: "丁寧", "plain". Default: "丁寧".' in out
+    # No one type to name.
+    assert "--any VALUE" in out and "--either VALUE" in out
+
+
 # --- the conversation ------------------------------------------------------------
 
 
@@ -373,6 +476,15 @@ def test_a_call_is_initialize_then_the_list_then_the_call_and_prints_the_result_
     assert stand_in["remote"] == [False]
 
 
+def test_help_ends_the_command_with_0_and_calls_nothing(stand_in, capsys):
+    assert tool_cli.call_tool(["reconstruct", "--help"]) == 0
+    assert capsys.readouterr().out.startswith("usage: cpersona reconstruct")
+    assert stand_in["server"].methods()[-1] == "tools/list"
+    assert tool_cli.list_tools(["--help"]) == 0
+    assert capsys.readouterr().out.startswith("usage: cpersona tools")
+    assert len(stand_in["remote"]) == 1
+
+
 def test_the_result_is_printed_as_utf_8_whatever_the_console_s_code_page():
     import io
 
@@ -401,6 +513,8 @@ def test_a_result_marked_as_an_error_is_printed_and_ends_the_command_with_1(stan
         # A read answers without ok; a skipped store is not a failure.
         ('{"count": 0, "memories": []}', 0),
         ('{"ok": true, "result": "skipped", "persisted": false}', 0),
+        # Only false says that it failed.
+        ('{"ok": 0}', 0),
         ("not json", 0),
         ('["error"]', 0),
     ],
@@ -432,7 +546,10 @@ def test_only_a_single_text_answer_is_read_for_a_failure():
     text = {"type": "text", "text": '{"ok": false}'}
     assert tool_cli.failed({"content": [text]}) is True
     assert tool_cli.failed({"content": [text, text]}) is False
-    assert tool_cli.failed({"content": [{"type": "image", "text": '{"ok": false}'}]}) is False
+    for kind in ("image", "video"):
+        assert tool_cli.failed({"content": [{"type": kind, "text": '{"ok": false}'}]}) is False
+    for item in ("text", {"type": "text"}, {"type": "text", "text": {"ok": False}}):
+        assert tool_cli.failed({"content": [item]}) is False
     assert tool_cli.failed({"content": []}) is False and tool_cli.failed({}) is False
     # As a result arrives: read from JSON, its strings are equal to the literals, not the same objects.
     assert tool_cli.failed(json.loads('{"content": [{"type": "text", "text": "{\\"ok\\": false}"}]}')) is True
@@ -448,6 +565,13 @@ def test_a_destructive_tool_without_yes_is_not_called_and_says_what_it_would_hav
 
     assert tool_cli.call_tool(["delete_memory", "12", "--agent_id", "a", "--yes"]) == 0
     assert stand_in["server"].sent[-1]["params"] == {"name": "delete_memory", "arguments": {"agent_id": "a", "memory_id": 12}}
+
+
+def test_what_a_destructive_tool_would_have_been_called_with_is_shown_by_name_and_as_written(stand_in, capsys):
+    properties = {"note": {"type": "string"}, "keep": {"type": "integer"}}
+    stand_in["server"].tools = [_defined(properties, required=["note"]) | {"annotations": {"destructiveHint": True}}]
+    assert tool_cli.call_tool(["t", "記憶", "--keep", "2"]) == 2
+    assert capsys.readouterr().err.endswith('called with: {"keep": 2, "note": "記憶"}\n')
 
 
 def test_a_destructive_tool_without_an_agent_is_not_called_whatever_the_default(stand_in, monkeypatch, capsys):
@@ -514,6 +638,12 @@ def test_a_mistyped_command_is_named_whether_or_not_the_tools_could_be_read(stan
     assert capsys.readouterr().err == "cpersona servise: the server refused tools/call: no\n"
 
 
+def test_no_more_than_two_commands_are_named_for_a_mistyped_one(stand_in, monkeypatch, capsys):
+    monkeypatch.setattr(entry, "SUBCOMMANDS", dict.fromkeys(("list_a", "list_b", "list_c")))
+    assert tool_cli.call_tool(["list_"]) == 2
+    assert "Did you mean list_c, list_b? " in capsys.readouterr().err
+
+
 def test_the_tool_list_names_every_tool_and_marks_the_ones_that_need_yes(stand_in, capsys):
     stand_in["server"].pages = 3
     assert tool_cli.list_tools([]) == 0
@@ -535,6 +665,10 @@ def test_a_tool_is_listed_with_the_first_sentence_of_its_description(stand_in, c
     assert tool_cli.list_tools([]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[:2] == ["one       Reads a thing.", "two_long  [--yes] "]
+    # A server with no tools: only what the list ends with.
+    stand_in["server"].tools = []
+    assert tool_cli.list_tools([]) == 0
+    assert capsys.readouterr().out.splitlines() == lines[2:]
 
 
 def test_the_tool_list_takes_no_abbreviated_option_and_reports_a_failure(monkeypatch, capsys):
@@ -558,8 +692,24 @@ def test_a_json_rpc_error_is_a_failure_with_its_reason():
 
     with pytest.raises(tool_cli.RpcError, match="bad params"):
         tool_cli.Session(send).request("tools/call")
+    # In the server's words, whatever their language.
+    refusal = {"code": -32602, "message": "引数が違います"}
+    with pytest.raises(tool_cli.RpcError, match="引数が違います"):
+        tool_cli.Session(lambda m: [{"jsonrpc": "2.0", "id": m["id"], "error": refusal}]).request("tools/call")
     with pytest.raises(tool_cli.CommandError, match="no answer"):
         tool_cli.Session(lambda m: [{"jsonrpc": "2.0", "id": 99, "result": {}}]).request("tools/list")
+
+
+def test_each_request_is_numbered_and_its_answer_known_by_that_number_however_long_the_conversation():
+    asked = []
+
+    def send(message):
+        asked.append(message["id"])
+        # Read from JSON, as an answer is: an equal number, not the same object.
+        return json.loads(json.dumps([{"jsonrpc": "2.0", "id": message["id"], "result": {"to": message["id"]}}]))
+
+    session = tool_cli.Session(send)
+    assert [session.request("tools/list")["to"] for _ in range(300)] == list(range(1, 301)) == asked
 
 
 # --- reaching the service ---------------------------------------------------------
@@ -584,12 +734,16 @@ def _answer(request):
     return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"to": str(request.url)}})
 
 
-@pytest.mark.parametrize("failure", ["connect", 503, 401])
+#: How a message is not taken before anything of it was sent.
+UNSENT = {"connect": httpx.ConnectError, "connect in time": httpx.ConnectTimeout}
+
+
+@pytest.mark.parametrize("failure", [*UNSENT, 503, 401])
 def test_a_local_message_the_service_did_not_take_goes_once_to_the_service_found_again(monkeypatch, failure):
     def handler(request):
         if request.url.host == "first":
-            if failure == "connect":
-                raise httpx.ConnectError("refused", request=request)
+            if failure in UNSENT:
+                raise UNSENT[failure]("refused", request=request)
             return httpx.Response(failure)
         assert request.headers["authorization"] == "Bearer t2" and request.headers["x-test"] == "1"
         return _answer(request)
@@ -599,20 +753,103 @@ def test_a_local_message_the_service_did_not_take_goes_once_to_the_service_found
     assert len(asked) == 2
 
 
-@pytest.mark.parametrize("failure", ["connect", 503])
+@pytest.mark.parametrize("failure", [*UNSENT, 503])
 def test_a_remote_message_is_sent_once(monkeypatch, failure):
     sent = []
 
     def handler(request):
         sent.append(request)
-        if failure == "connect":
-            raise httpx.ConnectError("refused", request=request)
+        if failure in UNSENT:
+            raise UNSENT[failure]("refused", request=request)
         return httpx.Response(failure, text="unavailable")
 
     sender, asked = _sender(monkeypatch, handler, [("https://remote/mcp/", "tok"), ("https://other/mcp/", "x")], local=False)
     with pytest.raises(tool_cli.CommandError):
         tool_cli.Session(sender).request("tools/call")
     assert len(sent) == 1 and len(asked) == 1
+
+
+def _answered(monkeypatch, method, response):
+    """What ``method`` brings back from a server that gives ``response`` to every message."""
+    sender, _ = _sender(monkeypatch, lambda request: response, [("https://remote/mcp/", "tok")], local=False)
+    message = {"jsonrpc": "2.0", "method": method}
+    return sender(message if method.startswith("notifications/") else message | {"id": 1})
+
+
+@pytest.mark.parametrize(("status", "read"), [(199, False), (200, True), (299, True), (300, False), (404, False), (500, False)])
+def test_an_answer_is_read_only_with_a_status_that_says_success(monkeypatch, status, read):
+    answer = {"jsonrpc": "2.0", "id": 1, "result": {}}
+    if read:
+        assert _answered(monkeypatch, "tools/list", httpx.Response(status, json=answer)) == [answer]
+        return
+    with pytest.raises(tool_cli.CommandError, match=f"the server answered HTTP {status}: ") as refused:
+        _answered(monkeypatch, "tools/list", httpx.Response(status, json=answer))
+    assert refused.value.code == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "said"),
+    [(502, "the server answered HTTP 502: "), (200, "the server answered with something that is not a JSON-RPC message: ")],
+)
+def test_a_page_in_place_of_an_answer_is_reported_with_its_first_200_characters(monkeypatch, status, said):
+    page = "<p>" + "".join(chr(ord("a") + n % 26) for n in range(400))
+    with pytest.raises(tool_cli.CommandError) as refused:
+        _answered(monkeypatch, "tools/list", httpx.Response(status, text=f"\n  {page}"))
+    assert str(refused.value) == said + page[:200] and refused.value.code == 1
+
+
+def test_only_a_notification_may_be_accepted_without_an_answer(monkeypatch):
+    # 202 is how a server takes a notification, whatever it writes beside it.
+    accepted = httpx.Response(202, text="Accepted")
+    assert _answered(monkeypatch, "notifications/initialized", accepted) == []
+    # A request is owed an answer, and a page or an error is none to a notification either.
+    for method, response, said in (
+        ("tools/list", accepted, "not a JSON-RPC message: Accepted"),
+        ("notifications/initialized", httpx.Response(200, text="Sign in"), "not a JSON-RPC message: Sign in"),
+        ("notifications/initialized", httpx.Response(500, text="broken"), "HTTP 500: broken"),
+    ):
+        with pytest.raises(tool_cli.CommandError, match=said):
+            _answered(monkeypatch, method, response)
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Every request a command sends, local or remote, to a server that takes it with what ``answers`` returns."""
+    from cpersona._vendored_mcp_common import service_proof
+    from cpersona.dashboard import client
+
+    requests = []
+    answers = {"with": _answer}
+
+    def take(request):
+        requests.append(request)
+        return answers["with"](request)
+
+    found = service.Service("key", "http://127.0.0.1:4321/mcp/", "t", 1, True)
+    monkeypatch.setattr(client, "reader_for", lambda *a, **k: types.SimpleNamespace(connect=lambda: found))
+    monkeypatch.setattr(service_proof, "ProvingTransport", lambda token: httpx.MockTransport(take))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda self, request: take(request))
+    return types.SimpleNamespace(requests=requests, answers=answers)
+
+
+REMOTE = {"CPERSONA_REMOTE_URL": "https://memory.example.test/mcp/", "CPERSONA_AUTH_TOKEN": "tok"}
+
+
+@pytest.mark.parametrize("status", [302, 307, 308])
+def test_a_redirect_is_not_followed_and_nothing_is_sent_where_it_points(sent, capsys, status):
+    sent.answers["with"] = lambda request: httpx.Response(status, headers={"Location": "https://elsewhere.test/mcp/"}, text="moved")
+    assert tool_cli.call_tool(["store", "a secret", "--remote"], REMOTE) == 2
+    assert [str(request.url) for request in sent.requests] == ["https://memory.example.test/mcp/"]
+    assert sent.requests[0].headers["authorization"] == "Bearer tok"
+    assert capsys.readouterr().err == f"cpersona store: the server answered HTTP {status}: moved\n"
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_a_request_waits_30_seconds_to_be_taken_and_300_for_its_answer(sent, tmp_path, remote):
+    with (tool_cli._remote_sender(REMOTE) if remote else tool_cli._local_sender({"CPERSONA_DB_PATH": str(tmp_path / "a.db")})) as sender:
+        sender({"jsonrpc": "2.0", "id": 1, "method": "tools/call"})
+    (request,) = sent.requests
+    assert request.extensions["timeout"] == {"connect": 30.0, "read": 300.0, "write": 30.0, "pool": 30.0}
 
 
 def test_the_local_service_is_asked_for_the_full_tool_list_on_a_connection_of_each_command(monkeypatch, tmp_path):
@@ -662,6 +899,18 @@ def test_a_command_that_is_a_container_s_first_process_stops_the_service_before_
             pass
         assert asked == expected
     assert tool_cli._key(store) == service.service_key(store)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not let a process remove its working directory")
+def test_a_store_found_before_the_working_directory_went_is_still_reached(sent, monkeypatch, tmp_path):
+    # The service's key is read from the path only to stop it at the end; without
+    # a directory to resolve the path in, the call goes on.
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    with tool_cli._local_sender({"CPERSONA_DB_PATH": "a.db"}) as sender:
+        assert sender({"jsonrpc": "2.0", "id": 1, "method": "tools/call"})[0]["result"] == {"to": "http://127.0.0.1:4321/mcp/"}
 
 
 @pytest.mark.parametrize("own", [False, True])
@@ -884,6 +1133,18 @@ def test_the_command_against_a_real_service(real):
     # A tool's answer that it failed ends the command with 1, printed as it came.
     missing = _run(real, "delete_memory", "999999", "--agent_id", "a", "--yes")
     assert missing.returncode == 1 and json.loads(json.loads(missing.stdout)["content"][0]["text"])["ok"] is False
+
+
+def test_nothing_for_the_local_service_goes_through_a_proxy_the_terminal_names(real):
+    _open(real)
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+        address = f"http://127.0.0.1:{proxy.getsockname()[1]}"
+        named = {name: address for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")}
+        assert _text(_run(real | {"NO_PROXY": "", "no_proxy": ""}, "store", "kept here", "--agent_id", "a", **named))["result"] == "stored"
+        # Whatever connected while the command ran is waiting to be accepted.
+        proxy.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            proxy.accept()
 
 
 def test_the_default_agent_id_is_not_a_setting_of_the_store():
