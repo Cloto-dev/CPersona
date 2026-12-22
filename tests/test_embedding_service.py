@@ -577,6 +577,16 @@ async def test_no_reason_names_the_home_directory(home, client, monkeypatch):
     assert str(home.path) not in reason + outcome.error
 
 
+def test_a_reason_is_not_cut_inside_the_home_directory(home, monkeypatch):
+    # The part of its path before the cut would name the user as the whole does.
+    monkeypatch.setattr(
+        embedding_service, "_argv", lambda: [sys.executable, "-c", f"print('a' * 295 + '{home.path}/models')"]
+    )
+    started = embedding_service._start()
+    wait_until(lambda: not started.alive(), "it to end")
+    assert started.why() == f"it ended as it started: {'a' * 295}~/mod (log: ~/.cembedding/service.log)"
+
+
 @pytest.mark.asyncio
 async def test_a_reason_is_of_this_start_and_not_of_an_earlier_one(home, client):
     (home.dir / "service.log").write_text("x ERROR: of an earlier start\n")

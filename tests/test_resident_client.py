@@ -371,6 +371,20 @@ def test_a_service_that_has_worked_is_replaced_at_once_each_time(tmp_path, monke
     assert finder._retry_at == now[0] + 30.0 and service.starts == 6
 
 
+def test_a_service_that_has_worked_and_is_found_again_has_worked(tmp_path):
+    service = _Service(tmp_path)
+    finder = _finder(tmp_path, start=service)
+    assert finder.find()
+    service.ends(finder)
+    assert finder.find()
+    finder.worked(finder.endpoint())
+    assert finder.find() and service.starts == 2
+    service.ends(finder)
+    assert finder.find()
+    service.ends(finder)
+    assert finder.state() == ("idle", None), "the end of one that had worked was counted"
+
+
 def test_a_service_lost_twice_is_one_loss(tmp_path):
     # Two requests were on their way to it when it ended.
     finder = _finder(tmp_path, start=_Service(tmp_path))
@@ -421,7 +435,8 @@ def _connected(tmp_path, monkeypatch, *responses):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "method, status, work", [("POST", 200, True), ("GET", 200, False), ("POST", 500, False), ("POST", 413, False)]
+    "method, status, work",
+    [("POST", 200, True), ("DELETE", 200, True), ("GET", 200, False), ("POST", 500, False), ("POST", 413, False)],
 )
 async def test_work_is_what_was_asked_for_and_done(tmp_path, monkeypatch, method, status, work):
     # A service short of memory says which model it runs, and ends at the first text.
