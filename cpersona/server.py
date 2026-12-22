@@ -58,6 +58,7 @@ from cpersona.dashboard import store as dashboard_store
 from cpersona.dashboard import web as dashboard_web
 from cpersona import tokens as tokens_module
 from cpersona import generation
+from cpersona import health
 from cpersona import recall_log
 from cpersona._vendored_mcp_common import no_persist
 # Re-exported: benchmarks/benchmark_latency.py imports the client from here; the
@@ -703,9 +704,7 @@ async def do_recall_boundary(
         # out of the response below, so the caller receives exactly what it asked for.
         **({"trace": True} if trace or record else {}),
         **({"time_cue": time_cue} if time_cue is not None else {}),
-        # The propagation seat is measured on this tool only (cpersona/propagation.py);
-        # passed only when on, so a recall with it off is called exactly as before.
-        **({"propagation_seat": True} if config.RECALL_PROPAGATION_SEAT else {}),
+        **_recall_seats(),
     )
     if record and "trace" in result:
         recall_log.write(
@@ -721,6 +720,50 @@ async def do_recall_boundary(
     else:
         result = _apply_preview(result)
     return _oc_annotate(result, project_id, pid, warning)
+
+
+def _recall_seats() -> dict:
+    """The options the recall tool passes that change which rows it returns, beyond
+    its own arguments: read here for the tool and for a person's ranked search
+    (``_ranked_recall``), so the two rank alike.
+
+    The propagation seat is measured on this tool only (cpersona/propagation.py);
+    passed only when on, so a recall with it off is called exactly as before.
+    """
+    return {"propagation_seat": True} if config.RECALL_PROPAGATION_SEAT else {}
+
+
+async def _ranked_recall(agent_id: str, query: str, limit: int) -> dict:
+    """One agent's recall for a person's search in a client (``/api/v1/search`` with
+    ``sort=relevance``, cpersona/dashboard/ranked.py).
+
+    The rows and their order are those the recall tool returns for ``agent_id``,
+    ``query`` and ``limit`` with its other arguments left out: the same function, with
+    the options the tool adds (``_recall_seats``). It is not a recall: nothing is
+    counted, logged or written, and no notice is used up (do_recall's
+    ``count_as_recall``). The operating context's project check is not applied, as
+    no read of the API applies it.
+
+    The answer carries ``vector``, whether the query was ranked with a vector: "off"
+    with no embedding client, "used" when this recall embedded the query or the
+    remote vector service answered it, else "unavailable" (the embedding failed and
+    recall ranked by its keyword arms). A remote answer leaves no vector here; it is
+    told from the embedding health it leaves clear, which a failure elsewhere at the
+    same moment could hide.
+    """
+    query_vec: list = []
+    result = await do_recall(
+        agent_id, query, limit, count_as_recall=False, query_vec_out=query_vec, **_recall_seats()
+    )
+    if vector._embedding_client is None:
+        state = "off"
+    elif query_vec or (
+        vector.remote_arm_armed(vector.VECTOR_SEARCH_MODE) and not health.observed_state()["consecutive_failures"]
+    ):
+        state = "used"
+    else:
+        state = "unavailable"
+    return {**result, "vector": state}
 
 
 def _records_recall(session_key: str) -> bool:
@@ -3903,6 +3946,12 @@ for _tool in registry._tools:
 # speaks the protocol directly working against either list. It does not carry an
 # agent past the list: a client builds the tools its model may call from
 # `tools/list`, so a name the list leaves out never reaches this server from one.
+#
+# Which list is decided per connection, and a connection the local service has
+# named keeps the list it was shown first (tool_surface.shown_to). The server
+# declares no `listChanged` and sends no notice of a change, so a client reads the
+# list when it connects; a list that changed under it would leave the client
+# calling tools by the names it read before.
 SHOWN_BY_DEFAULT = frozenset(CORE_TOOLS + GATEWAYS)
 
 _list_every_tool = registry.server.request_handlers[ListToolsRequest]
@@ -3910,7 +3959,7 @@ _list_every_tool = registry.server.request_handlers[ListToolsRequest]
 
 async def _list_the_shown_tools(req):
     listed = (await _list_every_tool(req)).root
-    if tool_surface.surface() == tool_surface.FULL:
+    if tool_surface.shown_to(session.CONNECTION.get()) == tool_surface.FULL:
         # Every tool under its own name; the gateways would only say each one twice.
         shown = [tool for tool in listed.tools if tool.name not in GATEWAYS]
     else:
@@ -4797,6 +4846,7 @@ def _build_http_app(auth_token: str, mcp_endpoint, lifespan, acl_config: "acl.Ac
                     _dashboard_health,
                     beside={"dashboard/link": ("POST",)} if remote_dashboard else None,
                     writes=_batch_writes if write_route else None,
+                    recall=_ranked_recall,
                 ),
             )
         )
@@ -5200,6 +5250,7 @@ def _build_local_service_app(
         # Only here. An HTTP server mounts the same app without it, so a write
         # route on a public address waits for the review of how callers sign in.
         writes=_batch_writes,
+        recall=_ranked_recall,
     )
 
     async def api(scope, receive, send):

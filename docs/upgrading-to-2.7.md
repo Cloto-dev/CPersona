@@ -47,7 +47,9 @@ exact version.
 store that was already in use keeps every tool, because the instructions written
 against it call tools by name, and a recall says once a day that it can switch.
 Set `CPERSONA_TOOL_SURFACE=full` to keep every tool and stop the notice, or
-`default` to switch ([Tools](tools.md), [Configuration](configuration.md)).
+`default` to switch ([Tools](tools.md), [Configuration](configuration.md)). To
+choose once for every client of the store instead, send the choice to the local
+service ([The store's tool list](LOCAL_SERVICE_DESIGN.md#the-stores-tool-list)).
 
 **`reconstruct` without a `mode` answers as `lite` (2.7.0a2).** Until now such a
 call received the largest response. `mode: "full"` names that response, so a
