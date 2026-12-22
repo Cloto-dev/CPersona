@@ -376,21 +376,20 @@ def memories(
         sql + " ORDER BY utc_time(m.timestamp) DESC, m.id DESC LIMIT ? OFFSET ?",
         [*args, limit, max(0, int(offset))],
     )
+    return {"total": total, "rows": [_memory_row(r, query) for r in rows]}
+
+
+def _memory_row(r, query: str) -> dict:
+    """A memory as the list shows it (``memories``, and a ranked search)."""
     return {
-        "total": total,
-        "rows": [
-            {
-                "id": r["id"],
-                "agent_id": r["agent_id"],
-                "project_id": r["project_id"],
-                "channel": r["channel"],
-                "timestamp": r["timestamp"],
-                "snippet": snippet(r["content"], query),
-                "recall_count": r["recall_count"],
-                "locked": bool(r["locked"]),
-            }
-            for r in rows
-        ],
+        "id": r["id"],
+        "agent_id": r["agent_id"],
+        "project_id": r["project_id"],
+        "channel": r["channel"],
+        "timestamp": r["timestamp"],
+        "snippet": snippet(r["content"], query),
+        "recall_count": r["recall_count"],
+        "locked": bool(r["locked"]),
     }
 
 
@@ -635,24 +634,63 @@ def episodes(conn: sqlite3.Connection, query: str = "", limit: int = 50, offset:
         sql + " ORDER BY utc_time(coalesce(e.end_time, e.start_time, e.created_at)) DESC, e.id DESC LIMIT ? OFFSET ?",
         [*args, limit, max(0, int(offset))],
     )
+    return {"total": total, "rows": [_episode_row(r, query) for r in rows]}
+
+
+def _episode_row(r, query: str) -> dict:
+    """An episode as the list shows it (``episodes``, and a ranked search)."""
     return {
-        "total": total,
-        "rows": [
-            {
-                "id": r["id"],
-                "agent_id": r["agent_id"],
-                "project_id": r["project_id"],
-                "channel": r["channel"],
-                "start_time": r["start_time"],
-                "end_time": r["end_time"],
-                "created_at": r["created_at"],
-                "resolved": bool(r["resolved"]),
-                "keywords": r["keywords"],
-                "snippet": snippet(r["summary"], query.strip()),
-            }
-            for r in rows
-        ],
+        "id": r["id"],
+        "agent_id": r["agent_id"],
+        "project_id": r["project_id"],
+        "channel": r["channel"],
+        "start_time": r["start_time"],
+        "end_time": r["end_time"],
+        "created_at": r["created_at"],
+        "resolved": bool(r["resolved"]),
+        "keywords": r["keywords"],
+        "snippet": snippet(r["summary"], query.strip()),
     }
+
+
+# ---- A ranked search (cpersona/dashboard/ranked.py): recall ranks, these read
+#: The kinds of record a ranked search returns, each named as its table and its list route.
+RANKED_KINDS = ("memories", "episodes")
+
+
+def agents_with_records(conn: sqlite3.Connection, kind: str) -> list[str]:
+    """The agents holding records of ``kind`` that ``conn`` reads, the most first.
+
+    On a connection a viewer's scope narrows, only the agents that viewer reads."""
+    if kind not in RANKED_KINDS:
+        raise ValueError(f"kind is one of {', '.join(RANKED_KINDS)}")
+    if not _has_table(conn, kind):
+        return []
+    return [
+        r[0] for r in conn.execute(f"SELECT agent_id, count(*) AS n FROM {kind} GROUP BY agent_id ORDER BY n DESC, agent_id")
+    ]
+
+
+def rows_by_id(conn: sqlite3.Connection, kind: str, ids: list[int], query: str = "") -> dict[int, dict]:
+    """The records of ``kind`` with these ids that ``conn`` reads, each as its list
+    shows it, by id. An id no record has, or one the connection does not read, is
+    left out. ``ids`` is one page of a ranked search, so one statement reads it."""
+    if kind not in RANKED_KINDS:
+        raise ValueError(f"kind is one of {', '.join(RANKED_KINDS)}")
+    if not ids or not _has_table(conn, kind):
+        return {}
+    marks = ",".join("?" * len(ids))
+    if kind == "memories":
+        sql = (
+            "SELECT id, agent_id, project_id, channel, timestamp, content, recall_count, locked "
+            f"FROM memories WHERE id IN ({marks})"
+        )
+        return {r["id"]: _memory_row(r, query) for r in conn.execute(sql, ids)}
+    sql = (
+        "SELECT id, agent_id, project_id, channel, summary, keywords, start_time, end_time, resolved, created_at "
+        f"FROM episodes WHERE id IN ({marks})"
+    )
+    return {r["id"]: _episode_row(r, query) for r in conn.execute(sql, ids)}
 
 
 def episode(conn: sqlite3.Connection, episode_id: int, part: str = "", offset: int = 0) -> dict | None:
