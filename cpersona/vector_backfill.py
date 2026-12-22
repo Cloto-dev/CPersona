@@ -42,6 +42,12 @@ Three things come before it:
   time. A record the backend refuses fails the same way, so a record is passed over
   only once the backend has answered something since its request failed; where no
   other record does that, the sweep asks the backend a question of its own.
+- A record that takes the backend away with it: one too large for the machine, or
+  one that keeps the backend busy for longer than the client waits. After it the
+  backend answers nothing either, so it looks like an outage that begins at that
+  record. After a wait the sweep therefore asks the backend its own question first,
+  and a record that is the last thing the backend was sent, twice in a row right
+  after an answer, is passed over.
 
 A sweep is queued when the service starts, after a write that stored a record
 without its vector, after an import or a merge, and after a repair. Where a sweep
@@ -122,13 +128,15 @@ RECALL_WAIT_SECS = 5.0
 #: record the backend refuses is passed over alone; the request of several is not
 #: counted, because its records decide. Records refused one after another fail as an
 #: absent backend does, so the last request counted carries ``_PROBE`` instead of
-#: records: an answer to it says the failures are the records' own, and the count
-#: starts again. A run that ends (at the last record or at a bound) before the count
+#: records: an answer to it says the first failure was that record's own, and the count
+#: starts again with the second record, which failed behind the first one and may have
+#: failed for it. A run that ends (at the last record or at a bound) before the count
 #: is reached, with a failure nothing has answered since, asks ``_PROBE`` then: a
 #: backlog of one record behind an absent backend is not passed over, and one refused
 #: record does not leave the sweep waiting for a backend that is up. A recall that
 #: reaches the backend ends the wait early. Each new sweep and each new round starts at
-#: the first wait, as the sweep does after any answer.
+#: the first wait, as the sweep does after any answer but the one that ends a wait: a
+#: backend that answers its question and no record is asked ever more rarely.
 MAX_CONSECUTIVE_FAILURES = 3
 BACKOFF_SECS: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0)
 
@@ -143,6 +151,11 @@ _PROBE = ("test", "test")
 #: for it would wait for as long as nobody recalls, and the resumed run is the one
 #: that asks whether the backend is back.
 _CARRIED_ON = frozenset({"continue", "rescan", "retry", "recovery"})
+
+#: Those of them that end a wait for the backend. Such a run asks ``_PROBE`` in front of
+#: its first record. While the backend is still away that is all it sends, and once it
+#: is not, a record that fails next was sent to a backend that was up.
+_AFTER_A_WAIT = frozenset({"retry", "recovery"})
 
 # Why a run stopped before the end of its pass, where the reason decides what
 # happens next.
@@ -234,10 +247,24 @@ class _Point:
     kind_index: int
     after_id: int
     alone_through: int
+    suspect: int
     pass_num: int
     done: int
     failed: int
     trigger: str
+
+
+@dataclass(frozen=True)
+class _Doubt:
+    """A failed request the backend has answered nothing after, so that the failure may be
+    the backend's or its records': the sweep goes back to where it stood before it."""
+
+    cursor: tuple[str, int]
+    passed: int
+    alone_through: int
+    #: The record of that request, where it was one and the backend was up in front of it;
+    #: else 0. What the backend answers nothing after may be that record's doing.
+    suspect: int
 
 
 def _resume_point(payload: object) -> _Point | None:
@@ -256,6 +283,7 @@ def _resume_point(payload: object) -> _Point | None:
     if kind not in KINDS or not _is_count(after_id) or payload.get("scope") not in SCOPES:
         return None
     alone_through = payload.get("alone_through")
+    suspect = payload.get("suspect")
     pass_num = payload.get("pass_num")
     done = payload.get("done_written")
     failed = payload.get("failed")
@@ -264,6 +292,7 @@ def _resume_point(payload: object) -> _Point | None:
         kind_index=KINDS.index(kind),
         after_id=after_id,
         alone_through=alone_through if _is_count(alone_through) else 0,
+        suspect=suspect if _is_count(suspect) else 0,
         pass_num=pass_num if _is_count(pass_num) and pass_num >= 1 else 1,
         done=done if _is_count(done) else 0,
         failed=failed if _is_count(failed) else 0,
@@ -271,13 +300,18 @@ def _resume_point(payload: object) -> _Point | None:
     )
 
 
-def _payload(kind: str, after_id: int, pass_num: int, trigger: str, alone_through: int = 0) -> dict:
+def _payload(
+    kind: str, after_id: int, pass_num: int, trigger: str, alone_through: int = 0, suspect: int = 0
+) -> dict:
     """``alone_through``: the last record of a failed request of several whose records
-    the run did not get to one by one. The next run starts with them, one to a request."""
+    the run did not get to one by one. The next run starts with them, one to a request.
+    ``suspect``: the record the backend was sent last, right after an answer, before it
+    answered nothing more. Where the same happens again, it is passed over."""
     return {
         "kind": kind,
         "after_id": after_id,
         "alone_through": alone_through,
+        "suspect": suspect,
         "scope": "null",
         "pass_num": pass_num,
         "done_written": progress.done_written,
@@ -493,21 +527,20 @@ def wake_after_recovery() -> None:
         _schedule_resume(0.0, "recovery")
 
 
-def _park(point_kind: str, after_id: int, pass_num: int, why: str, error: str | None = None) -> None:
-    """Stop the sweep without a queue row, keeping its cursor here."""
+def _park(payload: dict, why: str, error: str | None = None) -> None:
+    """Stop the sweep without a queue row, keeping here the run it would have queued."""
     global _parked, _parked_for, _backoff_step
-    _parked = _payload(point_kind, after_id, pass_num, "continue")
+    _parked = payload
     _parked_for = "backend" if why == _BACKEND else "repair"
+    _set_progress(cursor_kind=payload["kind"], cursor_after_id=payload["after_id"])
     if _parked_for == "backend":
-        _set_progress(
-            state="paused_backend", cursor_kind=point_kind, cursor_after_id=after_id, last_error=error
-        )
+        _set_progress(state="paused_backend", last_error=error)
         delay = BACKOFF_SECS[min(_backoff_step, len(BACKOFF_SECS) - 1)]
         _backoff_step += 1
         logger.info("vector backfill: the embedding backend is away, trying again in %.0f s (%s)", delay, error)
         _schedule_resume(delay, "retry")
     else:
-        _set_progress(state="queued", cursor_kind=point_kind, cursor_after_id=after_id)
+        _set_progress(state="queued")
 
 
 def _cancel_resume() -> None:
@@ -710,13 +743,16 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
         done_written=point.done,
         failed=point.failed,
     )
+    unmoved = _payload(
+        start_kind, point.after_id, point.pass_num, "continue", point.alone_through, point.suspect
+    )
     if point.trigger not in _CARRIED_ON and health.is_faulted():
         # A recall has already found the backend away; a new sweep sends nothing
         # until it answers again or the back-off asks.
-        _park(start_kind, point.after_id, point.pass_num, _BACKEND, health.observed_state().get("evidence"))
+        _park(unmoved, _BACKEND, health.observed_state().get("evidence"))
         return "the embedding backend is away; the sweep waits for it"
     if _lock_for_this_loop().locked():
-        _park(start_kind, point.after_id, point.pass_num, _REPAIR)
+        _park(unmoved, _REPAIR)
         return "a repair is filling the same rows; the sweep carries on after it"
 
     deadline = time.monotonic() + SECONDS
@@ -727,26 +763,29 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
     # The last record of a failed request of several, whose records go again one to a
     # request; in the kind the cursor is in.
     alone_through = 0
-    # Set while a request has failed and the backend has answered nothing since, so
-    # that the failure may be the backend's or the record's: the cursor and ``passed``
-    # as they were before that request.
-    doubt: tuple[tuple[str, int], int] | None = None
+    # Whether the backend has answered in this run. With no doubt open its answer is the
+    # last thing known of it: it is up.
+    up = False
+    # Set while a request has failed and the backend has answered nothing since.
+    doubt: _Doubt | None = None
     # The failed requests of one record in that time.
     streak = 0
-    last_error: str | None = None
+    # Of the run before, until this one meets an error of its own.
+    last_error = progress.last_error
     stopped_by: str | None = None
 
     def answered() -> None:
         """The backend answered: what failed before was about its records."""
-        nonlocal doubt, streak
+        nonlocal doubt, streak, up
         global _backoff_step
         doubt = None
         streak = _backoff_step = 0
+        up = True
 
     async def ask() -> str | None:
-        """Ask the backend whether the failures are its own. None if it answers, else what
-        stops the run. Not cut short by the run's clock, which a slow failure uses up."""
-        nonlocal requests, last_error
+        """Ask the backend whether it is up. None if it answers, else what stops the run.
+        Not cut short by the run's clock, which a slow failure uses up."""
+        nonlocal requests, last_error, up
         first = await _in_the_way(math.inf)
         if first is not None:
             # Behind a recall the question stays open: the sweep waits for the backend,
@@ -758,7 +797,11 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
         if error is not None:
             last_error = error
             return _BACKEND
-        answered()
+        up = True
+        if doubt is not None:
+            # Asked in front of the first record it settles nothing, and leaves the
+            # back-off where it is.
+            answered()
         return None
 
     for kind in KINDS[point.kind_index :]:
@@ -787,7 +830,14 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
                         # Before the chunk, so the cursor names the last row this
                         # run finished and the continuation starts after it.
                         break
-                chunk = _chunk(page, index, 1 if row_id <= alone_through else RECORD_CAP - sent)
+                # What a later round asks for has failed before, and nothing asks for it
+                # after that round: one to a request, so that a failure is one record's.
+                alone = row_id <= alone_through or point.pass_num > 1
+                chunk = _chunk(page, index, 1 if alone else RECORD_CAP - sent)
+                if not requests and point.trigger in _AFTER_A_WAIT:
+                    stopped_by = await ask()
+                    if stopped_by is not None:
+                        break
                 stopped_by = await _in_the_way(deadline)
                 if stopped_by is not None:
                     break
@@ -804,7 +854,14 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
                 else:
                     last_error = error
                     if doubt is None:
-                        doubt = (cursor, passed)
+                        # Where the backend was not known to be up, the failure says nothing
+                        # about the records, and they go again as they went.
+                        doubt = _Doubt(
+                            cursor,
+                            passed,
+                            alone_through=max(alone_through, chunk[-1][0]) if up else alone_through,
+                            suspect=row_id if up and len(chunk) == 1 else 0,
+                        )
                     if len(chunk) > 1:
                         # Its records go again one to a request, not passed over: a
                         # record the backend refuses then takes no other with it. Not
@@ -812,6 +869,15 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
                         alone_through = chunk[-1][0]
                         continue
                     streak += 1
+                    if streak == MAX_CONSECUTIVE_FAILURES - 1:
+                        # One more failure and the backend is taken to be away. Records it
+                        # refuses fail the same way, so what it is asked now is not a
+                        # record's. If it answers, the record before this one was refused,
+                        # and this one, sent behind it, goes again.
+                        stopped_by = await ask()
+                        if stopped_by is not None:
+                            break
+                        continue
                     passed += 1
                 index += len(chunk)
                 cursor = (kind, chunk[-1][0])
@@ -821,12 +887,6 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
                     done_written=point.done + written,
                     failed=point.failed + passed,
                 )
-                if streak == MAX_CONSECUTIVE_FAILURES - 1:
-                    # One more failure and the backend is taken to be away. Records it
-                    # refuses fail the same way, so what it is asked now is not a record's.
-                    stopped_by = await ask()
-                    if stopped_by is not None:
-                        break
             page_after = cursor[1]
             if stopped_by is None and time.monotonic() >= deadline:
                 stopped_by = "the time limit"
@@ -842,17 +902,27 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
     if doubt is not None:
         # Still open: the sweep asks for those records again when it carries on, so they
         # are neither passed over nor counted as failures.
-        cursor, passed = doubt
+        cursor, passed, alone_through = doubt.cursor, doubt.passed, doubt.alone_through
+    # What the run before suspected. A memory and an episode may share an id.
+    suspect = point.suspect if cursor[0] == start_kind else 0
+    if stopped_by == _BACKEND and doubt is not None and doubt.suspect:
+        if doubt.suspect == suspect:
+            # Twice in a row the backend answered, was sent this record and answered nothing
+            # more: the record's doing, or the sweep would come back to it after every wait.
+            cursor, passed, suspect = (cursor[0], suspect), passed + 1, 0
+        else:
+            suspect = doubt.suspect
     _set_progress(failed=point.failed + passed)
+    carried_on = _payload(cursor[0], cursor[1], point.pass_num, "continue", alone_through, suspect)
     report = f"filled {written} of {sent} records in {requests} embedding requests, {passed} passed over"
     if stopped_by == _BACKEND:
-        _park(cursor[0], cursor[1], point.pass_num, _BACKEND, last_error)
+        _park(carried_on, _BACKEND, last_error)
         return f"stopped: {stopped_by} did not answer ({last_error}); {report}"
     if stopped_by == _REPAIR:
-        _park(cursor[0], cursor[1], point.pass_num, _REPAIR)
+        _park(carried_on, _REPAIR)
         return f"stopped for {stopped_by} after {cursor[0]}:{cursor[1]}; {report}"
     if stopped_by is not None:
-        await _enqueue(_payload(cursor[0], cursor[1], point.pass_num, "continue", alone_through))
+        await _enqueue(carried_on)
         _set_progress(state="queued")
         return f"stopped at {stopped_by} after {cursor[0]}:{cursor[1]}; {report}"
 

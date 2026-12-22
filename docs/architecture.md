@@ -342,13 +342,16 @@ stops without failing, and tries again after a back-off (30 seconds, growing to
 does not end the wait. The texts of a failed request are sent again one at a time,
 and a record whose own request fails is passed over only once the backend has
 answered something since: after two of those failures in a row, or when a run ends
-with one, the backend is asked for a fixed test text. If it answers, the records
-were refused. They hold back no other, and after a second round has asked for them
-again they are left until the next sweep, so that an embedding server that stops
-when idle can stop. If it does not answer, the sweep waits for it as above and then
-asks for the same records again. Where memories keep no local vector
-(`CPERSONA_VECTOR_SEARCH_MODE=remote` with `CPERSONA_STORE_BLOB=false`) it fills
-episodes only.
+with one, the backend is asked for a fixed test text. If it answers, the first of
+them was refused, and the second is sent again. If it does not answer, the sweep
+waits for it as above, asks for the test text until it is answered, and then sends
+the same records again, one at a time if the backend was up when it was sent them
+together. A record after which the backend stops answering twice in a row, such as
+one too large for the machine, is passed over as well. The records passed over hold
+back no other, and after a second round has asked for them again they are left until
+the next sweep, so that an embedding server that stops when idle can stop. Where
+memories keep no local vector (`CPERSONA_VECTOR_SEARCH_MODE=remote` with
+`CPERSONA_STORE_BLOB=false`) it fills episodes only.
 
 The queue first existed for server-side episode summarisation, which was
 removed before v2.4.10; `archive_episode` still requires a pre-computed summary
