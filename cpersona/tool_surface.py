@@ -273,7 +273,18 @@ def choose(own: str | None) -> bool:
     """
     if own is not None and own not in (DEFAULT, FULL):
         raise ValueError(f"not a tool list: {own!r}")
-    return _keep({CHOSEN: own}, base={"store": store_kind()})
+    base = {"store": store_kind()}
+    path = record_path()
+    known = _records.get(path)
+    if _keep({CHOSEN: own}, base=base):
+        return True
+    # Unwritten, it would hold in this process alone and be gone at its next
+    # start, so the owner is told it was not made, and it is not.
+    if known is None:
+        _records.pop(path, None)
+    else:
+        _records[path] = known
+    return False
 
 
 def decision(asked: str | None = None) -> tuple[str, str]:

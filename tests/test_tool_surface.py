@@ -801,6 +801,8 @@ def test_a_choice_that_cannot_take_the_lock_is_not_written(unset, monkeypatch):
     monkeypatch.setattr(fileperms, "lock_file", refused)
     assert tool_surface.choose("default") is False
     assert _record_on_disk() == before
+    # Nor does it hold in this process, where it would be gone at the next start.
+    assert tool_surface.decision() == ("full", "store_age")
 
 
 @pytest.mark.asyncio
