@@ -381,6 +381,18 @@ async def test_an_agent_out_of_reach_and_one_that_does_not_exist_answer_alike(db
 
 
 @pytest.mark.asyncio
+async def test_an_agent_named_is_searched_by_its_exact_id(db, monkeypatch):
+    # Ids that hold the one named at their start and at their end are other agents.
+    for agent in (AGENT, f"{AGENT}.two", f"sub.{AGENT}"):
+        await _store(agent, CORPUS[:1])
+    recalls = _stub(monkeypatch, Recalls())
+    apps, _ = _apps()
+    body = (await _ranked(apps["local"], agent=AGENT)).json()
+    assert [a for a, _q, _n in recalls.asked] == [AGENT]
+    assert body["agents"] == {"searched": 1, "readable": 1}
+
+
+@pytest.mark.asyncio
 async def test_a_record_recall_returns_outside_the_scope_is_not_shown(db, monkeypatch):
     mine = await _store(AGENT, CORPUS[:1])
     theirs = await _store(OTHER, CORPUS[1:2])
@@ -484,6 +496,21 @@ async def test_only_records_of_the_kind_asked_for_take_places(db, monkeypatch):
     assert [(r["id"], set(r) == EPISODE_KEYS) for r in episodes] == [(episode, True)]
 
 
+@pytest.mark.asyncio
+async def test_across_agents_a_row_of_another_kind_holds_no_place(db, monkeypatch):
+    a = await _store(AGENT, CORPUS[:2])
+    b = await _store(OTHER, CORPUS[2:4])
+    episode = await _episode(AGENT, "the harbor ledger was audited", "harbor ledger audit")
+    _stub(monkeypatch, Recalls({
+        # An episode and a profile between a's two memories: a's second memory is
+        # still at the second place, beside b's second, not after it.
+        AGENT: _answer(_row(f"mem:{a[0]}", 0.9), _row(f"ep:{episode}"), {"content": "a profile has no ref"}, _row(f"mem:{a[1]}", 0.8)),
+        OTHER: _answer(_row(f"mem:{b[0]}", 0.85), _row(f"mem:{b[1]}", 0.7)),
+    }))
+    apps, _ = _apps()
+    assert [r["id"] for r in (await _ranked(apps["local"])).json()["rows"]] == [a[0], b[0], a[1], b[1]]
+
+
 # ---- When the query has no vector
 
 @pytest.mark.asyncio
@@ -577,6 +604,21 @@ async def test_what_this_sort_does_not_take_is_refused(db, monkeypatch, where):
     assert recalls.asked == []
     for params in ({"offset": 0}, {"case": 0}, {"q": "x" * 500}):
         assert (await _ranked(apps[where], **params)).status_code == 200, params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["memories", "episodes"])
+async def test_only_the_search_route_takes_this_sort(db, monkeypatch, route):
+    await _store(AGENT, CORPUS[:1])
+    await _episode(AGENT, "the harbor ledger was audited", "harbor ledger audit")
+    recalls = _stub(monkeypatch, Recalls())
+    apps, _ = _apps()
+    # The list answers as it does without the sort, and no recall runs.
+    plain = await _get(apps["local"], f"/api/v1/{route}", params={"q": QUERY})
+    asked = await _get(apps["local"], f"/api/v1/{route}", params={"sort": "relevance", "q": QUERY})
+    assert asked.status_code == plain.status_code == 200
+    assert asked.json()["rows"] and asked.json() == plain.json()
+    assert recalls.asked == []
 
 
 @pytest.mark.asyncio
