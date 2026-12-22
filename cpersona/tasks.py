@@ -219,7 +219,7 @@ class MemoryTaskQueue:
         # for _task_queue. Both are resolved here, once (bug-488 -- blocks was imported
         # inside each of its branches). `nodes` stays a parameter so a caller can hand
         # in the module it patched.
-        from cpersona import block_index, blocks
+        from cpersona import block_index, blocks, vector_backfill
 
         if nodes is None:
             from cpersona import nodes
@@ -227,6 +227,10 @@ class MemoryTaskQueue:
         # The block index file is derived work as well: its retries wait behind
         # other work like the builds above (bug-463).
         derived.add(block_index.TASK_TYPE)
+        # So is the fill of missing record vectors: it writes a vector beside a
+        # record that already exists, so a pause has nothing to drop, and its
+        # retries wait behind other work like the builds.
+        derived.add(vector_backfill.TASK_TYPE)
         try:
             while self._running:
                 task = await self._fetch_next()
@@ -349,6 +353,15 @@ class MemoryTaskQueue:
                         # Idempotent: a build replaces the file whole, and one that
                         # runs twice writes the same bytes.
                         outcome = await block_index.build_task(payload)
+                        logger.info("MemoryTaskQueue: task %d: %s", task_id, outcome)
+                        await self._delete_task(task_id)
+                    elif task_type == vector_backfill.TASK_TYPE:
+                        # The fill of missing record vectors. Bounded like the block
+                        # sweep, and it queues its own continuation the same way. A
+                        # run that stops for an absent backend or for a repair returns
+                        # normally and keeps its cursor in memory instead, so its row
+                        # is deleted here rather than retried and discarded.
+                        outcome = await vector_backfill.backfill(payload)
                         logger.info("MemoryTaskQueue: task %d: %s", task_id, outcome)
                         await self._delete_task(task_id)
                     else:

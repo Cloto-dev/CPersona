@@ -19,6 +19,7 @@ from cpersona import generation
 from cpersona import session
 from cpersona import update_check
 from cpersona import vector
+from cpersona import vector_backfill
 from cpersona.database import background_connection, connection, transaction
 from cpersona.isolation import isolation_where
 from cpersona.session import resolve_session_key
@@ -118,7 +119,21 @@ async def do_check_health(
     Runs the full check registry (or the subset named in ``checks``); every
     issue carries ``severity`` (critical / warn / info) and ``check``. The
     ``severity_summary`` counts feed the checkup CLI's gate exit code.
+
+    A fix run that fills missing vectors holds the background fill of vectors off
+    for as long as it runs (``vector_backfill.repairing``): it embeds the rows it is
+    about to fill before it takes the write lock, and the fill would otherwise embed
+    the same rows beside it.
     """
+    selected = checks or checks_registry.HEALTH_CHECK_NAMES
+    if fix and any(check in selected for check, _ in _NULL_EMBEDDING_TABLES):
+        async with vector_backfill.repairing():
+            return await _check_health(agent_id, fix, checks, session_key)
+    return await _check_health(agent_id, fix, checks, session_key)
+
+
+async def _check_health(agent_id: str, fix: bool, checks: list | None, session_key: str) -> dict:
+    """The body of :func:`do_check_health`."""
     # bug-230: an unrecognised name selects NOTHING, so the run used to answer
     # status='healthy' with an empty issues list after executing zero checks —
     # a typo ('empty_contnet') read as a clean bill of health, and the response
@@ -325,6 +340,13 @@ async def do_check_health(
                     )
                     if finding is not None and "re_embedded" in finding:
                         finding["re_embedded"] += applied
+        # The finding's `remaining` was counted inside the locked run, before this
+        # pass wrote; counted again now that it has.
+        async with connection() as db:
+            for table, finding in findings_by_table.items():
+                if finding is not None and "remaining" in finding:
+                    finding["remaining"] = await checks_registry.null_embedding_count(db, table, agent_id)
+
 
     # bug-550: the coarse index's repair reads every embedded record to build a file
     # and writes no row. Inside the locked run it held the write lock for that
@@ -467,6 +489,14 @@ async def do_check_health(
     for issue in update_check.health_issues(whole_store=not agent_id):
         issues.append(issue)
         severity_summary[issue["severity"]] += 1
+
+    if fix:
+        # What a repair left without a vector -- past the per-run cap, cleared by a
+        # repair of a vector's width, or behind a sweep's cursor -- and a sweep the
+        # stale-queue repair deleted, are the background fill's to finish. Queued only
+        # if some row has none; a sweep that exists goes round once more instead.
+        # After the stats, which describe the store as the repair left it.
+        await vector_backfill.queue_vector_backfill("repair")
 
     result = {
         "total_memories": total,

@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import struct
+import time
 
 import aiosqlite
 from cpersona._vendored_mcp_common.embedding_client import (
@@ -2310,6 +2311,43 @@ async def _search_vector_far(
     return [c[1] for c in top_k]
 
 
+#: Recalls waiting on the embedding backend in this process, and when the last one
+#: stopped waiting (time.monotonic). The vector backfill reads both before each
+#: request it sends (vector_backfill.wait_for_recall_quiet), so its requests go
+#: between recalls rather than in front of them. A local backend embeds one request
+#: at a time and finishes every text in it before taking the next, so a recall that
+#: arrives behind a backfill request waits for the whole of that request.
+_active_recalls = 0
+_last_recall_ended = 0.0
+
+
+@contextlib.contextmanager
+def recall_priority_scope():
+    """Mark a recall's request to the embedding backend as in flight.
+
+    A plain counter rather than an event or a lock: it is changed without an await
+    in between, so it is exact under the one event loop, and the side that reads it
+    polls, so nothing is bound to a loop that a later one would trip over.
+    """
+    global _active_recalls, _last_recall_ended
+    _active_recalls += 1
+    try:
+        yield
+    finally:
+        _active_recalls -= 1
+        _last_recall_ended = time.monotonic()
+
+
+def _wake_vector_backfill() -> None:
+    """A recall's request reached the embedding backend and was answered: a vector
+    backfill that stopped because the backend was away carries on now, rather than at
+    the end of its back-off. Imported here, not at the top: the backfill module imports
+    this one for the client."""
+    from cpersona import vector_backfill
+
+    vector_backfill.wake_after_recovery()
+
+
 async def _search_vector(
     db: aiosqlite.Connection,
     agent_id: str,
@@ -2384,19 +2422,20 @@ async def _search_vector(
 
     # None means "not answered" and is the only value that continues to the local
     # scan below; an empty list is an answer. See _search_vector_remote.
-    remote_results = await _search_vector_remote(
-        db,
-        agent_id,
-        query,
-        limit,
-        effective_min_sim,
-        iso_fetch=iso_fetch,
-        iso_ep_fetch=iso_ep_fetch,
-        src_clause=src_clause,
-        src_params=src_params,
-        src_like=src_like,
-        channel=channel,
-    )
+    with recall_priority_scope():
+        remote_results = await _search_vector_remote(
+            db,
+            agent_id,
+            query,
+            limit,
+            effective_min_sim,
+            iso_fetch=iso_fetch,
+            iso_ep_fetch=iso_ep_fetch,
+            src_clause=src_clause,
+            src_params=src_params,
+            src_like=src_like,
+            channel=channel,
+        )
     if remote_results is not None:
         # The service answered, and its answer IS the result. The reach applies
         # to the local scan only — the remote service ranks under its own window
@@ -2410,11 +2449,13 @@ async def _search_vector(
         # outage then stayed latched for the life of the process, and every
         # recall served by remote vector search carried the degraded advisory.
         health.observe_ok()  # the remote /search answer reached the service
+        _wake_vector_backfill()
         return await _drop_rejected_labels(db, remote_results)
 
     import numpy as np
 
-    embeddings, outcome = await _embedding_client.embed_with_outcome([query])
+    with recall_priority_scope():
+        embeddings, outcome = await _embedding_client.embed_with_outcome([query])
     if not embeddings or not embeddings[0]:
         # The client exists here (mode != "none"), so a falsy embed of the query text
         # itself is a genuine embed failure, not an empty-corpus no-match. The call that
@@ -2447,6 +2488,7 @@ async def _search_vector(
         # what a cache hit actually licenses: it says nothing about the backend either way,
         # so the last real observation remains the most recent thing known about it.
         health.observe_ok()  # embed succeeded — re-arm after any prior degradation
+        _wake_vector_backfill()
     query_vec = np.array(embeddings[0], dtype=np.float32)
     query_dim = len(query_vec)
     if query_vec_out is not None:

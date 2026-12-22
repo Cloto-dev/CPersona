@@ -1494,9 +1494,10 @@ def _collect_enqueue_calls(tree):
 
 
 #: The modules allowed to enqueue, which is what the architecture page names:
-#: the overflow tree's node construction (docs/OVERFLOW_TREE_DESIGN.md §3) and,
-#: when a deployment opts in, block construction (docs/BLOCK_REACH_DESIGN.md §6).
-_QUEUE_PRODUCERS = {"nodes.py", "blocks.py", "block_index.py"}
+#: the overflow tree's node construction (docs/OVERFLOW_TREE_DESIGN.md §3),
+#: when a deployment opts in, block construction (docs/BLOCK_REACH_DESIGN.md §6),
+#: and the fill of records stored without a vector.
+_QUEUE_PRODUCERS = {"nodes.py", "blocks.py", "block_index.py", "vector_backfill.py"}
 
 
 def _iter_package_files():
@@ -2374,7 +2375,7 @@ def test_the_published_check_assembles_every_line_the_way_the_publisher_does(tmp
 # (initialize at startup, close at shutdown) and a harness installs its double after
 # that boundary, so those two calls are not part of the surface a double must offer.
 _EMBEDDING_REQUEST_PATH_MODULES = (
-    "vector.py", "memory_handlers.py", "admin_handlers.py", "checks.py",
+    "vector.py", "memory_handlers.py", "admin_handlers.py", "checks.py", "vector_backfill.py",
 )
 
 

@@ -248,7 +248,9 @@ async def _queued(db) -> dict[str, set[tuple[str, str, int]]]:
     out: dict[str, set] = {}
     for task_type, agent, payload in rows:
         body = json.loads(payload)
-        out.setdefault(task_type, set()).add((agent, body["kind"], body["id"]))
+        # A record's build names it by id; the vector fill a merge also queues is a
+        # sweep, which names none, and is still counted under its own type.
+        out.setdefault(task_type, set()).add((agent, body["kind"], body.get("id")))
     return out
 
 

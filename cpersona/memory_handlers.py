@@ -44,6 +44,7 @@ from cpersona import session
 from cpersona import tool_surface
 from cpersona import update_check
 from cpersona import vector
+from cpersona import vector_backfill
 from cpersona.session import resolve_session_key
 from cpersona.config import (
     AUTOCUT_ENABLED,
@@ -600,6 +601,10 @@ async def do_store(
         result["truncated"] = True
     if future_timestamp and future_mode == "warn":
         result["timestamp_ahead_of_clock"] = future_timestamp
+    if vector._embedding_client and local_blobs_stored(VECTOR_SEARCH_MODE, STORE_BLOB) and not local_embedded:
+        # The row was meant to carry a vector and does not: the backend did not give
+        # one. The background fill writes it once the backend answers.
+        await vector_backfill.queue_vector_backfill("store_fallback")
     if window_probe is not None and await window_probe:
         queued = await nodes.queue_build("mem", mem_id, agent_id, key)
         if queued:
@@ -4963,6 +4968,10 @@ async def do_archive_episode(
     await vector.remote_index_upsert(
         agent_id, [{"id": f"ep:{episode_id}", "text": row[2]}]
     )
+    if vector._embedding_client and row[6] is None:
+        # Stored without the vector an episode always carries (row[6]): the backend
+        # did not give one. The background fill writes it once the backend answers.
+        await vector_backfill.queue_vector_backfill("store_fallback")
     result = {"ok": True, "episode_id": episode_id}
     if future_timestamp and future_mode == "warn":
         result["timestamp_ahead_of_clock"] = future_timestamp
