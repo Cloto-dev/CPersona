@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:5a4ea9dd8ee06446cbfab18620e2cbd91ab1af02 -->
+<!-- i18n-source: docs/getting-started.md@blob:39b64421000d5da9399a3996697ec9926e66b4e6 -->
 
 # はじめに { #getting-started }
 
@@ -144,7 +144,17 @@ CPersona を登録する前に、互換性のある埋め込みサーバーを�
 
 CEmbedding がリファレンスバックエンドです。[契約](embedding-server.md#the-contract) を満たす他の埋め込みサーバーも同様にサポートされます。
 
-このマシンで bge-m3 を使って CEmbedding を実行するには、モデルを 1 回ダウンロードし、サーバーを起動します。
+CPersona 自身が CEmbedding を起動できます。プロセスを実行し続ける必要も、設定も不要です。モデルを 1 回取得します (コマンドは取得対象を表示し、事前に確認を求めます)。
+
+```bash
+uvx cpersona embedding install
+```
+
+次に、手順 3 で記述するエントリでは、`cembedding` パッケージが CPersona とともにインストールされるよう、`uvx` に `cpersona` ではなく `--with "cembedding[onnx]" cpersona` を引数として渡し、2 つの `EMBEDDING_*` 設定を省きます。このパッケージはローカルサービスを備えたリリースである必要があります。そうでない場合、CPersona はその旨を示し、recall はキーワード検索のままになります ([詳細](embedding-server.md))。
+
+すでに CPersona を使用している場合は、すべてのクライアントのエントリを変更してクライアントを再起動し、その後 `uvx cpersona service stop` を 1 回実行してください。同じストアを使用するクライアントは 1 つの CPersona サービスを共有しており、サービスは起動時の環境を保持します。停止するまで、サービスはパッケージがインストールされていないと示し続けます。次のリクエストで再び起動します。
+
+代わりに自身で CEmbedding を実行するには、モデルを 1 回ダウンロードし、サーバーを起動します。
 
 ```bash
 uvx --from "cembedding[onnx]" cembedding-download-model --model bge-m3
@@ -162,7 +172,7 @@ CPersona は、意図的に選択するフォールバックとして埋め込�
 
 CPersona は埋め込みサーバーなしでも FTS5 + キーワード検索で動作します。その場合、recall は共通する語句で一致を判定するため、質問とは異なる表現の記憶は見落とされる可能性があり、CPersona は [recall のたびにその旨を示します](operations.md#detecting-a-dead-embedding-server)。これは埋め込みサーバーを実行できないマシン向けのフォールバックであり、最初に選ぶ方法ではありません。
 
-これを選択するには、手順 3 で記述するエントリに `EMBEDDING_MODE=none` を設定します。Claude Code と Codex の 1 コマンドのエントリでは `http` を `none` に変更し、JSON のエントリでは 2 行の `EMBEDDING_*` を削除します。後から埋め込みを追加するには、サーバーをセットアップし、2 つの設定を元に戻し、クライアントを再起動して `check_health(fix=true)` を実行します。これにより、その間に保存された記憶が埋め込まれます。
+これを選択するには、手順 3 で記述するエントリに `EMBEDDING_MODE=none` を設定します。Claude Code と Codex の 1 コマンドのエントリでは `http` を `none` に変更し、JSON のエントリでも `none` と記述します。後から埋め込みを追加するには、サーバーをセットアップして 2 つの設定を元に戻すか、両方を削除して CPersona に実行させたうえで、クライアントを再起動します。その間に保存された記憶はバックグラウンドで埋め込まれます。
 
 ## 3. MCP クライアントに CPersona を登録する { #3-register-cpersona-with-your-mcp-client }
 
@@ -269,7 +279,7 @@ Codex では、サーバーごとにツールを拒否リストで制限する�
 セットアップ時の問題の多くは、次の 3 点に起因します。
 
 - **`CPERSONA_DB_PATH` には絶対パスを設定してください。** 既定の `data/cpersona.db` は *クライアントの* 作業ディレクトリからの相対パスであるため、別の場所からクライアントを起動すると別の空のデータベースが開かれます。Windows では、`C:/Users/you/.claude/cpersona.db` のようにパスを記述してください。
-- **store が `embedded: false` を返す、または recall に `advisory` が含まれる場合:** エントリが応答していない埋め込みサーバーを指しています。手順 2 の埋め込みサーバーを起動してください。意図的に埋め込みサーバーなしで実行する場合は、[埋め込みサーバーなしで実行する](#running-without-an-embedding-server) を参照してください。
+- **store が `embedded: false` を返す、または recall に `advisory` が含まれる場合:** エントリが応答していない埋め込みサーバーを指しています。手順 2 の埋め込みサーバーを起動してください。CPersona が実行している場合は、起動中か起動できない状態です。起動できない理由は遅くとも 2 回目の recall 以降、`advisory` に示されます。意図的に埋め込みサーバーなしで実行する場合は、[埋め込みサーバーなしで実行する](#running-without-an-embedding-server) を参照してください。
 - `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` は `CPERSONA_EMBEDDING_MODE` / `CPERSONA_EMBEDDING_URL` の汎用エイリアスです。両方が設定されている場合、プレフィックス付きの方が優先されます。[設定リファレンス](configuration.md) には、サーバーが読み込むすべての変数とその既定値が一覧で記載されています。
 
 ## 4. 動作を確認する { #4-verify-it-works }

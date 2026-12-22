@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/troubleshooting.md@blob:67c0f4af18b417f6e59bea984c9ba347a4fde592 -->
+<!-- i18n-source: docs/troubleshooting.md@blob:dbc26cd8f4c408a11749f22f00549bbdbdde58a5 -->
 
 # トラブルシューティング { #troubleshooting }
 
@@ -16,7 +16,7 @@
 
 ## recall の応答に `advisory` が含まれる { #a-recall-response-carries-an-advisory }
 
-クエリを埋め込めなかったため、recall はベクトル検索なしで実行されました。`advisory.reason` に理由、`advisory.runbook` に試すべき対処が記載されています。主な原因は、埋め込みサーバーが稼働していないか `CPERSONA_EMBEDDING_URL` に到達できないこと、および `CPERSONA_EMBEDDING_MODE` が `none` のままになっていることです。
+クエリを埋め込めなかったため、recall はベクトル検索なしで実行されました。`advisory.reason` に理由、`advisory.runbook` に試すべき対処が記載されています。主な原因は、埋め込みサーバーが稼働していないか `CPERSONA_EMBEDDING_URL` に到達できないこと、および埋め込みバックエンドが一切ないこと (何も設定されておらず、CPersona 自身が実行するモデルまたは `cembedding` パッケージがインストールされていない状態) です。
 → [運用 Runbook: 停止した埋め込みサーバーの検出](operations.md#detecting-a-dead-embedding-server)
 
 ## エージェントが `recall` などのツールが存在しないと報告する { #the-agent-says-a-tool-such-as-recall-does-not-exist }
