@@ -5265,7 +5265,8 @@ def _hold_service_liveness() -> None:
     sees the hold here or is found holding the lock and asked to stop. The relays
     of this version never start a held store; this covers one that started it
     anyway (an earlier version's relay running this code after an update in
-    place). The store is asked by its own key, not by the one the relay passed.
+    place). The hold is looked for under the store's own key, since it belongs
+    to the store, whatever key the relay that started this service computed.
     """
     global _liveness_fd
     key = os.environ.get("CPERSONA_SERVICE_KEY", "")
