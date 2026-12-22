@@ -341,11 +341,11 @@ backend for a fixed test text before it sends another record. Without an answer 
 backend is away: the sweep stops without failing, and asks again after a back-off
 (30 seconds, growing to 5 minutes) or as soon as a recall reaches the backend; a
 store that gets its vector does not end the wait. With an answer the failure was
-about the records it had sent: from then on each of them is sent alone, and passed
-over after three failed requests of its own. So a record that the backend refuses,
-or that is too large for the machine, holds back no other. The records passed over
-are left until a new sweep is queued, so that an embedding server that stops when
-idle can stop. Where memories keep no local vector
+about the records it had sent. In both cases each of those records is sent alone
+from then on, and passed over after three failed requests of its own. So a record
+that the backend refuses, or that is too large for the machine, holds back no other.
+The records passed over are left until a new sweep is queued, so that an embedding
+server that stops when idle can stop. Where memories keep no local vector
 (`CPERSONA_VECTOR_SEARCH_MODE=remote` with `CPERSONA_STORE_BLOB=false`) it fills
 episodes only.
 
