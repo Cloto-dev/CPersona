@@ -147,8 +147,8 @@ class _Started:
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         said = next((line.partition("ERROR:")[2].strip() for line in reversed(lines) if "ERROR:" in line), "")
         said = said or (lines[-1] if lines else "it said nothing")
-        # The state route shows it to a client on another machine as well.
-        said = said.replace(os.path.expanduser("~"), "~")[:300]
+        # Before the cut, which could leave part of the home directory's path.
+        said = resident_client.without_home(said)[:300]
         return f"it ended as it started: {said} (log: {embedding_model.DEFAULT_DIR}/service.log)"
 
 

@@ -20659,12 +20659,12 @@ MUTATIONS += [
     Mutation(
         id="M2340",
         tests=("tests/test_embedding_service.py",),
-        target="embedding service — a reason does not name the home directory",
-        file="cpersona/embedding_service.py",
-        find="        said = said.replace(os.path.expanduser(\"~\"), \"~\")[:300]\n",
-        replace="        said = said[:300]\n",
+        target="resident client — no reason names the home directory",
+        file="cpersona/_vendored_mcp_common/resident_client.py",
+        find="        reason = None if reason is None else without_home(reason)\n",
+        replace="",
         breaks="the state route tells another machine the name of this one's user",
-        expect="test_embedding_service.py::test_a_service_that_cannot_start_is_said_and_not_tried_in_a_loop",
+        expect="test_embedding_service.py::test_no_reason_names_the_home_directory",
     ),
     Mutation(
         id="M2341",

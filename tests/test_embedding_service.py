@@ -506,6 +506,18 @@ async def test_a_service_that_cannot_start_is_said_and_not_tried_in_a_loop(home,
 
 
 @pytest.mark.asyncio
+async def test_no_reason_names_the_home_directory(home, client, monkeypatch):
+    # An environment that was removed under the process that runs from it.
+    monkeypatch.setattr(embedding_service, "_argv", lambda: [str(home.path / "uv" / "python"), "-m", "cembedding"])
+    await client.embed(["one"])
+    await soon(lambda: client.finder.state()[0] == "failed", "the start to fail")
+    _, outcome = await client.embed_with_outcome(["one"])
+    reason = embedding_service.state()["reason"]
+    assert reason.startswith("it could not be started: ") and "'~/uv/python'" in reason
+    assert str(home.path) not in reason + outcome.error
+
+
+@pytest.mark.asyncio
 async def test_a_reason_is_of_this_start_and_not_of_an_earlier_one(home, client):
     (home.dir / "service.log").write_text("x ERROR: of an earlier start\n")
     home.behave(says="of this start")

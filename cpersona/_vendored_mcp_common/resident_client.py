@@ -57,6 +57,16 @@ class Unavailable(Exception):
     """There is no service to use; the message says why, for a user to read."""
 
 
+def without_home(text: str) -> str:
+    """``text`` with the home directory written ``~``. A reason may be shown on another
+    machine, and the directory's path has the user's name in it."""
+    home = os.path.expanduser("~")
+    if os.path.dirname(home) == home:  # "/", as in a container: part of every path
+        return text
+    # An OSError gives the path as repr() does, which doubles a Windows path's backslashes.
+    return text.replace(repr(home)[1:-1], "~").replace(home, "~")
+
+
 @dataclass(frozen=True)
 class Endpoint:
     """Where a service that was found listens, and the token it takes."""
@@ -213,6 +223,8 @@ class Finder:
         return endpoint is not None
 
     def _ended(self, endpoint: Endpoint | None, reason: str | None) -> None:
+        # Every reason of a look passes here, whatever raised it.
+        reason = None if reason is None else without_home(reason)
         with self._guard:
             self._looking = False
             self._found, self._reason = endpoint, reason

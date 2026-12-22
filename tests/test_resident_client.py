@@ -313,6 +313,43 @@ async def test_only_503_says_that_the_service_did_not_take_a_request(tmp_path, m
     await transport.aclose()
 
 
+@pytest.mark.parametrize(
+    "home, text, told",
+    [
+        ("/home/ann", "[Errno 2] No such file: '/home/ann/.cache/uv/python'", "[Errno 2] No such file: '~/.cache/uv/python'"),
+        # As an OSError gives a path on Windows, and as a program there prints it.
+        ("C:\\Users\\ann", r"not found: 'C:\\Users\\ann\\uv', C:\Users\ann\log", r"not found: '~\\uv', ~\log"),
+        ("/", "/usr/bin/python: not found", "/usr/bin/python: not found"),
+    ],
+)
+def test_a_reason_does_not_name_the_home_directory(tmp_path, monkeypatch, home, text, told):
+    monkeypatch.setattr(resident_client.os.path, "expanduser", lambda path: home)
+    if "\\" in home:
+        import ntpath
+
+        monkeypatch.setattr(resident_client.os.path, "dirname", ntpath.dirname)
+    assert resident_client.without_home(text) == told
+
+
+def test_every_reason_of_a_look_leaves_out_the_home_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(resident_client, "START_SECS", 0.1)
+
+    def start():
+        raise FileNotFoundError(2, "No such file or directory", str(tmp_path / "venv" / "python"))
+
+    finder = _finder(tmp_path, start=start)
+    assert not finder.find()
+    assert finder.state()[1] == "FileNotFoundError: [Errno 2] No such file or directory: '~/venv/python'"
+    held = resident.hold_liveness(str(tmp_path / "svc" / "service.alive"))
+    try:
+        (tmp_path / "svc" / "service.json").write_text("not json")
+        assert not finder.find()
+    finally:
+        os.close(held)
+    assert "~/svc/service.json" in finder.state()[1] and str(tmp_path) not in finder.why()
+
+
 @pytest.mark.asyncio
 async def test_a_connection_is_given_two_seconds_whatever_the_request_allows(tmp_path, monkeypatch):
     sent = resident_client._addressed(
