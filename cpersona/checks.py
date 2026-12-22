@@ -3606,13 +3606,15 @@ async def check_coarse_index(db, agent_id: str = "", fix: bool = False) -> list[
     """
     from cpersona import coarse_index, far_seats, vector_index
 
+    # Whether any setting reads the file is the rule the store's state reports
+    # by, so the two say the same of it.
+    if not coarse_index.enabled():
+        return []
     starts = []
     if config.FAR_SEATS_ENABLED:
         starts.append(far_seats.scan_start())
     if config.CUE_COARSE_MODE != "off":
         starts.append(vector.MAX_MEMORIES)
-    if not starts:
-        return []
     start = min(starts)
     # Whether a reader pays the live store's price without the file. Only the default
     # cue mode reads it and does not: its states are then observations, not costs.
