@@ -24,7 +24,7 @@ import pytest_asyncio
 
 from cpersona import acl, checks, config, database, embedding_model, embedding_service, generation, health
 from cpersona import memory_handlers, server, service, tasks, vector, vector_backfill
-from cpersona._vendored_mcp_common import resident
+from cpersona._vendored_mcp_common import resident, resident_client
 from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient, EmbedOutcome
 from cpersona._vendored_mcp_common.resident_client import Unavailable
 from tests import fake_resident_embedding as fake
@@ -421,6 +421,66 @@ async def test_a_service_that_is_stopping_is_looked_for_again(home, client, conn
     assert len(home.log("start")) == 2
 
 
+@pytest.mark.asyncio
+async def test_a_service_that_takes_connections_and_answers_none_is_given_up(home, client, monkeypatch):
+    monkeypatch.setattr(resident_client, "CONNECT_SECS", 0.3)
+    await _in_use(client)
+    pid = home.record()["pid"]
+    monkeypatch.setattr(resident_client, "START_SECS", 0.5)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        result, outcome = await client.embed_with_outcome(["one"])
+        assert result is None and "is starting" in outcome.error, "no look began"
+        assert client.finder.endpoint() is None
+        await soon(lambda: client.finder.state()[0] == "failed", "the look to give up")
+        assert "is running and did not answer within" in client.finder.state()[1]
+        began = time.monotonic()
+        await client.embed(["one"])
+        assert time.monotonic() - began < 0.2, "each request spends the connect limit on it"
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    client.finder._retry_at = 0.0
+    await client.embed(["one"])
+    await soon(lambda: client.finder.state()[0] == "in_use", "it to be found again")
+    assert home.record()["pid"] == pid and len(home.log("start")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_service_that_reads_its_model_before_it_says_which_it_is_is_waited_for(home, client):
+    home.behave(thinks=1.0)
+    await _in_use(client)
+    asked = [e for e in home.log("request") if e["path"] == "/capabilities"]
+    assert len(asked) == 1, "it was asked again while it was reading"
+
+
+@pytest.mark.asyncio
+async def test_a_service_that_dies_of_the_first_text_is_not_started_in_a_loop(home, client):
+    # The model is loaded and named, and the process killed once it embeds: a machine
+    # short of memory.
+    home.behave(dies=True)
+    for _ in range(8):
+        found = await vector._search_vector(None, "a", "anything", 5)
+        assert found == []
+        await soon(lambda: not embedding_service.starting(), "the look to end")
+    assert len(home.log("start")) == 2, "it was started again and again"
+    assert client.finder._retry_at > time.monotonic() + 20
+    why = "the last 2 that were found ended, or stopped answering, before they had done any work"
+    assert embedding_service.state() == {"mode": "local", "state": "failed", "reason": why}
+    assert why in health.maybe_advisory()["runbook"]
+    # Found once more, after the wait: it answers the look as those before it did, so
+    # that ends neither the failure nor what recalls say of it.
+    home.behave()
+    client.finder._retry_at = 0.0
+    await client.embed(["one"])
+    await soon(lambda: client.finder.endpoint() is not None, "it to be found")
+    await asyncio.sleep(0.05)
+    assert embedding_service.state()["reason"] == why
+    assert health.is_faulted() and not client.last_outcome.ok
+    # A text it embeds does.
+    assert await client.embed(["one"])
+    assert embedding_service.state() == {"mode": "local", "state": "in_use", "reason": None}
+
+
 # ---- Who is told the token and the text
 
 
@@ -692,6 +752,23 @@ def test_a_configured_server_that_fails_keeps_its_own_runbook(home, monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_recalls_made_during_the_start_leave_no_fault_behind(home, client, db):
+    home.behave(delay=1.5)
+    for _ in range(3):
+        await memory_handlers.do_recall("a", "kettle", 5)
+    assert health.is_faulted() and embedding_service.state()["state"] == "starting"
+    await soon(lambda: client.finder.state()[0] == "in_use", "the service to be found")
+    await asyncio.wait_for(client.answers(), 15)
+    observed = health.observed_state()
+    assert (observed["state"], observed["consecutive_failures"], observed["evidence"]) == ("unknown", 0, None)
+    (found,) = await checks.check_embedding_backend(db, "", False)
+    assert found["type"] == "embedding_backend_not_probed", "a report says the service that was found is not there"
+    # A single failure after it is a single one.
+    health.observe_failure("x")
+    assert not health.is_faulted()
+
+
+@pytest.mark.asyncio
 async def test_a_failed_start_after_a_slow_one_is_still_told_in_full(home, client, monkeypatch):
     monkeypatch.setattr(embedding_service, "starting", lambda: True)
     for _ in range(2):
@@ -933,6 +1010,12 @@ async def test_agreeing_while_the_server_runs_needs_no_restart(home, queue, db, 
     monkeypatch.setattr(server, "ensure_calibrated_on_startup", calibrate)
     monkeypatch.setattr(embedding_service, "AGREEMENT_CHECK_SECS", 0.05)
     monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.1,))
+    blocks_queued = []
+
+    async def queue_blocks():
+        blocks_queued.append(embedding_service.mode())
+
+    monkeypatch.setattr(server.blocks, "queue_backfill", queue_blocks)
     _without_agreement(home)
     await memory_handlers.do_store("a", {"content": "stored before the agreement"})
     task = server._schedule_startup_calibration()
@@ -944,6 +1027,7 @@ async def test_agreeing_while_the_server_runs_needs_no_restart(home, queue, db, 
         assert embedding_service.state() == {"mode": "none", "state": "starting", "reason": None}
         await asyncio.wait_for(task, 15)
         assert embedding_service.mode() == "local"
+        assert blocks_queued == ["local"], "the blocks of the records from before wait for a restart"
         give_up = time.monotonic() + 15
         while await _vectors_of(db) != [("stored before the agreement", "1:fake")]:
             assert time.monotonic() < give_up, "the records from before were not filled"
@@ -1037,6 +1121,22 @@ async def test_a_server_of_the_users_own_is_reached_as_the_environment_says(home
     assert own._client.trust_env and not local._client.trust_env
     for client in (own, local):
         await client.close()
+
+
+def test_a_service_is_given_a_minute_to_say_what_it_runs(home, monkeypatch):
+    asked = []
+
+    def request(*_, timeout, **__):
+        asked.append((timeout.connect, timeout.read))
+        raise httpx.ConnectError("no proof")
+
+    monkeypatch.setattr(embedding_service.service_proof, "request", request)
+    embedding_service._accept({"port": 1, "token": "t", "api": 1})
+    assert asked == [(2.0, 60.0)]
+    # A record that does not say which interface its service has is of one nobody knows.
+    with pytest.raises(Unavailable, match="speaks version None of its interface"):
+        embedding_service._accept({"port": 1, "token": "t"})
+    assert len(asked) == 1
 
 
 def test_a_start_the_system_refuses_is_a_reason(home, monkeypatch):

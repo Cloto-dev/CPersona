@@ -313,6 +313,139 @@ async def test_only_503_says_that_the_service_did_not_take_a_request(tmp_path, m
     await transport.aclose()
 
 
+class _Service:
+    """A service that is another one, on another port, each time it is started."""
+
+    def __init__(self, tmp_path):
+        self.record = str(tmp_path / "svc" / "service.json")
+        self.starts = 0
+
+    def __call__(self):
+        self.starts += 1
+        resident.write_record(self.record, {"port": self.starts, "pid": 1, "token": f"t{self.starts}"})
+        return _Child()
+
+    def ends(self, finder):
+        """It ends, and the next request does not reach it."""
+        there = finder.endpoint()
+        os.remove(self.record)
+        finder.lost(there)
+
+
+def test_a_service_that_ends_before_it_has_worked_is_started_ever_more_rarely(tmp_path, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(resident_client, "time", _Clock(now))
+    service = _Service(tmp_path)
+    finder = _finder(tmp_path, start=service, backoff=(30.0, 60.0, 120.0))
+    waits, told = [], []
+    for _ in range(5):
+        assert finder.find(), "each of them answers the look"
+        told.append(finder.state()[0])
+        service.ends(finder)
+        waits.append(max(0.0, finder._retry_at - now[0]))
+        told.append(finder.state()[0])
+        now[0] += waits[-1]
+    # Anything may have ended the first one.
+    assert waits == [0.0, 30.0, 60.0, 120.0, 120.0]
+    assert told == ["in_use", "idle", "in_use"] + ["failed"] * 7
+    assert finder.state()[1] == "the last 5 that were found ended, or stopped answering, before they had done any work"
+    assert finder.find() and finder.state()[0] == "failed", "finding one more says nothing about the next request"
+    finder.worked(finder.endpoint())
+    assert finder.state() == ("in_use", None)
+
+
+def test_a_service_that_has_worked_is_replaced_at_once_each_time(tmp_path, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(resident_client, "time", _Clock(now))
+    service = _Service(tmp_path)
+    finder = _finder(tmp_path, start=service)
+    for works in (False, True, True, True, False):
+        assert finder.find()
+        if works:
+            finder.worked(finder.endpoint())
+        service.ends(finder)
+        assert finder._retry_at <= now[0] and finder.state() == ("idle", None)
+    # What an earlier one did says nothing for the one that is lost now.
+    assert finder.find()
+    service.ends(finder)
+    assert finder._retry_at == now[0] + 30.0 and service.starts == 6
+
+
+def test_a_service_lost_twice_is_one_loss(tmp_path):
+    # Two requests were on their way to it when it ended.
+    finder = _finder(tmp_path, start=_Service(tmp_path))
+    assert finder.find()
+    gone = finder.endpoint()
+    finder.lost(gone)
+    finder.lost(gone)
+    assert finder._retry_at == 0.0 and finder.state() == ("idle", None)
+
+
+class _Connections(httpx.MockTransport):
+    """Stands in for the proven connections to one service."""
+
+    def __init__(self, response):
+        super().__init__(lambda request: response)
+        self.closed = False
+
+    async def aclose(self):
+        self.closed = True
+
+
+class _Body(httpx.AsyncByteStream):
+    closed = False
+
+    async def __aiter__(self):
+        yield b"{}"
+
+    async def aclose(self):
+        self.closed = True
+
+
+def _connected(tmp_path, monkeypatch, *responses):
+    """A transport whose finder has found a service, and what it opens for each one."""
+    opened = []
+
+    def connections(token):
+        opened.append(_Connections(responses[len(opened)]))
+        return opened[-1]
+
+    monkeypatch.setattr(resident_client.service_proof, "AsyncProvingTransport", connections)
+    service = _Service(tmp_path)
+    finder = _finder(tmp_path, start=service)
+    assert finder.find()
+    # In place of a look: the service that did not take the request has ended.
+    monkeypatch.setattr(finder, "seek", lambda: os.remove(service.record))
+    return resident_client.ResidentTransport(finder), opened
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method, status, work", [("POST", 200, True), ("GET", 200, False), ("POST", 500, False), ("POST", 413, False)]
+)
+async def test_work_is_what_was_asked_for_and_done(tmp_path, monkeypatch, method, status, work):
+    # A service short of memory says which model it runs, and ends at the first text.
+    transport, _ = _connected(tmp_path, monkeypatch, httpx.Response(status))
+    did = []
+    monkeypatch.setattr(transport.finder, "worked", did.append)
+    await transport.handle_async_request(httpx.Request(method, "http://any/"))
+    assert did == [transport.finder.endpoint()] * work
+
+
+@pytest.mark.asyncio
+async def test_what_is_no_longer_used_is_closed(tmp_path, monkeypatch):
+    refusal = _Body()
+    transport, opened = _connected(tmp_path, monkeypatch, httpx.Response(503, stream=refusal), httpx.Response(200))
+    with pytest.raises(httpx.ConnectError):
+        await transport.handle_async_request(httpx.Request("POST", "http://any/"))
+    assert refusal.closed, "the connection of an answer that is not read stays taken"
+    assert transport.finder.find()
+    await transport.handle_async_request(httpx.Request("POST", "http://any/"))
+    assert [c.closed for c in opened] == [True, False], "the connections to a service that was replaced stay open"
+    await transport.aclose()
+    assert opened[1].closed and transport.finder._closed
+
+
 @pytest.mark.parametrize(
     "home, text, told",
     [

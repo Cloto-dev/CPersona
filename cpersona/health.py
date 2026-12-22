@@ -260,9 +260,22 @@ def observe_config() -> None:
             _evidence = "mode=none / no embedding backend configured"
     elif _state == HINT:
         # The user agreed to the embedding model while this process ran, and it now has
-        # an embedding client: nothing has been observed of it yet.
-        _state, _severity, _reason, _evidence = UNKNOWN, None, None, None
+        # an embedding client.
+        observe_new_backend()
     # http/api: no-op — the probe drives healthy/fault.
+
+
+def observe_new_backend() -> None:
+    """What was observed so far was of another backend, or of there being none: of the
+    one that is asked from now on nothing has been observed yet.
+
+    For the local embedding service, which starts while recalls go on: those recalls
+    failed for want of it, and the state they left would outlast the start until the
+    next recall.
+    """
+    global _state, _severity, _reason, _evidence, _consecutive_failures
+    _state, _severity, _reason, _evidence = UNKNOWN, None, None, None
+    _consecutive_failures = 0
 
 
 def observe_ok() -> None:

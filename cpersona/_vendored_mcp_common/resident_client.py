@@ -15,10 +15,16 @@ split in two:
 One rule covers every way this can go wrong. A request goes to the service that the
 record names now and the finder has accepted, on a proven connection
 (``service_proof``). A request the service did not take (no service known, no
-connection, no proof, or HTTP 503 from one that is stopping) makes the finder look,
-and a look that finds no service it can use is not repeated until a wait has passed,
-longer after each failure in a row. The reason is kept (:meth:`Finder.state`) until
-a look succeeds.
+connection, no proof, or HTTP 503 from one that is stopping) makes the finder look.
+After a failure no look begins until a wait has passed, longer after each failure in
+a row, and its reason is kept (:meth:`Finder.state`). There are two kinds of failure,
+and each ends when its opposite has happened:
+
+- a look that finds no service it can use, until a look finds one;
+- a service that was found and stopped taking requests before it had done any work
+  (:meth:`Finder.worked`), until one has done some. Finding the next one does not end
+  it: one that ends at its first request answers the look each time. Anything may have
+  ended a single one, so it is replaced at once, and the second in a row is a failure.
 
 What the finder does not do:
 
@@ -119,10 +125,15 @@ class Finder:
         self._found: Endpoint | None = None
         self._looking = False
         self._closed = False
-        # Of the looks since the last one that succeeded: how many failed, why the
-        # last one did, and when the next may begin.
+        # Of the looks since the last one that succeeded: how many failed, and why the
+        # last one did.
         self._failures = 0
         self._reason: str | None = None
+        # The service that has done some work, and how many were lost since then that
+        # had done none.
+        self._worked: Endpoint | None = None
+        self._fruitless = 0
+        # When the next look may begin.
         self._retry_at = 0.0
 
     # what a request asks ------------------------------------------------------------
@@ -148,8 +159,18 @@ class Finder:
         """``endpoint`` did not take a request: it is not used again until a look
         finds it."""
         with self._guard:
-            if self._found == endpoint:
-                self._found = None
+            if self._found != endpoint:
+                return
+            self._found = None
+            if self._worked != endpoint:
+                self._fruitless += 1
+                if self._fruitless > 1:
+                    self._wait(self._fruitless - 1)
+
+    def worked(self, endpoint: Endpoint) -> None:
+        """``endpoint`` did what a request asked of it."""
+        with self._guard:
+            self._worked, self._fruitless = endpoint, 0
 
     def seek(self) -> None:
         """Look for the service on a thread of its own, and start one if none runs.
@@ -186,14 +207,18 @@ class Finder:
 
     def state(self) -> tuple[str, str | None]:
         """``(state, reason)``: ``refused`` with why the service must not be used,
-        ``starting`` while a look is under way, ``in_use`` when a request would go to
-        the service, ``failed`` with the reason after a look that failed, and ``idle``
-        when no service runs and the next request starts one."""
+        ``starting`` while a look is under way, ``failed`` with the reason after a
+        failure that has not ended, ``in_use`` when a request would go to the service,
+        and ``idle`` when no service runs and the next request starts one."""
         refused = self._refuse()
         if refused is not None:
             return "refused", refused
         if self._looking:
             return "starting", None
+        if self._fruitless > 1:
+            return "failed", (
+                f"the last {self._fruitless} that were found ended, or stopped answering, before they had done any work"
+            )
         if self.endpoint() is not None:
             return "in_use", None
         return ("failed", self._reason) if self._reason else ("idle", None)
@@ -231,14 +256,19 @@ class Finder:
             if endpoint is not None:
                 self._failures, self._retry_at = 0, 0.0
             else:
-                wait = self._backoff[min(self._failures, len(self._backoff) - 1)]
                 self._failures += 1
-                self._retry_at = time.monotonic() + wait
+                wait = self._wait(self._failures)
         if endpoint is not None:
             self._on_found()  # first: until it returns, the owner shows the last failure
             logger.info("%s was found on port %d", self._label, endpoint.port)
         elif not self._closed:
             logger.warning("%s is not available: %s (tried again after %.0f s)", self._label, reason, wait)
+
+    def _wait(self, failures: int) -> float:
+        """Begin the wait after the last of ``failures`` in a row; how long it is."""
+        wait = self._backoff[min(failures, len(self._backoff)) - 1]
+        self._retry_at = time.monotonic() + wait
+        return wait
 
     def _search(self, start: bool) -> dict:
         """The record of the service to use; :class:`Unavailable` when there is none."""
@@ -284,7 +314,11 @@ class Finder:
 
 class ResidentTransport(httpx.AsyncBaseTransport):
     """An httpx transport to the service ``finder`` finds, whatever host a request
-    names. The token goes with every request, on a connection that was proven."""
+    names. The token goes with every request, on a connection that was proven.
+
+    A GET asks something about the service, and a service may answer it and then end at
+    the first request for work; so only another method answered with success is work it
+    has done (:meth:`Finder.worked`)."""
 
     def __init__(self, finder: Finder):
         self.finder = finder
@@ -301,6 +335,8 @@ class ResidentTransport(httpx.AsyncBaseTransport):
                 pass  # nothing was sent but the question of the proof
             else:
                 if response.status_code != 503:
+                    if request.method != "GET" and response.is_success:
+                        self.finder.worked(to)
                     return response
                 await response.aclose()
             self.finder.lost(to)

@@ -239,11 +239,18 @@ class LocalClient(EmbeddingClient):
 
     def _answering(self) -> None:
         self._answers.set()
-        self.last_outcome = None  # of a request that did not reach this service
         # A record stored while the service was starting asked what the backend is and
         # was told nothing; ask again, or the next vectors would not carry its name.
         if generation.fingerprint() is None:
             generation.reset()
+        if self.finder.state()[0] == "failed":
+            return  # finding this one does not end what the ones before it did
+        # What failed so far failed for want of this service.
+        self.last_outcome = None
+        # Imported here: it imports this module.
+        from cpersona import health
+
+        health.observe_new_backend()
 
 
 def local_client(**settings) -> LocalClient | None:

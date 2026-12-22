@@ -8,7 +8,8 @@ else only with it, and removes its record when it is told to end (SIGTERM).
 
 ``~/.cembedding/fake.json`` says how it behaves (its environment is the fixed one a
 client starts a service with): ``delay`` seconds before it listens, ``says`` to log an
-error and end, ``api``, ``digests``, ``fingerprint``, ``stopping`` to answer 503.
+error and end, ``api``, ``digests``, ``fingerprint``, ``stopping`` to answer 503,
+``thinks`` seconds before it says what it runs, ``dies`` to be killed by the first text.
 What happens to it is added to ``~/.cembedding/fake.log``, a JSON object per line.
 """
 
@@ -87,6 +88,7 @@ def main() -> None:
         def do_GET(self):
             if self.served():
                 note(event="request", path=self.path)
+                time.sleep(settings().get("thinks", 0))
                 report = {
                     "identity": {"model": "bge-m3", "digests": settings().get("digests")},
                     "incomplete": [],
@@ -104,6 +106,8 @@ def main() -> None:
             elif self.served():
                 texts = json.loads(body)["texts"]
                 note(event="request", path=self.path, texts=texts)
+                if settings().get("dies"):
+                    os._exit(137)
                 self.answer(200, json.dumps({"embeddings": [vector(t) for t in texts]}).encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

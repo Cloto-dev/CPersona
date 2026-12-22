@@ -29,8 +29,9 @@ background: when it starts, and whenever it needs a vector and finds none runnin
 One service is shared by all of the user's stores. It stops after 30 minutes
 without a request. No store and no recall waits for it: a record stored
 meanwhile gets its vector later, and a recall ranks by keyword and says that the
-service is starting. A service that does not start is tried again after 30 seconds,
-then less often, down to every 5 minutes. Its files, `service.log` among them, are
+service is starting. A service that does not start, or that ends each time before it
+has embedded anything, is tried again after 30 seconds, then less often, down to every
+5 minutes. Its files, `service.log` among them, are
 in `~/.cembedding`. `GET /api/v1/state` says under `vectors` whether vectors are in
 use, and why not.
 
