@@ -403,11 +403,37 @@ def test_start_changes_nothing_when_the_list_of_settings_cannot_be_trusted(held_
 
 
 def test_a_start_that_fails_leaves_the_hold_lifted_and_says_so(held_env, no_spawn, capsys):
+    # The service is started once the hold is lifted, so a failed start leaves the
+    # store to the next AI app that uses it; the user is told, not left to believe
+    # the store still stays stopped.
     _note(held_env)
     key = _hold_file(held_env)
     code, _, err = _command("start", service.store_path(held_env), capsys=capsys)
     assert code == 1 and "did not start" in err and len(no_spawn) == 1
     assert not service.is_held(key)
+    assert "no longer kept stopped" in err and "still kept stopped" not in err
+
+
+def test_a_start_refused_before_the_hold_is_lifted_says_the_store_stays_stopped(held_env, no_spawn, monkeypatch, capsys):
+    # As on Windows while a reader keeps the hold open for longer than release waits.
+    _note(held_env)
+    key = _hold_file(held_env)
+
+    def remove_hold(key, wait=1.0):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(service, "_remove_hold", remove_hold)
+    code, _, err = _command("start", service.store_path(held_env), capsys=capsys)
+    assert code == 1 and "did not start" in err and no_spawn == []
+    assert service.is_held(key)
+    assert "still kept stopped" in err and "no longer kept stopped" not in err
+
+
+def test_a_start_that_fails_for_a_store_not_held_says_nothing_of_a_hold(held_env, no_spawn, capsys):
+    _note(held_env)
+    code, _, err = _command("start", service.store_path(held_env), capsys=capsys)
+    assert code == 1 and "did not start" in err and len(no_spawn) == 1
+    assert "kept stopped" not in err
 
 
 def test_release_tries_again_while_a_reader_holds_the_hold(held_env, monkeypatch):

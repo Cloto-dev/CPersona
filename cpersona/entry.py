@@ -141,10 +141,21 @@ def _start(key: str, store: str | None) -> int:
             file=sys.stderr,
         )
         return 1
+    was_held = service.is_held(key)
     try:
         found = service.ensure(environ, any_settings=True, release=True)
     except service.ServiceError as e:
         print(f"The CPersona service for {store} did not start: {e}", file=sys.stderr)
+        # ensure lifts the hold before it starts the service, so a start that fails
+        # after that leaves the store no longer kept stopped, and one refused before
+        # it (its lock not granted, say) leaves it held: the user is told which.
+        if service.is_held(key):
+            print("It is still kept stopped.", file=sys.stderr)
+        elif was_held:
+            print(
+                "It is no longer kept stopped, so the first AI app that uses it tries to start it again.",
+                file=sys.stderr,
+            )
         return 1
     print(f"{'Started' if found.started else 'Already running:'} the CPersona service for {store} (pid {found.pid}).")
     return 0

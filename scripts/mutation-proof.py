@@ -17667,6 +17667,36 @@ MUTATIONS += [
         breaks='a widened record of a running service ends the hold with a traceback instead of saying it was not stopped',
         expect='test_service_hold.py::test_a_running_service_whose_record_cannot_be_used_is_reported_not_raised',
     ),
+    Mutation(
+        id='M2173',
+        tests=('tests/test_service_hold.py',),
+        target='cpersona service start — a start refused before the hold is lifted says the store stays stopped',
+        file='cpersona/entry.py',
+        find='        if service.is_held(key):\n            print("It is still kept stopped.", file=sys.stderr)\n',
+        replace='        if False:\n            print("It is still kept stopped.", file=sys.stderr)\n',
+        breaks='a start refused while the hold is still there tells the user the store is no longer kept stopped',
+        expect='test_service_hold.py::test_a_start_refused_before_the_hold_is_lifted_says_the_store_stays_stopped',
+    ),
+    Mutation(
+        id='M2174',
+        tests=('tests/test_service_hold.py',),
+        target='cpersona service start — a start that fails after lifting the hold says the store is no longer kept stopped',
+        file='cpersona/entry.py',
+        find='        elif was_held:\n            print(\n                "It is no longer kept stopped, so the first AI app that uses it tries to start it again.",\n                file=sys.stderr,\n            )\n',
+        replace='',
+        breaks='a failed start leaves the user believing the store stays stopped while the next AI app starts it',
+        expect='test_service_hold.py::test_a_start_that_fails_leaves_the_hold_lifted_and_says_so',
+    ),
+    Mutation(
+        id='M2175',
+        tests=('tests/test_service_hold.py',),
+        target='cpersona service start — a failed start of a store that was not held says nothing of a hold',
+        file='cpersona/entry.py',
+        find='        elif was_held:\n',
+        replace='        else:\n',
+        breaks='a failed start of a store nobody stopped says it is no longer kept stopped',
+        expect='test_service_hold.py::test_a_start_that_fails_for_a_store_not_held_says_nothing_of_a_hold',
+    ),
 ]
 
 

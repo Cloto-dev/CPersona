@@ -87,7 +87,9 @@ service ran with, as the dashboard does, so the AI apps that use the store are
 not refused. When none are noted, it uses its own environment if
 `CPERSONA_DB_PATH` there names the same store; otherwise it lifts the hold
 without starting the service, and the first AI app that uses the store starts
-it.
+it. The hold is lifted just before the service starts, so a start that fails
+after that leaves the store no longer kept stopped; the command's error says
+whether the store is still kept stopped.
 
 ## Updating CPersona
 
