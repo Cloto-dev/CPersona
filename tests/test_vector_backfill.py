@@ -716,6 +716,8 @@ async def test_an_absent_backend_parks_the_sweep_and_a_recall_that_reaches_it_re
         assert [(p["kind"], p["after_id"], p["trigger"]) for p in await store.sweeps()] == [("mem", 0, "recovery")]
         await store.drain()
         assert all([await _vector("memories", i) for i in ids])
+        # Not one by one, as the last run before the wait had gone on to send them.
+        assert [len(request) for request in client.requests[-3:]] == [4, 4, 2]
         assert vector_backfill.progress.done_written == 10
         assert (await vector_backfill.state())["backfill"]["state"] == "idle"
 
@@ -942,9 +944,10 @@ async def test_a_run_that_a_bound_stops_after_one_failed_request_waits_for_the_b
         client = _install(monkeypatch)
         client.down = True
         await vector_backfill.queue_vector_backfill("startup")
-        await store.run_next()
+        outcome = await store.run_next()
         # The request of several texts, and the one that asks whether the backend is up.
         assert [len(request) for request in client.requests] == [4, len(vector_backfill._PROBE)]
+        assert "in 2 embedding requests" in outcome
         assert await store.sweeps() == []
         state = (await vector_backfill.state())["backfill"]
         assert (state["state"], state["cursor"]) == ("paused_backend", {"kind": "mem", "after_id": 0})
@@ -967,6 +970,41 @@ async def test_a_refused_record_a_bound_stops_behind_does_not_hold_up_the_record
         assert (await vector_backfill.state())["backfill"]["state"] == "idle"
         # Its request of several went out once; the next run began with its texts alone.
         assert [len(request) for request in client.requests if texts[0] in request] == [4, 1, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "through, sizes",
+    [
+        pytest.param(2, [1, 1, 2, 3], id="the first two memories"),
+        pytest.param("2", [4, 3], id="a value this module did not write"),
+    ],
+)
+async def test_a_continuation_sends_alone_only_the_texts_of_the_failed_request(monkeypatch, through, sizes):
+    async with _Store() as store:
+        assert (await _seed("mem", _texts(4, "memory")))[1] == 2
+        await _seed("ep", _texts(3, "episode"))  # ids that the memories have as well
+        client = _install(monkeypatch)
+        await vector_backfill._enqueue({"kind": "mem", "after_id": 0, "scope": "null", "alone_through": through})
+        await store.run_next()
+        assert [len(request) for request in client.requests] == sizes
+
+
+@pytest.mark.asyncio
+async def test_the_records_passed_over_are_counted_over_the_runs_of_a_round(monkeypatch):
+    monkeypatch.setattr(vector_backfill, "EMBED_BATCH", 1)
+    monkeypatch.setattr(vector_backfill, "RECORD_CAP", 1)
+    async with _Store() as store:
+        texts = _texts(3)
+        await _seed("mem", texts)
+        client = _install(monkeypatch)
+        client.always_fail.update((texts[0], texts[2]))
+        await vector_backfill._enqueue(
+            {"kind": "mem", "after_id": 0, "scope": "null", "pass_num": 2, "trigger": "rescan"}
+        )
+        await store.drain()
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["done"], state["failed"], state["remaining"]) == ("idle", 1, 2, 2)
 
 
 @pytest.mark.asyncio

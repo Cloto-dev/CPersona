@@ -55,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 import weakref
 from dataclasses import dataclass, fields
@@ -416,8 +417,8 @@ async def wait_for_recall_quiet(deadline: float) -> bool:
     """Wait until the embedding backend is free of this process's recalls.
 
     True once no recall is waiting on the backend and the last one ended QUIET_SECS
-    ago. False when that has not happened within RECALL_WAIT_SECS, or by the run's
-    ``deadline``: a recall still waiting, or recalls that keep coming, each over
+    ago. False when that has not happened within RECALL_WAIT_SECS, or by ``deadline``
+    where that is sooner: a recall still waiting, or recalls that keep coming, each over
     before a poll sees it. The run then stops and queues its continuation. Polls
     rather than waits on an event, so it holds nothing bound to an event loop.
     """
@@ -746,7 +747,7 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
         """Ask the backend whether the failures are its own. None if it answers, else what
         stops the run. Not cut short by the run's clock, which a slow failure uses up."""
         nonlocal requests, last_error
-        first = await _in_the_way(time.monotonic() + RECALL_WAIT_SECS)
+        first = await _in_the_way(math.inf)
         if first is not None:
             # Behind a recall the question stays open: the sweep waits for the backend,
             # and the recall ends that wait if it is answered.

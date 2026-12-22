@@ -7888,7 +7888,7 @@ MUTATIONS += [
         tests=("tests/test_vector_backfill.py",),
         target="vector backfill — the question that ends a run is not cut short by the run's clock",
         file="cpersona/vector_backfill.py",
-        find="        first = await _in_the_way(time.monotonic() + RECALL_WAIT_SECS)\n",
+        find="        first = await _in_the_way(math.inf)\n",
         replace="        first = await _in_the_way(deadline)\n",
         breaks="behind a slow refusal a recall that has just ended is enough to leave the question unasked, and the sweep waits in front of the record",
         expect="test_vector_backfill.py::test_the_question_that_ends_a_run_waits_out_a_recall_though_the_clock_is_used_up",
