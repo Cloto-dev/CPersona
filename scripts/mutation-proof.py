@@ -17668,6 +17668,17 @@ MUTATIONS += [
         expect='test_service_hold.py::test_a_running_service_whose_record_cannot_be_used_is_reported_not_raised',
     ),
     Mutation(
+        id='M2171',
+        tests=('tests/test_service_hold.py',),
+        target='a store kept stopped — the service looks for the hold only once it holds its liveness lock',
+        file='cpersona/server.py',
+        find='    fd = service.hold_liveness(key)\n    if fd is None:\n',
+        replace='    if service.is_held(service.service_key(service.store_path())):\n        logger.error("%s This service exits without serving.", service.held_message(service.store_path(), service.service_key(service.store_path())))\n        raise SystemExit(1)\n    fd = service.hold_liveness(key)\n    if fd is None:\n',
+        breaks='a service that looked before a hold was written takes the lock after the hold found it free, and serves a store the user was told is stopped',
+        expect='test_service_hold.py::test_a_service_looks_for_the_hold_only_once_it_holds_its_lock',
+        also=(('    store = service.store_path()\n    if service.is_held(service.service_key(store)):\n', '    store = service.store_path()\n    if False:\n'),),
+    ),
+    Mutation(
         id='M2173',
         tests=('tests/test_service_hold.py',),
         target='cpersona service start — a start refused before the hold is lifted says the store stays stopped',

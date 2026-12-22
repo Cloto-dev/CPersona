@@ -313,6 +313,41 @@ def test_a_service_of_a_held_store_exits_and_lets_go_of_its_locks(monkeypatch, t
         os.close(fd)
 
 
+def test_a_service_looks_for_the_hold_only_once_it_holds_its_lock(monkeypatch, tmp_path, caplog):
+    # `cpersona service hold` writes the hold, then looks at the liveness lock. Here
+    # the hold is written the moment this service has taken that lock, as a hold run
+    # between the two would write it: it then finds the lock held and asks the
+    # service to stop. A service that had looked for the hold before taking the lock
+    # would find none and serve a store the user was told is stopped, the hold having
+    # found the lock still free and reported no service running.
+    store = str(tmp_path / "a.db")
+    key = service.service_key(store)
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    monkeypatch.setenv("CPERSONA_DB_PATH", store)
+    monkeypatch.setenv("CPERSONA_SERVICE_KEY", key)
+    monkeypatch.setattr(server, "_liveness_fd", None)
+    monkeypatch.setattr(server, "_legacy_liveness_fds", [])
+    real_hold_liveness = service.hold_liveness
+
+    def hold_liveness(each):
+        fd = real_hold_liveness(each)
+        if each == key and fd is not None:
+            resident.write_record(service.hold_path(key), {"key": key, "store": store, "held_at": 1.0})
+        return fd
+
+    monkeypatch.setattr(service, "hold_liveness", hold_liveness)
+    try:
+        with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exited:
+            server._hold_service_liveness()
+    finally:
+        for fd in [server._liveness_fd, *server._legacy_liveness_fds]:
+            if fd is not None:
+                os.close(fd)
+    assert exited.value.code == 1 and server._liveness_fd is None and server._legacy_liveness_fds == []
+    assert service.held_message(store, key) in caplog.text
+    assert not any(service._liveness_held(each) for each in (key, *service.legacy_keys(store)))
+
+
 def test_a_service_of_a_held_store_exits_before_opening_it(held_env):
     key = _hold_file(held_env)
     done = subprocess.run(
