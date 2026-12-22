@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/local-service.md@blob:d0ddc6fc2f331d5964d08e9afadb3b39c3e4ddd8 -->
+<!-- i18n-source: docs/local-service.md@blob:fa7ce4133153ababe4ae5245fa33db528385429e -->
 
 # ローカルサービス { #the-local-service }
 
@@ -32,12 +32,18 @@
 ```sh
 cpersona service list          # the services recorded on this machine, without their tokens
 cpersona service stop          # ask every recorded service to stop
-cpersona service stop KEY      # ask one service to stop
+cpersona service stop KEY      # ask one service to stop; a store's path works too
+cpersona service hold STORE    # stop it and keep it stopped
+cpersona service start STORE   # start it again; a key from the list works too
 ```
 
 サービスは、`CPERSONA_SERVICE_IDLE_MINUTES` (既定は 30) の間まったく利用されない場合にも自動で停止します。接続中のクライアントは利用とみなされます。各中継は、少なくとも 5 分ごとに自身のサービスへ、自身がまだ存在していることを通知します。ユーザーが停止するまでサービスを稼働させ続けるには、この変数に `0` を設定します。
 
 停止したサービスは、そのストアの任意のクライアントからの次のリクエストによって再び起動されます。中継は、何も実行されていなかった場合にのみそのリクエストを再送するため、処理が 2 回実行されることはありません。永続化の一時停止など、メモリ上に保持されていた状態は再起動後には維持されず、状態が失われたときにはクライアントに通知されます。
+
+`cpersona service hold` は、稼働中かどうかにかかわらずストアのサービスを停止し、停止したままにします。`cpersona service start` で再び起動するまで、そのストアのクライアントからのすべてのリクエストには、ユーザーがそのストアの CPersona を停止したことを示すエラーが返され、読み取りも保存も行われません。ダッシュボードおよび `cpersona import --write` も、サービスを経由する場合は同様に拒否されます。`cpersona service list` は停止したままにしている各ストアに `"held": true` を付け、そのストアのサービスが記録されていない場合でも一覧に表示します。`cpersona service stop` では停止維持は解除されません。名前を指定しない場合、`hold` は稼働中のすべてのストアを停止したままにし、`start` は停止したままにしているすべてのストアを起動します。
+
+`cpersona service start` はダッシュボードと同様に、そのストアで最後に稼働していたサービスの設定でサービスを起動します。そのため、そのストアを使用する AI アプリは拒否されません。その設定が記録されていない場合、自身の環境の `CPERSONA_DB_PATH` が同じストアを指していれば自身の環境を使用します。そうでない場合はサービスを起動せずに停止維持を解除し、そのストアを最初に使用した AI アプリがサービスを起動します。停止維持はサービスの起動直前に解除されるため、その後に起動が失敗すると、ストアは停止維持の状態ではなくなります。コマンドのエラーにはストアがまだ停止維持の状態にあるかどうかが示されます。
 
 ## CPersona の更新 { #updating-cpersona }
 
@@ -46,6 +52,8 @@ cpersona service stop KEY      # ask one service to stop
 2.7.0a1 は、バージョンもサービスのキーに含めていた唯一のリリースです。それより後のバージョンのサービスが稼働している間、2.7.0a1 のままのクライアントは拒否されます。1 つのストアのすべてのクライアントを 2.7.0a1 より後のバージョンに更新してください。
 
 2.6 に戻す場合は、2.6 のサーバーと並んで 2.7 のサービスがストアへ書き込んだまま残らないよう、最初に `cpersona service stop` を実行してください。
+
+ストアが停止したまま維持されるのは `cpersona service hold` に対応したバージョンのみであり、2.7.0b1 は対応していません。2.7.0b1 のままの AI アプリは次のリクエストで停止維持中のストアのサービスを起動します。その場合、それより後のバージョンのクライアントはそのサービスを使用も停止もしないため、ストアの書き込み側は 1 つのまま維持され、`cpersona service list` にはそのストアが稼働中かつ停止維持中として表示されます。更新前から開いている AI アプリは、再起動するまで起動時のバージョンのまま動作します。停止維持に頼る前に、1 つのストアのすべてのクライアントを更新してください。
 
 ## ファイル { #files }
 
@@ -57,6 +65,7 @@ cpersona service stop KEY      # ask one service to stop
 | `<key>.lock` | クライアントがサービスを検索または起動している間に保持される |
 | `<key>.alive` | サービスが稼働している限り、サービスによって保持される |
 | `<key>.log` | サービスの出力 (起動時に 5 MiB を超えている場合は新しく開始される) |
+| `<key>.hold` | ストアが停止維持されている間 (`cpersona service hold`) に存在し、ストアのパスを含む |
 
 キーはファイルの実際の表記によるストアパスのハッシュです。サービスの起動に失敗した場合や、クライアントがサービスに到達できない場合、エラーには確認すべきログの名前が示されます。
 

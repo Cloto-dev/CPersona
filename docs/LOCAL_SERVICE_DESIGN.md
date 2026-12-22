@@ -276,6 +276,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 | `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`); at most 2,000 declared lines, with how many there are in `lines` |
 | `map` | the whole store by `lens`: `tree`, `entities` (at most 2,000 lines, with how many there are in `lines`) or `clusters` |
 | `health` | the server's check, the same as `check_health` without repairs |
+| `tool-surface` | the tool list a client that connects next is shown, what decided it, and the store's own choice ([below](#the-stores-tool-list)) |
 
 - **Who may ask**: on the local service, the holder of the service's token, as
   for every other path. On an HTTP server, a caller with the bearer token, and
@@ -532,6 +533,54 @@ which would otherwise make one tool call for each. The first is
 - **What holds it**: `tests/test_api_v1_batch.py` sends the route to both
   servers as the server builds each.
 
+## The store's tool list
+
+Which tools `tools/list` shows is decided, in order, by the client's own
+`CPERSONA_TOOL_SURFACE` (its relay sends it with each request), the server's,
+the list the store's owner chose for the store, and the store's age
+([Configuration](configuration.md#core-settings)). The owner's choice saves
+setting the variable in every client's entry.
+
+- **Reading it**: `GET /api/v1/tool-surface`, beside the read API on the local
+  service and an HTTP server alike, answers
+  `{"ok": true, "surface": "default" | "full", "decided_by": "connection" |
+  "server" | "store_choice" | "store_age", "store_choice": "default" | "full" |
+  null}`: the list a client that connects next and sends this request's
+  `X-CPersona-Tool-Surface` header is shown, what decided it, and the store's own
+  choice. An HTTP server answers with the list it decided first (below), so its
+  `store_choice` can differ from what decided its list until it restarts.
+- **Choosing**: `POST /api/v1/tool-surface` with `{"choice": "default"}`,
+  `{"choice": "full"}`, or `{"choice": null}` to leave the list to the store's
+  age again, answered as the read is. Only on the local service, and only to its
+  owner: the request passes the checks the write route's does (the token, the
+  Host and `Origin` checks, the body budget), and with an access table, whose
+  `local` caller is narrowed to its grants, it is refused (`403`). A body that
+  says anything else changes nothing (`400`). An HTTP server's list is its
+  operator's setting, so there the route only reads (`405`). A store with a
+  choice is not given the daily notice that it can switch, and neither is a
+  connection whose list that choice decided, after the choice is cleared. Each
+  choice written leaves one line in the server's log, with the choice it
+  replaced.
+- **It reaches the next connection**: the server declares no `listChanged` and
+  sends no notice of a change, so a client reads the list when it connects, and
+  a connection the service has named keeps the list it was shown first. A
+  client connected when the choice is made keeps its tools until it reconnects.
+  The service remembers the 256 connections that asked most recently; one it
+  has forgotten is decided again when it next asks. Connections with no name --
+  an HTTP server's, which keeps no session, and one made to the local service
+  without the `X-CPersona-Connection` header a relay sends -- are shown what the
+  store decided the first time the server asked, and get a new choice at the
+  server's next start.
+- **Where it is kept**: in `<store>.tool-surface.json` beside the store, with
+  whether the store is new and when it was last told, owner-only and replaced
+  whole. It is read, changed and written under `<store>.tool-surface.json.lock`,
+  so a process that records the notice does not drop a choice another process
+  wrote, or the other way round, and a running server reads a choice another
+  process wrote. On a filesystem that does not lock, the file is only created,
+  never replaced: whether the store is new is still recorded, and a choice
+  answers `500`. A value this version does not know is no choice, and is kept
+  as it was written. 2.6 does not read the file.
+
 ## Callers that declare no session key
 
 A caller that sends no `session_key` used to land in the stdio process's one
@@ -554,8 +603,26 @@ the header.
   request in progress is use, and so is a connected client: each relay tells the
   service it is still there every five minutes, so a client that is open but quiet
   does not lose the service, and with it a pause it set.
-- **Explicit stop**: `cpersona service stop [KEY]`; `cpersona service list` shows
-  the recorded services without their tokens.
+- **Explicit stop**: `cpersona service stop [STORE or KEY]`; `cpersona service list`
+  shows the recorded services without their tokens. The next request of a client
+  starts the service again.
+- **Kept stopped**: `cpersona service hold [STORE or KEY]` stops the service and
+  keeps it stopped until `cpersona service start [STORE or KEY]`. The hold is
+  `<key>.hold`, whose presence alone is the state, written and removed under the
+  store's start lock. `ensure` refuses a held store before it stops an earlier
+  version's service or starts one, so a relay's first attempt and its recovery,
+  the dashboard and the importer all answer with why (`ServiceHeld`), saying the
+  user stopped it, instead of serving. `hold` writes the hold before it looks at
+  the liveness lock, and a service looks for the hold only once it holds that
+  lock and exits if it finds it: a service starting as the store is held either
+  sees the hold or is found and asked to stop, through its record once it writes
+  one. `start` lifts the hold and starts the service through `ensure` under one
+  lock, with the settings noted for the store (as the dashboard does), else its
+  own environment when that names the store, else it only lifts the hold. A
+  service of a client's own is not held: it serves one client, is recorded
+  nowhere, and its store is not a path. 2.7.0b1 does not know the hold: its
+  clients start a held store's service, which clients of later versions then
+  neither use nor stop, so the store keeps one writer.
 - **Restart**: when a relay finds nothing listening (the service stopped while
   idle, crashed, or the machine slept through its idle period), or what listens
   does not prove itself (the port now belongs to another program), or the service
@@ -611,6 +678,7 @@ the design was fixed.
 | `<key>.lock` | held while a relay finds or starts the service |
 | `<key>.alive` | held by the service for as long as it runs; whether it is held is how a relay tells that a service runs |
 | `<key>.log` | the service's output; started afresh when it passes 5 MB at a start |
+| `<key>.hold` | there while the user keeps the store stopped (`cpersona service hold`); the store's path and when it was held, for the list. Not `.json`, which every version lists as a record |
 
 The key is a hash of the store's path as the file is spelled. A service also holds
 the `.alive` file of the key 2.7.0a1 used for the same store (a hash of the path
@@ -668,3 +736,6 @@ narrows it to `0700`, since only this package writes there.
 10. A relay that is the first process of its namespace stops its store's service,
     and waits for it, before it exits: when its client closes, and on SIGTERM
     (`tests/test_270b1_own_service.py`).
+11. No client of this version starts or joins the service of a store kept stopped,
+    and no service of this version serves one; only `cpersona service start` lifts
+    the hold (`tests/test_service_hold.py`).

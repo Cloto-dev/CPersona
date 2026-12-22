@@ -3946,6 +3946,12 @@ for _tool in registry._tools:
 # speaks the protocol directly working against either list. It does not carry an
 # agent past the list: a client builds the tools its model may call from
 # `tools/list`, so a name the list leaves out never reaches this server from one.
+#
+# Which list is decided per connection, and a connection the local service has
+# named keeps the list it was shown first (tool_surface.shown_to). The server
+# declares no `listChanged` and sends no notice of a change, so a client reads the
+# list when it connects; a list that changed under it would leave the client
+# calling tools by the names it read before.
 SHOWN_BY_DEFAULT = frozenset(CORE_TOOLS + GATEWAYS)
 
 _list_every_tool = registry.server.request_handlers[ListToolsRequest]
@@ -3953,7 +3959,7 @@ _list_every_tool = registry.server.request_handlers[ListToolsRequest]
 
 async def _list_the_shown_tools(req):
     listed = (await _list_every_tool(req)).root
-    if tool_surface.surface() == tool_surface.FULL:
+    if tool_surface.shown_to(session.CONNECTION.get()) == tool_surface.FULL:
         # Every tool under its own name; the gateways would only say each one twice.
         shown = [tool for tool in listed.tools if tool.name not in GATEWAYS]
     else:
@@ -5303,6 +5309,15 @@ def _hold_service_liveness() -> None:
     The lock is held while a service runs, so finding it held means another
     service runs for this store, and serving as well would make two writers. The
     relays never start one while the lock is held; this is the backstop.
+
+    It exits too when the user keeps the store stopped (service.hold), and looks
+    for that only once it holds the lock: ``cpersona service hold`` writes the hold
+    before it looks at the lock, so a service starting as the store is held either
+    sees the hold here or is found holding the lock and asked to stop. The relays
+    of this version never start a held store; this covers one that started it
+    anyway (an earlier version's relay running this code after an update in
+    place). The hold is looked for under the store's own key, since it belongs
+    to the store, whatever key the relay that started this service computed.
     """
     global _liveness_fd
     key = os.environ.get("CPERSONA_SERVICE_KEY", "")
@@ -5328,6 +5343,12 @@ def _hold_service_liveness() -> None:
             )
             raise SystemExit(1)
         held.append(legacy_fd)
+    store = service.store_path()
+    if service.is_held(service.service_key(store)):
+        for open_fd in [fd, *held]:
+            os.close(open_fd)
+        logger.error("%s This service exits without serving.", service.held_message(store, service.service_key(store)))
+        raise SystemExit(1)
     _liveness_fd = fd
     _legacy_liveness_fds[:] = held
 

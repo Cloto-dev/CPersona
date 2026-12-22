@@ -273,7 +273,7 @@ async def test_a_notice_for_the_person_takes_nothing_from_the_cap(fake_embedding
     from tests.test_reconstruct_filled_quote import _TempDB
 
     said = {"notice": None}
-    monkeypatch.setattr(memory_handlers.tool_surface, "notice", lambda: said["notice"])
+    monkeypatch.setattr(memory_handlers.tool_surface, "notice", lambda **_: said["notice"])
     caps, outs = (700, 1300, 2500), {}
     async with _TempDB() as tmp:
         await _store_corpus(tmp)
@@ -304,7 +304,7 @@ async def test_a_refusal_carries_the_notice_and_does_not_blame_it(fake_embedding
     from tests.test_reconstruct_filled_quote import _TempDB
 
     said = {"notice": None}
-    monkeypatch.setattr(memory_handlers.tool_surface, "notice", lambda: said["notice"])
+    monkeypatch.setattr(memory_handlers.tool_surface, "notice", lambda **_: said["notice"])
     ask = dict(count=1, budget=1, deep=True, mode="lite", time_cue=CUE)
     async with _TempDB() as tmp:
         await _store_corpus(tmp)

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:3b66559c2e57cb3f83a66f178b2a11165c4e98d1 -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:f6197901272cdc35c495b14a314067176a16f987 -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -29,7 +29,7 @@
 
 ## 動作の変更点 { #behaviour-that-changed }
 
-**このバージョンで作成されたストアは、表示されるツールが少なくなります (2.7.0a2)。** `CPERSONA_TOOL_SURFACE` が未設定の場合、新規ストアの `tools/list` には 6 つのツール (`store`、`reconstruct`、`get_contents`、`archive_episode`、`update_memory`、`delete_memory`) と、それ以外のすべてのツールを同名の操作として実行する 3 つのゲートウェイ (`read_ops`、`write_ops`、`destructive_ops`) が表示されます。すでに使用中のストアでは、それ向けに書かれた指示がツールを名前で呼び出すため、すべてのツールが維持され、recall が 1 日 1 回、切り替え可能であることを通知します。すべてのツールを維持して通知を停止するには `CPERSONA_TOOL_SURFACE=full` を、切り替えるには `default` を設定します ([ツール一覧](tools.md)、[設定リファレンス](configuration.md))。
+**このバージョンで作成されたストアは、表示されるツールが少なくなります (2.7.0a2)。** `CPERSONA_TOOL_SURFACE` が未設定の場合、新規ストアの `tools/list` には 6 つのツール (`store`、`reconstruct`、`get_contents`、`archive_episode`、`update_memory`、`delete_memory`) と、それ以外のすべてのツールを同名の操作として実行する 3 つのゲートウェイ (`read_ops`、`write_ops`、`destructive_ops`) が表示されます。すでに使用中のストアでは、それ向けに書かれた指示がツールを名前で呼び出すため、すべてのツールが維持され、recall が 1 日 1 回、切り替え可能であることを通知します。すべてのツールを維持して通知を停止するには `CPERSONA_TOOL_SURFACE=full` を、切り替えるには `default` を設定します ([ツール一覧](tools.md)、[設定リファレンス](configuration.md))。代わりにストアのすべてのクライアントに対して 1 回だけ選択するには、その選択をローカルサービスに送信します ([ストアのツール一覧](LOCAL_SERVICE_DESIGN.md#the-stores-tool-list))。
 
 **`mode` を指定しない `reconstruct` は `lite` として応答します (2.7.0a2)。** これまで、このような呼び出しでは最大の応答が返されていました。`mode: "full"` がその応答を指すため、すべてのフィールド、宣言済み関連の走査、または設定済みのシーケンスを必要とする呼び出し元はこれを設定します ([記憶からの回答](reconstruct.md))。
 
@@ -84,6 +84,7 @@
 | コマンド | 動作 | 導入バージョン |
 | --- | --- | --- |
 | `cpersona service list` / `stop [KEY]` | このマシン上のローカルサービスを一覧表示または停止します | 2.7.0a1 |
+| `cpersona service hold` / `start [STORE or KEY]` | ストアのサービスを停止して停止状態を維持するか、再び起動します。`stop` はストアのパスも受け付けます。2.7.0b1 は hold を認識しないため、2.7.0b1 のままの AI アプリは hold 中のストアのサービスを起動します。先にすべてのクライアントを更新し、更新中に開いていた AI アプリを再起動します | 2.7.0b1 より後 |
 | `cpersona import ROOT --profile NAME` | 別のツールが保持している記憶を読み取り、インポート時に何が取り込まれるかを報告します。`--write` を指定すると、それらをストアのローカルサービスに、`--remote` を併用するとサーバーに送信します | 2.7.0a2 |
 | `cpersona hook <event>` | 他に Python がないホスト向けに、パッケージ自身の Python でエージェントプラグインのフックを実行します | 2.7.0a2 |
 | `cpersona dashboard --remote` | エージェントなしで、stdio プロキシが接続するリモートサーバー (`CPERSONA_REMOTE_URL`、`CPERSONA_AUTH_TOKEN`) のダッシュボードを開きます | 2.7.0a2 |
