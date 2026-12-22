@@ -793,6 +793,18 @@ def test_nothing_is_said_to_a_connection_shown_the_full_list_before_the_owner_ch
     assert "told_at" not in _record_on_disk()
 
 
+@pytest.mark.parametrize("connection", [None, "aaaa1111aaaa1111"])
+def test_nothing_is_said_to_a_connection_that_has_the_full_list_by_the_owners_choice(unset, connection):
+    """Clearing the choice later does not make its list one that nobody chose."""
+    _in_use(unset)
+    tool_surface.choose("full")
+    assert tool_surface.shown_to(connection) == "full"
+    tool_surface.choose(None)
+    assert tool_surface.notice(now=_NOON, connection=connection) is None
+    # The store's one notice of the day is left for a connection the age decides for.
+    assert tool_surface.notice(now=_NOON, connection="bbbb2222bbbb2222") is not None
+
+
 def test_a_connection_that_has_not_asked_for_the_list_is_told_and_nothing_is_kept_for_it(unset):
     _in_use(unset)
     assert tool_surface.notice(_NOON, connection="aaaa1111aaaa1111") is not None
@@ -943,6 +955,46 @@ def test_without_a_lock_nothing_but_the_first_record_is_written(unset, monkeypat
     assert _record_on_disk() == {"store": "existing"}
 
 
+def test_a_notice_that_could_not_be_recorded_is_not_given_again_by_the_same_process(unset, monkeypatch):
+    """The file has not changed since it was read, so what this process knows beyond it stands."""
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"
+    _no_lock(monkeypatch)
+    assert tool_surface.notice(_NOON) is not None
+    assert tool_surface.notice(_NOON + timedelta(hours=1)) is None
+    assert _record_on_disk() == {"store": "existing"}
+
+
+def test_a_lock_that_cannot_be_opened_is_a_lock_that_is_not_held(unset):
+    os.mkdir(tool_surface.record_path() + ".lock")  # a directory cannot be opened as the lock file
+    tool_surface.store_was_created()
+    assert _record_on_disk() == {"store": "new"}
+    # A choice waits for the lock, because it could undo what another process wrote.
+    assert tool_surface.choose("full") is False
+    assert _record_on_disk() == {"store": "new"}
+    assert tool_surface.decision() == ("default", "store_age")
+
+
+def test_the_lock_is_free_as_soon_as_the_record_is_written(unset, monkeypatch):
+    """Closing the lock file does not free it while a process forked meanwhile holds a copy of the descriptor."""
+    real, copies = fileperms.lock_file, []
+
+    def lock_and_copy(fd):
+        real(fd)
+        copies.append(os.dup(fd))
+
+    monkeypatch.setattr(fileperms, "lock_file", lock_and_copy)
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"
+    another = fileperms.open_lock(tool_surface.record_path() + ".lock")
+    try:
+        assert len(copies) == 1
+        assert fileperms.try_lock_file(another) is True
+    finally:
+        for fd in (another, *copies):
+            os.close(fd)
+
+
 def test_a_choice_for_a_store_with_no_record_that_cannot_take_the_lock_is_not_written(unset, monkeypatch):
     _no_lock(monkeypatch)
     assert tool_surface.choose("full") is False
@@ -1027,8 +1079,10 @@ async def test_a_server_whose_connections_have_no_name_keeps_the_list_it_decided
     assert before == during == _registered() - GATEWAYS
     assert tool_surface.shown_to(None) == tool_surface.shown_to("") == "full"
     assert tool_surface.decision(named=False) == ("full", "store_age")
+    assert tool_surface.described(named=False)["surface"] == "full"
     # A connection with a name, and the next start, are decided by the choice.
     assert tool_surface.shown_to("dddd4444dddd4444") == "default"
+    assert tool_surface.described()["surface"] == "default"
     tool_surface._reset()
     assert tool_surface.shown_to(None) == "default"
     tool_surface.choose(None)
@@ -1036,6 +1090,35 @@ async def test_a_server_whose_connections_have_no_name_keeps_the_list_it_decided
     # What a connection or the server asks for still comes first.
     monkeypatch.setattr(tool_surface, "_connection_choice", lambda: "full")
     assert tool_surface.shown_to(None) == "full"
+
+
+def test_what_a_connection_sent_decides_before_the_store_whether_it_has_a_name_or_not(unset):
+    _in_use(unset)
+    for named in (True, False):
+        assert tool_surface.decision(asked="default", named=named) == ("default", "connection")
+        assert tool_surface.described(asked="default", named=named) == {
+            "surface": "default",
+            "decided_by": "connection",
+            "store_choice": None,
+        }
+        assert tool_surface.decision(asked="", named=named) == ("full", "store_age")
+
+
+@pytest.mark.parametrize("bound", [256, 2000])
+def test_the_connections_that_asked_most_recently_are_remembered_up_to_the_bound(unset, monkeypatch, bound):
+    """256 is the bound the service has. The other is one that a count equals without being the same object."""
+    if bound != 256:
+        monkeypatch.setattr(tool_surface, "MAX_CONNECTIONS", bound)
+    _in_use(unset)
+    names = [f"{n:016x}" for n in range(bound)]
+    assert {tool_surface.shown_to(name) for name in names} == {"full"}
+    tool_surface.choose("default")
+    # Every one of them is remembered; the next to come takes the place of the first.
+    assert {tool_surface.shown_to(name) for name in names} == {"full"}
+    assert tool_surface.shown_to("one more") == "default"
+    assert tool_surface.shown_to(names[0]) == "default"
+    assert tool_surface.shown_to(names[2]) == "full"
+    assert len(tool_surface._shown) == bound
 
 
 def test_the_oldest_connection_is_forgotten_at_the_bound(unset, monkeypatch):

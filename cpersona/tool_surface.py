@@ -233,7 +233,7 @@ def _keep(changes: dict, base: dict | None = None) -> bool:
         _records[path] = record
         if held:
             return _publish(path, record, over=True)
-        if set(changes) == {"store"}:
+        if "store" in changes:
             return _publish(path, record, over=False)
         return False
 
@@ -326,7 +326,7 @@ def _by_the_store() -> tuple[str, str]:
     own = store_choice()
     if own:
         return own, BY_STORE_CHOICE
-    return (FULL if store_kind() == EXISTING else DEFAULT), BY_STORE_AGE
+    return {NEW: DEFAULT, EXISTING: FULL}[store_kind()], BY_STORE_AGE
 
 
 def _by_the_store_once() -> tuple[str, str]:

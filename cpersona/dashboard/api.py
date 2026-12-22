@@ -257,7 +257,7 @@ def make_app(
                     payload = json.loads(raw)
                 except (ValueError, RecursionError):
                     return await as_json(400, {"ok": False, "error": "The request body is not JSON; nothing was changed."})
-                own = payload.get("choice", "") if isinstance(payload, dict) and set(payload) == {"choice"} else ""
+                own = payload["choice"] if isinstance(payload, dict) and set(payload) == {"choice"} else ""
                 if own is not None and own not in (tool_surface.DEFAULT, tool_surface.FULL):
                     return await as_json(
                         400,
