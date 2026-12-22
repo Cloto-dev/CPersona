@@ -818,6 +818,19 @@ def test_the_command_takes_a_store_or_a_key_and_refuses_what_it_cannot_hold(held
     assert code == 1 and not service.is_held(key)  # nothing noted, so not started
 
 
+@pytest.mark.parametrize("command", ["hold", "start"])
+def test_a_service_directory_that_cannot_be_used_is_reported_not_raised(held_env, no_spawn, tmp_path, monkeypatch, capsys, command):
+    store = service.store_path(held_env)
+    open(store, "w").close()
+    # A file stands where the directory would be made, which no user can write in.
+    (tmp_path / "file").touch()
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path / "file" / "svc"))
+    code, out, err = _command(command, store, capsys=capsys)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"cpersona service {command} could not use the service directory {service.service_dir()}: ")
+    assert no_spawn == []
+
+
 def test_a_hold_whose_store_is_not_known_is_lifted_by_its_key(held_env, no_spawn, capsys):
     # So the user is never locked out of a store by a hold that cannot be read.
     key = _hold_file(held_env, "")

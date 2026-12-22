@@ -242,7 +242,13 @@ def _service_command(args: list[str]) -> int:
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
-    return _NAMED_COMMANDS[command](key, store)
+    try:
+        return _NAMED_COMMANDS[command](key, store)
+    except OSError as e:
+        # As service.ensure reports it to a client: a directory that cannot be
+        # written, or a lock or a hold another process kept for too long.
+        print(f"cpersona service {command} could not use the service directory {service.service_dir()}: {e}", file=sys.stderr)
+        return 1
 
 
 def run() -> None:
