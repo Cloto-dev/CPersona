@@ -481,8 +481,6 @@ def _help(prop: dict, required: bool) -> str:
 
 def _metavar(prop: dict) -> str:
     kinds = _kinds(prop)
-    if kinds == {"array"}:
-        return "VALUE"
     if len(kinds) == 1:
         return {"string": "TEXT", "integer": "INT", "number": "NUMBER", "object": "JSON"}.get(next(iter(kinds)), "VALUE")
     return "VALUE"

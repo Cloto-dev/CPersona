@@ -130,6 +130,8 @@ def test_arguments_are_typed_from_the_schema():
     # Quotes in text are the text's: a phrase searched for as it was written keeps them.
     assert _args("reconstruct", '"the exact words"', "--agent_id", "a")[0]["query"] == '"the exact words"'
     assert _args("reconstruct", "--query=q", "--agent_id=a", "--time_cue", '{"days": 2}')[0]["time_cue"] == {"days": 2}
+    # Every argument is read, whatever came before it on the command line.
+    assert _args("reconstruct", "q", "--deep", "--channel", "c", agent="a")[0]["channel"] == "c"
     # A whole number is a number too; a word is neither.
     assert _args("calibrate_threshold", "--agent_id", "a", "--z_factor", "2")[0]["z_factor"] == 2
     assert _args("calibrate_threshold", "--agent_id", "a", "--z_factor", "1.5")[0]["z_factor"] == 1.5
@@ -141,6 +143,17 @@ def test_the_main_argument_may_come_after_an_option_and_an_array_takes_several()
     arguments, _ = _args("get_contents", "--refs", "mem:1", "--refs", '{"ref": "mem:2", "node": 3}', agent="a")
     assert arguments["refs"] == ["mem:1", {"ref": "mem:2", "node": 3}]
     assert _args("get_contents", "--refs", '["mem:1", "ep:2"]', agent="a")[0]["refs"] == ["mem:1", "ep:2"]
+    assert _args("get_contents", "--refs", '["mem:1"]', "--refs", "ep:2", agent="a")[0]["refs"] == ["mem:1", "ep:2"]
+
+
+def test_a_value_that_may_be_one_of_several_types_is_read_as_one_of_them():
+    either = {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+    assert tool_cli._value(either, "3") == 3 and tool_cli._value(either, "null") is None
+    with pytest.raises(ValueError, match="integer or null"):
+        tool_cli._value(either, "three")
+    # An option of any type makes the whole value any type.
+    assert tool_cli._value({"anyOf": [{"type": "integer"}, {}]}, "three") == "three"
+    assert tool_cli._value({"type": ["string", "integer"]}, "7") == 7
 
 
 @pytest.mark.parametrize(
@@ -203,6 +216,7 @@ def test_help_is_built_from_the_definition_and_survives_a_percent_sign(capsys):
     assert ended.value.code == 0
     out = capsys.readouterr().out
     assert "Does 100% of it." in out and "Required. the 50% part" in out and "Default: 5." in out
+    assert "--q TEXT" in out and "--n INT" in out
     assert "runs only with --yes" in out
 
 
@@ -265,8 +279,20 @@ def test_a_call_is_initialize_then_the_list_then_the_call_and_prints_the_result_
     assert server_.methods() == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
     assert server_.sent[0]["params"]["protocolVersion"] == tool_cli.PROTOCOL_VERSION
     assert server_.sent[-1]["params"] == {"name": "reconstruct", "arguments": {"query": "q", "agent_id": "a"}}
-    assert json.loads(capsys.readouterr().out) == result
+    out = capsys.readouterr().out
+    assert json.loads(out) == result and "記憶" in out
     assert stand_in["remote"] == [False]
+
+
+def test_the_result_is_printed_as_utf_8_whatever_the_console_s_code_page():
+    import io
+
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    tool_cli._write('{"text": "記憶"}', console)
+    assert console.buffer.getvalue() == '{"text": "記憶"}\n'.encode("utf-8")
+    plain = io.StringIO()
+    tool_cli._write("no buffer", plain)
+    assert plain.getvalue() == "no buffer\n"
 
 
 def test_a_result_marked_as_an_error_is_printed_and_ends_the_command_with_1(stand_in, capsys):
@@ -315,8 +341,35 @@ def test_the_tool_list_names_every_tool_and_marks_the_ones_that_need_yes(stand_i
     rows = {line.split()[0]: line for line in lines if line and not line.startswith("`")}
     assert set(rows) == set(TOOLS)
     assert "[--yes]" in rows["delete_memory"] and "[--yes]" not in rows["reconstruct"]
-    assert rows["store"].endswith(tool_cli._summary(TOOLS["store"]))
     assert stand_in["server"].methods().count("tools/list") == 3
+
+
+def test_a_tool_is_listed_with_the_first_sentence_of_its_description(stand_in, capsys):
+    stand_in["server"].tools = [
+        {"name": "one", "description": "Reads a thing.  It does more\nthan that.", "annotations": {}},
+        {"name": "two_long", "annotations": {"destructiveHint": True}},
+        # Not tools: left out rather than taken for one.
+        "junk",
+        {"name": 3},
+    ]
+    assert tool_cli.list_tools([]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == ["one       Reads a thing.", "two_long  [--yes] "]
+
+
+def test_the_tool_list_takes_no_abbreviated_option_and_reports_a_failure(monkeypatch, capsys):
+    monkeypatch.setattr(tool_cli, "connected", lambda *a, **k: pytest.fail("connected"))
+    assert tool_cli.list_tools(["--rem"]) == 2
+    assert "unrecognized arguments: --rem" in capsys.readouterr().err
+
+    @contextlib.contextmanager
+    def unreachable(remote, environ=None):
+        raise tool_cli.CommandError("no service", 1)
+        yield
+
+    monkeypatch.setattr(tool_cli, "connected", unreachable)
+    assert tool_cli.list_tools([]) == 1
+    assert capsys.readouterr().err == "cpersona tools: no service\n"
 
 
 def test_a_json_rpc_error_is_a_failure_with_its_reason():
