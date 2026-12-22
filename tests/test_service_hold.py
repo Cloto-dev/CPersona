@@ -1,0 +1,631 @@
+"""A store kept stopped (cpersona/service.py, ``hold``): ``cpersona service hold``
+stops its service and keeps it stopped, ``cpersona service start`` lifts the hold
+and starts it, and ``cpersona service stop`` stays the pause the next use undoes.
+
+What has to hold:
+
+- no way a service comes up starts a held store: a relay's first attempt and its
+  recovery, the dashboard and the importer (all through ``ensure``), and the
+  service process itself, which looks for the hold once it holds its lock;
+- a held store's clients are told why, in words an AI assistant can pass on;
+- the hold is a file whose presence is the state, private, lasting, written and
+  removed under the store's start lock, and written before the liveness lock is
+  looked at, so a service starting at that moment is either told or stopped;
+- ``start`` lifts it and starts the service with the settings the store's clients
+  use, through ``ensure``;
+- ``service list`` shows held stores, the ones whose record has gone included.
+
+Most tests run a stand-in for the service (tests/test_local_service.py,
+``_STAND_IN``) that honours the hold as the service does; one runs real services.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+
+from cpersona import checks, config, entry, known_stores, proxy_stdio, server, service
+from cpersona._vendored_mcp_common import fileperms, resident
+from cpersona.dashboard import client
+from cpersona.importer import write
+from tests import test_local_service as local
+from tests.test_local_service import _STAND_IN, _Client, _found, _has_ended, _start_2_7_0a1
+
+# The fixtures of the local service's tests, used here as they are there.
+isolated, no_spawn, stand_in = local.isolated, local.no_spawn, local.stand_in
+
+
+def _edited(code: str, find: str, add: str, before: bool = False) -> str:
+    assert code.count(find) == 1, find
+    return code.replace(find, add + find if before else find + add)
+
+
+# The stand-in, honouring the hold as the service does (server._hold_service_liveness):
+# once it holds its liveness lock it exits if its store is held. It also marks the
+# moment it holds the lock (STAND_IN_LOCKED), records itself only after
+# STAND_IN_RECORD_AFTER seconds, and writes down whether its store was held when it
+# was asked to stop (STAND_IN_SAW_HOLD).
+_HOLDING_STAND_IN = _edited(
+    _STAND_IN,
+    "held = service.hold_liveness(key)\nif held is None:\n    sys.exit(1)\n",
+    "if service.is_held(service.service_key(service.store_path())):\n    sys.exit(3)\n"
+    "if os.environ.get('STAND_IN_LOCKED'):\n    open(os.environ['STAND_IN_LOCKED'], 'w').close()\n",
+)
+_HOLDING_STAND_IN = _edited(
+    _HOLDING_STAND_IN,
+    "        self.do_GET()\n        if stops:\n",
+    "        if os.environ.get('STAND_IN_SAW_HOLD'):\n"
+    "            with open(os.environ['STAND_IN_SAW_HOLD'], 'a') as fh:\n"
+    "                fh.write(str(service.is_held(key)) + '\\n')\n",
+    before=True,
+)
+_HOLDING_STAND_IN = _edited(
+    _HOLDING_STAND_IN,
+    'httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)\n',
+    "time.sleep(float(os.environ.get('STAND_IN_RECORD_AFTER', '0')))\n",
+    before=True,
+)
+
+
+@pytest.fixture
+def held_env(isolated, tmp_path, monkeypatch):
+    """``isolated``, with the store's list of settings in a scratch file and the
+    process's own environment naming no store (a terminal's)."""
+    stores = str(tmp_path / "stores.json")
+    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", stores)
+    monkeypatch.setattr(config, "DASHBOARD_STORES", True)
+    monkeypatch.delenv("CPERSONA_DB_PATH", raising=False)
+    monkeypatch.delenv("CPERSONA_MAX_MEMORIES", raising=False)
+    fileperms.makedirs_private(service.service_dir())
+    return isolated | {"CPERSONA_DASHBOARD_STORES_PATH": stores}
+
+
+def _key(env) -> str:
+    return service.service_key(service.store_path(env))
+
+
+def _hold_file(env, content: str | None = None) -> str:
+    """Keep ``env``'s store stopped by writing its hold directly, as another process would."""
+    key = _key(env)
+    if content is None:
+        resident.write_record(service.hold_path(key), {"key": key, "store": service.store_path(env), "held_at": 1.0})
+    else:
+        with open(service.hold_path(key), "w") as fh:
+            fh.write(content)
+    return key
+
+
+def _as_this_process(monkeypatch, env) -> None:
+    """Give this process ``env``'s store settings and no others, as an AI app gives
+    the server it launches."""
+    for name in list(os.environ):
+        if name.startswith(service.SETTING_PREFIXES):
+            monkeypatch.delenv(name)
+    for name, value in env.items():
+        if name.startswith(service.SETTING_PREFIXES):
+            monkeypatch.setenv(name, value)
+
+
+def _command(*args, capsys) -> tuple[int, str, str]:
+    code = entry._service_command(list(args))
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+# --- no service of a held store is started ------------------------------------------
+
+
+def test_a_held_store_starts_no_service_and_its_client_is_told_why(held_env, no_spawn):
+    key = _hold_file(held_env)
+    with pytest.raises(service.ServiceHeld) as held:
+        service.ensure(held_env)
+    store = service.store_path(held_env)
+    assert str(held.value) == service.held_message(store, key)
+    assert store in str(held.value) and f"`cpersona service start {key}`" in str(held.value)
+    assert "tell the user" in str(held.value)
+    assert no_spawn == []
+    # A reader that takes any running service is refused too.
+    with pytest.raises(service.ServiceHeld):
+        service.ensure(held_env, any_settings=True, patient=False)
+    assert no_spawn == []
+
+
+def test_a_held_store_leaves_another_version_s_service_alone(held_env, stand_in, monkeypatch):
+    # Neither stopped for a service of this version, which would not start, nor
+    # joined: a client of an earlier version keeps it, and this one is refused.
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    legacy = _start_2_7_0a1(held_env)
+    older = service.ensure(held_env | {"STAND_IN_VERSION": "2.6.0", "CPERSONA_DB_PATH": held_env["CPERSONA_DB_PATH"] + "-b"})
+    _hold_file(held_env)
+    _hold_file(held_env | {"CPERSONA_DB_PATH": held_env["CPERSONA_DB_PATH"] + "-b"})
+    with pytest.raises(service.ServiceHeld):
+        service.ensure(held_env)
+    with pytest.raises(service.ServiceHeld):
+        service.ensure(held_env | {"CPERSONA_DB_PATH": held_env["CPERSONA_DB_PATH"] + "-b"})
+    time.sleep(0.3)
+    assert len(children) == 2 and all(child.alive() for child in children)
+    assert service._liveness_held(legacy) and service._read_info(legacy) is not None
+    assert service._liveness_held(older.key)
+
+
+@pytest.mark.parametrize("content", ["", "not json", "[]", '{"key": "another"}'])
+def test_a_hold_that_cannot_be_read_still_holds(held_env, no_spawn, content):
+    key = _hold_file(held_env, content)
+    assert service.is_held(key)
+    with pytest.raises(service.ServiceHeld):
+        service.ensure(held_env)
+    assert no_spawn == []
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_a_hold_whose_permissions_were_widened_still_holds(held_env, no_spawn):
+    key = _hold_file(held_env)
+    os.chmod(service.hold_path(key), 0o644)
+    assert service.is_held(key)
+    with pytest.raises(service.ServiceHeld):
+        service.ensure(held_env)
+    # Its store is not taken from a file others can write.
+    assert service._hold_info(key) == {}
+
+
+def test_the_hold_is_private_and_outlives_the_process_that_wrote_it(held_env):
+    store = service.store_path(held_env)
+    assert service.hold(store) is False  # no service was running
+    key = _key(held_env)
+    if fileperms.mode_bits_are_enforced():
+        assert oct(os.stat(service.hold_path(key)).st_mode & 0o777) == "0o600"
+    # Asked again by a process that never saw it written, as after a restart.
+    done = subprocess.run(
+        [sys.executable, "-c", "import sys; from cpersona import service; print(service.is_held(sys.argv[1]))", key],
+        env=held_env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.stdout.strip() == "True", done.stderr
+    assert service._hold_info(key)["store"] == store
+
+
+# --- hold ---------------------------------------------------------------------------
+
+
+def test_hold_writes_the_hold_before_it_asks_the_service_to_stop(held_env, stand_in, tmp_path):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    saw = tmp_path / "saw"
+    running = service.ensure(held_env | {"STAND_IN_SAW_HOLD": str(saw)})
+    assert service.hold(service.store_path(held_env)) is True
+    assert _has_ended(children[0])
+    assert saw.read_text().split() == ["True"]
+    assert service.is_held(running.key) and not service._liveness_held(running.key)
+
+
+def _start_outside_a_relay(env, extra) -> str:
+    """Start the stand-in as the store's service the way a relay does, but without the
+    start lock, as one a relay killed after starting it is left: it runs on alone."""
+    key = _key(env)
+    service._spawn(
+        env
+        | extra
+        | {
+            "CPERSONA_SERVICE_KEY": key,
+            "CPERSONA_SERVICE_TOKEN": "late-token",
+            "CPERSONA_SERVICE_SALT": "s",
+            "CPERSONA_SERVICE_SETTINGS": "{}",
+        },
+        service.log_path(key),
+    )
+    return key
+
+
+def test_hold_stops_a_service_that_records_itself_only_later(held_env, stand_in, tmp_path, monkeypatch):
+    # It took its liveness lock before the hold was written, so it does not look for
+    # the hold again; it has no record yet to be asked through.
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 8.0)
+    locked = tmp_path / "locked"
+    key = _start_outside_a_relay(held_env, {"STAND_IN_LOCKED": str(locked), "STAND_IN_RECORD_AFTER": "1.0"})
+    deadline = time.monotonic() + 30
+    while not locked.exists():
+        assert time.monotonic() < deadline and children[0].alive(), service._log_tail(key)
+        time.sleep(0.02)
+    assert service._read_info(key) is None
+    started = time.monotonic()
+    assert service.hold(service.store_path(held_env)) is True
+    assert time.monotonic() - started < 6.0
+    assert _has_ended(children[0])
+
+
+def test_hold_stops_the_services_earlier_versions_run_for_the_store(held_env, stand_in, monkeypatch):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    legacy = _start_2_7_0a1(held_env)
+    assert service.hold(service.store_path(held_env)) is True
+    assert _has_ended(children[0]) and not service._liveness_held(legacy)
+
+
+def test_a_service_that_does_not_stop_is_reported_and_the_store_stays_held(held_env, stand_in, monkeypatch, capsys):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    running = service.ensure(held_env | {"STAND_IN_STOPS": "0"})
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.5)
+    code, out, err = _command("hold", service.store_path(held_env), capsys=capsys)
+    assert code == 1 and "has not stopped within 0.5 seconds" in err and "kept stopped" in err
+    assert service.is_held(running.key) and children[0].alive()
+    # No client of this version starts or joins it meanwhile.
+    with pytest.raises(service.ServiceHeld):
+        service.ensure(held_env)
+
+
+# --- the service process ------------------------------------------------------------
+
+
+def test_a_service_of_a_held_store_exits_and_lets_go_of_its_locks(monkeypatch, tmp_path, caplog):
+    # Asked by the store's own key, whatever key its relay passed ("k1" here).
+    store = str(tmp_path / "a.db")
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path))
+    monkeypatch.setenv("CPERSONA_DB_PATH", store)
+    monkeypatch.setenv("CPERSONA_SERVICE_KEY", "k1")
+    monkeypatch.setattr(server, "_liveness_fd", None)
+    monkeypatch.setattr(server, "_legacy_liveness_fds", [])
+    key = service.service_key(store)
+    resident.write_record(service.hold_path(key), {"key": key, "store": store, "held_at": 1.0})
+    try:
+        with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exited:
+            server._hold_service_liveness()
+    finally:
+        for fd in [server._liveness_fd, *server._legacy_liveness_fds]:
+            if fd is not None:
+                os.close(fd)
+    assert exited.value.code == 1 and server._liveness_fd is None
+    assert service.held_message(store, key) in caplog.text
+    assert not service._liveness_held("k1")
+    assert not any(service._liveness_held(legacy) for legacy in service.legacy_keys(store))
+    os.remove(service.hold_path(key))
+    server._hold_service_liveness()
+    for fd in [server._liveness_fd, *server._legacy_liveness_fds]:
+        os.close(fd)
+
+
+def test_a_service_of_a_held_store_exits_before_opening_it(held_env):
+    key = _hold_file(held_env)
+    done = subprocess.run(
+        [sys.executable, "-m", "cpersona"],
+        env=held_env
+        | {"CPERSONA_TRANSPORT": "local-service", "CPERSONA_SERVICE_TOKEN": "t", "CPERSONA_SERVICE_KEY": key},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 1, done.stderr[-500:]
+    assert "CPersona is stopped for" in done.stderr
+    assert not os.path.exists(held_env["CPERSONA_DB_PATH"])
+
+
+# --- start --------------------------------------------------------------------------
+
+
+def test_start_lifts_the_hold_before_the_service_looks_for_it(held_env, stand_in):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    key = _hold_file(held_env)
+    found = service.ensure(held_env, any_settings=True, release=True)
+    assert found.started and children[0].alive()
+    assert not service.is_held(key)
+
+
+def _note(env) -> None:
+    """Note ``env``'s store with its settings, as its service does when it starts."""
+    known_stores.remember(env["CPERSONA_DB_PATH"], service.store_settings(env))
+
+
+def test_start_uses_the_settings_the_store_s_clients_use(held_env, stand_in, monkeypatch, capsys):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    clients = held_env | {"CPERSONA_MAX_MEMORIES": "777"}
+    _note(clients)
+    store = service.store_path(clients)
+    open(store, "w").close()
+    code, out, _ = _command("hold", store, capsys=capsys)
+    assert code == 0 and "It stays stopped until" in out
+    # From a terminal, whose environment names no store and none of its settings.
+    code, out, err = _command("start", store, capsys=capsys)
+    assert code == 0, err
+    assert out.startswith("Started the CPersona service for") and not service.is_held(_key(clients))
+    joined = service.ensure(clients)
+    assert joined.started is False and len(children) == 1
+    # Started again on a running service, it says so and starts nothing.
+    code, out, _ = _command("start", _key(clients), capsys=capsys)
+    assert code == 0 and out.startswith("Already running:") and len(children) == 1
+
+
+def test_start_with_nothing_noted_uses_the_callers_settings_only_for_the_same_store(held_env, stand_in, monkeypatch, capsys):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    store = service.store_path(held_env)
+    key = _hold_file(held_env)
+    # Unset: the hold is lifted, so the user is never locked out, but nothing starts
+    # on this terminal's settings, which would refuse the store's clients.
+    code, _, err = _command("start", store, capsys=capsys)
+    assert code == 1 and "no settings are noted" in err and "no longer kept stopped" in err
+    assert not service.is_held(key) and children == []
+    # Naming another store: the same.
+    _hold_file(held_env)
+    monkeypatch.setenv("CPERSONA_DB_PATH", store + "-other")
+    code, _, err = _command("start", store, capsys=capsys)
+    assert code == 1 and not service.is_held(key) and children == []
+    # Naming this store, as an AI app's configuration does: its settings.
+    _hold_file(held_env)
+    _as_this_process(monkeypatch, held_env | {"CPERSONA_MAX_MEMORIES": "5"})
+    code, out, err = _command("start", key, capsys=capsys)
+    assert code == 0, err
+    assert len(children) == 1 and not service.is_held(key)
+    joined = service.ensure(held_env | {"CPERSONA_MAX_MEMORIES": "5"})
+    assert joined.started is False
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_start_changes_nothing_when_the_list_of_settings_cannot_be_trusted(held_env, no_spawn, capsys):
+    _note(held_env)
+    os.chmod(held_env["CPERSONA_DASHBOARD_STORES_PATH"], 0o644)
+    key = _hold_file(held_env)
+    code, _, err = _command("start", service.store_path(held_env), capsys=capsys)
+    assert code == 1 and "chmod 600" in err
+    assert service.is_held(key) and no_spawn == []
+
+
+def test_a_start_that_fails_leaves_the_hold_lifted_and_says_so(held_env, no_spawn, capsys):
+    _note(held_env)
+    key = _hold_file(held_env)
+    code, _, err = _command("start", service.store_path(held_env), capsys=capsys)
+    assert code == 1 and "did not start" in err and len(no_spawn) == 1
+    assert not service.is_held(key)
+
+
+def test_release_tries_again_while_a_reader_holds_the_hold(held_env, monkeypatch):
+    # On Windows a file another process is reading cannot be removed for a moment.
+    key = _hold_file(held_env)
+    real_remove, refused = os.remove, []
+
+    def remove(path):
+        if path == service.hold_path(key) and not refused:
+            refused.append(path)
+            raise PermissionError(13, "in use")
+        real_remove(path)
+
+    monkeypatch.setattr(service.os, "remove", remove)
+    assert service.release(key) is True
+    assert refused and not service.is_held(key)
+
+
+def test_hold_and_start_at_once_end_in_one_of_the_two_states(held_env, tmp_path):
+    # Two processes, one holding and one starting the store, again and again: it
+    # ends either held with no service or running and not held, never held with a
+    # service running or stopped without a hold.
+    alive = tmp_path / "stand-ins-alive"
+    alive.touch()
+    env = held_env | {"STAND_IN_ALIVE_WHILE": str(alive)}
+    driver = (
+        "import json, os, sys\n"
+        "from cpersona import service\n"
+        "code = os.environ['DRIVE_STAND_IN']\n"
+        "service._service_argv = lambda: [sys.executable, '-c', code]\n"
+        "env = json.loads(os.environ['DRIVE_ENV'])\n"
+        "for _ in range(int(sys.argv[2])):\n"
+        "    if sys.argv[1] == 'start':\n"
+        "        service.ensure(env, any_settings=True, release=True)\n"
+        "    else:\n"
+        "        service.hold(service.store_path(env))\n"
+    )
+    run_env = env | {"DRIVE_STAND_IN": _HOLDING_STAND_IN, "DRIVE_ENV": json.dumps(env)}
+    key = _key(env)
+    try:
+        for _ in range(2):
+            drivers = [
+                subprocess.Popen([sys.executable, "-c", driver, op, "6"], env=run_env, stderr=subprocess.PIPE, text=True)
+                for op in ("start", "hold")
+            ]
+            for proc in drivers:
+                _, err = proc.communicate(timeout=120)
+                assert proc.returncode == 0, err[-2000:]
+            with service._locked(key):
+                assert service.is_held(key) != service._liveness_held(key)
+    finally:
+        service.hold(service.store_path(env))
+        alive.unlink()
+
+
+# --- what lists them ----------------------------------------------------------------
+
+
+def test_the_list_shows_held_stores_with_or_without_a_record(held_env, stand_in, tmp_path):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    running = service.ensure(held_env)
+    other = held_env | {"CPERSONA_DB_PATH": str(tmp_path / "b.db")}
+    held_alone = _hold_file(other)
+    unreadable = _hold_file(held_env | {"CPERSONA_DB_PATH": str(tmp_path / "c.db")}, "")
+    rows = {row["key"]: row for row in service.known_services()}
+    assert rows[running.key]["running"] is True and rows[running.key]["held"] is False
+    assert not {"token", "salt", "settings"} & set(rows[running.key])
+    assert rows[held_alone] == {
+        "key": held_alone,
+        "store": service.store_path(other),
+        "held_at": 1.0,
+        "running": False,
+        "held": True,
+    }
+    assert rows[unreadable]["store"] is None and rows[unreadable]["held"] is True
+    # A hold naming a store whose key is not its own names no store.
+    astray = _key(held_env | {"CPERSONA_DB_PATH": str(tmp_path / "d.db")})
+    resident.write_record(service.hold_path(astray), {"key": astray, "store": str(tmp_path / "b.db"), "held_at": 1.0})
+    assert service.store_of(astray) is None
+    assert [row["store"] for row in service.known_services() if row["key"] == astray] == [None]
+    # A store held while another process's service runs for it: one row, both.
+    _hold_file(held_env)
+    rows = [row for row in service.known_services() if row["key"] == running.key]
+    assert len(rows) == 1 and rows[0]["running"] is True and rows[0]["held"] is True
+
+
+def test_the_permissions_check_covers_the_holds(held_env, monkeypatch):
+    key = _hold_file(held_env)
+    monkeypatch.setattr(config, "DB_PATH", held_env["CPERSONA_DB_PATH"])
+    owned = {p.path: p.kind for p in checks.owned_paths()}
+    assert owned[service.hold_path(key)] == "file"
+
+
+# --- what is told the client --------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_relay_passes_the_hold_on_as_it_is_and_waits_again_after_it(monkeypatch):
+    held = service.ServiceHeld("CPersona is stopped for /s.db: the user stopped it.")
+    attempts = [held, service.ServiceError("busy"), _found(started=True)]
+    asked = []
+
+    def ensure(**kwargs):
+        asked.append(kwargs["patient"])
+        found = attempts.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    target = proxy_stdio.Target(url="http://127.0.0.1:1/mcp/", token="old", recover=service._recoverer("c1"))
+    client_, out = _Client(fail_first=3), asyncio.Queue()
+    await proxy_stdio._forward(client_, b'{"jsonrpc":"2.0","id":1,"method":"x"}', {}, out, None, target)
+    # Not "stopped and could not be started again": the user stopped it. Nothing was sent.
+    assert out.get_nowait().message == str(held)
+    assert len(client_.urls) == 1
+    # Nothing was waited for, so the next failure still waits for the service.
+    await proxy_stdio._forward(client_, b'{"jsonrpc":"2.0","id":2,"method":"x"}', {}, out, None, target)
+    assert out.get_nowait().message.startswith("The local CPersona service stopped and could not be started again")
+    assert asked == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_relay_that_starts_while_the_store_is_held_answers_each_request_with_why(held_env, no_spawn, monkeypatch):
+    _hold_file(held_env)
+    _as_this_process(monkeypatch, held_env)
+    target = proxy_stdio.Target(url="", token="", recover=service._recoverer("c1"))
+    client_, out = _Client(fail_first=0), asyncio.Queue()
+    await proxy_stdio._forward(client_, b'{"jsonrpc":"2.0","id":1,"method":"initialize"}', {}, out, None, target)
+    assert out.get_nowait().message.startswith("CPersona is stopped for")
+    assert client_.urls == [] and no_spawn == []
+
+
+def test_the_dashboard_and_the_importer_are_refused_a_held_store(held_env, no_spawn):
+    db = held_env["CPERSONA_DB_PATH"]
+    _note(held_env)
+    _hold_file(held_env)
+    with pytest.raises(service.ServiceHeld):
+        client.reader_for(db, held_env).connect()
+    with pytest.raises(write.WriteError, match="CPersona is stopped for"):
+        write.ServiceStore(db, "agent.a", held_env)._ask("GET", "instance")
+    assert no_spawn == []
+
+
+# --- the command --------------------------------------------------------------------
+
+
+def test_the_command_takes_a_store_or_a_key_and_refuses_what_it_cannot_hold(held_env, capsys, tmp_path):
+    store = service.store_path(held_env)
+    open(store, "w").close()
+    key = _key(held_env)
+    assert _command("stop", "--hold", capsys=capsys)[0] == 2
+    assert _command("hold", store, "extra", capsys=capsys)[0] == 2
+    assert _command("pause", capsys=capsys)[0] == 2
+    code, _, err = _command("hold", ":memory:", capsys=capsys)
+    assert code == 2 and "private to one client" in err
+    code, _, err = _command("hold", str(tmp_path / "mistyped.db"), capsys=capsys)
+    assert code == 1 and "No CPersona store at" in err
+    assert [row for row in service.known_services() if row["held"]] == []
+    code, _, err = _command("hold", "0123456789abcdef", capsys=capsys)
+    assert code == 1 and "No store is known with key" in err
+    # By its path, then by the key the list shows.
+    code, out, _ = _command("hold", store, capsys=capsys)
+    assert code == 0 and out.startswith("No CPersona service was running for") and service.is_held(key)
+    code, out, _ = _command("start", key, capsys=capsys)
+    assert code == 1 and not service.is_held(key)  # nothing noted, so not started
+
+
+def test_a_hold_whose_store_is_not_known_is_lifted_by_its_key(held_env, no_spawn, capsys):
+    # So the user is never locked out of a store by a hold that cannot be read.
+    key = _hold_file(held_env, "")
+    code, _, err = _command("start", key, capsys=capsys)
+    assert code == 1 and "no longer kept stopped, but it is not known here" in err
+    assert not service.is_held(key) and no_spawn == []
+    code, _, err = _command("start", key, capsys=capsys)
+    assert code == 1 and "No store is known with key" in err
+
+
+def test_plain_stop_is_the_pause_and_leaves_a_hold_alone(held_env, stand_in, capsys):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    running = service.ensure(held_env)
+    code, out, _ = _command("stop", running.key, capsys=capsys)
+    assert (code, out) == (0, "Asked 1 service(s) to stop.\n")
+    assert _has_ended(children[0])
+    # Started again by the next use: it was not held.
+    again = service.ensure(held_env)
+    assert again.started
+    _hold_file(held_env)
+    code, out, _ = _command("stop", service.store_path(held_env), capsys=capsys)
+    assert (code, out) == (0, "Asked 1 service(s) to stop.\n")
+    assert service.is_held(running.key)
+
+
+def test_start_with_no_name_starts_every_held_store(held_env, stand_in, capsys, tmp_path):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    code, _, err = _command("start", capsys=capsys)
+    assert code == 1 and "No store is kept stopped" in err
+    second = held_env | {"CPERSONA_DB_PATH": str(tmp_path / "b.db")}
+    for env in (held_env, second):
+        _note(env)
+        _hold_file(env)
+    code, _, err = _command("start", capsys=capsys)
+    assert code == 0, err
+    assert len(children) == 2 and not any(row["held"] for row in service.known_services())
+
+
+def test_hold_with_no_name_holds_every_running_store(held_env, stand_in, capsys):
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    code, _, err = _command("hold", capsys=capsys)
+    assert code == 1 and "No running local service" in err
+    running = service.ensure(held_env)
+    code, out, _ = _command("hold", capsys=capsys)
+    assert code == 0 and out.startswith("Stopped the CPersona service for")
+    assert _has_ended(children[0]) and service.is_held(running.key)
+
+
+# --- real services ------------------------------------------------------------------
+
+
+def test_a_real_service_is_held_refused_and_started_again(held_env, monkeypatch, capsys):
+    env = held_env | {"CPERSONA_DASHBOARD_STORES": "true", "CPERSONA_MAX_MEMORIES": "777"}
+    first = service.ensure(env)
+    store = service.store_path(env)
+    try:
+        assert known_stores.settings_of(store)["CPERSONA_MAX_MEMORIES"] == "777"
+        code, out, err = _command("hold", store, capsys=capsys)
+        assert code == 0, err
+        assert service._ended(first.key, service.END_WAIT_SECS)
+        with pytest.raises(service.ServiceHeld):
+            service.ensure(env)
+        code, out, err = _command("start", first.key, capsys=capsys)
+        assert code == 0, err
+        joined = service.ensure(env)
+        assert joined.started is False and joined.pid != first.pid
+    finally:
+        service.stop()

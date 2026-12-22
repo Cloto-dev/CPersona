@@ -36,8 +36,9 @@ Files
 ``~/.cpersona/services/`` (``CPERSONA_SERVICE_DIR`` moves it), owner-only:
 ``<key>.json`` (port, process id, version, the settings digest and the access
 token), ``<key>.lock`` (held while a service is found or started),
-``<key>.alive`` (held by the service for as long as it runs) and ``<key>.log``
-(the service's output).
+``<key>.alive`` (held by the service for as long as it runs), ``<key>.log``
+(the service's output) and ``<key>.hold`` (there while the user keeps the store's
+service stopped).
 
 The service writes its own record, once it is listening on a port it bound itself,
 and removes it when it ends. Such a record says so (``"proof"``); a record without
@@ -54,6 +55,19 @@ the record: the system drops the lock when the process ends, however it ends,
 while a recorded process id and port outlive it (after a restart of the machine
 they can belong to anything). A relay never starts a service while that lock is
 held, and a service that finds it held exits rather than serve.
+
+Kept stopped
+------------
+A service that was asked to stop is started again by the next request of any
+client of its store. ``cpersona service hold`` stops it and keeps it stopped
+(:func:`hold`): until ``cpersona service start`` lifts the hold, no relay of this
+version starts it, and each request of a client is answered with why
+(:class:`ServiceHeld`) rather than served. The hold is ``<key>.hold``, a file whose
+presence alone is the state, written and removed only under the store's start
+lock. A service checks for it once it holds its liveness lock, and the hold is
+written before the liveness lock is looked at: whichever comes second sees the
+other, so a service that was starting as the store was held either exits or is
+asked to stop.
 
 A service of a relay's own
 --------------------------
@@ -180,6 +194,11 @@ class ServiceError(RuntimeError):
 
 class SettingsMismatch(ServiceError):
     """The running service for this store was started with other settings."""
+
+
+class ServiceHeld(ServiceError):
+    """The user keeps the store's service stopped (:func:`hold`); the message is
+    what the client is told, for an AI assistant to pass on to the user."""
 
 
 def service_dir() -> str:
@@ -456,6 +475,14 @@ def alive_path(key: str) -> str:
     return os.path.join(service_dir(), f"{key}.alive")
 
 
+#: Not ``.json``: every version lists each ``*.json`` in the directory as a record.
+HOLD_SUFFIX = ".hold"
+
+
+def hold_path(key: str) -> str:
+    return os.path.join(service_dir(), f"{key}{HOLD_SUFFIX}")
+
+
 _UnusableRecord = resident.UnusableRecord
 
 
@@ -702,6 +729,144 @@ def _held_but_unreachable(key: str, store: str, why: str) -> ServiceError:
     )
 
 
+def is_held(key: str) -> bool:
+    """Whether the user keeps the service for ``key``'s store stopped (:func:`hold`).
+
+    Asked of the file's presence alone: an empty, damaged or widened file still
+    keeps the store stopped, so a doubt about it never starts a service the user
+    stopped.
+    """
+    return os.path.lexists(hold_path(key))
+
+
+def held_message(store: str, key: str) -> str:
+    """What a client of a store kept stopped is told, in place of an answer."""
+    return (
+        f"CPersona is stopped for {store}: the user stopped it, and it stays stopped until they start it "
+        f"again. Nothing was read or saved. `cpersona service start {key}` starts it. An AI assistant "
+        "should tell the user and not run that command unless they ask."
+    )
+
+
+def _hold_info(key: str) -> dict:
+    """What the hold for ``key`` says (``store``, ``held_at``), with its store only
+    when that store's key is ``key``; {} when it cannot be read as a hold. Only for
+    showing it: whether the store is held is :func:`is_held`."""
+    try:
+        info = json.loads(fileperms.read_private(hold_path(key)))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(info, dict):
+        return {}
+    store = info.get("store")
+    if not (isinstance(store, str) and not _not_a_path(store) and service_key(store) == key):
+        info.pop("store", None)
+    return info
+
+
+def store_of(key: str) -> str | None:
+    """The store whose service ``key`` names, as its record or its hold names it;
+    None when neither does. A name is taken only when ``key`` is a key that store
+    has (:func:`service_key`, :func:`legacy_keys`): a record or a hold whose store
+    does not lead back to ``key`` names nothing this command could act on."""
+    try:
+        info = _load_info(key) or {}
+    except _UnusableRecord:
+        info = {}
+    store = info.get("store")
+    if isinstance(store, str) and not _not_a_path(store) and key in (service_key(store), *legacy_keys(store)):
+        return store
+    return _hold_info(key).get("store")
+
+
+def _remove_hold(key: str, wait: float = 1.0) -> None:
+    """Remove the hold for ``key``, if there is one. Tried again for up to ``wait``
+    seconds while it is refused: on Windows a file another process is reading (the
+    service list reads a hold's store) cannot be removed, as :func:`resident.replace_file`
+    finds for a record."""
+    give_up = time.monotonic() + wait
+    while True:
+        try:
+            os.remove(hold_path(key))
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.monotonic() > give_up:
+                raise
+            time.sleep(0.02)
+
+
+def release(key: str) -> bool:
+    """Lift the hold on ``key``'s store without starting its service; return whether
+    it was held. Under the store's start lock, so a hold or a start under way
+    finishes first and the two never interleave. :func:`ensure` with
+    ``release=True`` lifts it and starts the service under one lock."""
+    with _locked(key):
+        held = is_held(key)
+        _remove_hold(key)
+    return held
+
+
+def _stop_holder(key: str, deadline: float) -> tuple[bool, bool]:
+    """Ask the service holding ``key``'s liveness lock to stop, and wait until
+    ``deadline`` for it to let go: ``(ended, asked)``.
+
+    A service records itself only once it listens, so one that holds the lock may
+    have no record yet; it is asked as soon as it writes one, and again if a record
+    with another token appears. Asked only while the lock is held, so a record a
+    service left behind sends nothing to the port it named.
+    """
+    asked = None
+    while _liveness_held(key):
+        try:
+            info = _load_info(key)
+        except _UnusableRecord:
+            info = None
+        if info is not None and info["token"] != asked:
+            _ask_to_stop(info["port"], info["token"], _proves(info))
+            asked = info["token"]
+        if time.monotonic() >= deadline:
+            return False, asked is not None
+        time.sleep(0.05)
+    return True, asked is not None
+
+
+def hold(store: str) -> bool:
+    """Stop the service for ``store`` and keep it stopped until the user starts it
+    (:func:`ensure` with ``release=True``); return whether a running service was
+    asked to stop.
+
+    The hold is written first and the liveness lock looked at after, under the
+    store's start locks: a service looks for the hold only once it holds that
+    lock, so one starting now either sees the hold and exits, or holds the lock and
+    is asked to stop here. The services earlier versions run for the store under
+    other keys are asked too. Raises :class:`ServiceError` when one has not stopped
+    within :data:`REPLACE_WAIT_SECS`; the store stays held, so no client of this
+    version starts another once it has.
+
+    A service a relay starts for itself alone (:func:`start_own`) is not held: it
+    serves that client only, is recorded nowhere, and its store is not named by a
+    path a hold could be kept for.
+    """
+    key = service_key(store)
+    with _locked(key), _legacy_locked(store):
+        resident.write_record(hold_path(key), {"key": key, "store": store, "held_at": time.time()})
+        deadline = time.monotonic() + REPLACE_WAIT_SECS
+        asked = False
+        for each in (key, *legacy_keys(store)):
+            ended, did = _stop_holder(each, deadline)
+            asked = asked or did
+            if not ended:
+                raise ServiceError(
+                    f"CPersona for {store} is kept stopped, but its running service was asked to stop and "
+                    f"has not stopped within {REPLACE_WAIT_SECS:g} seconds (it finishes the requests it is "
+                    "running first). No client of this version starts it again; if it never stops, "
+                    f"{_how_to_end(each)}."
+                )
+    return asked
+
+
 def _service_argv() -> list[str]:
     """The command a service runs. Tests replace it with a stand-in."""
     # bug-951: -P keeps the working directory off the import path, which -m would
@@ -866,11 +1031,13 @@ def ensure(
     connection: str | None = None,
     patient: bool = True,
     any_settings: bool = False,
+    release: bool = False,
 ) -> Service:
     """Find the service for this client's store, starting one if none is running.
 
     Raises :class:`SettingsMismatch` when the running service has other settings,
-    and :class:`ServiceError` when one cannot be found or started, the service
+    :class:`ServiceHeld` when the user keeps the store stopped (:func:`hold`), and
+    :class:`ServiceError` when one cannot be found or started, the service
     directory included. ``patient=False`` looks once instead of waiting for a
     running service that is slow to answer or about to end: for a relay that
     asks again with every request after its first attempt failed.
@@ -878,6 +1045,10 @@ def ensure(
     ``any_settings=True`` takes the running service whatever its settings: for a
     client that only reads what the store holds (the dashboard), which the
     settings do not change. A service it starts still gets ``environ``'s settings.
+
+    ``release=True`` lifts the hold first, under the same lock: for the start the
+    user asks for (``cpersona service start``), the one way a held store starts.
+    It is lifted before the service is started, which looks for it.
     """
     env = dict(os.environ if environ is None else environ)
     store = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
@@ -888,6 +1059,12 @@ def ensure(
         key = service_key(store)
         settings = store_settings(env)
         with _locked(key), _legacy_locked(store):
+            # Before anything else: a store the user keeps stopped has no service of
+            # this version started, nor another version's stopped for one.
+            if release:
+                _remove_hold(key)
+            elif is_held(key):
+                raise ServiceHeld(held_message(store, key))
             _stop_legacy(key, store, patient)
             running = _running(key, store, None if any_settings else settings, connection, patient)
             return running if running is not None else _start(key, store, settings, env, connection)
@@ -1176,7 +1353,13 @@ def start_own(environ: dict[str, str] | None = None, *, connection: str | None =
 
 
 def known_services() -> list[dict]:
-    """The services recorded in the directory, without their tokens."""
+    """The services recorded in the directory, without their tokens, then the stores
+    kept stopped (:func:`hold`) that have no record. Each row says whether its
+    store is ``held``.
+
+    A held store's service withdraws its record as it ends, so without the second
+    part a store the user stopped would leave the list.
+    """
     rows = []
     try:
         names = sorted(os.listdir(service_dir()))
@@ -1195,12 +1378,27 @@ def known_services() -> list[dict]:
                         held = _liveness_held(info["key"])
                     state = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=False)[0] if held else ABSENT
                 running = state == ANSWERED
-                rows.append({k: v for k, v in info.items() if k not in ("token", "salt", "settings")} | {"running": running})
+                rows.append(
+                    {k: v for k, v in info.items() if k not in ("token", "salt", "settings")}
+                    | {"running": running, "held": is_held(info["key"])}
+                )
+    listed = {row["key"] for row in rows}
+    for name in names:
+        if name.endswith(HOLD_SUFFIX) and name[: -len(HOLD_SUFFIX)] not in listed:
+            key = name[: -len(HOLD_SUFFIX)]
+            info = _hold_info(key)
+            rows.append(
+                {"key": key, "store": info.get("store"), "held_at": info.get("held_at"), "running": False, "held": True}
+            )
     return rows
 
 
 def stop(key: str | None = None) -> list[str]:
-    """Ask the recorded services (or the one with ``key``) to stop; return the keys asked."""
+    """Ask the recorded services (or the one with ``key``) to stop; return the keys asked.
+
+    The next use starts a stopped service again, and a hold stays as it is: this
+    is the pause, :func:`hold` the stop that lasts.
+    """
     asked = []
     for row in known_services():
         if key and row["key"] != key:
@@ -1430,6 +1628,11 @@ def _recoverer(connection: str):
             # 32 seconds apiece for as long as the service stays unusable.
             try:
                 service = await asyncio.to_thread(ensure, connection=connection, patient=not waited_in_vain)
+            except ServiceHeld as e:
+                # Not a service that stopped and could not be started: the user
+                # stopped it. Nothing was waited for, so the next failure still waits.
+                logger.error("%s", e)
+                return str(e)
             except ServiceError as e:
                 waited_in_vain = True
                 logger.error("%s", e)
