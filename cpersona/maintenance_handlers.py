@@ -347,7 +347,6 @@ async def _check_health(agent_id: str, fix: bool, checks: list | None, session_k
                 if finding is not None and "remaining" in finding:
                     finding["remaining"] = await checks_registry.null_embedding_count(db, table, agent_id)
 
-
     # bug-550: the coarse index's repair reads every embedded record to build a file
     # and writes no row. Inside the locked run it held the write lock for that
     # whole read, stalling every writer in every process on the file, and it

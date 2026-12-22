@@ -540,6 +540,53 @@ with the contract each tool can surprise you with is
 
 Branch on failure, not on the absence of success — two shapes carry no `ok` at all. The outermost MCP dispatch answers an unknown tool name, or an exception escaping a handler, with a bare `{"error": ...}`; that layer is vendored from a library shared with the other Cloto servers, so it is corrected upstream rather than here. And a successful read (`get_contents`, `list_memories`, `list_episodes`, `get_profile`) returns its payload without `ok`. So: `ok: false` means failure, a response carrying `error` means failure whether or not `ok` is there, and a missing `ok` on its own means nothing.
 
+### Calling a tool from the command line
+
+Every tool also runs as a command, under the same name and arguments: for an
+agent with no MCP connection to CPersona, or one that would rather not carry
+the tool definitions in its context.
+
+```sh
+cpersona tools                                  # every tool, with the first sentence of its description
+cpersona reconstruct --help                     # one tool's arguments, from its input schema
+cpersona reconstruct "what we decided about the release" --agent_id my-agent
+cpersona get_contents mem:12 mem:15 --agent_id my-agent
+```
+
+The main argument (the query, the content, the refs) may be given without its
+name; every other one is `--name value`, and a yes-or-no one `--name` or
+`--no-name`. The output is the tool's MCP result as JSON, and the exit code
+follows the rule above: 1 when the call failed (`isError`, `ok: false`, or an
+`error`), 2 when the tool was not called (a wrong argument, or a store that is
+refused or cannot be reached). 1 with no output means that no result came back,
+so the tool may have run. `--agent_id` defaults to `CPERSONA_AGENT_ID`
+when it is set, except for a destructive tool, which is refused until it is
+written out (`--agent_id ""` for every agent, where the tool allows that). The
+command reaches the local service of the store `CPERSONA_DB_PATH` names, else of
+the only store a CPersona server has opened on this machine. When none is
+running it starts one with the settings the store's clients last ran it with,
+and is refused where those are not noted. `--remote` calls the server at
+`CPERSONA_REMOTE_URL` instead. Locally, each command is a connection of its own,
+so a `pause_persistence` carries to the next command only through the same
+`session_key`. With `--remote`, always pass `--session_key`: a keyless pause
+there lands in the bucket every keyless caller of that server shares, and
+silences all of them.
+
+A tool marked destructive runs only with `--yes`: `cpersona tools` marks each
+with `[--yes]`, among them the deletes, `merge_memories`, and `check_health`,
+`deep_check` and `check_update` even when they only read. Without it the
+tool is not called: the command prints what it would have been called with and
+exits 2. `--yes` guards against a mistyped command, not against an agent, which
+can add it. Permission comes from the host: allow `cpersona` tool by tool, never
+the command as a whole, so that reads run without a prompt and a destructive
+call is asked about first. In Claude Code, for example, list
+`Bash(cpersona reconstruct:*)` under `permissions.allow` and leave
+`cpersona delete_memory` out of it. Never allow `check_health`, `deep_check` or
+`check_update` by prefix: the same name with `--fix` or `--apply` and `--yes`
+repairs the store or installs a release. Allow only the exact reading command,
+such as `Bash(cpersona check_health --agent_id my-agent --yes)`.
+
+
 ---
 
 ## When recall is degraded
@@ -601,7 +648,7 @@ and the backfill for rows written while the backend was down.
 
 ## Key facts
 
-- Schema v21 (auto-migrating) · ~53,308 LOC Python across focused modules · MIT.
+- Schema v21 (auto-migrating) · ~54,016 LOC Python across focused modules · MIT.
 - Zero LLM dependency at the storage layer → deterministic, no API cost.
 - Single SQLite file → the user owns their memory; back it up with the
   owner-only `.backup` recipe under Operating knowledge (WAL-safe — a plain

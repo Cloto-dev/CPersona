@@ -1815,12 +1815,36 @@ def test_an_older_version_s_service_is_stopped_and_replaced(isolated, stand_in, 
     assert service.instance(_port(new), new.token)["version"] == service.__version__
 
 
+def test_looking_for_the_service_stops_an_older_one_unless_told_not_to(isolated, stand_in, monkeypatch):
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    old = service.ensure(isolated | {"STAND_IN_VERSION": "2.6.0"})
+    store = service.store_path(isolated)
+    assert service._running(old.key, store, None, None, True, replace=False).pid == old.pid
+    assert children[0].alive()
+    assert service._running(old.key, store, None, None, True) is None
+    assert _has_ended(children[0])
+
+
 def test_a_newer_version_s_service_is_used_not_replaced(isolated, stand_in):
     use, children = stand_in
     use(_VERSIONED_STAND_IN)
     newer = service.ensure(isolated | {"STAND_IN_VERSION": "99.0"})
     again = service.ensure(isolated)
     assert (again.started, again.pid, again.url) == (False, newer.pid, newer.url) and len(children) == 1
+
+
+def test_a_service_only_looked_for_is_neither_started_nor_stopped(isolated, stand_in):
+    # start=False: for a command that does not know the settings to start one with.
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    assert service.ensure(isolated, any_settings=True, start=False) is None and children == []
+    old = service.ensure(isolated | {"STAND_IN_VERSION": "2.6.0", "CPERSONA_MAX_MEMORIES": "7"})
+    # An earlier version's is used as it is: stopped, nothing would take its place.
+    found = service.ensure(isolated, any_settings=True, start=False)
+    assert (found.started, found.pid, found.url) == (False, old.pid, old.url)
+    assert len(children) == 1 and children[0].alive()
 
 
 def test_an_older_service_that_does_not_stop_gets_no_second_beside_it(isolated, stand_in, monkeypatch):
@@ -1837,6 +1861,17 @@ def test_an_older_service_that_does_not_stop_gets_no_second_beside_it(isolated, 
         service.ensure(isolated, patient=False)
     # Once to find that a service runs, once to see whether it has ended: no wait.
     assert looks.count(old.key) == 2
+    assert len(children) == 1 and children[0].alive()
+
+
+def test_a_2_7_0a1_service_of_the_store_is_left_running_when_none_is_to_be_started(isolated, stand_in, monkeypatch):
+    use, children = stand_in
+    use(_VERSIONED_STAND_IN)
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 5.0)
+    legacy = _start_2_7_0a1(isolated)
+    # It cannot prove itself, so it is not used; it is not stopped either.
+    assert service.ensure(isolated, any_settings=True, start=False) is None
+    assert service._liveness_held(legacy) and os.path.exists(service._info_path(legacy))
     assert len(children) == 1 and children[0].alive()
 
 
@@ -2467,6 +2502,18 @@ def test_a_service_of_a_version_that_cannot_prove_itself_is_asked_to_stop(isolat
     assert [request[:2] for request in old.requests] == [("POST", "/api/v1/stop")]
     assert old.requests[0][2]["Authorization"] == "Bearer old-token"
     assert len(no_spawn) == 1
+
+
+def test_a_service_that_cannot_prove_itself_is_sent_nothing_when_none_is_to_be_started(isolated, no_spawn, monkeypatch, alive):
+    monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 0.3)
+    alive()
+    old = _Listener({"stopping": True}, token=None)
+    try:
+        _record(isolated, old.port, token="old-token", proves=False)
+        assert service.ensure(isolated, any_settings=True, start=False) is None
+    finally:
+        old.close()
+    assert old.requests == [] and no_spawn == []
 
 
 def test_a_service_of_a_version_that_cannot_prove_itself_and_does_not_stop_gets_no_second(isolated, no_spawn, monkeypatch, alive):
