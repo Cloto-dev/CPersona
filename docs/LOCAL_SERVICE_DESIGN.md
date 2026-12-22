@@ -265,7 +265,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 | Route | Answers |
 |---|---|
 | `overview` | what the store holds and when it was written, with the latest memories and the ones recalled most |
-| `state` | what the store says about itself: the records a vector search cannot reach, the files beside it, the calibration it keeps |
+| `state` | what the store says about itself: the records a vector search cannot reach, the records with a vector under each model label (`by_model`), the records with blocks and nodes (`derived`), the files beside it and the state of each index file (`indexes`), the calibration it keeps |
 | `tree`, `memories`, `memory` | one folder's children (`path`, a JSON list of folder names), the memories of a folder or a search (`q`, `path`, `month`, `limit`, `offset`), one memory (`id`) |
 | `search` | the full-text search (`q`, `case`, `sort`, `limit`, `offset`) |
 | `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) with the newest 500 entities it mentions and how many there are, or the rest of them (`id`, `part=entities`, `offset`) |
@@ -289,9 +289,30 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   a mention, relation or neighbour). On an HTTP server the caller is the client
   its token or OAuth grant names; on the local service it is the reserved `local`
   principal, as for its tools, and a table with no row for it grants it nothing
-  (`403`). `health` answers only a caller who reads every agent. A per-subject
+  (`403`). `health` answers only a caller who reads every agent, and so do the
+  `files` and `indexes` of `state`: the files hold every agent's records. A per-subject
   connection reads nothing yet (`403`). Only the local service's unnarrowed owner
   is told where the store is on disk, in an error or a failed health check.
+- **The vectors in `state`**: each label in `by_model` (memories and episodes) and
+  in `derived` (blocks and nodes) is judged against the model embedding now:
+  `current`, `legacy` (another label still accepted: the one this deployment
+  wrote before it could ask the embedding server), `mismatched`, or `unknown`
+  while the answering process does not know what embeds: over HTTP it learns that
+  only from the embedding server's fingerprint, which a dashboard serving itself
+  without a service never asks for. An empty label is `legacy` on every memory and
+  episode, as those stored before labels existed have none. It is `legacy` too
+  on a block only over HTTP with no model configured, and never on a node, whose
+  builder has always had a name to write. The labels are counted in one pass over
+  each table that reads every memory, episode and node vector, so `state` is
+  computed a few at a time, as `overview` is, and answers `429` when it waits too
+  long for a turn.
+  `indexes` lists the contiguous files of memories and episodes, the coarse
+  file and the block file, each with its state as `check_health` judges it
+  (`ok`, `absent`, `unusable`, `dimension_drift`, `log_refused`, `tail_grown`,
+  `behind`, or `disabled` when no setting of the answering process reads it),
+  its size, its rows, and the rows every query reads from the store instead
+  (`rows_read_exactly`) or the block writes since the build (`changes_since_build`).
+  Only each file's header and size are read.
 - **The dashboard's link**: beside the reads, `POST /api/v1/dashboard/link` gives
   the caller a one-time link to the dashboard, on the local service (for
   `cpersona dashboard`) and, with the remote dashboard on, on an HTTP server (for
@@ -479,7 +500,7 @@ setting the variable in every client's entry.
   says anything else changes nothing (`400`). An HTTP server's list is its
   operator's setting, so there the route only reads (`405`). A store with a
   choice is not given the daily notice that it can switch, and neither is a
-  connection that was shown the default list before the choice was cleared. Each
+  connection whose list that choice decided, after the choice is cleared. Each
   choice written leaves one line in the server's log, with the choice it
   replaced.
 - **It reaches the next connection**: the server declares no `listChanged` and

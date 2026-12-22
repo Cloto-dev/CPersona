@@ -23,6 +23,7 @@ import os
 import re
 import sqlite3
 from datetime import datetime, timezone
+from operator import itemgetter
 from pathlib import Path
 
 from cpersona.config import MAX_PROFILE_LENGTH
@@ -239,23 +240,255 @@ def _calibration(db_path: str, scope) -> dict | None:
     return out
 
 
+#: The index files ``state`` describes, in the order it lists them: the name it
+#: gives each, the table its rows come from, and the file's suffix beside the store.
+#: ``INDEX_FILES`` above keeps its three keys: the page that shows them labels
+#: each key it knows and has no label for a fourth.
+INDEXES = (
+    ("memories_vecindex", "memories", ".memories.vecindex"),
+    ("episodes_vecindex", "episodes", ".episodes.vecindex"),
+    ("memories_coarseindex", "memories", ".memories.coarseindex"),
+    ("blocks_index", "record_blocks", ".blocks.blockindex"),
+)
+
+
+def _by_count(counts: dict[str, int], status, key: str = "count") -> list[dict]:
+    """Labels with their counts, most first, each with what ``status`` says of it."""
+    return [
+        {"label": label, key: n, "status": status(label)}
+        for label, n in sorted(sorted(counts.items()), key=itemgetter(1), reverse=True)
+    ]
+
+
+def _record_label_status():
+    """How a memory's or episode's label compares with the model embedding now.
+
+    ``current``: the label new vectors are written with. ``legacy``: another label
+    a vector may carry and still be compared (none, from before labels existed, or
+    the one this deployment wrote before it could ask the backend). ``mismatched``:
+    written under another model. ``unknown``: this process does not know what
+    embeds now (it has not learned the backend's fingerprint, as a dashboard run on
+    its own never does), so no label is judged, as the server judges none then.
+    """
+    from cpersona import generation
+
+    accepted = generation.accepted_labels()
+    current = generation.record_keys()[0]
+
+    def status(label: str) -> str:
+        if accepted is None:
+            return "unknown"
+        if label == current:
+            return "current"
+        return "legacy" if label in accepted else "mismatched"
+
+    return status
+
+
+def _derived_label_status(keys: tuple[str, str]):
+    """How a block's or node's label compares with the two keys its builder accepts.
+
+    ``unknown`` on the same condition as a memory's label: while this process does
+    not know what embeds now, the keys it holds are the configured ones a builder
+    uses only until it has asked the backend, so a block made under the backend's
+    fingerprint would read as another model's when nothing says it is.
+    """
+    from cpersona import generation
+
+    known = generation.current_identity() is not None
+
+    def status(label: str) -> str:
+        if not known:
+            return "unknown"
+        if label == keys[0]:
+            return "current"
+        return "legacy" if label == keys[1] else "mismatched"
+
+    return status
+
+
+def _derived(conn: sqlite3.Connection, total_records: int) -> dict:
+    """How many records have blocks and nodes, and under which labels.
+
+    A record is counted once per label its rows carry. Blocks are made only for a
+    record that divides into more than one, and nodes only for one longer than the
+    embedding window, so neither is expected of every record.
+    """
+    from cpersona import generation
+
+    out: dict = {"total_records": total_records}
+    for key, table, keys in (
+        ("blocks", "record_blocks", generation.block_keys()),
+        ("nodes", "record_nodes", generation.node_keys()),
+    ):
+        if not _has_table(conn, table):
+            out[key] = {f"total_with_{key}": 0, "by_model": []}
+            continue
+        (records,) = conn.execute(f"SELECT count(*) FROM (SELECT DISTINCT parent_kind, parent_id FROM {table})").fetchone()
+        counts = dict(
+            conn.execute(
+                "SELECT embedding_model, count(*) FROM"
+                f" (SELECT DISTINCT parent_kind, parent_id, embedding_model FROM {table}) GROUP BY embedding_model"
+            ).fetchall()
+        )
+        out[key] = {f"total_with_{key}": records, "by_model": _by_count(counts, _derived_label_status(keys), "records")}
+    return out
+
+
+def _vector_file(conn: sqlite3.Connection, entry: dict, index, table: str, widths: set[int]) -> None:
+    """The state of a contiguous or coarse index file that loaded, as the health check judges it."""
+    from cpersona import checks, vector_index
+    from cpersona.isolation import isolation_where
+
+    entry.update(rows=index.count, dim=index.dim)
+    if widths and widths != {index.dim * 4}:
+        entry["status"] = "dimension_drift"
+        return
+    try:
+        rows = conn.execute(vector_index._changes_statement(), vector_index.changes_params(index, table)).fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    changed, refusal = vector_index.judge_changes(rows, index)
+    if changed is None:
+        entry.update(status="log_refused", reason=vector_index.LOG_REFUSALS[refusal])
+        return
+    # ``main.``: the file holds every agent's rows, so they are counted in the table
+    # rather than through a viewer's narrowing, which would make SQLite walk every
+    # row of the agents it names instead of the few past the watermark.
+    sql, params = vector_index.read_exactly_statement(index, f"main.{table}", isolation_where(agent_id=None), changed)
+    (read,) = conn.execute(sql, params).fetchone()
+    grown = index.count and read > index.count * checks.INDEX_TAIL_RATIO
+    entry.update(status="tail_grown" if grown else "ok", rows_read_exactly=read)
+
+
+def _block_file(conn: sqlite3.Connection, entry: dict, index) -> None:
+    """The state of the block index file that loaded, as the health check judges it."""
+    from cpersona import block_index
+
+    entry["rows"] = index.count
+    try:
+        clock = conn.execute(block_index.CLOCK_STATEMENT).fetchone()
+    except sqlite3.OperationalError:
+        clock = None
+    if clock is None:
+        entry["status"] = "behind"
+        return
+    clock = tuple(clock)
+    (cookie,) = conn.execute("PRAGMA schema_version").fetchone()
+    current = block_index._current(index, clock) and cookie == index.schema_cookie
+    entry.update(status="ok" if current else "behind", changes_since_build=max(0, clock[2] - index.built_seq))
+
+
+def _indexes(conn: sqlite3.Connection, db_path: str, widths: dict[str, set[int]]) -> list[dict]:
+    """The four index files beside the store: whether recall can read each, its
+    size, the rows it holds, and how far behind the store it is.
+
+    The states are the health check's (``checks.check_vector_index``,
+    ``check_coarse_index``, ``check_block_index``): ``absent``, ``unusable``,
+    ``dimension_drift``, ``log_refused``, ``tail_grown`` and ``ok`` for the
+    contiguous and coarse files, ``absent``, ``unusable``, ``behind`` and ``ok``
+    for the block file, and ``disabled`` for a file no setting of this process
+    reads. ``widths`` are the vector widths each table holds, in bytes.
+
+    Each file's header and size are read, and none of its rows: a state needs no
+    more, and the loaders' caches, which keep a whole file resident for as long
+    as the process runs (in memory, on Windows), are left to the readers that
+    search it.
+    """
+    from cpersona import block_index, checks, coarse_index, vector_index
+
+    loaders = {
+        "memories_vecindex": lambda path: vector_index.load_index("memories", path, arrays=False),
+        "episodes_vecindex": lambda path: vector_index.load_index("episodes", path, arrays=False),
+        "memories_coarseindex": lambda path: coarse_index.load_coarse_index("memories", path, arrays=False),
+        "blocks_index": lambda path: block_index.load_block_index(path, arrays=False),
+    }
+    disabled = {"memories_coarseindex": not coarse_index.enabled(), "blocks_index": not block_index.enabled()}
+    out = []
+    for name, table, suffix in INDEXES:
+        path = db_path + suffix
+        entry = {
+            "name": name, "table": table, "status": "absent", "bytes": _size(path), "rows": None, "dim": None,
+            "rows_read_exactly": None, "changes_since_build": None, "reason": None,
+        }
+        out.append(entry)
+        if disabled.get(name):
+            entry["status"] = "disabled"
+            continue
+        try:
+            index = loaders[name](path)
+        except Exception as exc:
+            # Any failure to read one file is that file's state, as recall falls
+            # back to the scan on any of them: a header that parses but lacks a
+            # field raises KeyError, and it must not take the whole state down.
+            # The message names the file by its path, which is not a remote viewer's
+            # to see, and an OS error spells a Windows path with every backslash
+            # doubled; both spellings are cut to the file's own name, which says
+            # which file it is.
+            said = str(exc) if isinstance(exc, (vector_index.IndexUnusable, OSError)) else f"{path}: {exc!r}"
+            entry.update(status="unusable", reason=checks.without_host_path(said, path))
+            continue
+        if index is None:
+            continue
+        if isinstance(index, block_index.BlockIndex):
+            _block_file(conn, entry, index)
+        else:
+            _vector_file(conn, entry, index, table, widths[table])
+    return out
+
+
 def state(conn: sqlite3.Connection, db_path: str, scope=None) -> dict:
     """What the store says about itself, read without the server: the records a
-    vector search cannot reach (no embedding), the files beside it, and the
-    calibration it keeps. The counts follow the viewer's narrowing; the files, which
-    describe every agent's records at once, are shown only to a viewer who reads
-    every agent."""
+    vector search cannot reach (no embedding), the labels of the models their
+    vectors came from, the records with blocks and nodes, the files beside it and
+    the state of each index file, and the calibration it keeps. The counts follow
+    the viewer's narrowing; the files and index files, which describe every agent's
+    records at once, are shown only to a viewer who reads every agent.
 
-    def missing(table: str) -> dict:
-        total, without = conn.execute(f"SELECT count(*), count(*) - count(embedding) FROM {table}").fetchone()
+    What each query costs on a large store: the totals are read from indexes (the
+    smallest index for the count, the partial index of rows without a vector for
+    the rest). The labels need one pass over each table, and it is the one pass
+    this reads every row in: no index holds the label, and a row's label is stored
+    after its vector, so the pass reaches it through the pages the vector spans.
+    The blocks and nodes each take one pass over their table, through its primary
+    key, which holds no label: the blocks' rows are small, but a node's label too
+    is stored after its vector, so the nodes' pass reads every node's vector.
+    These passes are why the route is one of the dashboard's heavy requests
+    (``web.HEAVY_ROUTES``). An index file's state reads its header and the few
+    rows past its watermark.
+    """
+    widths: dict[str, set[int]] = {}
+
+    def records(table: str) -> dict:
+        total, without = conn.execute(
+            f"SELECT (SELECT count(*) FROM {table}), (SELECT count(*) FROM {table} WHERE embedding IS NULL)"
+        ).fetchone()
         return {"total": total, "without_embedding": without}
 
+    def labels(table: str) -> list[dict]:
+        # LIMIT -1 keeps SQLite from merging the inner query into the grouping;
+        # merged, the sorter is handed each row's vector, to take its length after
+        # sorting. Apart, it holds the label and the width, and the width is read
+        # from the row's header without loading the vector.
+        rows = conn.execute(
+            "SELECT embedding_model, width, count(*) FROM (SELECT embedding_model, length(embedding) AS width"
+            f" FROM {table} WHERE embedding IS NOT NULL LIMIT -1) GROUP BY 1, 2"
+        ).fetchall()
+        counts: dict[str, int] = {}
+        widths[table] = set()
+        for label, width, n in rows:
+            counts[label] = counts.get(label, 0) + n
+            widths[table].add(width)
+        return _by_count(counts, _record_label_status())
+
     out = {
-        "memories": missing("memories"),
-        "episodes": missing("episodes"),
-        "schema": conn.execute("SELECT max(version) FROM schema_version").fetchone()[0],
-        "calibration": _calibration(db_path, scope),
+        "memories": records("memories"),
+        "episodes": records("episodes"),
+        "by_model": {"memories": labels("memories"), "episodes": labels("episodes")},
     }
+    out["derived"] = _derived(conn, out["memories"]["total"] + out["episodes"]["total"])
+    (out["schema"],) = conn.execute("SELECT max(version) FROM schema_version").fetchone()
+    out["calibration"] = _calibration(db_path, scope)
     if scope is None or scope.everything:
         written = [os.path.getmtime(p) for p in (db_path, db_path + "-wal") if os.path.exists(p)]
         out["files"] = {
@@ -264,6 +497,9 @@ def state(conn: sqlite3.Connection, db_path: str, scope=None) -> dict:
             "last_write": datetime.fromtimestamp(max(written), timezone.utc).isoformat() if written else None,
             "indexes": {kind: _size(db_path + suffix) for kind, suffix in INDEX_FILES},
         }
+        # A viewer who reads every agent reads every row, so the widths their
+        # narrowed tables hold are the whole store's.
+        out["indexes"] = _indexes(conn, db_path, widths)
     return out
 
 

@@ -283,11 +283,23 @@ async def changed_since_build(db, index, table: str) -> tuple[np.ndarray | None,
     import sqlite3
 
     try:
-        rows = await db.execute_fetchall(
-            _changes_statement(), (index.built_seq, LOG_KINDS[table], MAX_CHANGED_IDS + 1)
-        )
+        rows = await db.execute_fetchall(_changes_statement(), changes_params(index, table))
     except sqlite3.OperationalError:
         return None, "no_log"
+    return judge_changes(rows, index)
+
+
+def changes_params(index, table: str) -> tuple:
+    """The parameters of `_changes_statement` for `index`, built over `table`."""
+    return (index.built_seq, LOG_KINDS[table], MAX_CHANGED_IDS + 1)
+
+
+def judge_changes(rows, index) -> tuple[np.ndarray | None, str]:
+    """What `changed_since_build` answers from the rows `_changes_statement` returned.
+
+    Apart from the query so that a reader on a plain ``sqlite3`` connection (the
+    dashboard's) judges a file by the same rules as the server does.
+    """
     if not rows:
         return None, "no_log"
     logging_on, generation, head, pruned_through, cookie = rows[0][:5]
@@ -832,13 +844,18 @@ def _maps_files() -> bool:
     return os.name != "nt"
 
 
-def load_index(table: str = "memories", path: str | None = None) -> VectorIndex | None:
+def load_index(table: str = "memories", path: str | None = None, *, arrays: bool = True) -> VectorIndex | None:
     """Map (or, on Windows, read) an index file, or return None when there is none.
 
     None means "no index", which is not an error — it is the ordinary state
     before the first build and after a deletion. A file that exists but does not
     hold together raises `IndexUnusable`: the difference matters because the
     second one is worth reporting and the first is not.
+
+    ``arrays=False`` reads the header and checks the file's size, and nothing
+    else: every array field is None. That is enough to say what state the file
+    is in, which is all a report needs, without mapping or (on Windows) reading
+    every row.
     """
     src = path or index_path(table)
     if not os.path.exists(src):
@@ -848,7 +865,7 @@ def load_index(table: str = "memories", path: str | None = None) -> VectorIndex 
     # when the move landed between two of them, pair this header's offsets and counts
     # with the other file's bytes -- and nothing would raise when that file is larger.
     with open(src, "rb") as fh:
-        return _load_open(fh, src)
+        return _load_open(fh, src, arrays)
 
 
 def _read_header(fh, src: str, magic: bytes = MAGIC) -> tuple[dict, int, int]:
@@ -873,16 +890,20 @@ def _read_header(fh, src: str, magic: bytes = MAGIC) -> tuple[dict, int, int]:
     return header, len(magic) + 4 + header_len, size
 
 
-def _array_reader(fh):
+def _array_reader(fh, arrays: bool):
     """`read(offset, dtype, shape)`: one array of the open file `fh`.
 
     Mapped (POSIX) or read into memory (Windows, see `_maps_files`), and from the
     handle either way: a mapping made from it outlives the handle, and a read
-    from it reads the file the header came from.
+    from it reads the file the header came from. With ``arrays`` false it reads
+    nothing and gives None, so a loader that only states a file's condition
+    cannot hand on an array that looks real.
     """
     mapped = _maps_files()
 
-    def read(offset: int, dtype: str, shape) -> np.ndarray:
+    def read(offset: int, dtype: str, shape) -> np.ndarray | None:
+        if not arrays:
+            return None
         if mapped:
             return np.memmap(fh, dtype=dtype, mode="r", offset=offset, shape=shape)
         items = int(np.prod(shape))
@@ -892,7 +913,7 @@ def _array_reader(fh):
     return read
 
 
-def _load_open(fh, src: str) -> VectorIndex:
+def _load_open(fh, src: str, arrays: bool) -> VectorIndex:
     header, base, size = _read_header(fh, src)
 
     if header.get("format") != FORMAT_VERSION:
@@ -916,7 +937,7 @@ def _load_open(fh, src: str) -> VectorIndex:
     # re-viewed: a view across a slice has to satisfy numpy's alignment rules for
     # the target dtype, and expressing the offsets here keeps the layout in the
     # code that reads it instead of in a chain of pointer arithmetic.
-    _map = _array_reader(fh)
+    _map = _array_reader(fh, arrays)
 
     off = base
     ids = _map(off, "<i8", (count,))
@@ -1026,15 +1047,24 @@ async def rows_read_exactly(db, index: VectorIndex, table: str, iso, changed=())
     ``changed`` is the fourth group (bug-514): the rows the change log says
     changed since the build (``changed_since_build``), read by id like the holes.
     """
+    ((count,),) = await db.execute_fetchall(*read_exactly_statement(index, table, iso, changed))
+    return int(count)
+
+
+def read_exactly_statement(index, table: str, iso, changed=()) -> tuple[str, tuple]:
+    """The statement `rows_read_exactly` runs, and its parameters.
+
+    Apart from the call so that a reader on a plain ``sqlite3`` connection (the
+    dashboard's) counts with the same predicate.
+    """
     holes_ids = tuple(index.excluded_ids) + tuple(index.unembedded_ids) + tuple(int(i) for i in changed)
     holes = " OR id IN (SELECT value FROM json_each(?))" if holes_ids else ""
     holes_params = (json.dumps([int(i) for i in holes_ids]),) if holes_ids else ()
-    rows = await db.execute_fetchall(
+    return (
         f"SELECT COUNT(*) FROM {table}"
         f" WHERE (id > ?{holes}) AND embedding IS NOT NULL{iso.and_clause}",
         (index.watermark, *holes_params, *iso.params),
     )
-    return int(rows[0][0])
 
 
 async def _status(table: str) -> dict:
