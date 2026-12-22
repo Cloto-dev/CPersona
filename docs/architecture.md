@@ -338,14 +338,15 @@ whose text changes while its vector is being computed is left for a later round.
 Each request carries a few texts and waits until no recall is waiting on the
 backend, so a recall does not queue behind it. While the backend does not answer it
 stops without failing, and tries again after a back-off (30 seconds, growing to
-5 minutes) or as soon as a recall reaches the backend. The texts of a failed request
-are sent again one at a time, so a record the backend refuses holds back no other.
-When only the last request or two of a sweep fail, which a refused record looks
-like too, it asks through each wait once and then waits for a recall: asking every
-5 minutes would keep an embedding server that stops when idle from stopping. Where
-memories keep no local
-vector (`CPERSONA_VECTOR_SEARCH_MODE=remote` with `CPERSONA_STORE_BLOB=false`) it
-fills episodes only.
+5 minutes) or as soon as a recall reaches the backend; a store that gets its vector
+does not end the wait. The texts of a failed request are sent again one at a time,
+and after two of those fail in a row the backend is asked for a fixed test text: if
+it answers, the records were refused, and they hold back no other. When only the
+last request or two of a sweep fail, which a refused record looks like too, it asks
+through each wait once and then waits for a recall: asking every 5 minutes would
+keep an embedding server that stops when idle from stopping. Where memories keep no
+local vector (`CPERSONA_VECTOR_SEARCH_MODE=remote` with `CPERSONA_STORE_BLOB=false`)
+it fills episodes only.
 
 The queue first existed for server-side episode summarisation, which was
 removed before v2.4.10; `archive_episode` still requires a pre-computed summary

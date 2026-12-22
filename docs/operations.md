@@ -144,8 +144,9 @@ the calling agent should be instructed to watch the first.
    When the run's own probe reaches the backend and gets a vector back, that
    answer outranks a fault latched earlier: a restarted backend reads as
    connected, and its NULL rows are re-embedded on the same run. A running
-   server also fills them by itself once the backend answers again, in the
-   background (the `backfill_vectors` queue task, see
+   server also fills them by itself once the backend is back, in the
+   background: at its next try, or when a recall reaches the backend (the
+   `backfill_vectors` queue task, see
    [Architecture](architecture.md#background-task-queue)).
 4. **Read `not_probed` for what it is.** `check_health(fix=false)` does not
    judge liveness. It can still contact the backend — the dimension check
