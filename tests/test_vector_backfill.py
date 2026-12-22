@@ -1585,6 +1585,28 @@ async def test_the_shutdown_leaves_nothing_the_next_start_reads(monkeypatch):
         assert delays == [3600.0], "the next start carried on the last one's back-off"
 
 
+@pytest.mark.asyncio
+async def test_a_sweep_the_next_start_carries_on_starts_the_back_off_from_its_first_wait(monkeypatch):
+    """Stopped with the sweep's row on the queue: the next start in this process queues no
+    new sweep, and carries this one on."""
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.01, 7200.0))
+    async with _Store() as store:
+        await _seed("mem", _texts(3))
+        client = _install(monkeypatch)
+        client.down = True
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        await _settle()  # the first wait, after which the row is back on the queue
+        assert [p["trigger"] for p in await store.sweeps()] == ["retry"]
+
+        vector_backfill.stop()  # the server's shutdown, then the next start in this process
+        delays = []
+        monkeypatch.setattr(vector_backfill, "_schedule_resume", lambda delay, _trigger: delays.append(delay))
+        assert await vector_backfill.queue_vector_backfill("startup") is False
+        await store.drain()
+        assert delays == [0.01], "the next start carried on the last one's back-off"
+
+
 def test_a_repair_meets_the_sweep_on_a_second_event_loop_as_on_the_first():
     """A host that runs the server on one event loop after another, in one process."""
 

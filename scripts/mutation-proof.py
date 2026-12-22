@@ -7721,7 +7721,7 @@ MUTATIONS += [
         find="    _cancel_resume()\n    _backoff_step = 0\n",
         replace="    _cancel_resume()\n",
         breaks="the next start in the same process waits as long as the last one's back-off had reached",
-        expect="test_vector_backfill.py::test_the_shutdown_leaves_nothing_the_next_start_reads",
+        expect="test_vector_backfill.py::test_a_sweep_the_next_start_carries_on_starts_the_back_off_from_its_first_wait",
     ),
     Mutation(
         id="M2235",
