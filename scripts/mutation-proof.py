@@ -17676,6 +17676,36 @@ MUTATIONS += [
         breaks="the health check and the store's state can disagree about whether the coarse file is read",
         expect="test_coarse_index_health.py::test_whether_a_setting_reads_the_file_is_the_rule_the_store_state_uses",
     ),
+    Mutation(
+        id="M2281",
+        tests=_STATE_VECTORS,
+        target="store state — a block's or node's label is judged wherever a memory's is, not only once a fingerprint is learned",
+        file="cpersona/dashboard/store.py",
+        find="    known = generation.current_identity() is not None\n",
+        replace="    known = generation.fingerprint() is not None\n",
+        breaks="a deployment whose transport names its model never learns a fingerprint, and its blocks and nodes read unknown for good",
+        expect="test_dashboard_state_vectors.py::test_a_transport_that_names_its_model_has_every_label_judged_without_a_fingerprint",
+    ),
+    Mutation(
+        id="M2282",
+        tests=_STATE_VECTORS,
+        target="store state — a block's label is compared with the keys the block builder writes",
+        file="cpersona/dashboard/store.py",
+        find='("blocks", "record_blocks", generation.block_keys()),',
+        replace='("blocks", "record_blocks", generation.node_keys()),',
+        breaks="with no model configured over HTTP, blocks written before labels could be asked for read as another model's",
+        expect="test_dashboard_state_vectors.py::test_an_empty_label_is_legacy_only_where_its_writer_wrote_one",
+    ),
+    Mutation(
+        id="M2283",
+        tests=_STATE_VECTORS,
+        target="store state — a node's label is compared with the keys the node builder writes",
+        file="cpersona/dashboard/store.py",
+        find='("nodes", "record_nodes", generation.node_keys()),',
+        replace='("nodes", "record_nodes", generation.block_keys()),',
+        breaks="with no model configured over HTTP, nodes written under the default name read as another model's",
+        expect="test_dashboard_state_vectors.py::test_an_empty_label_is_legacy_only_where_its_writer_wrote_one",
+    ),
 ]
 
 

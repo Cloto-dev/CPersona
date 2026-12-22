@@ -194,13 +194,14 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   - **Memory**: pictures computed for the page are cached per set of grants, so a
     server whose clients hold many different grants holds a cache for each.
   - **Load** (2.7.0b1): the requests that read or draw the whole of what a viewer
-    sees (the overview, the store's state, a search, a network picture, a map) are computed at most
+    sees (the overview, a search, a network picture, a map) are computed at most
     two at a time in the server, for every viewer together, as on the dashboard a
     machine opens for itself. One that finds no turn within 15 seconds is answered
     `429`; one asked again while the same viewer's identical request is being
     answered waits for that answer instead of computing its own. The server keeps
     up to 16 network pictures, and a picture pushes out only one that took no
-    longer to draw.
+    longer to draw. After 2.7.0b1, the store's state is one of these requests too:
+    it reads every vector's label.
 
 - **Which database**: the one `--db` names, else `CPERSONA_DB_PATH`, else the
   one a CPersona server opened last, as `~/.cpersona/stores.json` records it.

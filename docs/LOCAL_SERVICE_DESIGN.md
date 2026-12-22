@@ -294,14 +294,17 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   is told where the store is on disk, in an error or a failed health check.
 - **The vectors in `state`**: each label in `by_model` (memories and episodes) and
   in `derived` (blocks and nodes) is judged against the model embedding now:
-  `current`, `legacy` (another label recall still compares: none, from before
-  labels existed, or the model name this deployment wrote before it could ask
-  the embedding server), `mismatched`, or `unknown` while the answering process
-  does not know what embeds: over HTTP it learns that only from the embedding
-  server's fingerprint, which a dashboard serving itself without a service never
-  asks for. The labels are counted in one pass over each table that reads every
-  memory, episode and node vector, so `state` is computed a few at a time, as
-  `overview` is, and answers `429` when it waits too long for a turn.
+  `current`, `legacy` (another label still accepted: the one this deployment
+  wrote before it could ask the embedding server), `mismatched`, or `unknown`
+  while the answering process does not know what embeds: over HTTP it learns that
+  only from the embedding server's fingerprint, which a dashboard serving itself
+  without a service never asks for. An empty label is `legacy` on every memory and
+  episode, as those stored before labels existed have none. It is `legacy` too
+  on a block only over HTTP with no model configured, and never on a node, whose
+  builder has always had a name to write. The labels are counted in one pass over
+  each table that reads every memory, episode and node vector, so `state` is
+  computed a few at a time, as `overview` is, and answers `429` when it waits too
+  long for a turn.
   `indexes` lists the contiguous files of memories and episodes, the coarse
   file and the block file, each with its state as `check_health` judges it
   (`ok`, `absent`, `unusable`, `dimension_drift`, `log_refused`, `tail_grown`,

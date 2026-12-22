@@ -23,9 +23,11 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -39,6 +41,7 @@ FP = "1:" + "a" * 64
 OTHER = "1:" + "b" * 64
 LEGACY = "legacy-model"
 DIM = 8
+DOCS = Path(__file__).resolve().parents[1] / "docs"
 INDEX_NAMES = ["memories_vecindex", "episodes_vecindex", "memories_coarseindex", "blocks_index"]
 
 
@@ -147,6 +150,11 @@ def _label(label, n, status, key="count"):
     return {"label": label, key: n, "status": status}
 
 
+def _doc(page: str) -> str:
+    """A documentation page with its line breaks read as spaces."""
+    return re.sub(r"\s+", " ", (DOCS / page).read_text(encoding="utf-8"))
+
+
 # ---- Model labels
 
 
@@ -244,6 +252,61 @@ async def test_blocks_and_nodes_are_counted_once_per_record_and_label(setup, tmp
             gone = "nodes" if kept == "blocks" else "blocks"
             assert derived[gone] == {f"total_with_{gone}": 0, "by_model": []}
             assert derived[kept][f"total_with_{kept}"] == total
+
+
+async def _one_record_per_label(db, labels) -> None:
+    """A memory, a block and a node under each label, each on a record of its own."""
+    for seed, label in enumerate(labels):
+        record = await _memory(db, label=label, seed=seed)
+        await _blocks(db, "mem", record, [label])
+        await _nodes(db, "mem", record, [label])
+
+
+def _statuses(out: dict) -> dict[str, dict[str, str]]:
+    lists = {"memories": out["by_model"]["memories"], **{k: out["derived"][k]["by_model"] for k in ("blocks", "nodes")}}
+    return {name: {row["label"]: row["status"] for row in rows} for name, rows in lists.items()}
+
+
+@pytest.mark.asyncio
+async def test_a_transport_that_names_its_model_has_every_label_judged_without_a_fingerprint(setup, monkeypatch):
+    # The api transport sends its model with every request, so the model is known and
+    # no fingerprint is ever learned: "unknown" there would never go away.
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "api")
+    async with _database() as db:
+        await _one_record_per_label(db, (LEGACY, "", OTHER))
+        assert generation.fingerprint() is None
+        assert _statuses(_state()) == {
+            "memories": {LEGACY: "current", "": "legacy", OTHER: "mismatched"},
+            "blocks": {LEGACY: "current", "": "mismatched", OTHER: "mismatched"},
+            "nodes": {LEGACY: "current", "": "mismatched", OTHER: "mismatched"},
+        }
+
+
+@pytest.mark.asyncio
+async def test_an_empty_label_is_legacy_only_where_its_writer_wrote_one(setup, monkeypatch):
+    # Over HTTP with no model configured, blocks were written with no label and nodes
+    # with the default name, so each accepts what the other calls another model's.
+    monkeypatch.setattr(config, "EMBEDDING_MODEL_CONFIGURED", False)
+    async with _database() as db:
+        await _one_record_per_label(db, (FP, "", LEGACY))
+        await generation.refresh(_Named())
+        assert _statuses(_state()) == {
+            "memories": {FP: "current", "": "legacy", LEGACY: "mismatched"},
+            "blocks": {FP: "current", "": "legacy", LEGACY: "mismatched"},
+            "nodes": {FP: "current", "": "mismatched", LEGACY: "legacy"},
+        }
+        # With one configured, blocks were written with it, and an empty label is neither's.
+        monkeypatch.setattr(config, "EMBEDDING_MODEL_CONFIGURED", True)
+        assert _statuses(_state()) == {
+            "memories": {FP: "current", "": "legacy", LEGACY: "legacy"},
+            "blocks": {FP: "current", "": "mismatched", LEGACY: "legacy"},
+            "nodes": {FP: "current", "": "mismatched", LEGACY: "legacy"},
+        }
+
+    # The design doc tells a reader the same.
+    doc = _doc("LOCAL_SERVICE_DESIGN.md")
+    assert "An empty label is `legacy` on every memory and episode" in doc
+    assert "on a block only over HTTP with no model configured, and never on a node" in doc
 
 
 # ---- Who sees what
@@ -523,6 +586,17 @@ def test_the_state_is_computed_few_at_a_time_as_the_other_heavy_requests_are(mon
 
     monkeypatch.setattr(web, "_heavy_turns", NoTurn())
     assert web.answer(str(tmp_path / "none.db"), "/api/state", {}, "none.db")[0] == 429
+
+
+def test_the_dashboard_page_dates_the_states_turn_after_the_release_that_lacks_it():
+    # 2.7.0b1 answers the state without a turn, so the list the page dates to that
+    # release must not name it, and the page must still say it waits for one since.
+    dated, since = re.search(r"\*\*Load\*\* \(2\.7\.0b1\): (.*?) are computed (.*?) - \*\*", _doc("dashboard.md")).groups()
+    in_b1 = {"the overview": "/api/overview", "a search": "/api/search", "a network picture": "/api/graph", "a map": "/api/map"}
+    listed = re.search(r"\((.*)\)", dated).group(1).split(", ")
+    assert listed == list(in_b1)
+    assert web.HEAVY_ROUTES - set(in_b1.values()) == {"/api/state"}
+    assert "After 2.7.0b1, the store's state is one of these requests too" in since
 
 
 @pytest.mark.asyncio
