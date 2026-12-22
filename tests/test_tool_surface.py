@@ -805,6 +805,37 @@ def test_a_choice_that_cannot_take_the_lock_is_not_written(unset, monkeypatch):
     assert tool_surface.decision() == ("full", "store_age")
 
 
+def test_a_choice_that_was_not_written_leaves_what_was_known_of_the_store(unset, monkeypatch):
+    tool_surface.store_was_created()
+    _in_use(unset)  # a new store that has filled up: still new
+    before = _record_on_disk()
+
+    def refused(fd):
+        raise OSError("the lock could not be taken")
+
+    monkeypatch.setattr(fileperms, "lock_file", refused)
+    assert tool_surface.choose("full") is False
+    monkeypatch.undo()
+    monkeypatch.setattr(config, "TOOL_SURFACE", "")
+    monkeypatch.setattr(config, "DB_PATH", str(unset))
+    assert tool_surface.decision() == ("default", "store_age")
+    assert _record_on_disk() == before
+
+
+def test_a_record_that_cannot_be_replaced_is_reported_and_left_as_it_was(unset, monkeypatch):
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"
+    before = _record_on_disk()
+
+    def no_room(path, tag=".tmp"):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(fileperms, "temp_beside", no_room)
+    assert tool_surface.choose("default") is False
+    assert _record_on_disk() == before
+    assert tool_surface.decision() == ("full", "store_age")
+
+
 @pytest.mark.asyncio
 async def test_a_connection_keeps_the_list_it_was_shown_first(unset):
     from cpersona import session
@@ -980,7 +1011,7 @@ async def test_with_an_access_table_only_the_owner_chooses(api):
     local = _apps()["local"]
     refused = await _ask(local, "POST", {"choice": "default"})
     assert refused.status_code == 403
-    assert refused.json()["error"] == "Only the store's owner chooses its tool list."
+    assert refused.json() == {"ok": False, "error": "Only the store's owner chooses its tool list."}
     assert tool_surface.store_choice() == ""
     # The local principal still reads it, as it reads the rest of the API.
     assert (await _ask(local)).json()["surface"] == "full"
