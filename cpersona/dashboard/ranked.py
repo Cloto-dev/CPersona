@@ -53,14 +53,15 @@ exist get the same answer.
 
 Load (``Turns``): each search runs one recall per agent on the server's own
 connections, which an AI's recall reads through too. So one ranked search runs at
-a time in an app, and one that finds no turn within ``web.HEAVY_WAIT_SECONDS`` is
-refused (429). For each caller (one client, and one person when a provider's
-token named who signed in with it; ``caller_of``) only the newest request counts:
-a client sends a search after each pause in typing and cannot take one back, so a
-caller's older request still waiting is answered at once as replaced (409), and
-one running starts no further agent's recall and is answered the same way. No
-agent's recall starts once ``BUDGET_SECONDS`` have passed since the first began,
-and ``agents.searched`` below ``agents.readable`` then says the answer is partial.
+a time in an app, the turns go in the order the requests came, and one that finds
+no turn within ``web.HEAVY_WAIT_SECONDS`` is refused (429). For each caller (one
+client, and one person when a provider's token named who signed in with it;
+``caller_of``) only the newest request counts: a client sends a search after each
+pause in typing and cannot take one back, so a caller's older request still
+waiting is answered at once as replaced (409), and one running starts no further
+agent's recall and is answered the same way. No agent's recall
+starts once ``BUDGET_SECONDS`` have passed since the first began, and
+``agents.searched`` below ``agents.readable`` then says the answer is partial.
 """
 
 import asyncio
@@ -126,18 +127,22 @@ def caller_of(reach: Scope) -> tuple[str, str, str, str]:
 
 
 class Turns:
-    """Which ranked search an app computes now: one at a time, and for each caller
-    only the newest. See the module's docstring for why."""
+    """Which ranked search an app computes now: one at a time, in the order the
+    requests came, and for each caller only the newest. See the module's docstring
+    for why."""
 
     def __init__(self) -> None:
         self._busy = False
         self._issued = 0
-        # caller -> the ticket of its newest request still being answered
+        # caller -> the ticket of its newest request still being answered. Tickets
+        # are issued in the order requests come, and every request still waiting
+        # for the turn is here, so the lowest ticket here is the next turn's.
         self._newest: dict[object, int] = {}
         self._waiting: list[asyncio.Future] = []
 
     def _wake(self) -> None:
-        """Wake every request waiting for a turn, in the order they began to wait."""
+        """Wake every request waiting for a turn, to look again whether it was
+        replaced or the turn is now its own."""
         waiting, self._waiting = self._waiting, []
         for woken in waiting:
             if not woken.done():
@@ -157,23 +162,34 @@ class Turns:
         def current() -> bool:
             return self._newest.get(caller) == ticket
 
+        def mine() -> bool:
+            # The turn is free and no request that came earlier still waits for it,
+            # so a caller that keeps typing does not pass one that asked before.
+            return not self._busy and min(self._newest.values()) == ticket
+
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait
         try:
-            while self._busy and current() and loop.time() < deadline:
+            while current() and not mine() and loop.time() < deadline:
                 woken = loop.create_future()
                 self._waiting.append(woken)
+                # Woken by a change of turn, else when its time is up. Awaited directly:
+                # before Python 3.12, wait_for returns rather than raising when the
+                # request is given up on just after it was woken.
+                timer = loop.call_at(deadline, lambda w=woken: w.done() or w.set_result(None))
                 try:
-                    await asyncio.wait_for(woken, deadline - loop.time())
-                except TimeoutError:
-                    pass
+                    await woken
+                finally:
+                    timer.cancel()
         except BaseException:
             if current():
                 del self._newest[caller]
+                # It may have been the next turn's: the others look again.
+                self._wake()
             raise
         if not current():
             return 409, _err(REPLACED)
-        if self._busy:
+        if not mine():
             del self._newest[caller]
             return 429, _err(BUSY)
         self._busy = True

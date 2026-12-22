@@ -15,6 +15,7 @@ import json
 import os
 import sqlite3
 import types
+from collections.abc import Callable
 
 import pytest
 import pytest_asyncio
@@ -756,6 +757,30 @@ async def test_people_signed_in_with_one_client_are_each_their_own_caller(db, mo
 
 
 @pytest.mark.asyncio
+async def test_turns_go_in_the_order_the_requests_came(db, monkeypatch):
+    # A caller that keeps typing does not take the turn of another caller who asked
+    # before its newest request came.
+    await _store(AGENT, CORPUS[:1])
+    await _store(OTHER, CORPUS[1:2])
+    _clients(x={"*": acl.PERM_READ}, y={"*": acl.PERM_READ})
+    turns = _turns(monkeypatch)
+    recalls = _stub(monkeypatch, Recalls(hold="x1"))
+    apps, _ = _apps()
+    app, remote_turns = apps["remote"], turns[1]
+    x1 = asyncio.create_task(_ranked(app, token="tok-x", q="x1"))
+    await asyncio.wait_for(recalls.held.wait(), 10)
+    y = asyncio.create_task(_ranked(app, token="tok-y", q="y"))
+    await _until(lambda: len(remote_turns._waiting) == 1)
+    x2 = asyncio.create_task(_ranked(app, token="tok-x", q="x2"))
+    await _until(lambda: len(remote_turns._waiting) == 2)
+    recalls.release.set()
+    assert (await asyncio.wait_for(x1, 10)).status_code == 409
+    assert (await asyncio.wait_for(y, 10)).status_code == 200
+    assert (await asyncio.wait_for(x2, 10)).status_code == 200
+    assert [q for _a, q, _n in recalls.asked] == ["x1", "y", "y", "x2", "x2"]
+
+
+@pytest.mark.asyncio
 async def test_a_search_that_finds_no_turn_in_time_is_refused(db, monkeypatch):
     await _store(AGENT, CORPUS[:1])
     _clients(v={"*": acl.PERM_READ}, w={"*": acl.PERM_READ})
@@ -809,6 +834,76 @@ def test_the_agents_vector_states_make_one():
     assert ranked._vector(["unavailable"]) == "unavailable"
     # A client set or taken away between two agents' recalls: none of them had a vector.
     assert ranked._vector(["off", "unavailable"]) == "unavailable"
+
+
+async def _turn_freed(turns: ranked.Turns, then: Callable[[], object]) -> asyncio.Task:
+    """A request of caller x that holds the turn until it is let go and, the moment
+    it has let the turn go, does ``then`` before any waiting request has run."""
+    release = asyncio.Event()
+
+    async def holding(_current):
+        await release.wait()
+        return 200, {}
+
+    async def run_then():
+        answered = await turns.run("x", holding, 10)
+        then()
+        return answered
+
+    task = asyncio.create_task(run_then())
+    await _until(lambda: turns._busy)
+    task.release = release
+    return task
+
+
+async def _answered(_current):
+    return 200, {"ran": True}
+
+
+@pytest.mark.asyncio
+async def test_a_request_given_up_on_as_its_turn_came_hands_the_turn_on():
+    turns = ranked.Turns()
+    waiting: dict[str, asyncio.Task] = {}
+    x = await _turn_freed(turns, lambda: waiting["y"].cancel())
+    waiting["y"] = asyncio.create_task(turns.run("y", _answered, 30))
+    await _until(lambda: len(turns._waiting) == 1)
+    # z's arrival wakes y, which waits again behind z: when the turn is freed z
+    # looks first, and y, whose turn it is, is given up on before it looks.
+    waiting["z"] = asyncio.create_task(turns.run("z", _answered, 30))
+    await _until(lambda: len(turns._waiting) == 2)
+    x.release.set()
+    assert await asyncio.wait_for(x, 10) == (200, {})
+    with contextlib.suppress(asyncio.CancelledError):
+        await waiting["y"]
+    assert waiting["y"].cancelled()
+    # z takes the turn now, not when its 30 seconds are up.
+    assert await asyncio.wait_for(waiting["z"], 5) == (200, {"ran": True})
+    assert turns._newest == {} and not turns._busy
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_came_later_does_not_take_a_free_turn_at_its_deadline():
+    turns = ranked.Turns()
+    late: list[tuple] = []
+
+    def arrives_with_no_time_to_wait():
+        # Run up to its answer at once, before y (which came earlier and was just
+        # woken) has taken the free turn.
+        request = turns.run("z", _answered, 0)
+        try:
+            request.send(None)
+        except StopIteration as answered:
+            late.append(answered.value)
+        else:
+            raise AssertionError("a request with no time to wait waited")
+
+    x = await _turn_freed(turns, arrives_with_no_time_to_wait)
+    y = asyncio.create_task(turns.run("y", _answered, 10))
+    await _until(lambda: len(turns._waiting) == 1)
+    x.release.set()
+    await asyncio.wait_for(x, 10)
+    assert late == [(429, {"ok": False, "error": ranked.BUSY})]
+    assert await asyncio.wait_for(y, 10) == (200, {"ran": True})
 
 
 @pytest.mark.asyncio

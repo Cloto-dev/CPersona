@@ -352,16 +352,16 @@ dashboard's own search does, so a client never shows another order as recall's.
   caller may not read and one that does not exist get the same answer.
 - **Load**: each search runs one recall per agent on the server's own database
   connections, the ones an AI's recall reads through, so its statements queue
-  with the agents' recalls. The service, or a server, ranks one search at a time;
-  another waits up to 15 seconds for its turn and is then `429`. A client sends a
-  search at each pause in typing and cannot take one back, so only a caller's
-  newest request counts: an older one still waiting is answered `409` at once,
-  and one running starts no further agent's recall and is answered `409`. A
-  caller is one client and what it reads, and, when a provider's token says who
-  signed in with that client, one person: people signed in with one client never
-  replace each other's searches. No agent's recall starts once 15 seconds have
-  passed since the first began, and `agents.searched` below `agents.readable`
-  then says the answer is partial.
+  with the agents' recalls. The service, or a server, ranks one search at a time,
+  in the order the requests came; another waits up to 15 seconds for its turn and
+  is then `429`. A client sends a search at each pause in typing and cannot take
+  one back, so only a caller's newest request counts: an older one still waiting
+  is answered `409` at once, and one running starts no further agent's recall and
+  is answered `409`. A caller is one client and what it reads, and, when a
+  provider's token says who signed in with that client, one person: people
+  signed in with one client never replace each other's searches. No
+  agent's recall starts once 15 seconds have passed since the first began, and
+  `agents.searched` below `agents.readable` then says the answer is partial.
 - **The text goes where a recall's goes**: it is embedded by the configured
   embedding service, an outside provider in `api` mode, and a search that reaches
   that service updates what the server knows of its health, as a recall does.
