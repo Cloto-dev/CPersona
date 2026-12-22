@@ -23,6 +23,7 @@ import os
 import re
 import sqlite3
 from datetime import datetime, timezone
+from operator import itemgetter
 from pathlib import Path
 
 from cpersona.config import MAX_PROFILE_LENGTH
@@ -255,7 +256,7 @@ def _by_count(counts: dict[str, int], status, key: str = "count") -> list[dict]:
     """Labels with their counts, most first, each with what ``status`` says of it."""
     return [
         {"label": label, key: n, "status": status(label)}
-        for label, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        for label, n in sorted(sorted(counts.items()), key=itemgetter(1), reverse=True)
     ]
 
 
@@ -323,7 +324,7 @@ def _derived(conn: sqlite3.Connection, total_records: int) -> dict:
         if not _has_table(conn, table):
             out[key] = {f"total_with_{key}": 0, "by_model": []}
             continue
-        records = conn.execute(f"SELECT count(*) FROM (SELECT DISTINCT parent_kind, parent_id FROM {table})").fetchone()[0]
+        (records,) = conn.execute(f"SELECT count(*) FROM (SELECT DISTINCT parent_kind, parent_id FROM {table})").fetchone()
         counts = dict(
             conn.execute(
                 "SELECT embedding_model, count(*) FROM"
@@ -355,7 +356,7 @@ def _vector_file(conn: sqlite3.Connection, entry: dict, index, table: str, width
     # rather than through a viewer's narrowing, which would make SQLite walk every
     # row of the agents it names instead of the few past the watermark.
     sql, params = vector_index.read_exactly_statement(index, f"main.{table}", isolation_where(agent_id=None), changed)
-    read = conn.execute(sql, params).fetchone()[0]
+    (read,) = conn.execute(sql, params).fetchone()
     grown = index.count and read > index.count * checks.INDEX_TAIL_RATIO
     entry.update(status="tail_grown" if grown else "ok", rows_read_exactly=read)
 
@@ -373,7 +374,7 @@ def _block_file(conn: sqlite3.Connection, entry: dict, index) -> None:
         entry["status"] = "behind"
         return
     clock = tuple(clock)
-    cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+    (cookie,) = conn.execute("PRAGMA schema_version").fetchone()
     current = block_index._current(index, clock) and cookie == index.schema_cookie
     entry.update(status="ok" if current else "behind", changes_since_build=max(0, clock[2] - index.built_seq))
 
@@ -429,7 +430,7 @@ def _indexes(conn: sqlite3.Connection, db_path: str, widths: dict[str, set[int]]
             continue
         if index is None:
             continue
-        if name == "blocks_index":
+        if isinstance(index, block_index.BlockIndex):
             _block_file(conn, entry, index)
         else:
             _vector_file(conn, entry, index, table, widths[table])
@@ -486,7 +487,7 @@ def state(conn: sqlite3.Connection, db_path: str, scope=None) -> dict:
         "by_model": {"memories": labels("memories"), "episodes": labels("episodes")},
     }
     out["derived"] = _derived(conn, out["memories"]["total"] + out["episodes"]["total"])
-    out["schema"] = conn.execute("SELECT max(version) FROM schema_version").fetchone()[0]
+    (out["schema"],) = conn.execute("SELECT max(version) FROM schema_version").fetchone()
     out["calibration"] = _calibration(db_path, scope)
     if scope is None or scope.everything:
         written = [os.path.getmtime(p) for p in (db_path, db_path + "-wal") if os.path.exists(p)]

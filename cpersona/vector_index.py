@@ -1047,8 +1047,8 @@ async def rows_read_exactly(db, index: VectorIndex, table: str, iso, changed=())
     ``changed`` is the fourth group (bug-514): the rows the change log says
     changed since the build (``changed_since_build``), read by id like the holes.
     """
-    rows = await db.execute_fetchall(*read_exactly_statement(index, table, iso, changed))
-    return int(rows[0][0])
+    ((count,),) = await db.execute_fetchall(*read_exactly_statement(index, table, iso, changed))
+    return int(count)
 
 
 def read_exactly_statement(index, table: str, iso, changed=()) -> tuple[str, tuple]:

@@ -27,6 +27,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import types
 from pathlib import Path
 
 import numpy as np
@@ -432,6 +433,61 @@ async def test_each_index_file_is_reported_as_the_health_check_would_report_it(s
 
 
 @pytest.mark.asyncio
+async def test_a_file_has_grown_a_tail_past_a_fifth_of_its_rows_however_many_it_has(setup):
+    async with _database() as db:
+        await _corpus(db, memories=10)
+        await _build(db)
+        for seed, status in ((50, "ok"), (51, "ok"), (52, "tail_grown")):
+            await _memory(db, seed=seed)
+            entry = _indexes()["memories_vecindex"]
+            assert (entry["status"], entry["rows_read_exactly"]) == (status, seed - 49)
+
+
+@pytest.mark.asyncio
+async def test_a_file_whose_table_holds_only_another_width_has_drifted(setup):
+    # Every vector made again by a model of another width: none of the file's is left.
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        await db.execute("UPDATE memories SET embedding = ?", (_vec(1, DIM * 2),))
+        await db.commit()
+        files = _indexes()
+        assert files["memories_vecindex"]["status"] == "dimension_drift"
+        assert files["memories_coarseindex"]["status"] == "dimension_drift"
+        assert files["episodes_vecindex"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_store_whose_schema_has_changed_many_times_still_reads_its_block_file(setup):
+    async with _database() as db:
+        await _corpus(db)
+        await db.execute("PRAGMA schema_version = 1000")
+        await _build(db)
+        assert _indexes()["blocks_index"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_block_file_newer_than_its_store_is_behind_by_no_changes(setup, tmp_path):
+    # An earlier copy of the store put back beside the files built since.
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        copy = _copy(database.DB_PATH, tmp_path / "restored")
+        with contextlib.closing(sqlite3.connect(copy)) as conn:
+            conn.execute("UPDATE block_log_clock SET head = 0, pruned_through = 0")
+            conn.commit()
+        entry = _indexes(path=copy)["blocks_index"]
+        assert (entry["status"], entry["changes_since_build"]) == ("behind", 0)
+
+
+def test_the_log_is_read_one_id_past_the_bound_and_no_further(monkeypatch):
+    # One more than the bound tells a store at it from one past it.
+    monkeypatch.setattr(vector_index, "MAX_CHANGED_IDS", 5)
+    built = types.SimpleNamespace(built_seq=3)
+    assert vector_index.changes_params(built, "memories") == (3, vector_index.LOG_KINDS["memories"], 6)
+
+
+@pytest.mark.asyncio
 async def test_a_file_that_does_not_hold_together_is_unusable_and_its_path_is_not_told(setup):
     async with _database() as db:
         await _corpus(db)
@@ -565,6 +621,14 @@ async def test_a_header_only_load_states_the_file_and_holds_no_array(setup):
             (block_index.load_block_index(_path("blocks_index")),
              block_index.load_block_index(_path("blocks_index"), arrays=False)),
         ]
+        # What a caller leaves out is said by name.
+        for load, args in (
+            (vector_index.load_index, ("memories", _path("memories_vecindex"))),
+            (coarse_index.load_coarse_index, ("memories", _path("memories_coarseindex"))),
+            (block_index.load_block_index, (_path("blocks_index"),)),
+        ):
+            with pytest.raises(TypeError):
+                load(*args, False)
     for whole, header in pairs:
         for field in dataclasses.fields(whole):
             value = getattr(whole, field.name)
@@ -604,7 +668,7 @@ async def test_a_file_no_setting_reads_is_reported_disabled_with_its_size(setup,
     async with _database() as db:
         await _corpus(db)
         await _build(db)
-        monkeypatch.setattr(config, "CUE_COARSE_MODE", "off")
+        monkeypatch.setattr(config, "CUE_COARSE_MODE", "OFF".lower())  # as the setting is read
         monkeypatch.setattr(config, "BLOCK_INDEX_ENABLED", False)
         files = _indexes()
         for name in ("memories_coarseindex", "blocks_index"):
