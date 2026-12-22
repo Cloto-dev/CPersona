@@ -729,6 +729,17 @@ def test_a_choice_made_for_a_store_not_created_yet_keeps_it_new(unset):
     assert _record_on_disk() == {"store": "new", "chosen": "full"}
 
 
+def test_a_choice_for_a_store_held_in_memory_stands_and_writes_no_file(unset, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    before = sorted(os.listdir(tmp_path))
+    monkeypatch.setattr(config, "DB_PATH", ":memory:")
+    assert tool_surface.choose("full") is True
+    assert tool_surface.decision() == ("full", "store_choice")
+    assert tool_surface.choose(None) is True
+    assert tool_surface.decision() == ("default", "store_age")
+    assert sorted(os.listdir(tmp_path)) == before
+
+
 @pytest.mark.parametrize("damaged", ["everything", "Full", 1, None, ["full"], {"list": "full"}])
 def test_a_choice_this_version_cannot_read_is_no_choice(unset, damaged):
     _in_use(unset)
@@ -1155,6 +1166,7 @@ async def test_an_http_server_only_reads_the_choice(api):
     for method in ("PUT", "DELETE", "PATCH"):
         refused = await _ask(_apps()["local"], method, {"choice": "default"})
         assert refused.status_code == 405, method
+        assert refused.json()["ok"] is False
         assert refused.headers["allow"] == "GET, HEAD, POST"
     assert tool_surface.store_choice() == ""
 
@@ -1173,10 +1185,13 @@ async def test_the_choice_is_behind_the_checks_the_write_route_is_behind(api, mo
     for raw in (b'{"choice": ', b"[]", b'"default"', b'{"choice": "everything"}', b'{"choice": "default", "also": 1}', b"{}"):
         refused = await _ask(local, "POST", raw=raw)
         assert refused.status_code == 400, raw
+        assert refused.json()["ok"] is False
         assert "nothing was changed" in refused.json()["error"]
     monkeypatch.setattr(config, "HTTP_BODY_LIMIT_MODE", "off")  # the route's own budget, not the middleware's
     monkeypatch.setattr(config, "HTTP_MAX_BODY_BYTES", 40)
-    assert (await _ask(local, "POST", raw=b'{"choice": "default"' + b" " * 40 + b"}")).status_code == 413
+    too_long = await _ask(local, "POST", raw=b'{"choice": "default"' + b" " * 40 + b"}")
+    assert too_long.status_code == 413
+    assert too_long.json()["ok"] is False
     assert (await _ask(local, "POST", {"choice": "default"})).status_code == 200
     assert tool_surface.store_choice() == "default"
 
@@ -1192,7 +1207,9 @@ async def test_with_an_access_table_only_the_owner_chooses(api):
     # The local principal still reads it, as it reads the rest of the API.
     assert (await _ask(local)).json()["surface"] == "full"
     acl.activate(acl.AclConfig(grants_by_client={"v": {"*": acl.PERM_READ}}, token_entries=(("tok-v", "v"),)))
-    assert (await _ask(_apps()["local"])).status_code == 403
+    unread = await _ask(_apps()["local"])
+    assert unread.status_code == 403
+    assert unread.json()["ok"] is False
 
 
 @pytest.mark.asyncio
