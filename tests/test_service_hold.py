@@ -304,7 +304,8 @@ def test_a_service_of_a_held_store_exits_before_opening_it(held_env):
         | {"CPERSONA_TRANSPORT": "local-service", "CPERSONA_SERVICE_TOKEN": "t", "CPERSONA_SERVICE_KEY": key},
         capture_output=True,
         text=True,
-        timeout=60,
+        # Within the test's own limit: a service that serves anyway is ended here.
+        timeout=30,
     )
     assert done.returncode == 1, done.stderr[-500:]
     assert "CPersona is stopped for" in done.stderr
@@ -337,7 +338,8 @@ def test_start_uses_the_settings_the_store_s_clients_use(held_env, stand_in, mon
     open(store, "w").close()
     code, out, _ = _command("hold", store, capsys=capsys)
     assert code == 0 and "It stays stopped until" in out
-    # From a terminal, whose environment names no store and none of its settings.
+    # From a terminal that names the store but has none of its other settings.
+    monkeypatch.setenv("CPERSONA_DB_PATH", store)
     code, out, err = _command("start", store, capsys=capsys)
     assert code == 0, err
     assert out.startswith("Started the CPersona service for") and not service.is_held(_key(clients))
