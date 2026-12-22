@@ -555,13 +555,19 @@ cpersona get_contents mem:12 mem:15 --agent_id my-agent
 
 The main argument (the query, the content, the refs) may be given without its
 name; every other one is `--name value`, and a yes-or-no one `--name` or
-`--no-name`. The output is the tool's MCP result as JSON. `--agent_id` defaults
-to `CPERSONA_AGENT_ID` when it is set. The command reaches the local service of
-the store `CPERSONA_DB_PATH` names, else of the only store a CPersona server has
-opened on this machine, starting it if none runs; `--remote` calls the server at
-`CPERSONA_REMOTE_URL` instead. Each command is a connection of its own, so a
-`pause_persistence` carries to the next command only through the same
-`session_key`.
+`--no-name`. The output is the tool's MCP result as JSON, and the exit code
+follows the rule above: 1 when the call failed (`isError`, `ok: false`, or an
+`error`), 2 when it was not run. `--agent_id` defaults to `CPERSONA_AGENT_ID`
+when it is set, except for a destructive tool, which needs it written out. The
+command reaches the local service of the store `CPERSONA_DB_PATH` names, else of
+the only store a CPersona server has opened on this machine, starting it with
+the settings the store's clients last ran it with; a store no client has opened
+through a local service yet is refused. `--remote` calls the server at
+`CPERSONA_REMOTE_URL` instead. Locally, each command is a connection of its own,
+so a `pause_persistence` carries to the next command only through the same
+`session_key`. With `--remote`, always pass `--session_key`: a keyless pause
+there lands in the bucket every keyless caller of that server shares, and
+silences all of them.
 
 A tool marked destructive runs only with `--yes`: `cpersona tools` marks each
 with `[--yes]`, among them the deletes, `merge_memories`, and `check_health`,
@@ -572,7 +578,10 @@ can add it. Permission comes from the host: allow `cpersona` tool by tool, never
 the command as a whole, so that reads run without a prompt and a destructive
 call is asked about first. In Claude Code, for example, list
 `Bash(cpersona reconstruct:*)` under `permissions.allow` and leave
-`cpersona delete_memory` out of it.
+`cpersona delete_memory` out of it. Never allow `check_health`, `deep_check` or
+`check_update` by prefix: the same name with `--fix` or `--apply` and `--yes`
+repairs the store or installs a release. Allow only the exact reading command,
+such as `Bash(cpersona check_health --yes)`.
 
 
 ---
