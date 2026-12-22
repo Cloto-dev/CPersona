@@ -5,11 +5,14 @@ Pinned here:
 - the records with a vector counted under each model label, with how the label
   compares with the model embedding now (current, legacy, mismatched, or unknown
   while this process has not learned what embeds);
-- the records that have blocks and nodes, counted once per record and label;
+- the records that have blocks and nodes, counted once per record and label,
+  under the same four judgements;
 - the four index files beside the store, each in the state the health check
   would give it, with its size, its rows and how far behind the store it is;
 - what a viewer who reads only some agents is told: their own counts, and nothing
-  that describes every agent's records at once (the files, the index files).
+  that describes every agent's records at once (the files, the index files);
+- that the state reads no index file's rows, and is computed few at a time, as
+  the dashboard's other heavy requests are.
 
 Each test runs on a database of its own, so the index files it builds beside it
 are not seen by any other test.
@@ -18,6 +21,7 @@ are not seen by any other test.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 import shutil
 import sqlite3
@@ -194,12 +198,16 @@ async def test_blocks_and_nodes_are_counted_once_per_record_and_label(setup, tmp
         await _nodes(db, "ep", e1, [OTHER, OTHER, OTHER])
         assert m5  # a record with neither
 
-        # Before the backend is asked, the builders' current key is the configured name.
+        # Before the backend is asked, the keys this process holds are the configured
+        # name, which a builder uses only until it asks: no label is judged, as for
+        # memories, rather than the blocks made under the backend's fingerprint
+        # reading as another model's.
         derived = _state()["derived"]
         assert derived["blocks"]["by_model"] == [
-            _label(FP, 3, "mismatched", "records"), _label(OTHER, 2, "mismatched", "records"),
-            _label(LEGACY, 1, "current", "records"),
+            _label(FP, 3, "unknown", "records"), _label(OTHER, 2, "unknown", "records"),
+            _label(LEGACY, 1, "unknown", "records"),
         ]
+        assert derived["nodes"]["by_model"] == [_label(FP, 1, "unknown", "records"), _label(OTHER, 1, "unknown", "records")]
 
         await generation.refresh(_Named())
         assert _state()["derived"] == {
@@ -245,7 +253,7 @@ async def test_a_viewer_of_some_agents_gets_their_counts_and_nothing_about_every
         assert code == 200
         assert out["by_model"] == {"memories": [_label(FP, 1, "unknown")], "episodes": []}
         assert out["derived"]["total_records"] == 1
-        assert out["derived"]["blocks"]["by_model"] == [_label(FP, 1, "mismatched", "records")]
+        assert out["derived"]["blocks"]["by_model"] == [_label(FP, 1, "unknown", "records")]
         assert out["derived"]["nodes"] == {"total_with_nodes": 0, "by_model": []}
         # The index files hold every agent's rows, as the files' sizes describe every agent's.
         assert "indexes" not in out and "files" not in out
@@ -363,6 +371,132 @@ async def test_a_file_that_does_not_hold_together_is_unusable_and_its_path_is_no
             assert os.path.basename(_path(name)) in entry["reason"]
             assert os.path.dirname(database.DB_PATH) not in entry["reason"]
         assert files["memories_vecindex"]["status"] == "ok"
+
+
+def _copy(source: str, directory) -> str:
+    """The store at ``source`` and its index files, copied into ``directory``."""
+    os.makedirs(directory, exist_ok=True)
+    copy = os.path.join(directory, "state.db")
+    with contextlib.closing(sqlite3.connect(source)) as src, contextlib.closing(sqlite3.connect(copy)) as dst:
+        src.backup(dst)
+    for _, _, suffix in store.INDEXES:
+        shutil.copy(source + suffix, copy + suffix)
+    return copy
+
+
+@pytest.mark.asyncio
+async def test_a_path_an_os_error_spells_with_doubled_backslashes_is_not_told_either(setup, tmp_path):
+    # An OS error quotes the file with repr(), which doubles every backslash, so
+    # the plain path never occurs in it on Windows. A folder whose name holds
+    # backslashes gives the same spelling here.
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        copy = _copy(database.DB_PATH, tmp_path / "Users\\someone\\private")
+        os.unlink(copy + ".blocks.blockindex")
+        os.mkdir(copy + ".blocks.blockindex")
+        reason = _indexes(path=copy)["blocks_index"]["reason"]
+        assert "state.db.blocks.blockindex" in reason
+        assert "someone" not in reason and str(tmp_path) not in reason
+
+
+@pytest.mark.asyncio
+async def test_a_header_that_parses_but_lacks_a_field_makes_that_file_unusable_and_nothing_else(setup):
+    # The loaders turn most bad headers into IndexUnusable, but not every field:
+    # recall falls back to the scan on any failure, and the state must not fail
+    # whole on one file, taking the counts and calibration down with it.
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        path = _path("episodes_vecindex")
+        with open(path, "r+b") as fh:
+            raw = fh.read()
+            assert raw.count(b'"watermark"') == 1
+            fh.seek(0)
+            fh.write(raw.replace(b'"watermark"', b'"watermarX"'))
+        code, out = web.answer(database.DB_PATH, "/api/state", {}, "state.db", Scope({"*": acl.PERM_READ}))
+        assert code == 200
+        files = {e["name"]: e for e in out["indexes"]}
+        assert files["episodes_vecindex"]["status"] == "unusable"
+        assert files["episodes_vecindex"]["reason"] == "state.db.episodes.vecindex: KeyError('watermark')"
+        assert files["memories_vecindex"]["status"] == "ok"
+        assert out["memories"]["total"] == 5 and "calibration" in out
+
+
+@pytest.mark.asyncio
+async def test_a_schema_change_since_the_build_leaves_every_file_unread(setup):
+    # A trigger dropped and made again could have missed writes, so recall reads
+    # no file built before the schema changed, whatever the change logs say.
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        assert {e["status"] for e in _indexes().values()} == {"ok"}
+        await db.execute("CREATE TABLE schema_moved (x)")
+        await db.commit()
+        files = _indexes()
+        assert files["blocks_index"]["status"] == "behind"
+        assert files["blocks_index"]["changes_since_build"] == 0  # the clock alone would say current
+        for name in ("memories_vecindex", "episodes_vecindex", "memories_coarseindex"):
+            assert files[name]["status"] == "log_refused", name
+            assert files[name]["reason"] == vector_index.LOG_REFUSALS["schema_changed"]
+
+
+@pytest.mark.asyncio
+async def test_the_state_reads_no_index_files_rows_and_keeps_none_of_them(setup, monkeypatch):
+    # A file's state needs its header and size. Mapping it, or reading it whole as
+    # Windows does, and keeping it in the loaders' caches would hold every agent's
+    # vectors in the process for as long as it runs, for one look at the page.
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        for cache in (vector_index._cache, coarse_index._cache, block_index._cache):
+            cache.clear()
+
+        def refused(*args, **kwargs):
+            raise AssertionError("an index file's rows were read")
+
+        monkeypatch.setattr(np, "memmap", refused)
+        monkeypatch.setattr(np, "fromfile", refused)
+        files = _indexes()
+        assert {e["status"] for e in files.values()} == {"ok"}
+        assert files["memories_vecindex"]["rows"] == 5 and files["blocks_index"]["rows"] == 3
+        assert not vector_index._cache and not coarse_index._cache and not block_index._cache
+
+
+@pytest.mark.asyncio
+async def test_a_header_only_load_states_the_file_and_holds_no_array(setup):
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        pairs = [
+            (vector_index.load_index("memories", _path("memories_vecindex")),
+             vector_index.load_index("memories", _path("memories_vecindex"), arrays=False)),
+            (coarse_index.load_coarse_index("memories", _path("memories_coarseindex")),
+             coarse_index.load_coarse_index("memories", _path("memories_coarseindex"), arrays=False)),
+            (block_index.load_block_index(_path("blocks_index")),
+             block_index.load_block_index(_path("blocks_index"), arrays=False)),
+        ]
+    for whole, header in pairs:
+        for field in dataclasses.fields(whole):
+            value = getattr(whole, field.name)
+            if isinstance(value, np.ndarray):
+                assert getattr(header, field.name) is None, field.name
+            else:
+                assert getattr(header, field.name) == value, field.name
+
+
+def test_the_state_is_computed_few_at_a_time_as_the_other_heavy_requests_are(monkeypatch, tmp_path):
+    # Its labels read every vector, so a client asking it over and over must
+    # wait for a turn like one asking for the overview.
+    class NoTurn:
+        def acquire(self, blocking=True, timeout=None):
+            return False
+
+        def release(self):
+            raise AssertionError("no turn was taken")
+
+    monkeypatch.setattr(web, "_heavy_turns", NoTurn())
+    assert web.answer(str(tmp_path / "none.db"), "/api/state", {}, "none.db")[0] == 429
 
 
 @pytest.mark.asyncio

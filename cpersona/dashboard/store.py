@@ -285,9 +285,20 @@ def _record_label_status():
 
 
 def _derived_label_status(keys: tuple[str, str]):
-    """How a block's or node's label compares with the two keys its builder accepts."""
+    """How a block's or node's label compares with the two keys its builder accepts.
+
+    ``unknown`` on the same condition as a memory's label: while this process does
+    not know what embeds now, the keys it holds are the configured ones a builder
+    uses only until it has asked the backend, so a block made under the backend's
+    fingerprint would read as another model's when nothing says it is.
+    """
+    from cpersona import generation
+
+    known = generation.current_identity() is not None
 
     def status(label: str) -> str:
+        if not known:
+            return "unknown"
         if label == keys[0]:
             return "current"
         return "legacy" if label == keys[1] else "mismatched"
@@ -377,14 +388,19 @@ def _indexes(conn: sqlite3.Connection, db_path: str, widths: dict[str, set[int]]
     contiguous and coarse files, ``absent``, ``unusable``, ``behind`` and ``ok``
     for the block file, and ``disabled`` for a file no setting of this process
     reads. ``widths`` are the vector widths each table holds, in bytes.
+
+    Each file's header and size are read, and none of its rows: a state needs no
+    more, and the loaders' caches, which keep a whole file resident for as long
+    as the process runs (in memory, on Windows), are left to the readers that
+    search it.
     """
-    from cpersona import block_index, coarse_index, vector_index
+    from cpersona import block_index, checks, coarse_index, vector_index
 
     loaders = {
-        "memories_vecindex": lambda path: vector_index.cached_index("memories", path),
-        "episodes_vecindex": lambda path: vector_index.cached_index("episodes", path),
-        "memories_coarseindex": lambda path: coarse_index.cached_coarse_index("memories", path),
-        "blocks_index": block_index.cached_block_index,
+        "memories_vecindex": lambda path: vector_index.load_index("memories", path, arrays=False),
+        "episodes_vecindex": lambda path: vector_index.load_index("episodes", path, arrays=False),
+        "memories_coarseindex": lambda path: coarse_index.load_coarse_index("memories", path, arrays=False),
+        "blocks_index": lambda path: block_index.load_block_index(path, arrays=False),
     }
     disabled = {"memories_coarseindex": not coarse_index.enabled(), "blocks_index": not block_index.enabled()}
     out = []
@@ -400,10 +416,16 @@ def _indexes(conn: sqlite3.Connection, db_path: str, widths: dict[str, set[int]]
             continue
         try:
             index = loaders[name](path)
-        except (vector_index.IndexUnusable, OSError) as exc:
-            # The loader's message begins with the file's path, which is not a
-            # remote viewer's to see: the file's own name says which it is.
-            entry.update(status="unusable", reason=str(exc).replace(path, os.path.basename(path)))
+        except Exception as exc:
+            # Any failure to read one file is that file's state, as recall falls
+            # back to the scan on any of them: a header that parses but lacks a
+            # field raises KeyError, and it must not take the whole state down.
+            # The message names the file by its path, which is not a remote viewer's
+            # to see, and an OS error spells a Windows path with every backslash
+            # doubled; both spellings are cut to the file's own name, which says
+            # which file it is.
+            said = str(exc) if isinstance(exc, (vector_index.IndexUnusable, OSError)) else f"{path}: {exc!r}"
+            entry.update(status="unusable", reason=checks.without_host_path(said, path))
             continue
         if index is None:
             continue
@@ -427,8 +449,12 @@ def state(conn: sqlite3.Connection, db_path: str, scope=None) -> dict:
     the rest). The labels need one pass over each table, and it is the one pass
     this reads every row in: no index holds the label, and a row's label is stored
     after its vector, so the pass reaches it through the pages the vector spans.
-    The blocks and nodes each take one pass over their table. An index file's
-    state reads its header and the few rows past its watermark.
+    The blocks and nodes each take one pass over their table, through its primary
+    key, which holds no label: the blocks' rows are small, but a node's label too
+    is stored after its vector, so the nodes' pass reads every node's vector.
+    These passes are why the route is one of the dashboard's heavy requests
+    (``web.HEAVY_ROUTES``). An index file's state reads its header and the few
+    rows past its watermark.
     """
     widths: dict[str, set[int]] = {}
 

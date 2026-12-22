@@ -177,7 +177,7 @@ def _err(code: int, message: str) -> tuple[int, dict]:
 
 
 #: The data requests that read or draw the whole of what a viewer sees.
-HEAVY_ROUTES = frozenset({"/api/overview", "/api/search", "/api/graph", "/api/map"})
+HEAVY_ROUTES = frozenset({"/api/overview", "/api/state", "/api/search", "/api/graph", "/api/map"})
 #: Heavy requests this process computes at once; the others wait for a turn.
 HEAVY_AT_ONCE = 2
 #: How long a heavy request waits for a turn before it is refused with 429.
