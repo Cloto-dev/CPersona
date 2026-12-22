@@ -15,7 +15,7 @@ import json
 import os
 import sqlite3
 import types
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import pytest
 import pytest_asyncio
@@ -35,6 +35,7 @@ from cpersona import (
     vector,
 )
 from cpersona.dashboard import api, graph, overall, ranked, remote, store, web
+from cpersona.dashboard.scope import Scope
 from cpersona.database import get_db
 from tests.conftest import FakeEmbeddingClient
 from tests.test_api_v1 import TOKEN, _apps, _clients, _get
@@ -382,8 +383,10 @@ async def test_an_agent_out_of_reach_and_one_that_does_not_exist_answer_alike(db
 
 @pytest.mark.asyncio
 async def test_an_agent_named_is_searched_by_its_exact_id(db, monkeypatch):
-    # Ids that hold the one named at their start and at their end are other agents.
-    for agent in (AGENT, f"{AGENT}.two", f"sub.{AGENT}"):
+    # Ids that hold the one named at their start and at their end are other agents,
+    # and so are those that sort before it and after it.
+    assert OTHER < AGENT < f"{AGENT}.two" < f"sub.{AGENT}"
+    for agent in (AGENT, OTHER, f"{AGENT}.two", f"sub.{AGENT}"):
         await _store(agent, CORPUS[:1])
     recalls = _stub(monkeypatch, Recalls())
     apps, _ = _apps()
@@ -486,6 +489,8 @@ async def test_an_agent_whose_rows_all_fell_below_the_gate_comes_after_every_row
 async def test_only_records_of_the_kind_asked_for_take_places(db, monkeypatch):
     a = await _store(AGENT, CORPUS[:2])
     episode = await _episode(AGENT, "the harbor ledger was audited", "harbor ledger audit")
+    # One recall does not return, with the id of a memory it does.
+    assert await _episode(AGENT, "lunch at the harbor", "lunch harbor") == a[1]
     _stub(monkeypatch, Recalls({
         AGENT: _answer(_row(f"ep:{episode}"), {"content": "a profile has no ref"}, _row(f"mem:{a[1]}"), _row(f"mem:{a[0]}")),
     }))
@@ -515,6 +520,11 @@ def test_only_a_ref_of_the_kind_asked_for_names_a_record_and_a_record_is_listed_
     # "ep:12" is no memory: cut as a memory's ref would be, it would name memory 2.
     answer = _answer(_row("mem:5"), _row("ep:12"), _row("mem:5"), _row("mem:7"))
     assert ranked.merge([answer], "memories", 50) == [5, 7]
+
+
+def test_a_cosine_of_zero_is_a_cosine_and_ranks_between_the_positive_and_the_negative():
+    answers = [_answer(_row("mem:1", -0.2)), _answer(_row("mem:2")), _answer(_row("mem:3", 0.0)), _answer(_row("mem:4", 0.4))]
+    assert ranked.merge(answers, "memories", 50) == [4, 3, 1, 2]
 
 
 def test_a_store_without_the_table_has_no_rows_to_read_by_id():
@@ -612,6 +622,9 @@ async def test_what_this_sort_does_not_take_is_refused(db, monkeypatch, where):
                    {"limit": "many"}, {"q": "x" * 501}):
         response = await _ranked(apps[where], **params)
         assert response.status_code == 400 and response.json()["ok"] is False, params
+    # The same request with its 1 percent-encoded, as a client may send it.
+    encoded = await _get(apps[where], "/api/v1/search?sort=relevance&q=harbor&case=%31")
+    assert encoded.status_code == 400 and encoded.json()["ok"] is False
     assert recalls.asked == []
     for params in ({"offset": 0}, {"case": 0}, {"q": "x" * 500}):
         assert (await _ranked(apps[where], **params)).status_code == 200, params
@@ -629,6 +642,20 @@ async def test_only_the_search_route_takes_this_sort(db, monkeypatch, route):
     asked = await _get(apps["local"], f"/api/v1/{route}", params={"sort": "relevance", "q": QUERY})
     assert asked.status_code == plain.status_code == 200
     assert asked.json()["rows"] and asked.json() == plain.json()
+    # So does a route that is no list.
+    tree = await _get(apps["local"], "/api/v1/tree", params={"sort": "relevance", "q": QUERY})
+    assert tree.status_code == 200 and tree.json() and tree.json() == (await _get(apps["local"], "/api/v1/tree")).json()
+    assert recalls.asked == []
+
+
+@pytest.mark.asyncio
+async def test_the_other_sorts_of_a_search_run_no_recall(db, monkeypatch):
+    await _store(AGENT, CORPUS[:1])
+    recalls = _stub(monkeypatch, Recalls())
+    apps, _ = _apps()
+    # A sort there is, then unknown ones that sort before and after "relevance".
+    for sort, status in (("new", 200), ("rel", 400), ("relevance2", 400), ("title", 400)):
+        assert (await _ranked(apps["local"], sort=sort)).status_code == status, sort
     assert recalls.asked == []
 
 
@@ -673,6 +700,30 @@ async def test_a_failed_search_tells_only_the_owner_why(db, monkeypatch, tmp_pat
     assert remote_answer.status_code == 409 and missing not in remote_answer.text
     local_answer = await _ranked(apps["local"])
     assert local_answer.status_code == 409 and missing in local_answer.text
+
+
+@pytest.mark.asyncio
+async def test_a_database_error_tells_only_the_owner_what_it_was(db, monkeypatch):
+    await _store(AGENT, CORPUS[:1])
+
+    async def broken(*_a):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(server, "_ranked_recall", broken)
+    apps, _ = _apps()
+    for where, said in (
+        ("local", "The database could not be read: disk I/O error"),
+        ("remote", "The database could not be read."),
+    ):
+        response = await _ranked(apps[where])
+        assert (response.status_code, response.json()) == (500, {"ok": False, "error": said}), where
+
+
+def test_whether_the_caller_may_be_told_more_is_given_by_name():
+    """The last argument decides who is told where the store is, so it cannot be
+    passed by position, where a value meant for another would be read as it."""
+    with pytest.raises(TypeError):
+        ranked.answer("store.db", {}, Scope(None), Recalls(), ranked.Turns(), True)
 
 
 @pytest.mark.asyncio
@@ -867,6 +918,43 @@ async def test_no_agents_recall_starts_once_the_time_budget_has_passed(db, monke
     assert body["agents"] == {"searched": 1, "readable": 2}
 
 
+class Clock(asyncio.SelectorEventLoop):
+    """An event loop whose time moves only when a test sets ``now``, so that a test
+    can stand exactly at the end of a wait."""
+
+    now = 10.0
+
+    def time(self) -> float:
+        return self.now
+
+
+def _on_a_clock(scenario: Callable[[], Awaitable]):
+    with asyncio.Runner(loop_factory=Clock) as runner:
+        return runner.run(scenario())
+
+
+def test_the_time_budget_is_15_seconds_from_the_first_recall_and_ends_with_the_15th(db, monkeypatch):
+    third = "agent.third"
+    monkeypatch.setattr(store, "agents_with_records", lambda _conn, _kind: [AGENT, OTHER, third])
+    asked: list[str] = []
+    seconds = {AGENT: 14.5, OTHER: 0.5, third: 0.0}
+
+    async def recall(agent_id: str, _query: str, _limit: int) -> dict:
+        asked.append(agent_id)
+        asyncio.get_running_loop().now += seconds[agent_id]
+        return _answer()
+
+    async def search():
+        return await ranked.answer(
+            database.DB_PATH, {"q": QUERY}, Scope(None), recall=recall, turns=ranked.Turns(), detail=True
+        )
+
+    status, body = _on_a_clock(search)
+    # At 14.5 seconds the second starts; at 15 the third does not.
+    assert status == 200 and asked == [AGENT, OTHER]
+    assert body["agents"] == {"searched": 2, "readable": 3}
+
+
 @pytest.mark.asyncio
 async def test_the_answer_holds_as_many_rows_as_one_recall_returns(db, monkeypatch):
     a = await _store(AGENT, CORPUS[:3])
@@ -959,6 +1047,34 @@ async def test_a_request_that_came_later_does_not_take_a_free_turn_at_its_deadli
     await asyncio.wait_for(x, 10)
     assert late == [(429, {"ok": False, "error": ranked.BUSY})]
     assert await asyncio.wait_for(y, 10) == (200, {"ran": True})
+
+
+def test_a_request_waits_for_the_turn_until_its_time_is_up_and_no_longer():
+    async def settled():
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    async def scenario():
+        clock, turns, release = asyncio.get_running_loop(), ranked.Turns(), asyncio.Event()
+
+        async def holding(_current):
+            await release.wait()
+            return 200, {}
+
+        first = asyncio.create_task(turns.run("x", holding, 15))
+        waiting = asyncio.create_task(turns.run("y", _answered, 15))
+        await settled()
+        clock.now += 14.5
+        await settled()
+        assert not waiting.done()
+        clock.now += 0.5
+        await settled()
+        assert waiting.done(), "still waiting once its 15 seconds were up"
+        assert waiting.result() == (429, {"ok": False, "error": ranked.BUSY})
+        release.set()
+        assert await first == (200, {})
+
+    _on_a_clock(scenario)
 
 
 @pytest.mark.asyncio
