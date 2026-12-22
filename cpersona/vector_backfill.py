@@ -23,7 +23,7 @@ It fills only rows whose ``embedding`` is NULL. It never replaces a vector, neve
 changes a record's text or metadata, and writes no history row: what it writes is
 derived from the record, as a block or a node is.
 
-Three things come before it:
+It gives way to two things:
 
 - A recall. A local embedding backend runs one request at a time and finishes
   every text in it before it takes the next, so a recall that arrives behind a
@@ -33,21 +33,26 @@ Three things come before it:
 - A repair in this process that fills the same rows (``check_health`` with
   ``fix``, through :func:`repairing`). The sweep stops for it rather than
   embedding the same rows a second time, and carries on when it ends.
-- An embedding backend that is away. The sweep then stops without failing its
-  queue task, keeps its cursor in memory and tries again after a back-off, or as
-  soon as a recall reaches the backend again. A store that gets its vector does not
-  end the wait: that vector may have come from the embedding client's cache. A sweep
-  that failed instead would be retried in place and discarded after
-  ``CPERSONA_TASK_MAX_RETRIES``, and would hold the queue for the retry delay each
-  time. A record the backend refuses fails the same way, so a record is passed over
-  only once the backend has answered something since its request failed; where no
-  other record does that, the sweep asks the backend a question of its own.
-- A record that takes the backend away with it: one too large for the machine, or
-  one that keeps the backend busy for longer than the client waits. After it the
-  backend answers nothing either, so it looks like an outage that begins at that
-  record. After a wait the sweep therefore asks the backend its own question first,
-  and a record that is the last thing the backend was sent, twice in a row right
-  after an answer, is passed over.
+
+A failed request looks the same whether the backend is away, refuses a record, or was
+taken down (or kept busy for longer than the client waits) by one. One rule tells the
+three apart:
+
+- After a failed request the sweep sends a question of its own (``_PROBE``), and no
+  record until the backend has answered something. An answer says that the failure was
+  about the records of that request. No answer says that the backend is away: the sweep
+  waits, without failing its queue task, with its cursor in front of those records, and
+  asks again after a back-off or as soon as a recall is answered. A sweep that failed
+  instead would be retried in place, hold the queue for the retry delay each time, and
+  be discarded after ``CPERSONA_TASK_MAX_RETRIES``. A store that gets its vector does
+  not end the wait: that vector may have come from the embedding client's cache.
+- A record of a failed request is sent alone from then on, so that the next failure is
+  its own, and is passed over once ``MAX_ATTEMPTS`` requests of its own have failed. So
+  it takes no other record with it, and one that takes the backend down does so at most
+  once beside others and ``MAX_ATTEMPTS`` times alone.
+
+What failed is remembered in this process until a new sweep is queued (``_failed``). A
+restarted process learns it again, at the cost of a few requests.
 
 A sweep is queued when the service starts, after a write that stored a record
 without its vector, after an import or a merge, and after a repair. Where a sweep
@@ -122,40 +127,19 @@ QUIET_SECS = 0.2
 YIELD_SECS = 0.02
 RECALL_WAIT_SECS = 5.0
 
-#: Consecutive failed requests after which the backend is taken to be away, and how
-#: long the sweep then waits before it asks again: each wait in turn, the last one
-#: repeated. The texts of a failed request of several go again one to a request, so a
-#: record the backend refuses is passed over alone; the request of several is not
-#: counted, because its records decide. Records refused one after another fail as an
-#: absent backend does, so the last request counted carries ``_PROBE`` instead of
-#: records: an answer to it says the first failure was that record's own, and the count
-#: starts again with the second record, which failed behind the first one and may have
-#: failed for it. A run that ends (at the last record or at a bound) before the count
-#: is reached, with a failure nothing has answered since, asks ``_PROBE`` then: a
-#: backlog of one record behind an absent backend is not passed over, and one refused
-#: record does not leave the sweep waiting for a backend that is up. A recall that
-#: reaches the backend ends the wait early. Each new sweep and each new round starts at
-#: the first wait, as the sweep does after any answer but the one that ends a wait: a
-#: backend that answers its question and no record is asked ever more rarely.
-MAX_CONSECUTIVE_FAILURES = 3
+#: Requests of its own that may fail before a record is passed over.
+MAX_ATTEMPTS = 3
+
+#: How long the sweep waits before it asks an absent backend again: each wait in turn,
+#: the last one repeated. The waits start again from the first for a new sweep and once
+#: the backend has answered a record or a recall. The answer to ``_PROBE`` does not
+#: start them again: a backend that answers it and no record is asked ever more rarely.
 BACKOFF_SECS: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0)
 
-#: What the sweep asks when it has to tell a backend that is away from records it
-#: refuses. Two texts, because the embedding client answers a request of one text it
-#: has embedded before from its cache, and that says nothing about the backend.
+#: What the sweep asks to learn whether the backend is up. Two texts, because the
+#: embedding client answers a request of one text it has embedded before from its cache,
+#: and that says nothing about the backend.
 _PROBE = ("test", "test")
-
-#: Triggers that carry on a sweep already under way, rather than start one. A run
-#: under one of these sends its request even while the health state says the
-#: backend is away: that state is only cleared by a recall, so a sweep that waited
-#: for it would wait for as long as nobody recalls, and the resumed run is the one
-#: that asks whether the backend is back.
-_CARRIED_ON = frozenset({"continue", "rescan", "retry", "recovery"})
-
-#: Those of them that end a wait for the backend. Such a run asks ``_PROBE`` in front of
-#: its first record. While the backend is still away that is all it sends, and once it
-#: is not, a record that fails next was sent to a backend that was up.
-_AFTER_A_WAIT = frozenset({"retry", "recovery"})
 
 # Why a run stopped before the end of its pass, where the reason decides what
 # happens next.
@@ -170,11 +154,10 @@ class BackfillProgress:
 
     ``done_written`` counts the rows this sweep wrote a vector to (a refused
     compare-and-swap is not counted), and ``failed`` the rows its present round passed
-    without one, which the next round asks for again. Both are carried in the queued
-    cursor, so a restart keeps them.
+    without one. Both are carried in the queued cursor, so a restart keeps them.
     """
 
-    state: str = "idle"  # idle | queued | running | paused_backend
+    running: bool = False
     scope: str = "null"
     cursor_kind: str | None = None
     cursor_after_id: int = 0
@@ -209,6 +192,13 @@ _rescan_wanted = False
 # back. Of several, one queues a sweep.
 _claimed = 0
 
+# The records that were in a failed request, by kind, id and the hash of the text (an
+# edited record is a new one), with the number of requests of their own that failed. A
+# record that takes its vector is dropped from it, and a new sweep starts without any.
+_failed: dict[tuple[str, int, int], int] = {}
+# A request of the sweep failed, and the backend has answered nothing since.
+_unanswered = False
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -240,40 +230,18 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-@dataclass(frozen=True)
-class _Point:
-    """Where a run starts, and what the sweep has done before it."""
-
-    kind_index: int
-    after_id: int
-    alone_through: int
-    suspect: int
-    pass_num: int
-    done: int
-    failed: int
-    trigger: str
+def _payload(kind: str, after_id: int, done: int = 0, failed: int = 0) -> dict:
+    """The queued form of a run: where it starts, and what the sweep has done before it."""
+    return {"kind": kind, "after_id": after_id, "scope": "null", "done_written": done, "failed": failed}
 
 
-@dataclass(frozen=True)
-class _Doubt:
-    """A failed request the backend has answered nothing after, so that the failure may be
-    the backend's or its records': the sweep goes back to where it stood before it."""
-
-    cursor: tuple[str, int]
-    passed: int
-    alone_through: int
-    #: The record of that request, where it was one and the backend was up in front of it;
-    #: else 0. What the backend answers nothing after may be that record's doing.
-    suspect: int
-
-
-def _resume_point(payload: object) -> _Point | None:
+def _resume_point(payload: object) -> dict | None:
     """The run a queued payload asks for, or None for one this module did not write.
 
     None is discarded by the caller rather than read as the start of the corpus, for
     the block sweep's reason: a sweep that quietly restarted on a cursor it could not
-    read would report a resumption it did not make. The counters are carried
-    information, not the cursor, so a counter that cannot be read starts again from
+    read would report a resumption it did not make. The counts are carried
+    information, not the cursor, so one that cannot be read starts again from
     nothing instead.
     """
     if not isinstance(payload, dict):
@@ -282,42 +250,9 @@ def _resume_point(payload: object) -> _Point | None:
     after_id = payload.get("after_id")
     if kind not in KINDS or not _is_count(after_id) or payload.get("scope") not in SCOPES:
         return None
-    alone_through = payload.get("alone_through")
-    suspect = payload.get("suspect")
-    pass_num = payload.get("pass_num")
     done = payload.get("done_written")
     failed = payload.get("failed")
-    trigger = payload.get("trigger")
-    return _Point(
-        kind_index=KINDS.index(kind),
-        after_id=after_id,
-        alone_through=alone_through if _is_count(alone_through) else 0,
-        suspect=suspect if _is_count(suspect) else 0,
-        pass_num=pass_num if _is_count(pass_num) and pass_num >= 1 else 1,
-        done=done if _is_count(done) else 0,
-        failed=failed if _is_count(failed) else 0,
-        trigger=trigger if isinstance(trigger, str) else "",
-    )
-
-
-def _payload(
-    kind: str, after_id: int, pass_num: int, trigger: str, alone_through: int = 0, suspect: int = 0
-) -> dict:
-    """``alone_through``: the last record of a failed request of several whose records
-    the run did not get to one by one. The next run starts with them, one to a request.
-    ``suspect``: the record the backend was sent last, right after an answer, before it
-    answered nothing more. Where the same happens again, it is passed over."""
-    return {
-        "kind": kind,
-        "after_id": after_id,
-        "alone_through": alone_through,
-        "suspect": suspect,
-        "scope": "null",
-        "pass_num": pass_num,
-        "done_written": progress.done_written,
-        "failed": progress.failed,
-        "trigger": trigger,
-    }
+    return _payload(kind, after_id, done if _is_count(done) else 0, failed if _is_count(failed) else 0)
 
 
 async def _pending(db) -> bool:
@@ -369,9 +304,10 @@ async def queue_vector_backfill(trigger: str) -> bool:
     call is about may be behind its cursor. Nothing is queued when no record lacks a
     vector, without an embedding client, or without a queue. Never raises.
 
-    ``trigger`` names what asked, for the log and the queued payload: ``startup``,
-    ``store_fallback``, ``import``, ``merge``, ``repair``, or ``requeue`` for a
-    sweep asked for while the last run was ending (:func:`after_run`).
+    ``trigger`` names what asked: ``startup``, ``store_fallback``, ``import``,
+    ``merge``, ``repair``, or ``requeue`` for a sweep asked for while the last run was
+    ending (:func:`after_run`). The last one carries that sweep on, so it alone keeps
+    what is known of the records that failed; any other starts without it.
 
     Whether a sweep exists, and whether a record lacks a vector, are read under the
     write lock, which every write of a record and every deletion of a queue row takes
@@ -392,29 +328,18 @@ async def queue_vector_backfill(trigger: str) -> bool:
                 # A parked sweep has no row, on its way back to the queue either, and
                 # another caller may be about to queue one.
                 _rescan_wanted = True
-                if progress.state == "idle":
-                    _set_progress(state="queued")
                 return False
             if not await _missing(db, kinds):
                 return False
-        payload = {
-            "kind": kinds[0],
-            "after_id": 0,
-            "scope": "null",
-            "pass_num": 1,
-            "done_written": 0,
-            "failed": 0,
-            "trigger": trigger,
-        }
-        if not await _enqueue(payload):
+        if not await _enqueue(_payload(kinds[0], 0)):
             return False
         # A new sweep starts at the beginning, so it visits whatever a round from
         # the start was wanted for, and at the first wait of the back-off.
         _rescan_wanted = False
         _backoff_step = 0
-        _set_progress(
-            state="queued", cursor_kind=kinds[0], cursor_after_id=0, done_written=0, failed=0, last_error=None
-        )
+        if trigger != "requeue":
+            _failed.clear()
+        _set_progress(cursor_kind=kinds[0], cursor_after_id=0, done_written=0, failed=0, last_error=None)
         logger.info("vector backfill: a sweep is queued (%s)", trigger)
         return True
     except Exception as e:
@@ -485,10 +410,7 @@ def _lock_for_this_loop() -> asyncio.Lock:
     old one ran on a loop that is gone.
     """
     global reembed_lock, _reembed_lock_loop
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return reembed_lock
+    loop = asyncio.get_running_loop()
     if _reembed_lock_loop is None or _reembed_lock_loop() is not loop:
         reembed_lock = asyncio.Lock()
         _reembed_lock_loop = weakref.ref(loop)
@@ -514,33 +436,31 @@ async def repairing():
             yield
     finally:
         _repairs -= 1
-        if _parked_for == "repair":
-            _schedule_resume(0.0, "continue")
+        if _parked_for == _REPAIR:
+            _schedule_resume(0.0)
 
 
 def wake_after_recovery() -> None:
-    """A recall reached the embedding backend: a sweep waiting for it carries on now, and
-    an outage it meets after this answer is a new one, asked about from the first wait."""
-    global _backoff_step
-    if _parked_for == "backend":
-        _backoff_step = 0
-        _schedule_resume(0.0, "recovery")
+    """A recall reached the embedding backend: that answers what the sweep had asked, a
+    sweep waiting for it carries on now, and its next wait is the first one again."""
+    global _backoff_step, _unanswered
+    _unanswered = False
+    _backoff_step = 0
+    if _parked_for == _BACKEND:
+        _schedule_resume(0.0)
 
 
 def _park(payload: dict, why: str, error: str | None = None) -> None:
     """Stop the sweep without a queue row, keeping here the run it would have queued."""
     global _parked, _parked_for, _backoff_step
     _parked = payload
-    _parked_for = "backend" if why == _BACKEND else "repair"
-    _set_progress(cursor_kind=payload["kind"], cursor_after_id=payload["after_id"])
-    if _parked_for == "backend":
-        _set_progress(state="paused_backend", last_error=error)
+    _parked_for = why
+    if why == _BACKEND:
+        _set_progress(last_error=error)
         delay = BACKOFF_SECS[min(_backoff_step, len(BACKOFF_SECS) - 1)]
         _backoff_step += 1
         logger.info("vector backfill: the embedding backend is away, trying again in %.0f s (%s)", delay, error)
-        _schedule_resume(delay, "retry")
-    else:
-        _set_progress(state="queued")
+        _schedule_resume(delay)
 
 
 def _cancel_resume() -> None:
@@ -553,17 +473,13 @@ def _cancel_resume() -> None:
             task.cancel()
 
 
-def _schedule_resume(delay: float, trigger: str) -> None:
+def _schedule_resume(delay: float) -> None:
     global _resume_task
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
     _cancel_resume()
-    _resume_task = loop.create_task(_resume_after(delay, trigger))
+    _resume_task = asyncio.get_running_loop().create_task(_resume_after(delay))
 
 
-async def _resume_after(delay: float, trigger: str) -> None:
+async def _resume_after(delay: float) -> None:
     """Put a parked sweep back on the queue after ``delay`` seconds."""
     global _parked, _parked_for, _claimed
     await asyncio.sleep(delay)
@@ -573,26 +489,28 @@ async def _resume_after(delay: float, trigger: str) -> None:
     _parked = _parked_for = None
     _claimed += 1
     try:
-        queued = await _enqueue({**payload, "trigger": trigger})
+        # Without a queue (the server is stopping) the cursor is let go: the next start
+        # queues a sweep from the beginning, which reads only rows without a vector.
+        await _enqueue(payload)
     finally:
         _claimed -= 1
-    # Without a queue (the server is stopping) the cursor is let go: the next start
-    # queues a sweep from the beginning, which reads only rows without a vector.
-    _set_progress(state="queued" if queued else "idle")
 
 
 def stop() -> None:
     """Let go of a sweep waiting in memory; for the server's shutdown, once the queue
     has stopped. Its queue row, if it has one, stays for the next start and carries
-    the counts the progress needs. The parked sweep, the back-off and the progress
-    go back to a fresh process's, so the next start in the same process neither
-    finds a sweep that no longer exists nor resumes a back-off the last one reached.
-    The count of repairs is left alone (each repair takes itself off it when it
-    ends, cancelled or not), and the lock follows the running loop by itself."""
-    global _parked, _parked_for, _backoff_step
+    the counts the progress needs. The parked sweep, the back-off, the progress and what
+    is known of the records that failed go back to a fresh process's, so the next start
+    in the same process neither finds a sweep that no longer exists nor resumes a
+    back-off the last one reached. The count of repairs is left alone (each repair takes
+    itself off it when it ends, cancelled or not), and the lock follows the running loop
+    by itself."""
+    global _parked, _parked_for, _backoff_step, _unanswered
     _parked = _parked_for = None
     _cancel_resume()
     _backoff_step = 0
+    _failed.clear()
+    _unanswered = False
     for field in fields(BackfillProgress):
         setattr(progress, field.name, field.default)
 
@@ -626,13 +544,21 @@ def _bound_reached(sent: int, characters: int, requests: int, deadline: float) -
     return None
 
 
-def _chunk(page: list[tuple[int, str]], start: int, room: int) -> list[tuple[int, str]]:
-    """The rows of one request, from ``start``: at most EMBED_BATCH and ``room`` rows
-    and CHUNK_CHARS characters, the first row always, and no row without text."""
+def _key(kind: str, row: tuple[int, str]) -> tuple[str, int, int]:
+    """What :data:`_failed` knows the record by."""
+    return kind, row[0], hash(row[1])
+
+
+def _chunk(kind: str, page: list[tuple[int, str]], room: int) -> list[tuple[int, str]]:
+    """The rows of one request, from the front of ``page``: a row that failed before
+    alone, else at most EMBED_BATCH and ``room`` rows and CHUNK_CHARS characters, the
+    first row always, and none that has no text or failed before."""
+    if _key(kind, page[0]) in _failed:
+        return page[:1]
     chunk: list[tuple[int, str]] = []
     characters = 0
-    for row in page[start:]:
-        if len(chunk) >= min(EMBED_BATCH, room) or not row[1]:
+    for row in page:
+        if len(chunk) >= min(EMBED_BATCH, room) or not row[1] or _key(kind, row) in _failed:
             break
         if chunk and characters + len(row[1]) > CHUNK_CHARS:
             break
@@ -655,137 +581,115 @@ async def _embed(texts: list[str]) -> tuple[list[list[float]], str | None, bool]
     """Embed ``texts`` in one request. Returns (vectors, error, answered): one of the
     first two is empty, and ``answered`` says the vectors came from the backend. The
     client answers one text it embedded before from its cache, with the backend away too."""
-    if vector._embedding_client is None:
-        return [], "no embedding client", False
+    global _unanswered
     try:
         embeddings, outcome = await vector._embedding_client.embed_with_outcome(texts)
+        error, answered = outcome.error, outcome.attempted
     except Exception as e:
-        return [], f"the embedding request raised {type(e).__name__}", False
-    if outcome.error is not None:
-        return [], outcome.error, False
-    if not embeddings or len(embeddings) != len(texts):
-        return [], "the embedding request returned no usable vectors", False
-    return embeddings, None, outcome.attempted
+        embeddings, error, answered = None, f"the embedding request raised {type(e).__name__}", False
+    if error is None and (not embeddings or len(embeddings) != len(texts)):
+        error = "the embedding request returned no usable vectors"
+    if error is not None:
+        _unanswered = True
+        return [], error, False
+    if answered:
+        _unanswered = False
+    return embeddings, None, answered
 
 
-async def _fill(kind: str, chunk: list[tuple[int, str]]) -> tuple[int, int, str | None, bool]:
-    """Embed one chunk and write its vectors. Returns (written, unusable, error, answered).
+async def _fill(kind: str, chunk: list[tuple[int, str]]) -> tuple[int, int, str | None]:
+    """Embed one chunk and write its vectors. Returns (written, unusable, error).
 
-    ``error`` says the request failed, and then nothing was written; ``answered`` is
-    :func:`_embed`'s. ``unusable`` counts vectors the backend returned that cannot be
-    stored (``pack_for_storage`` refuses them). The write is the null-embedding
+    ``error`` says the request failed, and then nothing was written and its records are
+    remembered in ``_failed``. ``unusable`` counts vectors the backend returned that
+    cannot be stored (``pack_for_storage`` refuses them). The write is the null-embedding
     repair's (bug-077): only a row that still has no vector and still holds the text
     the vector was computed from takes it, so a record edited, deleted or filled by
     another path while the request was out is left as it is now, and is not counted.
     """
+    global _backoff_step
     table, column = _TABLES[kind]
     # Learned before the request, as every write path learns it, and written with the vector.
     label = await generation.record_label()
     embeddings, error, answered = await _embed([text for _, text in chunk])
     if error is not None:
-        return 0, 0, error, False
+        # Whose fault it was is known only where the request carried one record.
+        own = 1 if len(chunk) == 1 else 0
+        for row in chunk:
+            _failed[_key(kind, row)] = _failed.get(_key(kind, row), 0) + own
+        return 0, 0, error
+    if answered:
+        _backoff_step = 0
     writes = []
     unusable = 0
-    for (row_id, text), embedding in zip(chunk, embeddings):
+    for row, embedding in zip(chunk, embeddings):
         blob = vector.pack_for_storage(embedding)
         if blob is None:
             unusable += 1
         else:
-            writes.append((blob, label, row_id, text))
+            writes.append((blob, row))
     written = 0
     if writes:
         async with transaction() as db:
-            for params in writes:
+            for blob, row in writes:
                 cur = await db.execute(
                     f"UPDATE {table} SET embedding = ?, embedding_model = ?"
                     f" WHERE id = ? AND embedding IS NULL AND {column} = ?",
-                    params,
+                    (blob, label, *row),
                 )
                 if cur.rowcount == 1:
                     written += 1
-    return written, unusable, None, answered
+                    _failed.pop(_key(kind, row), None)
+    return written, unusable, None
 
 
 async def backfill(payload: object) -> str:
     """Fill the missing vectors of one bounded run of the sweep. Returns what happened, for the log.
 
     Ends in one of four ways. It reaches the end of the corpus: the sweep goes round
-    once more from the start if records are still without a vector and either a
-    round was asked for or this was the first round (a backend that came up between a
-    record's request and the question that followed it looks as if it had refused the
-    record, so a record is asked for in two rounds before the sweep leaves it); otherwise
-    it is done. A bound stops it, or a recall holds the backend too long: it queues
-    its continuation. A repair holds the rows, or the backend is away: it waits in
-    memory without a queue row (see the module docstring). Only an unexpected error
-    raises, into the queue's retry path.
+    once more from the start if a round was asked for and records are still without a
+    vector; otherwise it is done. A bound stops it, or a recall holds the backend too
+    long: it queues its continuation. A repair holds the rows, or the backend is away: it
+    waits in memory without a queue row (see the module docstring). Only an unexpected
+    error raises, into the queue's retry path.
     """
     point = _resume_point(payload)
     if point is None:
         return "malformed payload, discarded"
     kinds = _target_kinds()
     if not kinds:
-        _set_progress(state="idle", cursor_kind=None, cursor_after_id=0)
+        _set_progress(cursor_kind=None)
         return "nothing to fill: there is no embedding backend to fill from"
+    _set_progress(running=True)
     try:
         return await _run(point, kinds)
     except Exception as e:
-        _set_progress(state="queued", last_error=f"{type(e).__name__}: {e}")
+        _set_progress(last_error=f"{type(e).__name__}: {e}")
         raise
+    finally:
+        _set_progress(running=False)
 
 
-async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
-    global _rescan_wanted, _backoff_step
-    start_kind = KINDS[point.kind_index]
-    _set_progress(
-        state="running",
-        cursor_kind=start_kind,
-        cursor_after_id=point.after_id,
-        done_written=point.done,
-        failed=point.failed,
-    )
-    unmoved = _payload(
-        start_kind, point.after_id, point.pass_num, "continue", point.alone_through, point.suspect
-    )
-    if point.trigger not in _CARRIED_ON and health.is_faulted():
-        # A recall has already found the backend away; a new sweep sends nothing
-        # until it answers again or the back-off asks.
-        _park(unmoved, _BACKEND, health.observed_state().get("evidence"))
-        return "the embedding backend is away; the sweep waits for it"
-    if _lock_for_this_loop().locked():
-        _park(unmoved, _REPAIR)
-        return "a repair is filling the same rows; the sweep carries on after it"
-
+async def _run(point: dict, kinds: tuple[str, ...]) -> str:
+    global _rescan_wanted
+    # Where the sweep is. It moves only past records that are finished with: filled,
+    # changed meanwhile, or counted as failed (no text, no usable vector, or given up).
+    cursor = (point["kind"], point["after_id"])
+    done, failed = point["done_written"], point["failed"]
+    # What the bounds read.
+    sent = characters = requests = 0
     deadline = time.monotonic() + SECONDS
-    # sent / characters / requests are what the bounds read. written counts the rows
-    # that took a vector, passed the rows the cursor went past without one.
-    written = passed = sent = characters = requests = 0
-    cursor = (start_kind, point.after_id)
-    # The last record of a failed request of several, whose records go again one to a
-    # request; in the kind the cursor is in.
-    alone_through = 0
-    # Whether the backend has answered in this run. With no doubt open its answer is the
-    # last thing known of it: it is up.
-    up = False
-    # Set while a request has failed and the backend has answered nothing since.
-    doubt: _Doubt | None = None
-    # The failed requests of one record in that time.
-    streak = 0
     # Of the run before, until this one meets an error of its own.
     last_error = progress.last_error
     stopped_by: str | None = None
 
-    def answered() -> None:
-        """The backend answered: what failed before was about its records."""
-        nonlocal doubt, streak, up
-        global _backoff_step
-        doubt = None
-        streak = _backoff_step = 0
-        up = True
+    def show() -> None:
+        _set_progress(cursor_kind=cursor[0], cursor_after_id=cursor[1], done_written=done, failed=failed)
 
     async def ask() -> str | None:
         """Ask the backend whether it is up. None if it answers, else what stops the run.
         Not cut short by the run's clock, which a slow failure uses up."""
-        nonlocal requests, last_error, up
+        nonlocal requests, last_error
         first = await _in_the_way(math.inf)
         if first is not None:
             # Behind a recall the question stays open: the sweep waits for the backend,
@@ -794,153 +698,92 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
         async with _lock_for_this_loop():
             _, error, _ = await _embed(list(_PROBE))
         requests += 1
-        if error is not None:
-            last_error = error
-            return _BACKEND
-        up = True
-        if doubt is not None:
-            # Asked in front of the first record it settles nothing, and leaves the
-            # back-off where it is.
-            answered()
-        return None
+        if error is None:
+            return None
+        last_error = error
+        return _BACKEND
 
-    for kind in KINDS[point.kind_index :]:
-        if kind not in kinds:
+    show()
+    for kind in KINDS[KINDS.index(cursor[0]) :]:
+        if kind not in kinds or stopped_by is not None:
             continue
-        page_after = point.after_id if kind == start_kind else 0
-        cursor = (kind, page_after)
-        alone_through = point.alone_through if kind == start_kind else 0
+        if kind != cursor[0]:
+            cursor = (kind, 0)
         while stopped_by is None:
             async with background_connection() as db:
-                page = await _page(db, kind, page_after)
+                page = await _page(db, *cursor)
             if not page:
                 break
-            index = 0
-            while index < len(page):
-                row_id, text = page[index]
-                if not text:
-                    # Nothing to embed: passed over, and counted as not filled.
-                    passed += 1
-                    index += 1
-                    cursor = (kind, row_id)
+            while page and stopped_by is None:
+                row_id, text = page[0]
+                if text and not requests and (_unanswered or health.is_faulted()):
+                    # In front of a record given up as well. A sweep that ended during the
+                    # outage such a record caused would leave the next store that falls
+                    # back to start a new one, which sends the record again.
+                    stopped_by = await ask()
                     continue
+                if not text or _failed.get(_key(kind, page[0]), 0) >= MAX_ATTEMPTS:
+                    failed += 1
+                    cursor = (kind, row_id)
+                    del page[0]
+                    continue
+                # Before the chunk, so the cursor names the last row this run finished and
+                # the continuation starts after it.
                 if sent:
                     stopped_by = _bound_reached(sent, characters, requests, deadline)
-                    if stopped_by is not None:
-                        # Before the chunk, so the cursor names the last row this
-                        # run finished and the continuation starts after it.
-                        break
-                # What a later round asks for has failed before, and nothing asks for it
-                # after that round: one to a request, so that a failure is one record's.
-                alone = row_id <= alone_through or point.pass_num > 1
-                chunk = _chunk(page, index, 1 if alone else RECORD_CAP - sent)
-                if not requests and point.trigger in _AFTER_A_WAIT:
-                    stopped_by = await ask()
-                    if stopped_by is not None:
-                        break
-                stopped_by = await _in_the_way(deadline)
+                if stopped_by is None:
+                    stopped_by = await _in_the_way(deadline)
                 if stopped_by is not None:
                     break
+                chunk = _chunk(kind, page, RECORD_CAP - sent)
                 async with _lock_for_this_loop():
-                    wrote, unusable, error, from_backend = await _fill(kind, chunk)
+                    written, unusable, error = await _fill(kind, chunk)
                 sent += len(chunk)
                 requests += 1
                 characters += sum(len(chunk_text) for _, chunk_text in chunk)
-                if error is None:
-                    if from_backend:
-                        answered()
-                    written += wrote
-                    passed += unusable
-                else:
+                if error is not None:
                     last_error = error
-                    if doubt is None:
-                        # Where the backend was not known to be up, the failure says nothing
-                        # about the records, and they go again as they went.
-                        doubt = _Doubt(
-                            cursor,
-                            passed,
-                            alone_through=max(alone_through, chunk[-1][0]) if up else alone_through,
-                            suspect=row_id if up and len(chunk) == 1 else 0,
-                        )
-                    if len(chunk) > 1:
-                        # Its records go again one to a request, not passed over: a
-                        # record the backend refuses then takes no other with it. Not
-                        # counted: a backend that is away fails those requests as well.
-                        alone_through = chunk[-1][0]
-                        continue
-                    streak += 1
-                    if streak == MAX_CONSECUTIVE_FAILURES - 1:
-                        # One more failure and the backend is taken to be away. Records it
-                        # refuses fail the same way, so what it is asked now is not a
-                        # record's. If it answers, the record before this one was refused,
-                        # and this one, sent behind it, goes again.
-                        stopped_by = await ask()
-                        if stopped_by is not None:
-                            break
-                        continue
-                    passed += 1
-                index += len(chunk)
+                    stopped_by = await ask()
+                    # The page is read again from the cursor: a record may have been edited
+                    # or deleted while the requests were out.
+                    break
+                done += written
+                failed += unusable
                 cursor = (kind, chunk[-1][0])
-                _set_progress(
-                    cursor_kind=cursor[0],
-                    cursor_after_id=cursor[1],
-                    done_written=point.done + written,
-                    failed=point.failed + passed,
-                )
-            page_after = cursor[1]
+                del page[: len(chunk)]
+                show()
             if stopped_by is None and time.monotonic() >= deadline:
                 stopped_by = "the time limit"
-        if stopped_by is not None:
-            break
 
-    if doubt is not None and stopped_by not in (_BACKEND, _REPAIR):
-        # The run ends with a failure nothing was answered after: too few records were
-        # left to tell, or a slow failure used up the clock. Passed over unasked, the
-        # records of an absent backend would have nothing come back for them; waited for
-        # unasked, a refused record would hold up the records after it.
-        stopped_by = await ask() or stopped_by
-    if doubt is not None:
-        # Still open: the sweep asks for those records again when it carries on, so they
-        # are neither passed over nor counted as failures.
-        cursor, passed, alone_through = doubt.cursor, doubt.passed, doubt.alone_through
-    # What the run before suspected. A memory and an episode may share an id.
-    suspect = point.suspect if cursor[0] == start_kind else 0
-    if stopped_by == _BACKEND and doubt is not None and doubt.suspect:
-        if doubt.suspect == suspect:
-            # Twice in a row the backend answered, was sent this record and answered nothing
-            # more: the record's doing, or the sweep would come back to it after every wait.
-            cursor, passed, suspect = (cursor[0], suspect), passed + 1, 0
-        else:
-            suspect = doubt.suspect
-    _set_progress(failed=point.failed + passed)
-    carried_on = _payload(cursor[0], cursor[1], point.pass_num, "continue", alone_through, suspect)
-    report = f"filled {written} of {sent} records in {requests} embedding requests, {passed} passed over"
+    show()
+    where = f"{cursor[0]}:{cursor[1]}"
+    report = (
+        f"filled {done - point['done_written']} of {sent} records in {requests} embedding requests,"
+        f" {failed - point['failed']} passed over"
+    )
+    carried_on = _payload(*cursor, done, failed)
     if stopped_by == _BACKEND:
         _park(carried_on, _BACKEND, last_error)
         return f"stopped: {stopped_by} did not answer ({last_error}); {report}"
     if stopped_by == _REPAIR:
         _park(carried_on, _REPAIR)
-        return f"stopped for {stopped_by} after {cursor[0]}:{cursor[1]}; {report}"
+        return f"stopped for {stopped_by} after {where}, carries on after it; {report}"
     if stopped_by is not None:
         await _enqueue(carried_on)
-        _set_progress(state="queued")
-        return f"stopped at {stopped_by} after {cursor[0]}:{cursor[1]}; {report}"
+        return f"stopped at {stopped_by} after {where}; {report}"
 
     async with background_connection() as db:
         remaining = await _missing(db, kinds)
-    if remaining and (_rescan_wanted or point.pass_num == 1):
-        # A round that was asked for is the first one for the record it was asked for.
-        next_round = 1 if _rescan_wanted else point.pass_num + 1
+    if remaining and _rescan_wanted:
         _rescan_wanted = False
-        _backoff_step = 0
-        # The round asks again for every record this one passed over, and counts its own.
-        await _enqueue({**_payload(kinds[0], 0, next_round, "rescan"), "failed": 0})
-        _set_progress(state="queued", cursor_kind=kinds[0], cursor_after_id=0)
-        return f"round {point.pass_num} done with {remaining} records still without a vector, going round again; {report}"
+        # The round passes over again what this one did, and counts it itself.
+        await _enqueue(_payload(kinds[0], 0, done))
+        _set_progress(cursor_kind=kinds[0], cursor_after_id=0, failed=0)
+        return f"{remaining} records still without a vector, going round again; {report}"
     # A round still asked for is not forgotten here, although no record was left when
     # they were counted: a caller may have asked during the count, about a record it did
     # not see. The queue looks again once this run's row is gone (after_run).
-    _set_progress(state="idle", cursor_kind=None, cursor_after_id=0)
+    _set_progress(cursor_kind=None)
     return f"swept: {report}; {remaining} records left without a vector"
 
 
@@ -971,12 +814,12 @@ async def state() -> dict:
         pending = await _pending(db)
     if vector._embedding_client is None or tasks._task_queue is None:
         reported = "disabled"
-    elif _parked_for == "backend":
+    elif _parked_for == _BACKEND:
         reported = "paused_backend"
-    elif _parked_for == "repair" or _claimed:
+    elif _parked_for == _REPAIR or _claimed:
         reported = "queued"
     elif pending:
-        reported = "running" if progress.state == "running" else "queued"
+        reported = "running" if progress.running else "queued"
     else:
         # No row and nothing waiting: whatever the last run left in memory, there
         # is no sweep (one discarded by the queue's retry limit ends here too).
