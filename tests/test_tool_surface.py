@@ -620,6 +620,9 @@ def test_nothing_is_said_where_somebody_chose(unset, monkeypatch, server_setting
     monkeypatch.setattr(config, "TOOL_SURFACE", server_setting)
     monkeypatch.setattr(tool_surface, "_connection_choice", lambda: connection)
     assert tool_surface.notice(_NOON) is None
+    # A named connection reads its list before it recalls; what decided that list is kept with it.
+    assert tool_surface.shown_to("aaaa1111aaaa1111") == (server_setting or connection)
+    assert tool_surface.notice(_NOON, connection="aaaa1111aaaa1111") is None
     # And the day was not spent on a connection that was told nothing.
     monkeypatch.setattr(config, "TOOL_SURFACE", "")
     monkeypatch.setattr(tool_surface, "_connection_choice", lambda: "")

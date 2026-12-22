@@ -10054,6 +10054,16 @@ MUTATIONS += [
         expect='test_tool_surface.py::test_a_recall_asks_for_the_notice_of_its_own_connection',
     ),
     Mutation(
+        id='M2270',
+        tests=('tests/test_tool_surface.py',),
+        target='tool list notice — what decided the list a connection was shown is kept with it',
+        file='cpersona/tool_surface.py',
+        find='        shown = decision()\n',
+        replace='        shown = (decision()[0], BY_STORE_AGE)\n',
+        breaks='a client that set CPERSONA_TOOL_SURFACE=full to stop the notice is still told every day',
+        expect='test_tool_surface.py::test_nothing_is_said_where_somebody_chose',
+    ),
+    Mutation(
         id='M958',
         tests=('tests/test_tool_surface.py',),
         target="tool list — the relay sends its client's choice",
