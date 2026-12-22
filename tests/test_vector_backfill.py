@@ -1076,7 +1076,10 @@ async def test_a_backend_that_goes_away_again_after_a_recall_is_waited_for_again
         ids = await _seed("mem", _texts(12))
         client = _install(monkeypatch)
         client.down = True
-        await vector_backfill.queue_vector_backfill("startup")
+        # A later round: a first one would come back for them by itself.
+        await vector_backfill._enqueue(
+            {"kind": "mem", "after_id": 0, "scope": "null", "pass_num": 2, "trigger": "rescan"}
+        )
         await store.drain()
         client.down = False
         await _recall()
