@@ -844,13 +844,18 @@ def _maps_files() -> bool:
     return os.name != "nt"
 
 
-def load_index(table: str = "memories", path: str | None = None) -> VectorIndex | None:
+def load_index(table: str = "memories", path: str | None = None, *, arrays: bool = True) -> VectorIndex | None:
     """Map (or, on Windows, read) an index file, or return None when there is none.
 
     None means "no index", which is not an error — it is the ordinary state
     before the first build and after a deletion. A file that exists but does not
     hold together raises `IndexUnusable`: the difference matters because the
     second one is worth reporting and the first is not.
+
+    ``arrays=False`` reads the header and checks the file's size, and nothing
+    else: every array field is None. That is enough to say what state the file
+    is in, which is all a report needs, without mapping or (on Windows) reading
+    every row.
     """
     src = path or index_path(table)
     if not os.path.exists(src):
@@ -860,7 +865,7 @@ def load_index(table: str = "memories", path: str | None = None) -> VectorIndex 
     # when the move landed between two of them, pair this header's offsets and counts
     # with the other file's bytes -- and nothing would raise when that file is larger.
     with open(src, "rb") as fh:
-        return _load_open(fh, src)
+        return _load_open(fh, src, arrays)
 
 
 def _read_header(fh, src: str, magic: bytes = MAGIC) -> tuple[dict, int, int]:
@@ -885,16 +890,20 @@ def _read_header(fh, src: str, magic: bytes = MAGIC) -> tuple[dict, int, int]:
     return header, len(magic) + 4 + header_len, size
 
 
-def _array_reader(fh):
+def _array_reader(fh, arrays: bool = True):
     """`read(offset, dtype, shape)`: one array of the open file `fh`.
 
     Mapped (POSIX) or read into memory (Windows, see `_maps_files`), and from the
     handle either way: a mapping made from it outlives the handle, and a read
-    from it reads the file the header came from.
+    from it reads the file the header came from. With ``arrays`` false it reads
+    nothing and gives None, so a loader that only states a file's condition
+    cannot hand on an array that looks real.
     """
     mapped = _maps_files()
 
-    def read(offset: int, dtype: str, shape) -> np.ndarray:
+    def read(offset: int, dtype: str, shape) -> np.ndarray | None:
+        if not arrays:
+            return None
         if mapped:
             return np.memmap(fh, dtype=dtype, mode="r", offset=offset, shape=shape)
         items = int(np.prod(shape))
@@ -904,7 +913,7 @@ def _array_reader(fh):
     return read
 
 
-def _load_open(fh, src: str) -> VectorIndex:
+def _load_open(fh, src: str, arrays: bool = True) -> VectorIndex:
     header, base, size = _read_header(fh, src)
 
     if header.get("format") != FORMAT_VERSION:
@@ -928,7 +937,7 @@ def _load_open(fh, src: str) -> VectorIndex:
     # re-viewed: a view across a slice has to satisfy numpy's alignment rules for
     # the target dtype, and expressing the offsets here keeps the layout in the
     # code that reads it instead of in a chain of pointer arithmetic.
-    _map = _array_reader(fh)
+    _map = _array_reader(fh, arrays)
 
     off = base
     ids = _map(off, "<i8", (count,))

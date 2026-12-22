@@ -265,12 +265,13 @@ async def build_coarse_index(db, table: str = "memories", path: str | None = Non
     }
 
 
-def load_coarse_index(table: str = "memories", path: str | None = None) -> CoarseIndex | None:
+def load_coarse_index(table: str = "memories", path: str | None = None, *, arrays: bool = True) -> CoarseIndex | None:
     """Map (or, on Windows, read) a coarse index file, or return None when there is none.
 
     None is the ordinary state before the first build and after a deletion. A file
     that exists but does not hold together raises `IndexUnusable`, as the
-    contiguous index's loader does.
+    contiguous index's loader does. ``arrays=False`` reads only the header and
+    the size, as `vector_index.load_index` does.
     """
     src = path or index_path(table)
     if not os.path.exists(src):
@@ -279,10 +280,10 @@ def load_coarse_index(table: str = "memories", path: str | None = None) -> Coars
     # index's loader does: a rebuild that moved a new file over this path between
     # two arrays would otherwise pair this header's offsets with the other file's bytes.
     with open(src, "rb") as fh:
-        return _load_open(fh, src)
+        return _load_open(fh, src, arrays)
 
 
-def _load_open(fh, src: str) -> CoarseIndex:
+def _load_open(fh, src: str, arrays: bool = True) -> CoarseIndex:
     header, base, size = vector_index._read_header(fh, src, MAGIC)
 
     if header.get("format") != FORMAT_VERSION:
@@ -299,7 +300,7 @@ def _load_open(fh, src: str) -> CoarseIndex:
     if size != expect:
         raise IndexUnusable(f"{src}: expected {expect} bytes for {count} rows of {dim}d, found {size}")
 
-    _map = vector_index._array_reader(fh)
+    _map = vector_index._array_reader(fh, arrays)
 
     off = base
     ids = _map(off, "<i8", (count,))

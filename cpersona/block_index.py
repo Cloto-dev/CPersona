@@ -432,10 +432,12 @@ async def _write_rows(snap, tmp: str, bits_tmp: str, width: int | None) -> dict:
 # --------------------------------------------------------------------------------------
 
 
-def load_block_index(path: str | None = None) -> BlockIndex | None:
+def load_block_index(path: str | None = None, *, arrays: bool = True) -> BlockIndex | None:
     """Map (or, on Windows, read) a block index file, or None when there is none.
 
     A file that exists but does not hold together raises `IndexUnusable`.
+    ``arrays=False`` reads only the header and the size, as
+    `vector_index.load_index` does.
     """
     src = path or index_path()
     if not os.path.exists(src):
@@ -445,10 +447,10 @@ def load_block_index(path: str | None = None) -> BlockIndex | None:
     # this path, and reopening it by path for each array paired this header's offsets
     # with the other file's bytes when the move landed between two of them.
     with open(src, "rb") as fh:
-        return _load_open(fh, src)
+        return _load_open(fh, src, arrays)
 
 
-def _load_open(fh, src: str) -> BlockIndex:
+def _load_open(fh, src: str, arrays: bool = True) -> BlockIndex:
     header, base, size = vector_index._read_header(fh, src, MAGIC)
 
     if header.get("format") != FORMAT_VERSION:
@@ -468,16 +470,16 @@ def _load_open(fh, src: str) -> BlockIndex:
     if size != expect:
         raise IndexUnusable(f"{src}: expected {expect} bytes for {count} rows of width {width}, found {size}")
 
-    _map = vector_index._array_reader(fh)
+    _map = vector_index._array_reader(fh, arrays)
 
     off = base
-    arrays = {}
+    columns = {}
     for name, dtype, item in (
         ("parent_id", "<i8", 8), ("block_index", "<i4", 4), ("agent_code", "<i4", 4),
         ("project_code", "<i4", 4), ("channel_code", "<i4", 4), ("model_code", "<u2", 2),
         ("kind", "u1", 1), ("measurable", "u1", 1),
     ):
-        arrays[name] = _map(off, dtype, (count,))
+        columns[name] = _map(off, dtype, (count,))
         off += count * item
     bits = _map(off, "u1", (count, width))
 
@@ -493,7 +495,7 @@ def _load_open(fh, src: str) -> BlockIndex:
         agents=tuple(header.get("agents", ())),
         projects=tuple(header.get("projects", ())),
         channels=tuple(header.get("channels", ())),
-        **arrays,
+        **columns,
     )
 
 
