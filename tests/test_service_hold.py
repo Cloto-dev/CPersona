@@ -111,6 +111,38 @@ def _as_this_process(monkeypatch, env) -> None:
             monkeypatch.setenv(name, value)
 
 
+def _with_a_neighbour(env, tmp_path, beside: str) -> tuple[dict, dict]:
+    """The environments of two stores: one to act on, and another whose key sorts
+    before (``"smaller"``) or after (``"larger"``) its key. Keys are hashes of paths
+    in a scratch folder, so which comes first is looked up, not left to the run."""
+    envs = sorted((env | {"CPERSONA_DB_PATH": str(tmp_path / f"{n}.db")} for n in ("k", "l", "m")), key=_key)
+    return envs[1], envs[0] if beside == "smaller" else envs[2]
+
+
+class _Clock:
+    """Stands in for the ``time`` module of cpersona/service.py: only a sleep moves
+    it, and by exactly what was asked, so a test can stand on the moment a wait ends."""
+
+    def __init__(self, monkeypatch):
+        self.now = 1000.0
+        self.naps = 0
+        self.during_nap = lambda: None
+        monkeypatch.setattr(service, "time", self)
+
+    def monotonic(self) -> float:
+        return self.now
+
+    time = monotonic
+
+    def sleep(self, secs: float) -> None:
+        if secs < 0:
+            raise ValueError("sleep length must be non-negative")
+        self.now = round(self.now + secs, 6)
+        self.naps += 1
+        assert self.now < 1200.0, "still waiting long after the wait should have ended"
+        self.during_nap()
+
+
 def _command(*args, capsys) -> tuple[int, str, str]:
     code = entry._service_command(list(args))
     out = capsys.readouterr()
@@ -303,6 +335,59 @@ def test_a_service_that_does_not_stop_is_reported_and_the_store_stays_held(held_
         service.ensure(held_env)
 
 
+def _record_a_running_service(env) -> tuple[str, int]:
+    """Record a service for ``env``'s store and hold its liveness lock as that service
+    would; return its key and the lock, which the caller closes."""
+    key = _key(env)
+    service._write_info(
+        key,
+        {
+            "key": key,
+            "store": service.store_path(env),
+            "port": 1,
+            "pid": os.getpid(),
+            "token": "running-token",
+            "proof": service_proof.VERSION,
+        },
+    )
+    return key, service.hold_liveness(key)
+
+
+def test_hold_asks_a_service_once_and_waits_no_longer_than_it_says(held_env, monkeypatch):
+    # A service finishing a long request is not sent the request to stop again at
+    # every look, and the user has an answer once the time the message names is over.
+    key, alive = _record_a_running_service(held_env)
+    asked = []
+    monkeypatch.setattr(service, "_ask_to_stop", lambda *args: asked.append(args))
+    clock = _Clock(monkeypatch)
+    try:
+        with pytest.raises(service.ServiceError, match="was asked to stop and has not stopped within 60 seconds"):
+            service.hold(service.store_path(held_env))
+    finally:
+        os.close(alive)
+    assert clock.now == 1060.0
+    assert asked == [(1, "running-token", True)]
+    assert service.is_held(key)
+
+
+def test_hold_returns_within_moments_of_the_service_ending(held_env, monkeypatch):
+    _, alive = _record_a_running_service(held_env)
+    monkeypatch.setattr(service, "_ask_to_stop", lambda *args: None)
+    clock, locks = _Clock(monkeypatch), [alive]
+
+    def end_during_the_second_nap():
+        if clock.naps == 2:
+            os.close(locks.pop())
+
+    clock.during_nap = end_during_the_second_nap
+    try:
+        assert service.hold(service.store_path(held_env)) is True
+    finally:
+        for fd in locks:
+            os.close(fd)
+    assert clock.naps == 2 and clock.now - 1000.0 < 0.5
+
+
 # --- the service process ------------------------------------------------------------
 
 
@@ -447,6 +532,46 @@ def test_start_with_nothing_noted_uses_the_callers_settings_only_for_the_same_st
     assert joined.started is False
 
 
+@pytest.mark.parametrize("beside", ["smaller", "larger"])
+def test_start_takes_no_settings_from_an_environment_naming_another_store(held_env, no_spawn, tmp_path, monkeypatch, capsys, beside):
+    # Whichever way the two stores' keys sort: taking it would start the other
+    # store's service in place of the one the user named.
+    wanted, other = _with_a_neighbour(held_env, tmp_path, beside)
+    key = _hold_file(wanted)
+    _as_this_process(monkeypatch, other)
+    code, _, err = _command("start", service.store_path(wanted), capsys=capsys)
+    assert code == 1 and "no settings are noted" in err
+    assert no_spawn == [] and not service.is_held(key)
+
+
+def test_start_takes_the_running_service_whatever_its_settings(held_env, stand_in, monkeypatch, capsys):
+    # An AI app's service runs already, with a setting this terminal does not have.
+    # The user asked for a running service and there is one: not an error.
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    running = service.ensure(held_env | {"CPERSONA_MAX_MEMORIES": "777"})
+    _as_this_process(monkeypatch, held_env)
+    code, out, err = _command("start", service.store_path(held_env), capsys=capsys)
+    assert code == 0, err
+    assert out.startswith("Already running:") and f"(pid {running.pid})" in out
+    assert len(children) == 1 and children[0].alive()
+
+
+def test_start_finds_a_held_store_by_its_key_when_its_record_cannot_be_used(held_env, stand_in, capsys):
+    # The hold still names the store, so a damaged record left beside it does not
+    # stop the command every client of the store is told to pass on.
+    use, children = stand_in
+    use(_HOLDING_STAND_IN)
+    _note(held_env)
+    key = _hold_file(held_env)
+    with open(service._info_path(key), "w") as fh:
+        fh.write("not json")
+    code, out, err = _command("start", key, capsys=capsys)
+    assert code == 0, err
+    assert out.startswith(f"Started the CPersona service for {service.store_path(held_env)} ")
+    assert len(children) == 1 and not service.is_held(key)
+
+
 @pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
 def test_start_changes_nothing_when_the_list_of_settings_cannot_be_trusted(held_env, no_spawn, capsys):
     _note(held_env)
@@ -509,6 +634,27 @@ def test_release_tries_again_while_a_reader_holds_the_hold(held_env, monkeypatch
     assert len(refused) == 3 and not service.is_held(key)
     # Asked again within moments, not once a second.
     assert time.monotonic() - started < 0.9
+
+
+def test_release_gives_up_once_a_second_of_refusals_is_over(held_env, monkeypatch):
+    # Tried for the whole second, a refusal just as it ends included, and then the
+    # refusal is raised rather than tried for good.
+    key = _hold_file(held_env)
+    clock, tried = _Clock(monkeypatch), []
+    real_remove = os.remove
+
+    def remove(path):
+        if path != service.hold_path(key):
+            return real_remove(path)
+        tried.append(clock.now)
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(service.os, "remove", remove)
+    with pytest.raises(PermissionError, match="in use"):
+        service.release(key)
+    assert tried[0] == 1000.0 and 1001.0 in tried
+    assert 1001.0 < tried[-1] < 1001.1
+    assert service.is_held(key)
 
 
 def test_hold_and_start_at_once_end_in_one_of_the_two_states(held_env, tmp_path):
@@ -578,6 +724,16 @@ def test_the_list_shows_held_stores_with_or_without_a_record(held_env, stand_in,
     _hold_file(held_env)
     rows = [row for row in service.known_services() if row["key"] == running.key]
     assert len(rows) == 1 and rows[0]["running"] is True and rows[0]["held"] is True
+
+
+@pytest.mark.parametrize("beside", ["smaller", "larger"])
+def test_a_hold_that_names_another_store_names_none(held_env, tmp_path, beside):
+    # Whichever way the two stores' keys sort: `start` would act on the other store.
+    wanted, other = _with_a_neighbour(held_env, tmp_path, beside)
+    key = _key(wanted)
+    resident.write_record(service.hold_path(key), {"key": key, "store": service.store_path(other), "held_at": 1.0})
+    assert service.store_of(key) is None
+    assert [(row["key"], row["store"]) for row in service.known_services()] == [(key, None)]
 
 
 def test_the_permissions_check_covers_the_holds(held_env, monkeypatch):
@@ -684,6 +840,20 @@ def test_a_store_that_is_not_running_is_held_by_its_key_through_the_stores_noted
     assert code == 0, err
     assert str(tmp_path / "b.db") in out
     assert [row["store"] for row in service.known_services() if row["held"]] == [service.store_path(held_env | {"CPERSONA_DB_PATH": str(tmp_path / "b.db")})]
+
+
+@pytest.mark.parametrize("beside", ["smaller", "larger"])
+def test_a_key_holds_its_own_store_and_not_one_noted_after_it(held_env, tmp_path, capsys, beside):
+    # The stores noted are looked through from the latest, so the other store comes
+    # first; it is passed over whichever way the two keys sort.
+    wanted, other = _with_a_neighbour(held_env, tmp_path, beside)
+    for env in (wanted, other):
+        open(service.store_path(env), "w").close()
+        _note(env)
+    assert [row["path"] for row in known_stores.known()] == [service.store_path(other), service.store_path(wanted)]
+    code, _, err = _command("hold", _key(wanted), capsys=capsys)
+    assert code == 0, err
+    assert service.is_held(_key(wanted)) and not service.is_held(_key(other))
 
 
 def test_plain_stop_is_the_pause_and_leaves_a_hold_alone(held_env, stand_in, capsys):

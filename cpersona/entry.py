@@ -178,6 +178,54 @@ def _hold(store: str) -> int:
     return 0
 
 
+def _stop_command(key: str | None, store: str | None) -> int:
+    """``cpersona service stop``: 0, a service running or not."""
+    from cpersona import service
+
+    asked = service.stop(key)
+    print(f"Asked {len(asked)} service(s) to stop." if asked else "No running local service to stop.")
+    return 0
+
+
+def _hold_command(key: str | None, store: str | None) -> int:
+    """``cpersona service hold``: 0 once every store it names is kept stopped and its service has stopped."""
+    from cpersona import service
+
+    if key is None:
+        # As `stop` with no name: the store of every recorded service that runs.
+        running = {r["store"] for r in service.known_services() if r["running"] and isinstance(r.get("store"), str)}
+        if not running:
+            print("No running local service to stop. Name a store to keep it stopped: cpersona service hold STORE", file=sys.stderr)
+            return 1
+        return max([_hold(s) for s in sorted(running)])
+    if store is None:
+        print(f"No store is known with key {key}. Name the store's path instead.", file=sys.stderr)
+        return 1
+    # A mistyped path is not held: there is no such store to keep stopped.
+    if not (os.path.isfile(store) or service.is_held(key) or service.store_of(key) is not None):
+        print(f"No CPersona store at {store}: nothing was kept stopped.", file=sys.stderr)
+        return 1
+    return _hold(store)
+
+
+def _start_command(key: str | None, store: str | None) -> int:
+    """``cpersona service start``: 0 once the service of every store it names runs."""
+    from cpersona import service
+
+    if key is None:
+        held = [(r["key"], service.store_of(r["key"])) for r in service.known_services() if r["held"]]
+        if not held:
+            print("No store is kept stopped. Name the store to start: cpersona service start STORE", file=sys.stderr)
+            return 1
+        return max([_start(k, s) for k, s in held])
+    return _start(key, store)
+
+
+#: What runs each ``cpersona service`` command that takes a name, given the key and
+#: the store it names (:func:`_named`), both None when none is named.
+_NAMED_COMMANDS = {"stop": _stop_command, "hold": _hold_command, "start": _start_command}
+
+
 def _service_command(args: list[str]) -> int:
     from cpersona import service
 
@@ -186,7 +234,7 @@ def _service_command(args: list[str]) -> int:
         print(json.dumps(rows, indent=1) if rows else "No local services recorded.")
         return 0
     command, names = args[0], args[1:]
-    if command not in ("stop", "hold", "start") or len(names) > 1 or any(not n or n.startswith("-") for n in names):
+    if command not in _NAMED_COMMANDS or len(names) > 1 or any(not n or n.startswith("-") for n in names):
         print(SERVICE_USAGE, file=sys.stderr)
         return 2
     try:
@@ -194,33 +242,7 @@ def _service_command(args: list[str]) -> int:
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
-    if command == "stop":
-        asked = service.stop(key)
-        print(f"Asked {len(asked)} service(s) to stop." if asked else "No running local service to stop.")
-        return 0
-    if command == "hold":
-        if key is None:
-            # As `stop` with no name: the store of every recorded service that runs.
-            running = {r["store"] for r in service.known_services() if r["running"] and isinstance(r.get("store"), str)}
-            if not running:
-                print("No running local service to stop. Name a store to keep it stopped: cpersona service hold STORE", file=sys.stderr)
-                return 1
-            return max([_hold(s) for s in sorted(running)])
-        if store is None:
-            print(f"No store is known with key {key}. Name the store's path instead.", file=sys.stderr)
-            return 1
-        # A mistyped path is not held: there is no such store to keep stopped.
-        if not (os.path.isfile(store) or service.is_held(key) or service.store_of(key) is not None):
-            print(f"No CPersona store at {store}: nothing was kept stopped.", file=sys.stderr)
-            return 1
-        return _hold(store)
-    if key is None:
-        held = [(r["key"], service.store_of(r["key"])) for r in service.known_services() if r["held"]]
-        if not held:
-            print("No store is kept stopped. Name the store to start: cpersona service start STORE", file=sys.stderr)
-            return 1
-        return max([_start(k, s) for k, s in held])
-    return _start(key, store)
+    return _NAMED_COMMANDS[command](key, store)
 
 
 def run() -> None:
