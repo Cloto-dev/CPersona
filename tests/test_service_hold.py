@@ -29,7 +29,7 @@ import time
 
 import pytest
 
-from cpersona import checks, config, entry, known_stores, proxy_stdio, server, service
+from cpersona import checks, config, entry, known_stores, proxy_stdio, server, service, tool_cli
 from cpersona._vendored_mcp_common import fileperms, resident, service_proof
 from cpersona.dashboard import client
 from cpersona.importer import write
@@ -164,6 +164,23 @@ def test_a_held_store_starts_no_service_and_its_client_is_told_why(held_env, no_
     # A reader that takes any running service is refused too.
     with pytest.raises(service.ServiceHeld):
         service.ensure(held_env, any_settings=True, patient=False)
+    # So is a command that only looks for one, rather than told that none runs.
+    with pytest.raises(service.ServiceHeld):
+        service.ensure(held_env, any_settings=True, start=False)
+    assert no_spawn == []
+
+
+@pytest.mark.parametrize("noted", [True, False])
+def test_a_tool_command_on_a_held_store_is_refused_and_says_why(held_env, no_spawn, capsys, noted):
+    # With the settings its clients ran it with noted, or none: neither starts it.
+    key, store = _hold_file(held_env), service.store_path(held_env)
+    open(store, "w").close()
+    if noted:
+        known_stores.remember(store, service.store_settings(held_env))
+    assert (known_stores.settings_of(store) is not None) is noted
+    assert tool_cli.call_tool(["store", "x", "--agent_id", "a"], held_env) == 2
+    out, err = capsys.readouterr()
+    assert (out, err) == ("", f"cpersona store: {service.held_message(store, key)}\n")
     assert no_spawn == []
 
 
@@ -181,6 +198,8 @@ def test_a_held_store_leaves_another_version_s_service_alone(held_env, stand_in,
         service.ensure(held_env)
     with pytest.raises(service.ServiceHeld):
         service.ensure(held_env | {"CPERSONA_DB_PATH": held_env["CPERSONA_DB_PATH"] + "-b"})
+    with pytest.raises(service.ServiceHeld):
+        service.ensure(held_env, any_settings=True, start=False)
     time.sleep(0.3)
     assert len(children) == 2 and all(child.alive() for child in children)
     assert service._liveness_held(legacy) and service._read_info(legacy) is not None
