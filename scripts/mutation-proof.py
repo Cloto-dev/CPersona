@@ -17414,7 +17414,7 @@ MUTATIONS += [
         find='    headers = {service.CONNECTION_HEADER: connection, service.TOOL_SURFACE_HEADER: "full"}\n',
         replace='    headers = {service.CONNECTION_HEADER: connection, service.TOOL_SURFACE_HEADER: "default"}\n',
         breaks='on a new store most tools are hidden behind the gateways and cannot be called by name',
-        expect='test_tool_cli.py::test_the_local_service_is_asked_for_the_full_tool_list',
+        expect='test_tool_cli.py::test_the_local_service_is_asked_for_the_full_tool_list_on_a_connection_of_each_command',
     ),
     Mutation(
         id='M2005',
