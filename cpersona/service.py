@@ -925,6 +925,15 @@ def _spawn(env: dict[str, str], log: str) -> _Child:
     cwd = os.path.dirname(log)
     env = {name: _absolute(name, value) if name.startswith(SETTING_PREFIXES) else value for name, value in env.items()}
     env["PYTHONSAFEPATH"] = "1"
+    return launch(_service_argv(), cwd, env, log)
+
+
+def launch(argv: list[str], cwd: str, env: dict[str, str], log: str) -> _Child:
+    """Start ``argv`` in ``cwd`` with ``env``, detached from this process and its
+    client, its output added to the file ``log`` (an absolute path).
+
+    For a process that outlives the one that starts it: this store's service, and the
+    local embedding service (cpersona/embedding_service.py)."""
     with contextlib.suppress(OSError):
         if os.path.getsize(log) > LOG_MAX_BYTES:
             os.remove(log)
@@ -932,7 +941,7 @@ def _spawn(env: dict[str, str], log: str) -> _Child:
     try:
         if os.name != "nt":
             proc = subprocess.Popen(
-                _service_argv(),
+                argv,
                 cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -947,7 +956,7 @@ def _spawn(env: dict[str, str], log: str) -> _Child:
         launcher = (
             "import subprocess\n"
             "from cpersona.detach import start_outside_job\n"
-            f"p,_=start_outside_job(lambda f:subprocess.Popen({_service_argv()!r},stdin=subprocess.DEVNULL,"
+            f"p,_=start_outside_job(lambda f:subprocess.Popen({argv!r},stdin=subprocess.DEVNULL,"
             f"stdout=open({log!r},'a',encoding='utf-8'),stderr=subprocess.STDOUT,creationflags=f),{flags})\n"
             "print(p.pid)"
         )
@@ -976,7 +985,7 @@ def _spawn(env: dict[str, str], log: str) -> _Child:
             raise ServiceError(f"the service launcher failed: {type(e).__name__}: {e}") from None
         if not left_job:
             logger.warning(
-                "this client's job does not let a process leave it, so the CPersona service "
+                "this client's job does not let a process leave it, so the service "
                 "was started inside it and stops when the job closes; the next use starts it again"
             )
         try:
