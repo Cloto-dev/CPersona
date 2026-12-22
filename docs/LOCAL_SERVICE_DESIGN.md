@@ -356,9 +356,12 @@ dashboard's own search does, so a client never shows another order as recall's.
   another waits up to 15 seconds for its turn and is then `429`. A client sends a
   search at each pause in typing and cannot take one back, so only a caller's
   newest request counts: an older one still waiting is answered `409` at once,
-  and one running starts no further agent's recall and is answered `409`. No
-  agent's recall starts once 15 seconds have passed since the first began, and
-  `agents.searched` below `agents.readable` then says the answer is partial.
+  and one running starts no further agent's recall and is answered `409`. A
+  caller is one client and what it reads, and, when a provider's token says who
+  signed in with that client, one person: people signed in with one client never
+  replace each other's searches. No agent's recall starts once 15 seconds have
+  passed since the first began, and `agents.searched` below `agents.readable`
+  then says the answer is partial.
 - **The text goes where a recall's goes**: it is embedded by the configured
   embedding service, an outside provider in `api` mode, and a search that reaches
   that service updates what the server knows of its health, as a recall does.

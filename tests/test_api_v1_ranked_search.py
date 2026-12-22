@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import sqlite3
+import types
 
 import pytest
 import pytest_asyncio
@@ -702,6 +703,56 @@ async def test_one_search_runs_at_a_time_and_another_callers_waits_its_turn(db, 
     assert done.status_code == 200 and done.json()["agents"]["searched"] == 2
     assert (await asyncio.wait_for(other, 10)).status_code == 200
     assert recalls.most_at_once == 1
+
+
+class Provider:
+    """A token verifier standing in for an identity provider's: each token it
+    knows is one person, signed in with the client ``desktop``."""
+
+    def __init__(self, people: dict[str, tuple[str, str]]):
+        self.people = people  # token -> (issuer, subject)
+
+    async def verify_token(self, token: str):
+        if token not in self.people:
+            return None
+        issuer, subject = self.people[token]
+        return types.SimpleNamespace(client_id="desktop", subject=subject, claims={"iss": issuer})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "second, replaces",
+    [
+        (("https://idp.example", "bob"), False),
+        # A subject is one person only at its issuer.
+        (("https://other-idp.example", "alice"), False),
+        (("https://idp.example", "alice"), True),
+    ],
+)
+async def test_people_signed_in_with_one_client_are_each_their_own_caller(db, monkeypatch, second, replaces):
+    await _store(AGENT, CORPUS[:1])
+    await _store(OTHER, CORPUS[1:2])
+    # A client row that is not per subject, such as the one the remote dashboard's
+    # sign-in reads with: everyone signed in with it reads what it reads.
+    acl.activate(acl.AclConfig(grants_by_client={"desktop": {"*": acl.PERM_READ}}, token_entries=()))
+    provider = Provider({"jwt-first": ("https://idp.example", "alice"), "jwt-second": second})
+    monkeypatch.setattr(server, "_oauth_verifier", lambda *_a: provider)
+    turns = _turns(monkeypatch)
+    recalls = _stub(monkeypatch, Recalls(hold="first"))
+    apps, _ = _apps()
+    app, remote_turns = apps["remote"], turns[1]
+    first = asyncio.create_task(_ranked(app, token="jwt-first", q="first"))
+    await asyncio.wait_for(recalls.held.wait(), 10)
+    other = asyncio.create_task(_ranked(app, token="jwt-second", q="other"))
+    await _until(lambda: len(remote_turns._waiting) == 1)
+    recalls.release.set()
+    done = await asyncio.wait_for(first, 10)
+    assert (await asyncio.wait_for(other, 10)).status_code == 200
+    if replaces:
+        # The same person's newer search replaces the one running.
+        assert done.status_code == 409 and done.json()["error"] == ranked.REPLACED
+    else:
+        assert done.status_code == 200 and done.json()["agents"]["searched"] == 2
 
 
 @pytest.mark.asyncio

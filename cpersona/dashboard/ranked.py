@@ -54,12 +54,13 @@ exist get the same answer.
 Load (``Turns``): each search runs one recall per agent on the server's own
 connections, which an AI's recall reads through too. So one ranked search runs at
 a time in an app, and one that finds no turn within ``web.HEAVY_WAIT_SECONDS`` is
-refused (429). For each caller only the newest request counts: a client sends a
-search after each pause in typing and cannot take one back, so a caller's older
-request still waiting is answered at once as replaced (409), and one running
-starts no further agent's recall and is answered the same way. No agent's recall
-starts once ``BUDGET_SECONDS`` have passed since the first began, and
-``agents.searched`` below ``agents.readable`` then says the answer is partial.
+refused (429). For each caller (one client, and one person when a provider's
+token named who signed in with it; ``caller_of``) only the newest request counts:
+a client sends a search after each pause in typing and cannot take one back, so a
+caller's older request still waiting is answered at once as replaced (409), and
+one running starts no further agent's recall and is answered the same way. No
+agent's recall starts once ``BUDGET_SECONDS`` have passed since the first began,
+and ``agents.searched`` below ``agents.readable`` then says the answer is partial.
 """
 
 import asyncio
@@ -112,12 +113,16 @@ def _request(q: dict) -> tuple[str, str, str, int]:
     return text, kind, q.get("agent", ""), limit
 
 
-def caller_of(reach: Scope) -> tuple[str, str]:
+def caller_of(reach: Scope) -> tuple[str, str, str, str]:
     """Whose requests replace each other: the client the server resolved for this
-    request (none without an access table, where the store has one owner), and
-    what it reads."""
+    request (none without an access table, where the store has one owner), the
+    person signed in with it when a provider's token named one (its issuer and
+    subject, empty for a static token), and what it reads. Many people can sign in
+    with one client, and one person's typing must not replace another's search."""
     principal = acl.current_principal()
-    return (principal.client_id if principal is not None else "", reach.key)
+    if principal is None:
+        return ("", "", "", reach.key)
+    return (principal.client_id, principal.issuer, principal.subject, reach.key)
 
 
 class Turns:
