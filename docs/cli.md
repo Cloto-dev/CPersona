@@ -46,5 +46,8 @@ default does not apply, and `--agent_id ""` stands for every agent where the too
 allows that (`check_health`, for example).
 
 **Exit codes.** 1 when the call failed: the result is marked as an error, or the
-tool answers `ok: false` or with an `error`. 2 when the command was not run as
-written: a wrong or missing argument, a missing `--yes`, or a refused store.
+tool answers `ok: false` or with an `error`. It is also 1 when no result came
+back; nothing is printed on standard output then, and the tool may have run. 2
+when the tool was not called: a wrong or missing argument, a missing `--yes`, a
+refused store, or a service (with `--remote`, a server) that could not be reached
+or stopped answering before the call. Standard error says why.

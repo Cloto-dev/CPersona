@@ -557,7 +557,9 @@ The main argument (the query, the content, the refs) may be given without its
 name; every other one is `--name value`, and a yes-or-no one `--name` or
 `--no-name`. The output is the tool's MCP result as JSON, and the exit code
 follows the rule above: 1 when the call failed (`isError`, `ok: false`, or an
-`error`), 2 when it was not run. `--agent_id` defaults to `CPERSONA_AGENT_ID`
+`error`), 2 when the tool was not called (a wrong argument, or a store that is
+refused or cannot be reached). 1 with no output means that no result came back,
+so the tool may have run. `--agent_id` defaults to `CPERSONA_AGENT_ID`
 when it is set, except for a destructive tool, which is refused until it is
 written out (`--agent_id ""` for every agent, where the tool allows that). The
 command reaches the local service of the store `CPERSONA_DB_PATH` names, else of
