@@ -34,12 +34,16 @@ argument.
 
 `CPERSONA_TOOL_SURFACE` picks the list. `default` is the nine tools above, and
 `full` is every tool under its own name, without the gateways. Unset, the store
-decides: a store this version creates gets `default`, and a store that existed
-before keeps `full`, because instructions written for it call tools by name and
-a client cannot call a tool its list does not show. A store on `full` for that
-reason says so on a recall once a day, until its owner sets the variable. A
-client can set it in the environment of its own MCP entry, and the relay carries
-it to the server, so two clients of one store can see different lists.
+decides: by the list its owner chose for it through the local service
+([`/api/v1/tool-surface`](LOCAL_SERVICE_DESIGN.md#the-stores-tool-list)), and
+without a choice by its age. A store this version creates gets `default`, and a
+store that existed before keeps `full`, because instructions written for it call
+tools by name and a client cannot call a tool its list does not show. A store on
+`full` for that reason says so on a recall once a day, until its owner sets the
+variable or chooses a list for the store. A client can set it in the environment
+of its own MCP entry, and the relay carries it to the server, so two clients of
+one store can see different lists. A client reads the list when it connects, so a
+change reaches the next connection.
 
 ## Everyday memory
 
