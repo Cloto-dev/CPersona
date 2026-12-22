@@ -16,6 +16,10 @@ same proof):
 - :mod:`mcp_common.resident` — the record, the start lock and the liveness lock
   through which processes find a local service (``load_record`` /
   ``write_record`` / ``start_lock`` / ``hold_liveness`` / ``liveness_held``).
+- :mod:`mcp_common.resident_client` — using a local service that may not be
+  running: found or started in the background, and an httpx transport that sends
+  to the one found and fails at once when there is none (``Finder`` /
+  ``ResidentTransport``).
 - :mod:`mcp_common.service_proof` — proving each connection to a local service
   before the token is sent on it (``answer`` / ``ProvingTransport`` /
   ``AsyncProvingTransport`` / ``request``).
