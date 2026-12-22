@@ -103,8 +103,8 @@ def _start_environ(store: str, key: str) -> dict[str, str] | None:
     noted = known_stores.settings_of(store)
     if noted is not None:
         return environ_for(store, noted)
-    own = os.environ.get("CPERSONA_DB_PATH", "")
-    if own and not service.own_service() and service.service_key(service.store_path()) == key:
+    # Only a store this process names: the relative default would be a guess.
+    if os.environ.get("CPERSONA_DB_PATH") and not service.own_service() and service.service_key(service.store_path()) == key:
         return dict(os.environ)
     return None
 
