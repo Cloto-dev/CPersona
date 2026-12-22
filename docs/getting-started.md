@@ -236,8 +236,21 @@ layers, and the only one that needs an external process.
 CEmbedding is the reference backend. Any other embedding server that satisfies
 [the contract](embedding-server.md#the-contract) is supported just as well.
 
-To run CEmbedding with bge-m3 on this machine, download the model once and
-start the server:
+CPersona can start CEmbedding itself, with nothing to keep running and nothing to
+configure. Fetch the model once (the command says what it fetches and asks first):
+
+```bash
+uvx cpersona embedding install
+```
+
+Then, in the entry you write in step 3, give `uvx` the arguments
+`--with "cembedding[onnx]" cpersona` instead of `cpersona`, so that the `cembedding`
+package is installed beside CPersona, and leave out the two `EMBEDDING_*` settings.
+The package has to be a release that has the local service; where it is not, CPersona
+says so and recall stays on keywords
+([details](embedding-server.md)).
+
+To run CEmbedding yourself instead, download the model once and start the server:
 
 ```bash
 uvx --from "cembedding[onnx]" cembedding-download-model --model bge-m3
@@ -270,9 +283,9 @@ to start.
 
 To choose it, set `EMBEDDING_MODE=none` in the entry you write in step 3: in
 the one-command entries for Claude Code and Codex change `http` to `none`, and
-in the JSON entries drop the two `EMBEDDING_*` lines. To add embeddings later,
-set up the server, restore the two settings, restart the client, and run
-`check_health(fix=true)`, which embeds the memories stored in the meantime.
+in the JSON entries write `none` too. To add embeddings later, set up the server
+and restore the two settings, or remove both and let CPersona run it, and restart
+the client. The memories stored in the meantime are embedded in the background.
 
 ## 3. Register CPersona with your MCP client
 
@@ -409,7 +422,8 @@ Three things account for most setup problems:
   Windows, write the path as `C:/Users/you/.claude/cpersona.db`.
 - **A store comes back `embedded: false`, or recall carries an `advisory`?**
   The entry points at an embedding server that is not answering: start the one
-  from step 2. To run without one on purpose, see
+  from step 2. If CPersona runs it, it is starting, or `advisory` says why it
+  cannot. To run without one on purpose, see
   [Running without an embedding server](#running-without-an-embedding-server).
 - `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` are the generic aliases of
   `CPERSONA_EMBEDDING_MODE` / `CPERSONA_EMBEDDING_URL`. The prefixed form wins

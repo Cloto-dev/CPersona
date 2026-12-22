@@ -115,7 +115,15 @@ something that used to work and stopped.
 - CEmbedding is the reference implementation and the first recommendation; any
   server satisfying the embedding contract is equally supported.
 
-### Then propose one of two paths
+### Then propose one of three paths
+
+**The one CPersona runs itself**, where neither an embedding mode nor a URL is
+configured. The hint's `runbook` says what is missing. It is the model, which
+`cpersona embedding install` fetches (about 0.6 GB: a download the user has to agree
+to), or the `cembedding[onnx]` package, which has to be installed in the environment
+cpersona runs in, in a release that has the local service. CPersona notices both
+within seconds and starts the service; there is no server to start and nothing to
+configure.
 
 **The reference backend.** Both commands run from the same directory; the first
 downloads the model once, into `./data/models`:
@@ -179,6 +187,11 @@ without a backend the recommended setup.
   endpoint and the failure without carrying a credential.
 
 ### Work through the causes in this order
+
+These are for a server the user configured. When the evidence names the local
+embedding service, CPersona starts that itself and tries again by itself: read its
+reason in the evidence and in `~/.cembedding/service.log`, and check the model with
+`cpersona embedding status --verify`. Do not start one by hand.
 
 1. **Read the endpoint in the evidence.** If it is not the endpoint the user
    expects, the configuration is the fault and no amount of restarting the

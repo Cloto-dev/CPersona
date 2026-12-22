@@ -367,7 +367,7 @@ def _install_command(args) -> int:
     if lacks is None:
         print("CPersona starts the service that runs it when it needs one, unless another embedding backend is configured.")
     else:
-        print(f"CPersona cannot run it yet: {lacks}.")
+        print(f"CPersona cannot run it from this environment yet: {lacks}.")
     return 0
 
 

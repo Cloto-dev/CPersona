@@ -825,7 +825,7 @@ def test_the_install_command_says_what_is_still_missing(home, monkeypatch, capsy
     assert "CPersona starts the service that runs it" in capsys.readouterr().out
     monkeypatch.setattr(embedding_model, "package_missing", lambda: "the package is not there")
     assert embedding_model.main(["install", "--yes"]) == 0
-    assert "CPersona cannot run it yet: the package is not there." in capsys.readouterr().out
+    assert "CPersona cannot run it from this environment yet: the package is not there." in capsys.readouterr().out
 
 
 def test_a_start_the_system_refuses_is_a_reason(home, monkeypatch):

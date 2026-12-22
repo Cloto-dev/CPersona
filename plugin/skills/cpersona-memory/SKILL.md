@@ -89,6 +89,14 @@ From source (development): `git clone https://github.com/Cloto-dev/cpersona.git`
 
 ### 2. Install the embedding server
 
+CPersona can run the reference server itself, with no setting and no process to
+keep alive. It needs the `cembedding` package, in a release that has the local
+service, installed beside cpersona (`uvx --with "cembedding[onnx]" cpersona` in the
+client's entry, with no `EMBEDDING_*` lines), and the user's agreement to the model:
+`cpersona embedding install` fetches about 0.6 GB, so ask the user before you run it.
+`GET /api/v1/state` and the `advisory` say what is missing. Otherwise the user runs
+a server:
+
 CPersona is embedding-server-agnostic — it talks to any HTTP endpoint that
 implements `POST /embed` → `{ "embeddings": [[float,…],…], "dimensions": int }`.
 The reference server is [CEmbedding](https://github.com/Cloto-dev/CEmbedding)
@@ -153,8 +161,8 @@ and this skill does not repeat them. The shape is always the same triple:
 command `uvx`, args `["cpersona"]`, and the `env` above; only the file and the
 key names differ.
 
-> **The user chose to run without an embedding server?** Drop the
-> `EMBEDDING_*` lines (or set `EMBEDDING_MODE=none`) — recall runs on FTS5 +
+> **The user chose to run without an embedding server?** Set
+> `EMBEDDING_MODE=none` and drop the URL — recall runs on FTS5 +
 > keyword and reports when degraded.
 > **From source:** use `"command": "python", "args": ["-m", "cpersona"]` with the
 > venv's python. **ClotoCore users:** install from the in-app marketplace
@@ -639,7 +647,9 @@ and the backfill for rows written while the backend was down.
 ### Other symptoms
 
 - **Vector search disabled** — the embedding server is not reachable. Confirm it
-  is running at the configured URL and that the mode is `http`.
+  is running at the configured URL and that the mode is `http`. With neither
+  configured, CPersona starts its local embedding service itself, and the
+  `advisory` says why it cannot; do not start one by hand.
 - **Nothing recalls after moving machines** — the database moved and the
   embedding server did not, or the embedding model/dimension changed. CPersona
   recalibrates on a dimension change; otherwise run `calibrate_threshold`.

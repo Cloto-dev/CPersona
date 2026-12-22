@@ -9,6 +9,31 @@ the reference server, which model to use, and how to move a store to another
 model. Setting one up is
 [step 2 of Getting started](getting-started.md#2-set-up-an-embedding-server-recommended).
 
+**With nothing configured, CPersona runs the server itself.** This needs two
+things, and no setting:
+
+- the `cembedding` package with its `onnx` extra, installed in the environment
+  CPersona runs in (`uvx --with "cembedding[onnx]" cpersona`, or
+  `pip install "cembedding[onnx]"` beside a `pip install cpersona`). It has to be a
+  release that has the local service (`EMBEDDING_TRANSPORT=resident` in its README);
+- the user's agreement to the model: `cpersona embedding install` says what it
+  fetches (bge-m3 as int8 ONNX, about 0.6 GB), asks, and fetches it. Nothing else
+  in CPersona downloads a model.
+
+CPersona then finds the embedding service of the user, or starts it, in the
+background: when it starts, and whenever it needs a vector and finds none running.
+One service is shared by all of the user's stores. It stops after 30 minutes
+without a request. No store and no recall waits for it: a record stored
+meanwhile gets its vector later, and a recall ranks by keyword and says that the
+service is starting. A service that does not start is tried again after 30 seconds,
+then less often, down to every 5 minutes. Its files, `service.log` among them, are
+in `~/.cembedding`. `GET /api/v1/state` says under `vectors` whether vectors are in
+use, and why not.
+
+A configured `CPERSONA_EMBEDDING_MODE` or `CPERSONA_EMBEDDING_URL` turns this off
+and is used as it says; so does `CPERSONA_VECTOR_SEARCH_MODE=remote`. The rest of
+this page is about a server you run yourself.
+
 ## The contract
 
 CPersona is embedding-server-agnostic. Point `CPERSONA_EMBEDDING_URL` at any

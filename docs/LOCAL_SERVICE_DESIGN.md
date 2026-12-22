@@ -292,10 +292,19 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   its token or OAuth grant names; on the local service it is the reserved `local`
   principal, as for its tools, and a table with no row for it grants it nothing
   (`403`). `health` answers only a caller who reads every agent, and so do the
-  `files` and `indexes` of `state`: the files hold every agent's records. A per-subject
+  `files`, `indexes` and `vectors` of `state`: they describe every agent's records. A per-subject
   connection reads nothing yet (`403`). Only the local service's unnarrowed owner
   is told where the store is on disk, in an error or a failed health check.
-- **The vectors in `state`**: each label in `by_model` (memories and episodes) and
+- **Whether vectors are in use**: `state` says it under `vectors`, which only the
+  running server knows, so the dashboard's own route does not carry it. `mode` is the
+  embedding mode in use (`none`, `http`, `api`, or `local` for the
+  [local embedding service](embedding-server.md)), and `state` one of `in_use`,
+  `starting`, `idle` (that service stopped after no use; the next request starts it),
+  `failed`, `not_set_up`, `off` (configured as `none`) and `unknown` (a configured
+  server not asked yet). `reason` says why for `failed` and `not_set_up`. `backfill` is
+  the fill of missing vectors (its `state`, `done`, `total`, `remaining`, `failed` and
+  `last_error`), and `repair_busy` whether a repair is filling them instead.
+- **The labels in `state`**: each label in `by_model` (memories and episodes) and
   in `derived` (blocks and nodes) is judged against the model embedding now:
   `current`, `legacy` (another label still accepted: the one this deployment
   wrote before it could ask the embedding server), `mismatched`, or `unknown`
