@@ -15,7 +15,11 @@ things, and no setting:
 - the `cembedding` package with its `onnx` extra, installed in the environment
   CPersona runs in (`uvx --with "cembedding[onnx]" cpersona`, or
   `pip install "cembedding[onnx]"` beside a `pip install cpersona`). It has to be a
-  release that has the local service (`EMBEDDING_TRANSPORT=resident` in its README);
+  release that has the local service (`EMBEDDING_TRANSPORT=resident` in its README).
+  After changing a client's entry, change the entries of the other clients of the
+  store too, restart them, and run `cpersona service stop` once: a CPersona service
+  that is running keeps the environment it was started from. A `pip install` into that
+  environment is noticed without it;
 - the user's agreement to the model: `cpersona embedding install` says what it
   fetches (bge-m3 as int8 ONNX, about 0.6 GB), asks, and fetches it. Nothing else
   in CPersona downloads a model.

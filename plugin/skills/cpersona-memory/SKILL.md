@@ -94,6 +94,9 @@ keep alive. It needs the `cembedding` package, in a release that has the local
 service, installed beside cpersona (`uvx --with "cembedding[onnx]" cpersona` in the
 client's entry, with no `EMBEDDING_*` lines), and the user's agreement to the model:
 `cpersona embedding install` fetches about 0.6 GB, so ask the user before you run it.
+Where CPersona was already in use, change every client's entry, restart the clients and
+run `cpersona service stop` once: a running CPersona service keeps the environment it
+was started from.
 `GET /api/v1/state` and the `advisory` say what is missing. Otherwise the user runs
 a server:
 

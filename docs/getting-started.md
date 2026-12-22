@@ -250,6 +250,11 @@ The package has to be a release that has the local service; where it is not, CPe
 says so and recall stays on keywords
 ([details](embedding-server.md)).
 
+If you already use CPersona, change the entry of every client, restart the clients, and
+then run `uvx cpersona service stop` once. The clients of a store share one CPersona
+service, which keeps the environment it was started from: until it is stopped, it goes
+on saying that the package is not installed. The next request starts it again.
+
 To run CEmbedding yourself instead, download the model once and start the server:
 
 ```bash

@@ -176,6 +176,16 @@ def status(verify: bool = False) -> dict:
     return {**found, "state": "ready"}
 
 
+#: What a user does about :func:`package_missing`. An environment uvx made is not one to
+#: install into, so there it is the client's entry that changes. The last part is for the
+#: service that answers the clients of a store: a new entry is not seen by one that runs.
+_ADD_PACKAGE = (
+    "With uvx: put `--with \"cembedding[onnx]\"` before `cpersona` in the entry of each client, restart the "
+    "clients, then run `cpersona service stop` once (a CPersona service that is running keeps the environment it "
+    "was started from). Otherwise: run `pip install -U \"cembedding[onnx]\"` where cpersona is installed"
+)
+
+
 def package_missing() -> str | None:
     """Why this environment cannot run the model as a local service, or None.
 
@@ -183,9 +193,9 @@ def package_missing() -> str | None:
     version that has the service. Asked without importing the service.
     """
     if importlib.util.find_spec("cembedding") is None:
-        return "the cembedding package is not installed beside cpersona; install `cembedding[onnx]` in its environment"
+        return f"the cembedding package is not installed beside cpersona. {_ADD_PACKAGE}"
     if importlib.util.find_spec("cembedding.service") is None:
-        return "the installed cembedding package has no local service; install a newer version"
+        return f"the installed cembedding package has no local service, which a newer version has. {_ADD_PACKAGE}"
     return None
 
 
