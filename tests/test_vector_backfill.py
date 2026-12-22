@@ -242,7 +242,6 @@ async def test_a_run_past_its_clock_still_sends_the_chunk_in_front_of_it(monkeyp
     """A run that sent nothing sends the first chunk whatever the bounds say: otherwise a
     slow backend or a long record would stop every run at the same place."""
     monkeypatch.setattr(vector_backfill, "SECONDS", 0.0)
-    monkeypatch.setattr(vector_backfill, "CHAR_CAP", 1)
     async with _Store() as store:
         ids = await _seed("mem", _texts(9))
         client = _install(monkeypatch)
@@ -558,6 +557,10 @@ async def test_an_absent_backend_parks_the_sweep_and_a_recall_that_reaches_it_re
         assert state["failed"] == 0, "records of the failed requests were passed over"
         assert "down" in state["last_error"]
 
+        # A write that falls back meanwhile does not queue a second sweep beside it.
+        assert await vector_backfill.queue_vector_backfill("store_fallback") is False
+        assert await store.sweeps() == []
+
         client.down = False
         async with database.connection() as db:
             await vector._search_vector(db, AGENT, "a query that reaches the backend", 5)
@@ -567,6 +570,28 @@ async def test_an_absent_backend_parks_the_sweep_and_a_recall_that_reaches_it_re
         assert all([await _vector("memories", i) for i in ids])
         assert vector_backfill.progress.done_written == 10
         assert (await vector_backfill.state())["backfill"]["state"] == "idle"
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_stops_answering_mid_run_parks_the_sweep_where_the_failures_began(monkeypatch):
+    async with _Store() as store:
+        texts = _texts(20)
+        ids = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        original = client.embed_with_outcome
+
+        async def answer_once_then_go_away(request):
+            outcome = await original(request)
+            client.down = True
+            return outcome
+
+        monkeypatch.setattr(client, "embed_with_outcome", answer_once_then_go_away)
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        assert len(client.requests) == 1 + vector_backfill.MAX_CONSECUTIVE_FAILURES
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["done"], state["failed"]) == ("paused_backend", 4, 0)
+        assert state["cursor"] == {"kind": "mem", "after_id": ids[3]}
 
 
 @pytest.mark.asyncio
@@ -826,7 +851,10 @@ async def test_one_sweep_at_a_time_and_nothing_when_every_record_has_its_vector(
         await _seed("mem", _texts(2))
         assert await vector_backfill.queue_vector_backfill("startup") is False, "queued without a client"
         _install(monkeypatch)
-        assert await vector_backfill.queue_vector_backfill("startup") is True
+        queued = await asyncio.gather(
+            vector_backfill.queue_vector_backfill("startup"), vector_backfill.queue_vector_backfill("merge")
+        )
+        assert sorted(queued) == [False, True], "two callers at once queued two sweeps"
         assert await vector_backfill.queue_vector_backfill("import") is False
         assert len(await store.sweeps()) == 1
 
