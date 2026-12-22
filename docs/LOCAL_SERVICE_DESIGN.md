@@ -275,6 +275,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 | `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`); at most 2,000 declared lines, with how many there are in `lines` |
 | `map` | the whole store by `lens`: `tree`, `entities` (at most 2,000 lines, with how many there are in `lines`) or `clusters` |
 | `health` | the server's check, the same as `check_health` without repairs |
+| `tool-surface` | the tool list a client that connects next is shown, what decided it, and the store's own choice ([below](#the-stores-tool-list)) |
 
 - **Who may ask**: on the local service, the holder of the service's token, as
   for every other path. On an HTTP server, a caller with the bearer token, and
@@ -473,6 +474,54 @@ which would otherwise make one tool call for each. The first is
   itself by the size of its batches.
 - **What holds it**: `tests/test_api_v1_batch.py` sends the route to both
   servers as the server builds each.
+
+## The store's tool list
+
+Which tools `tools/list` shows is decided, in order, by the client's own
+`CPERSONA_TOOL_SURFACE` (its relay sends it with each request), the server's,
+the list the store's owner chose for the store, and the store's age
+([Configuration](configuration.md#core-settings)). The owner's choice saves
+setting the variable in every client's entry.
+
+- **Reading it**: `GET /api/v1/tool-surface`, beside the read API on the local
+  service and an HTTP server alike, answers
+  `{"ok": true, "surface": "default" | "full", "decided_by": "connection" |
+  "server" | "store_choice" | "store_age", "store_choice": "default" | "full" |
+  null}`: the list a client that connects next and sends this request's
+  `X-CPersona-Tool-Surface` header is shown, what decided it, and the store's own
+  choice. An HTTP server answers with the list it decided first (below), so its
+  `store_choice` can differ from what decided its list until it restarts.
+- **Choosing**: `POST /api/v1/tool-surface` with `{"choice": "default"}`,
+  `{"choice": "full"}`, or `{"choice": null}` to leave the list to the store's
+  age again, answered as the read is. Only on the local service, and only to its
+  owner: the request passes the checks the write route's does (the token, the
+  Host and `Origin` checks, the body budget), and with an access table, whose
+  `local` caller is narrowed to its grants, it is refused (`403`). A body that
+  says anything else changes nothing (`400`). An HTTP server's list is its
+  operator's setting, so there the route only reads (`405`). A store with a
+  choice is not given the daily notice that it can switch, and neither is a
+  connection whose list that choice decided, after the choice is cleared. Each
+  choice written leaves one line in the server's log, with the choice it
+  replaced.
+- **It reaches the next connection**: the server declares no `listChanged` and
+  sends no notice of a change, so a client reads the list when it connects, and
+  a connection the service has named keeps the list it was shown first. A
+  client connected when the choice is made keeps its tools until it reconnects.
+  The service remembers the 256 connections that asked most recently; one it
+  has forgotten is decided again when it next asks. Connections with no name --
+  an HTTP server's, which keeps no session, and one made to the local service
+  without the `X-CPersona-Connection` header a relay sends -- are shown what the
+  store decided the first time the server asked, and get a new choice at the
+  server's next start.
+- **Where it is kept**: in `<store>.tool-surface.json` beside the store, with
+  whether the store is new and when it was last told, owner-only and replaced
+  whole. It is read, changed and written under `<store>.tool-surface.json.lock`,
+  so a process that records the notice does not drop a choice another process
+  wrote, or the other way round, and a running server reads a choice another
+  process wrote. On a filesystem that does not lock, the file is only created,
+  never replaced: whether the store is new is still recorded, and a choice
+  answers `500`. A value this version does not know is no choice, and is kept
+  as it was written. 2.6 does not read the file.
 
 ## Callers that declare no session key
 

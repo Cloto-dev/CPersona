@@ -3903,6 +3903,12 @@ for _tool in registry._tools:
 # speaks the protocol directly working against either list. It does not carry an
 # agent past the list: a client builds the tools its model may call from
 # `tools/list`, so a name the list leaves out never reaches this server from one.
+#
+# Which list is decided per connection, and a connection the local service has
+# named keeps the list it was shown first (tool_surface.shown_to). The server
+# declares no `listChanged` and sends no notice of a change, so a client reads the
+# list when it connects; a list that changed under it would leave the client
+# calling tools by the names it read before.
 SHOWN_BY_DEFAULT = frozenset(CORE_TOOLS + GATEWAYS)
 
 _list_every_tool = registry.server.request_handlers[ListToolsRequest]
@@ -3910,7 +3916,7 @@ _list_every_tool = registry.server.request_handlers[ListToolsRequest]
 
 async def _list_the_shown_tools(req):
     listed = (await _list_every_tool(req)).root
-    if tool_surface.surface() == tool_surface.FULL:
+    if tool_surface.shown_to(session.CONNECTION.get()) == tool_surface.FULL:
         # Every tool under its own name; the gateways would only say each one twice.
         shown = [tool for tool in listed.tools if tool.name not in GATEWAYS]
     else:
