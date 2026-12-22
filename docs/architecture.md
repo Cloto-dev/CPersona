@@ -297,7 +297,7 @@ worker that drains it at startup and retries failed tasks on a fixed delay
 (`CPERSONA_TASK_RETRY_DELAY`). Because it lives in the database rather than in
 memory, a crash or a restart resumes the work instead of losing it.
 
-**Three kinds of work are enqueued onto it.** When `store`,
+**Four kinds of work are enqueued onto it.** When `store`,
 `archive_episode` or `update_memory` writes a text that runs past the embedding
 window, the response carries `nodes: {"status": "queued"}` and a `build_nodes`
 task divides the record and embeds each span
@@ -326,6 +326,21 @@ writes the block index file the block arm reads instead of SQLite
 and after a block build or sweep, when the file is absent, unusable or too far
 behind the change log, and one exists at a time. A recall never queues it: until
 the file is built again, recalls read SQLite and get the same answer.
+
+The fourth is `backfill_vectors`, whenever an embedding backend is configured: it
+writes the vector of each memory and episode that was stored without one, because
+the backend was not answering at the moment of the write, or because an import or
+a merge brought the row in without it. It is queued at startup, after such a write,
+after an import or a merge, and after a `check_health` repair, and only when some
+row has no vector; one exists at a time. Like the block sweep it is bounded per run
+and queues its own continuation. It fills only rows that have no vector, and a row
+whose text changes while its vector is being computed is left for a later round.
+Each request carries a few texts and waits until no recall is waiting on the
+backend, so a recall does not queue behind it. While the backend does not answer it
+stops without failing, and tries again after a back-off (30 seconds, growing to
+5 minutes) or as soon as a recall reaches the backend. Where memories keep no local
+vector (`CPERSONA_VECTOR_SEARCH_MODE=remote` with `CPERSONA_STORE_BLOB=false`) it
+fills episodes only.
 
 The queue first existed for server-side episode summarisation, which was
 removed before v2.4.10; `archive_episode` still requires a pre-computed summary
