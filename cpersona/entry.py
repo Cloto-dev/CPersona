@@ -147,10 +147,11 @@ commands:
 
 def run() -> None:
     """Entry point for the ``cpersona`` console script and ``python -m cpersona``."""
-    if len(sys.argv) > 1:
-        word = sys.argv[1]
+    args = sys.argv[1:]
+    if args:
+        word, *rest = args
         if word in SUBCOMMANDS:
-            sys.exit(SUBCOMMANDS[word](sys.argv[2:]))
+            sys.exit(SUBCOMMANDS[word](rest))
         if word in HELP_WORDS:
             print(USAGE)
             sys.exit(0)
@@ -159,7 +160,7 @@ def run() -> None:
             sys.exit(2)
         from cpersona import tool_cli
 
-        sys.exit(tool_cli.call_tool(sys.argv[1:]))
+        sys.exit(tool_cli.call_tool(args))
     from cpersona import service
 
     if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio":

@@ -155,17 +155,22 @@ def _version() -> str:
     return __version__
 
 
+def _excerpt(response: httpx.Response) -> str:
+    """The start of a response's body, for a message about it."""
+    return response.text.strip()[:200]
+
+
 def _messages(response: httpx.Response) -> list[dict]:
     """The JSON-RPC messages a response carries, read as the stdio relay reads them."""
     from cpersona import proxy_stdio
 
-    if not 200 <= response.status_code < 300:
-        raise CommandError(f"the server answered HTTP {response.status_code}: {response.text.strip()[:200]}")
+    if not response.is_success:
+        raise CommandError(f"the server answered HTTP {response.status_code}: {_excerpt(response)}")
     try:
         texts = proxy_stdio._response_messages(response)
     except proxy_stdio._NotJsonRpc:
         raise CommandError(
-            f"the server answered with something that is not a JSON-RPC message: {response.text.strip()[:200]}"
+            f"the server answered with something that is not a JSON-RPC message: {_excerpt(response)}"
         ) from None
     return [json.loads(text) for text in texts]
 
@@ -181,7 +186,7 @@ class _Sender:
     once: one that got no answer may have run.
     """
 
-    def __init__(self, connect: Callable[[], tuple[str, str]], headers: dict, *, local: bool):
+    def __init__(self, connect: Callable[[], tuple[str, str]], headers: dict, local: bool):
         self._connect = connect
         self._headers = headers
         self._local = local
@@ -196,7 +201,8 @@ class _Sender:
                 transport=service_proof.ProvingTransport(lambda: self.token), timeout=TIMEOUT, trust_env=False
             )
         else:
-            # A redirect is not followed: it would carry the token to wherever it points.
+            # A redirect is not followed: it would take the message, which may hold
+            # a memory, to wherever it points.
             self._client = httpx.Client(timeout=TIMEOUT, follow_redirects=False)
 
     def close(self) -> None:
@@ -247,7 +253,8 @@ def _store(environ: dict[str, str]) -> str:
 
     seen = [row["path"] for row in known_stores.known()]
     if len(seen) == 1:
-        return seen[0]
+        [only] = seen
+        return only
     listed = "".join(f"\n  {path}" for path in seen) or " none"
     raise CommandError(
         f"which store? Set CPERSONA_DB_PATH to the store's database file. Stores CPersona servers have opened:{listed}",
@@ -446,20 +453,16 @@ def _kinds(schema: dict) -> set[str]:
     return kinds
 
 
-def _kind_of(value: object) -> str:
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, int):
-        return "integer"
-    if isinstance(value, float):
-        return "number"
-    if isinstance(value, str):
-        return "string"
-    if isinstance(value, list):
-        return "array"
-    if isinstance(value, dict):
-        return "object"
-    return "null"
+#: The JSON types a value read from JSON has, by its Python type.
+_KINDS_OF = {
+    bool: {"boolean"},
+    int: {"integer", "number"},  # a whole number is a number too
+    float: {"number"},
+    str: {"string"},
+    list: {"array"},
+    dict: {"object"},
+    type(None): {"null"},
+}
 
 
 def _value(schema: dict, text: str) -> object:
@@ -472,8 +475,7 @@ def _value(schema: dict, text: str) -> object:
     except ValueError:
         pass
     else:
-        kind = _kind_of(parsed)
-        if not kinds or kind in kinds or (kind == "integer" and "number" in kinds):
+        if not kinds or kinds & _KINDS_OF[type(parsed)]:
             return parsed
     if not kinds or "string" in kinds:
         return text
@@ -586,14 +588,13 @@ def tool_arguments(tool: dict, argv: list[str], agent_id: str | None = None) -> 
     words, plain = _before_and_after_options(argv)
     # Intermixed: the main argument may come after an option, or around one.
     found = vars(parser.parse_intermixed_args(words))
-    if plain:
-        given = found.get(_MAIN)
-        if isinstance(given, list):
-            found[_MAIN] = given + plain
-        elif _MAIN in found and given is None and len(plain) == 1:
-            found[_MAIN] = plain[0]
-        else:
-            parser.error(f"unrecognized arguments: {' '.join(plain)}")
+    given = found.get(_MAIN)
+    if isinstance(given, list):
+        found[_MAIN] = given + plain
+    elif _MAIN in found and given is None and len(plain) == 1:
+        [found[_MAIN]] = plain
+    elif plain:
+        parser.error(f"unrecognized arguments: {' '.join(plain)}")
     if destructive(tool):
         # A destructive call is the one its command line spells, whose records
         # included: a default nobody typed would choose them unseen, and --yes
@@ -617,10 +618,11 @@ def tool_arguments(tool: dict, argv: list[str], agent_id: str | None = None) -> 
         try:
             if _kinds(prop) == {"array"}:
                 arguments[name] = _list_value(prop, given)
-            elif len(given) > 1:
-                parser.error(f"--{name} is given {len(given)} times; it takes one value")
             else:
-                arguments[name] = _value(prop, given[0])
+                text, *more = given
+                if more:
+                    parser.error(f"--{name} is given {len(given)} times; it takes one value")
+                arguments[name] = _value(prop, text)
         except ValueError as e:
             parser.error(f"--{name}: {e}")
     if "agent_id" in props and "agent_id" not in arguments and agent_id:
@@ -666,12 +668,13 @@ def failed(result: dict) -> bool:
     if result.get("isError"):
         return True
     content = result.get("content")
-    if not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict):
+    if not isinstance(content, list) or len(content) != 1:
         return False
-    if content[0].get("type") != "text" or not isinstance(content[0].get("text"), str):
+    [item] = content
+    if not isinstance(item, dict) or item.get("type") != "text" or not isinstance(item.get("text"), str):
         return False
     try:
-        answer = json.loads(content[0]["text"])
+        answer = json.loads(item["text"])
     except ValueError:
         return False
     return isinstance(answer, dict) and (answer.get("ok") is False or "error" in answer)
@@ -722,8 +725,8 @@ def list_tools(argv: list[str], environ: dict[str, str] | None = None) -> int:
             tools = session.tools()
     except CommandError as e:
         return _fail("cpersona tools", str(e), e.code)
-    width = max((len(t["name"]) for t in tools), default=0)
-    lines = [f"{t['name']:<{width}}  {'[--yes] ' if destructive(t) else ''}{_summary(t)}" for t in tools]
+    longest = max((t["name"] for t in tools), key=len, default="")
+    lines = [f"{t['name']:<{len(longest)}}  {'[--yes] ' if destructive(t) else ''}{_summary(t)}" for t in tools]
     lines.append("")
     lines.append("`cpersona <tool> --help` lists a tool's arguments. [--yes]: marked destructive, runs only with --yes.")
     _write("\n".join(lines), sys.stdout)

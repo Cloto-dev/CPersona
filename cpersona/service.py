@@ -918,7 +918,7 @@ def _running(
     store: str,
     settings: dict[str, str] | None,
     connection: str | None,
-    patient: bool = True,
+    patient: bool,
     replace: bool = True,
 ) -> Service | None:
     """The running service for ``key``; None when no service is running for the store,
