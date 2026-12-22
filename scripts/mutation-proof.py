@@ -17916,6 +17916,16 @@ MUTATIONS += [
         breaks='it is asked to stop, and nothing takes its place',
         expect='test_local_service.py::test_a_service_that_cannot_prove_itself_is_sent_nothing_when_none_is_to_be_started',
     ),
+    Mutation(
+        id='M2225',
+        tests=('tests/test_tool_cli.py',),
+        target="cpersona <tool> — a running service is used whatever this terminal's settings",
+        file='cpersona/tool_cli.py',
+        find='any_settings=True, start=False)\n',
+        replace='start=False)\n',
+        breaks="a terminal without the settings of the store's clients is refused the service they run",
+        expect='test_tool_cli.py::test_a_store_whose_clients_turn_the_notes_off_is_reached_while_its_service_runs',
+    ),
 ]
 
 

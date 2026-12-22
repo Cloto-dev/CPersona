@@ -865,14 +865,16 @@ def test_a_store_whose_settings_are_not_noted_is_refused_and_nothing_is_started(
         assert not os.path.exists(real["CPERSONA_SERVICE_DIR"])
 
 
-def test_a_store_whose_clients_turn_the_notes_off_is_reached_while_its_service_runs(real):
+def test_a_store_whose_clients_turn_the_notes_off_is_reached_while_its_service_runs(real, monkeypatch, capsys):
     # CPERSONA_DASHBOARD_STORES=false notes no settings however often the client
     # opens the store. The service that client runs is used as it is, whatever
     # this terminal's settings; once it has stopped, none is started here.
     running = service.ensure(real | {"CPERSONA_DASHBOARD_STORES": "false", "CPERSONA_MAX_MEMORIES": "7"})
     terminal = real | {"CPERSONA_MAX_MEMORIES": "9"}
     assert _text(_run(terminal, "store", "unnoted", "--agent_id", "a"))["result"] == "stored"
-    assert _text(_run(terminal, "list_memories", "--agent_id", "a"))["count"] == 1
+    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", real["CPERSONA_DASHBOARD_STORES_PATH"])
+    assert tool_cli.call_tool(["list_memories", "--agent_id", "a"], terminal) == 0
+    assert json.loads(json.loads(capsys.readouterr().out)["content"][0]["text"])["count"] == 1
     assert [(row["key"], row["pid"]) for row in service.known_services()] == [(running.key, running.pid)]
     assert '"settings"' not in _read(real["CPERSONA_DASHBOARD_STORES_PATH"])
 
