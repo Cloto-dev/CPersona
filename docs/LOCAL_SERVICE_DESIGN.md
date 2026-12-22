@@ -545,8 +545,26 @@ the header.
   request in progress is use, and so is a connected client: each relay tells the
   service it is still there every five minutes, so a client that is open but quiet
   does not lose the service, and with it a pause it set.
-- **Explicit stop**: `cpersona service stop [KEY]`; `cpersona service list` shows
-  the recorded services without their tokens.
+- **Explicit stop**: `cpersona service stop [STORE or KEY]`; `cpersona service list`
+  shows the recorded services without their tokens. The next request of a client
+  starts the service again.
+- **Kept stopped**: `cpersona service hold [STORE or KEY]` stops the service and
+  keeps it stopped until `cpersona service start [STORE or KEY]`. The hold is
+  `<key>.hold`, whose presence alone is the state, written and removed under the
+  store's start lock. `ensure` refuses a held store before it stops an earlier
+  version's service or starts one, so a relay's first attempt and its recovery,
+  the dashboard and the importer all answer with why (`ServiceHeld`), saying the
+  user stopped it, instead of serving. `hold` writes the hold before it looks at
+  the liveness lock, and a service looks for the hold only once it holds that
+  lock and exits if it finds it: a service starting as the store is held either
+  sees the hold or is found and asked to stop, through its record once it writes
+  one. `start` lifts the hold and starts the service through `ensure` under one
+  lock, with the settings noted for the store (as the dashboard does), else its
+  own environment when that names the store, else it only lifts the hold. A
+  service of a client's own is not held: it serves one client, is recorded
+  nowhere, and its store is not a path. 2.7.0b1 does not know the hold: its
+  clients start a held store's service, which clients of later versions then
+  neither use nor stop, so the store keeps one writer.
 - **Restart**: when a relay finds nothing listening (the service stopped while
   idle, crashed, or the machine slept through its idle period), or what listens
   does not prove itself (the port now belongs to another program), or the service
@@ -602,6 +620,7 @@ the design was fixed.
 | `<key>.lock` | held while a relay finds or starts the service |
 | `<key>.alive` | held by the service for as long as it runs; whether it is held is how a relay tells that a service runs |
 | `<key>.log` | the service's output; started afresh when it passes 5 MB at a start |
+| `<key>.hold` | there while the user keeps the store stopped (`cpersona service hold`); the store's path and when it was held, for the list. Not `.json`, which every version lists as a record |
 
 The key is a hash of the store's path as the file is spelled. A service also holds
 the `.alive` file of the key 2.7.0a1 used for the same store (a hash of the path
@@ -659,3 +678,6 @@ narrows it to `0700`, since only this package writes there.
 10. A relay that is the first process of its namespace stops its store's service,
     and waits for it, before it exits: when its client closes, and on SIGTERM
     (`tests/test_270b1_own_service.py`).
+11. No client of this version starts or joins the service of a store kept stopped,
+    and no service of this version serves one; only `cpersona service start` lifts
+    the hold (`tests/test_service_hold.py`).

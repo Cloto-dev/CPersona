@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:ec87fa2beba26e16174a142766975d4ec8328095 -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:f6197901272cdc35c495b14a314067176a16f987 -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -84,6 +84,7 @@
 | コマンド | 動作 | 導入バージョン |
 | --- | --- | --- |
 | `cpersona service list` / `stop [KEY]` | このマシン上のローカルサービスを一覧表示または停止します | 2.7.0a1 |
+| `cpersona service hold` / `start [STORE or KEY]` | ストアのサービスを停止して停止状態を維持するか、再び起動します。`stop` はストアのパスも受け付けます。2.7.0b1 は hold を認識しないため、2.7.0b1 のままの AI アプリは hold 中のストアのサービスを起動します。先にすべてのクライアントを更新し、更新中に開いていた AI アプリを再起動します | 2.7.0b1 より後 |
 | `cpersona import ROOT --profile NAME` | 別のツールが保持している記憶を読み取り、インポート時に何が取り込まれるかを報告します。`--write` を指定すると、それらをストアのローカルサービスに、`--remote` を併用するとサーバーに送信します | 2.7.0a2 |
 | `cpersona hook <event>` | 他に Python がないホスト向けに、パッケージ自身の Python でエージェントプラグインのフックを実行します | 2.7.0a2 |
 | `cpersona dashboard --remote` | エージェントなしで、stdio プロキシが接続するリモートサーバー (`CPERSONA_REMOTE_URL`、`CPERSONA_AUTH_TOKEN`) のダッシュボードを開きます | 2.7.0a2 |
