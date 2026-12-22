@@ -6,7 +6,9 @@ reads the configuration). A stdio launch that only relays to the local service
 arguments and the environment alone.
 
 - ``cpersona dashboard [...]`` opens the read-only dashboard.
-- ``cpersona service list|stop [KEY]`` lists or stops local services.
+- ``cpersona service list`` lists the local services; ``stop [STORE|KEY]`` stops
+  them until their next use, ``hold [STORE|KEY]`` stops them and keeps them
+  stopped, and ``start [STORE|KEY]`` lifts the hold and starts them.
 - ``cpersona embedding install|status|remove`` fetches the embedding model a local
   embedding service runs, once the user agrees, says whether it is there, or
   deletes it.
@@ -30,6 +32,7 @@ arguments and the environment alone.
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -67,6 +70,175 @@ def _hook_command(args: list[str]) -> int:
     return module.main(["cpersona hook", *args])
 
 
+SERVICE_USAGE = "usage: cpersona service [list | stop [STORE | KEY] | hold [STORE | KEY] | start [STORE | KEY]]"
+
+#: How ``cpersona service list`` shows a store's key: 16 hex digits. An argument of
+#: that form is a key; a file with such a name is written ``./NAME``.
+_KEY = re.compile(r"[0-9a-f]{16}")
+
+
+def _named(name: str) -> tuple[str, str | None]:
+    """The key and the store an argument names: a store's path, or the key
+    ``cpersona service list`` shows, whose store is found in its record, its hold
+    or the stores noted (``known_stores``); the store None when none of them names
+    it. Raises ValueError for a name that is not a path (``:memory:``, ``file:``)."""
+    from cpersona import known_stores, service
+
+    if _KEY.fullmatch(name):
+        store = service.store_of(name)
+        if store is None:
+            noted = (row["path"] for row in known_stores.known() if service.service_key(row["path"]) == name)
+            store = next(noted, None)
+        return name, store
+    if service.own_service({"CPERSONA_DB_PATH": name}):
+        raise ValueError(
+            f"{name} names a store private to one client, whose service is that client's own: it is not "
+            "kept stopped or started by this command, and stops when that client closes."
+        )
+    store = os.path.abspath(os.path.expanduser(name))
+    return service.service_key(store), store
+
+
+def _start_environ(store: str, key: str) -> dict[str, str] | None:
+    """The environment ``cpersona service start`` starts ``store``'s service with:
+    the settings its last service ran with, as the dashboard starts it
+    (``known_stores.settings_of``), since a service started with a terminal's
+    settings would refuse every client that comes after it. With none noted, this
+    process's own when it names this same store (``CPERSONA_DB_PATH``), as an MCP
+    client's environment does; otherwise None.
+
+    Raises ``known_stores.UnusableNote`` when the list that notes them cannot be
+    trusted.
+    """
+    from cpersona import known_stores, service
+    from cpersona.dashboard.client import environ_for
+
+    noted = known_stores.settings_of(store)
+    if noted is not None:
+        return environ_for(store, noted)
+    # Only a store this process names: the relative default would be a guess.
+    if os.environ.get("CPERSONA_DB_PATH") and not service.own_service() and service.service_key(service.store_path()) == key:
+        return dict(os.environ)
+    return None
+
+
+def _start(key: str, store: str | None) -> int:
+    """``cpersona service start`` for the store ``key`` names: 0 once its service runs."""
+    from cpersona import known_stores, service
+
+    if store is None:
+        if service.release(key):
+            print(
+                f"The store with key {key} is no longer kept stopped, but it is not known here, so its "
+                "service was not started: the first AI app that uses the store starts it. Name the store's "
+                "path to start it now.",
+                file=sys.stderr,
+            )
+        else:
+            print(f"No store is known with key {key}. Name the store's path instead.", file=sys.stderr)
+        return 1
+    # The store's own key, should ``key`` be one an earlier version gave it.
+    key = service.service_key(store)
+    try:
+        environ = _start_environ(store, key)
+    except known_stores.UnusableNote as e:
+        print(f"The CPersona service for {store} was not started: {e}", file=sys.stderr)
+        return 1
+    if environ is None:
+        lifted = service.release(key)
+        print(
+            f"The CPersona service for {store} was not started: no settings are noted for it, and a service "
+            "started with this terminal's settings would refuse the AI apps that use the store. "
+            + ("It is no longer kept stopped, so the" if lifted else "The")
+            + " first AI app that uses it starts it with its own settings.",
+            file=sys.stderr,
+        )
+        return 1
+    was_held = service.is_held(key)
+    try:
+        found = service.ensure(environ, any_settings=True, release=True)
+    except service.ServiceError as e:
+        print(f"The CPersona service for {store} did not start: {e}", file=sys.stderr)
+        # ensure lifts the hold before it starts the service, so a start that fails
+        # after that leaves the store no longer kept stopped, and one refused before
+        # it (its lock not granted, say) leaves it held: the user is told which.
+        if service.is_held(key):
+            print("It is still kept stopped.", file=sys.stderr)
+        elif was_held:
+            print(
+                "It is no longer kept stopped, so the first AI app that uses it tries to start it again.",
+                file=sys.stderr,
+            )
+        return 1
+    print(f"{'Started' if found.started else 'Already running:'} the CPersona service for {store} (pid {found.pid}).")
+    return 0
+
+
+def _hold(store: str) -> int:
+    """``cpersona service hold`` for one store: 0 once its service has stopped."""
+    from cpersona import service
+
+    key = service.service_key(store)
+    try:
+        asked = service.hold(store)
+    except service.ServiceError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(
+        f"{'Stopped the CPersona service for' if asked else 'No CPersona service was running for'} {store}. "
+        f"It stays stopped until `cpersona service start {key}`."
+    )
+    return 0
+
+
+def _stop_command(key: str | None, store: str | None) -> int:
+    """``cpersona service stop``: 0, a service running or not."""
+    from cpersona import service
+
+    asked = service.stop(key)
+    print(f"Asked {len(asked)} service(s) to stop." if asked else "No running local service to stop.")
+    return 0
+
+
+def _hold_command(key: str | None, store: str | None) -> int:
+    """``cpersona service hold``: 0 once every store it names is kept stopped and its service has stopped."""
+    from cpersona import service
+
+    if key is None:
+        # As `stop` with no name: the store of every recorded service that runs.
+        running = {r["store"] for r in service.known_services() if r["running"] and isinstance(r.get("store"), str)}
+        if not running:
+            print("No running local service to stop. Name a store to keep it stopped: cpersona service hold STORE", file=sys.stderr)
+            return 1
+        return max([_hold(s) for s in sorted(running)])
+    if store is None:
+        print(f"No store is known with key {key}. Name the store's path instead.", file=sys.stderr)
+        return 1
+    # A mistyped path is not held: there is no such store to keep stopped.
+    if not (os.path.isfile(store) or service.is_held(key) or service.store_of(key) is not None):
+        print(f"No CPersona store at {store}: nothing was kept stopped.", file=sys.stderr)
+        return 1
+    return _hold(store)
+
+
+def _start_command(key: str | None, store: str | None) -> int:
+    """``cpersona service start``: 0 once the service of every store it names runs."""
+    from cpersona import service
+
+    if key is None:
+        held = [(r["key"], service.store_of(r["key"])) for r in service.known_services() if r["held"]]
+        if not held:
+            print("No store is kept stopped. Name the store to start: cpersona service start STORE", file=sys.stderr)
+            return 1
+        return max([_start(k, s) for k, s in held])
+    return _start(key, store)
+
+
+#: What runs each ``cpersona service`` command that takes a name, given the key and
+#: the store it names (:func:`_named`), both None when none is named.
+_NAMED_COMMANDS = {"stop": _stop_command, "hold": _hold_command, "start": _start_command}
+
+
 def _service_command(args: list[str]) -> int:
     from cpersona import service
 
@@ -74,12 +246,22 @@ def _service_command(args: list[str]) -> int:
         rows = service.known_services()
         print(json.dumps(rows, indent=1) if rows else "No local services recorded.")
         return 0
-    if args[:1] == ["stop"]:
-        asked = service.stop(args[1] if len(args) > 1 else None)
-        print(f"Asked {len(asked)} service(s) to stop." if asked else "No running local service to stop.")
-        return 0
-    print("usage: cpersona service [list | stop [KEY]]", file=sys.stderr)
-    return 2
+    command, names = args[0], args[1:]
+    if command not in _NAMED_COMMANDS or len(names) > 1 or any(not n or n.startswith("-") for n in names):
+        print(SERVICE_USAGE, file=sys.stderr)
+        return 2
+    try:
+        key, store = _named(*names) if names else (None, None)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    try:
+        return _NAMED_COMMANDS[command](key, store)
+    except OSError as e:
+        # As service.ensure reports it to a client: a directory that cannot be
+        # written, or a lock or a hold another process kept for too long.
+        print(f"cpersona service {command} could not use the service directory {service.service_dir()}: {e}", file=sys.stderr)
+        return 1
 
 
 def _dashboard_command(args: list[str]) -> int:
@@ -134,7 +316,7 @@ transport, it relays its client to the store's local service.
 
 commands:
   dashboard              open the read-only dashboard of a store
-  service list|stop      list or stop the local services on this machine
+  service ...            list, stop, hold or start the local services
   embedding ...          install, check or remove the embedding model
   hook EVENT             run the agent plugin's hook for EVENT
   import ROOT            bring in memories another tool keeps as files
