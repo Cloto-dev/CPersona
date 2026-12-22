@@ -354,6 +354,69 @@ def test_a_service_that_ends_before_it_has_worked_is_started_ever_more_rarely(tm
     assert finder.state() == ("in_use", None)
 
 
+def test_a_failure_is_told_until_it_has_ended_and_not_only_between_the_looks(tmp_path, monkeypatch):
+    # One that holds its lock and does not answer: nothing is being started, however often
+    # it is looked for.
+    seen = []
+
+    class Clock(_Clock):
+        def sleep(self, seconds):
+            seen.append((finder.state(), finder.why()))
+            super().sleep(seconds)
+
+    def during_the_look() -> set:
+        seen.clear()
+        finder.find()
+        return set(seen)
+
+    monkeypatch.setattr(resident_client, "time", Clock([1000.0]))
+    service = _Service(tmp_path)
+    finder = _finder(tmp_path, start=service)
+    held = resident.hold_liveness(str(tmp_path / "svc" / "service.alive"))
+    why = "one is running and did not answer within 60 seconds"
+    try:
+        # Before the first failure nobody can tell it from one that is slow to start.
+        assert during_the_look() == {(("starting", None), "the service is starting")}
+        for _ in range(2):
+            assert during_the_look() == {(("failed", why), f"the service is not available: {why}")}
+    finally:
+        os.close(held)
+    assert finder.find() and finder.state() == ("in_use", None)
+    # Finding one has ended that failure.
+    service.ends(finder)
+    held = resident.hold_liveness(str(tmp_path / "svc" / "service.alive"))
+    try:
+        assert during_the_look() == {(("starting", None), "the service is starting")}
+    finally:
+        os.close(held)
+
+
+def test_the_reason_is_of_the_last_failure_whichever_kind_it_was(tmp_path, monkeypatch):
+    monkeypatch.setattr(resident_client, "time", _Clock([1000.0]))
+    service, starts = _Service(tmp_path), [True]
+    during = []
+
+    def start():
+        during.append(finder.state())
+        return service() if starts[0] else _Child(False)
+
+    finder = _finder(tmp_path, start=start)
+    for _ in range(2):
+        assert finder.find()
+        service.ends(finder)
+    ended = "the last 2 that were found ended, or stopped answering, before they had done any work"
+    assert finder.state() == ("failed", ended)
+    # The next one cannot start at all, and its reason names the thing to repair.
+    starts[0] = False
+    assert not finder.find() and finder.state() == ("failed", "it ended")
+    # One is found again. That ends the failure to find one, and not the other.
+    starts[0] = True
+    assert finder.find() and finder.state() == ("failed", ended)
+    assert during == [("starting", None)] * 2 + [("failed", ended), ("failed", "it ended")]
+    finder.worked(finder.endpoint())
+    assert finder.state() == ("in_use", None)
+
+
 def test_a_service_that_has_worked_is_replaced_at_once_each_time(tmp_path, monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(resident_client, "time", _Clock(now))

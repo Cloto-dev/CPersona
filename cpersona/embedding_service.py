@@ -280,7 +280,8 @@ def mode() -> str:
 
 
 def starting() -> bool:
-    """Whether the local embedding service is in use and being found or started now."""
+    """Whether the local embedding service is in use and being found or started now,
+    with no failure before that which still stands."""
     client = _installed()
     return isinstance(client, LocalClient) and client.finder.state()[0] == "starting"
 
@@ -290,9 +291,10 @@ def state() -> dict:
 
     ``mode`` is :func:`mode`, and ``state`` one of: ``in_use``; ``starting``; ``idle``
     (the service stopped when nothing used it, and the next request starts it);
-    ``failed``; ``not_set_up`` (nothing is configured, and something is missing for
-    the local service); ``off`` (the configuration says none, or names a server and no
-    mode); ``unknown`` (a configured backend that this process has not asked yet).
+    ``failed``, also while it is tried again; ``not_set_up`` (nothing is configured, and
+    something is missing for the local service); ``off`` (the configuration says none, or
+    names a server and no mode); ``unknown`` (a configured backend that this process has
+    not asked yet).
     ``reason`` says why for ``failed``, ``not_set_up`` and a server without a mode, and
     is None otherwise.
     """

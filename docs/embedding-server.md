@@ -31,9 +31,9 @@ without a request. No store and no recall waits for it: a record stored
 meanwhile gets its vector later, and a recall ranks by keyword and says that the
 service is starting. A service that does not start, or that ends each time before it
 has embedded anything, is tried again after 30 seconds, then less often, down to every
-5 minutes. Its files, `service.log` among them, are
-in `~/.cembedding`. `GET /api/v1/state` says under `vectors` whether vectors are in
-use, and why not.
+5 minutes. Until one works, the `advisory` of a recall gives the reason of the last
+failure. Its files, `service.log` among them, are in `~/.cembedding`.
+`GET /api/v1/state` says under `vectors` whether vectors are in use, and why not.
 
 A configured `CPERSONA_EMBEDDING_MODE` or `CPERSONA_EMBEDDING_URL` turns this off,
 and so does `CPERSONA_VECTOR_SEARCH_MODE=remote`. A mode is used as it says. A URL is

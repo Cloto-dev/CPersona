@@ -481,6 +481,55 @@ async def test_a_service_that_dies_of_the_first_text_is_not_started_in_a_loop(ho
     assert embedding_service.state() == {"mode": "local", "state": "in_use", "reason": None}
 
 
+@pytest.mark.asyncio
+async def test_what_keeps_the_service_from_starting_is_told_after_some_have_died(home, client):
+    home.behave(dies=True)
+    for _ in range(5):  # one that has it started and one it dies of, twice, and one that finds it gone
+        await client.embed(["one"])
+        await soon(lambda: not embedding_service.starting(), "the look to end")
+    assert "before they had done any work" in embedding_service.state()["reason"]
+    # Since then the environment has lost a package.
+    home.behave(says="cannot start: onnxruntime is not installed")
+    client.finder._retry_at = 0.0
+    await client.embed(["one"])
+    looks_ended()
+    said = "cannot start: onnxruntime is not installed"
+    told = embedding_service.state()
+    assert told["state"] == "failed" and said in told["reason"]
+    _, outcome = await client.embed_with_outcome(["one"])
+    assert said in outcome.error, "a recall and the vector fill report another failure than the state does"
+
+
+@pytest.mark.asyncio
+async def test_a_recall_is_not_told_to_wait_for_a_service_that_hangs(home, client, db, monkeypatch):
+    monkeypatch.setattr(resident_client, "CONNECT_SECS", 0.3)
+    await _in_use(client)
+    pid = home.record()["pid"]
+    monkeypatch.setattr(resident_client, "START_SECS", 0.5)
+
+    async def recalled() -> tuple[dict, dict]:
+        advisory = (await memory_handlers.do_recall("a", "kettle", 5))["advisory"]
+        return advisory, embedding_service.state()
+
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        advisory, told = await recalled()
+        assert (advisory["severity"], told["state"]) == ("hint", "starting")
+        await soon(lambda: client.finder.state()[0] == "failed", "the look to give up")
+        monkeypatch.setattr(resident_client, "START_SECS", 3.0)
+        for _ in range(3):
+            client.finder._retry_at = 0.0
+            advisory, told = await recalled()
+            assert client.finder._looking, "the case is a recall made while it is looked for again"
+            assert told["state"] == "failed" and "is running and did not answer within" in told["reason"]
+            assert advisory["severity"] == "fault" and "Nothing has to be done" not in advisory["runbook"]
+            assert "is running and did not answer within" in advisory["evidence"]
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    looks_ended()
+    assert len(home.log("start")) == 1
+
+
 # ---- Who is told the token and the text
 
 

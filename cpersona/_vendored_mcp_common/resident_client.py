@@ -17,8 +17,9 @@ record names now and the finder has accepted, on a proven connection
 (``service_proof``). A request the service did not take (no service known, no
 connection, no proof, or HTTP 503 from one that is stopping) makes the finder look.
 After a failure no look begins until a wait has passed, longer after each failure in
-a row, and its reason is kept (:meth:`Finder.state`). There are two kinds of failure,
-and each ends when its opposite has happened:
+a row. Until it has ended, the reason of the last one is what a user is told, also
+while the service is looked for again (:meth:`Finder.state`). There are two kinds of
+failure, and each ends when its opposite has happened:
 
 - a look that finds no service it can use, until a look finds one;
 - a service that was found and stopped taking requests before it had done any work
@@ -207,21 +208,20 @@ class Finder:
 
     def state(self) -> tuple[str, str | None]:
         """``(state, reason)``: ``refused`` with why the service must not be used,
-        ``starting`` while a look is under way, ``failed`` with the reason after a
-        failure that has not ended, ``in_use`` when a request would go to the service,
-        and ``idle`` when no service runs and the next request starts one."""
+        ``failed`` with the reason of the last failure until it has ended, whatever is
+        under way meanwhile, ``starting`` while a look is under way, ``in_use`` when a
+        request would go to the service, and ``idle`` when no service runs and the next
+        request starts one."""
         refused = self._refuse()
         if refused is not None:
             return "refused", refused
-        if self._looking:
+        with self._guard:  # a look that ends changes both
+            looking, failure = self._looking, self._failure()
+        if failure is not None:
+            return "failed", failure
+        if looking:
             return "starting", None
-        if self._fruitless > 1:
-            return "failed", (
-                f"the last {self._fruitless} that were found ended, or stopped answering, before they had done any work"
-            )
-        if self.endpoint() is not None:
-            return "in_use", None
-        return ("failed", self._reason) if self._reason else ("idle", None)
+        return ("in_use" if self.endpoint() is not None else "idle"), None
 
     def why(self) -> str:
         """Why a request could not be sent, in a sentence."""
@@ -229,6 +229,14 @@ class Finder:
         if reason is None:
             return f"{self._label} is starting"
         return f"{self._label} is not available: {reason}"
+
+    def _failure(self) -> str | None:
+        """The reason of the last failure that has not ended; None when there is none."""
+        # A service is lost only after a look that found it, so a look that failed is
+        # the later of the two.
+        if self._reason is None and self._fruitless > 1:
+            return f"the last {self._fruitless} that were found ended, or stopped answering, before they had done any work"
+        return self._reason
 
     # looking ----------------------------------------------------------------------------
 
