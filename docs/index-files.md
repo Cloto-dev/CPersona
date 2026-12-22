@@ -130,7 +130,9 @@ Each of these is reported where an operator reads health. `check_health` raises
 `vector_index_absent` (with the count of rows it would cover) when there is no
 index, `vector_index_unusable` when the file cannot be trusted, and
 `vector_index_log_refused` (with the `reason`) when the change log cannot confirm it is current — one line per table, each naming its `table` — and the server logs a
-warning on every query it had to hand back to the scan.
+warning on every query it had to hand back to the scan. The read API's `state`
+route (`GET /api/v1/state`) gives the same state of all four index files at
+once, with each file's size and rows, to a caller who reads every agent.
 
 An index that had been unusable for a week without anyone noticing would
 otherwise read as "somehow not faster", which is the failure the reporting

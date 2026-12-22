@@ -12089,7 +12089,7 @@
       "discovered": "2026-10-14T12:00:00Z",
       "version": "2.6.11a1",
       "file": "cpersona/block_index.py",
-      "pattern": "_map = vector_index\\._array_reader\\(fh\\)",
+      "pattern": "_map = vector_index\\._array_reader\\(fh, arrays\\)",
       "expected": "present",
       "status": "fixed",
       "category": "resource-budget",

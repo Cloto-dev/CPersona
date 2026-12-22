@@ -87,10 +87,10 @@ and how long a line keeps receiving fixes, is
 
 ## By the numbers
 
-- **~52,300 LOC** Python across focused modules, plus a 5,306-line vendored MCP
+- **~53,308 LOC** Python across focused modules, plus a 5,306-line vendored MCP
   common snapshot
-- **~5,617 test functions** across ~402 test modules — ~8,300 cases once the
-  behavioural matrix is parametrised (~145,881 LOC, more test code than server
+- **~5,966 test functions** across ~410 test modules — ~8,491 cases once the
+  behavioural matrix is parametrised (~153,786 LOC, more test code than server
   code), including the structural-enforcement gates above
 - **Schema v21** (auto-migrating)
 - **MIT License**

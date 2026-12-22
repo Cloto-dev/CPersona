@@ -88,6 +88,16 @@ async def test_settings_off_say_nothing_however_large_the_store(db, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_whether_a_setting_reads_the_file_is_the_rule_the_store_state_uses(db, monkeypatch):
+    """The store's state reports the file disabled by ``coarse_index.enabled``; the
+    check asks the same function, so the two cannot disagree about a setting."""
+    await _insert(db, WINDOW + 50)
+    assert await _run(db) != []  # the far seats read it, and it is absent
+    monkeypatch.setattr(coarse_index, "enabled", lambda: False)
+    assert await _run(db) == []
+
+
+@pytest.mark.asyncio
 async def test_a_store_that_fits_the_window_says_nothing(db):
     await _insert(db, WINDOW)
     assert await _run(db) == []

@@ -260,14 +260,15 @@ From 2.7.0a2 the service also answers the dashboard's reads under `/api/v1/`, an
 an HTTP server answers the same routes, so a client reads a store on this machine
 and one on a server in the same way. The answers are the dashboard's own: the
 route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
-(`cpersona/dashboard/api.py`).
+(`cpersona/dashboard/api.py`). The one answer the dashboard does not give is
+[a search ranked as recall ranks it](#a-search-ranked-as-recall-ranks-it).
 
 | Route | Answers |
 |---|---|
 | `overview` | what the store holds and when it was written, with the latest memories and the ones recalled most |
-| `state` | what the store says about itself: the records a vector search cannot reach, the files beside it, the calibration it keeps |
+| `state` | what the store says about itself: the records a vector search cannot reach, the records with a vector under each model label (`by_model`), the records with blocks and nodes (`derived`), the files beside it and the state of each index file (`indexes`), the calibration it keeps |
 | `tree`, `memories`, `memory` | one folder's children (`path`, a JSON list of folder names), the memories of a folder or a search (`q`, `path`, `month`, `limit`, `offset`), one memory (`id`) |
-| `search` | the full-text search (`q`, `case`, `sort`, `limit`, `offset`) |
+| `search` | the full-text search (`q`, `case`, `sort`, `limit`, `offset`), or with `sort=relevance` [a search ranked as recall ranks it](#a-search-ranked-as-recall-ranks-it) (`q`, `kind`, `agent`, `limit`) |
 | `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) with the newest 500 entities it mentions and how many there are, or the rest of them (`id`, `part=entities`, `offset`) |
 | `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) with its newest 500 mentions and 500 relations and how many there are of each, or the rest of one list (`id`, `part=mentions` or `part=relations`, `offset`) |
 | `profiles` | the profiles (`agent`) |
@@ -275,6 +276,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 | `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`); at most 2,000 declared lines, with how many there are in `lines` |
 | `map` | the whole store by `lens`: `tree`, `entities` (at most 2,000 lines, with how many there are in `lines`) or `clusters` |
 | `health` | the server's check, the same as `check_health` without repairs |
+| `tool-surface` | the tool list a client that connects next is shown, what decided it, and the store's own choice ([below](#the-stores-tool-list)) |
 
 - **Who may ask**: on the local service, the holder of the service's token, as
   for every other path. On an HTTP server, a caller with the bearer token, and
@@ -288,9 +290,30 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   a mention, relation or neighbour). On an HTTP server the caller is the client
   its token or OAuth grant names; on the local service it is the reserved `local`
   principal, as for its tools, and a table with no row for it grants it nothing
-  (`403`). `health` answers only a caller who reads every agent. A per-subject
+  (`403`). `health` answers only a caller who reads every agent, and so do the
+  `files` and `indexes` of `state`: the files hold every agent's records. A per-subject
   connection reads nothing yet (`403`). Only the local service's unnarrowed owner
   is told where the store is on disk, in an error or a failed health check.
+- **The vectors in `state`**: each label in `by_model` (memories and episodes) and
+  in `derived` (blocks and nodes) is judged against the model embedding now:
+  `current`, `legacy` (another label still accepted: the one this deployment
+  wrote before it could ask the embedding server), `mismatched`, or `unknown`
+  while the answering process does not know what embeds: over HTTP it learns that
+  only from the embedding server's fingerprint, which a dashboard serving itself
+  without a service never asks for. An empty label is `legacy` on every memory and
+  episode, as those stored before labels existed have none. It is `legacy` too
+  on a block only over HTTP with no model configured, and never on a node, whose
+  builder has always had a name to write. The labels are counted in one pass over
+  each table that reads every memory, episode and node vector, so `state` is
+  computed a few at a time, as `overview` is, and answers `429` when it waits too
+  long for a turn.
+  `indexes` lists the contiguous files of memories and episodes, the coarse
+  file and the block file, each with its state as `check_health` judges it
+  (`ok`, `absent`, `unusable`, `dimension_drift`, `log_refused`, `tail_grown`,
+  `behind`, or `disabled` when no setting of the answering process reads it),
+  its size, its rows, and the rows every query reads from the store instead
+  (`rows_read_exactly`) or the block writes since the build (`changes_since_build`).
+  Only each file's header and size are read.
 - **The dashboard's link**: beside the reads, `POST /api/v1/dashboard/link` gives
   the caller a one-time link to the dashboard, on the local service (for
   `cpersona dashboard`) and, with the remote dashboard on, on an HTTP server (for
@@ -306,7 +329,64 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   caller that asked for it has gone; one asked meanwhile is `429`.
 - **One contract**: `tests/test_api_v1.py` sends every route to the local service
   and to an HTTP server as the server builds each, and compares each answer with
-  the dashboard's.
+  the dashboard's. `tests/test_api_v1_ranked_search.py` sends the ranked search to
+  both and compares its order with the recall tool's own answer.
+
+### A search ranked as recall ranks it
+
+`GET /api/v1/search?sort=relevance` answers what an AI's `recall` would for the
+text in `q`: the memories or episodes it returns, in its order, for a person
+searching in a client such as the desktop app. The service runs recall's own
+code, and the search is not a recall: no recall count or last-recalled time is
+raised, no row reaches the recall log, no notice an agent is owed (the degraded
+advisory, the update notice, a suggestion) is used up, and nothing is written. A
+service from before this sort refuses it as an unknown sort (`400`), as the
+dashboard's own search does, so a client never shows another order as recall's.
+
+- **The request**: `q`, the text as typed (the full-text search's operators are
+  not read); `kind`, `memories` (the default) or `episodes`; `agent`, one agent's
+  exact id, else every agent the caller reads; `limit`, 1 to 100 (default 50).
+  An `offset` other than 0 and `case=1` are `400`. An empty `q` returns no rows
+  and runs no recall.
+- **The answer**: `rows`, best first, each in the shape `memories` or `episodes`
+  gives it; `total`, how many rows there are; `vector`, whether the query was
+  ranked with a vector (`used`; `partial` when only some agents' recalls had one;
+  `unavailable` when the embedding failed and recall ranked by its keyword arms;
+  `off` without an embedding service; null when no recall ran); and `agents`,
+  `searched` of `readable`, the agents the caller reads that hold records of that
+  kind.
+- **For one agent**: its recall's answer at the same `limit`, whole and in its
+  order. `limit` also sets how deep each of recall's arms looks, so the first 10
+  rows at 50 may differ from a recall of 10. Recall shares the limit between
+  memories and episodes, so fewer rows of one kind can come back, and it can hold
+  a few places beside the limit (the block arm's, the propagation seat), so a few
+  more can.
+- **Across agents**: recall ranks within one agent (each has its own thresholds,
+  gate calibration and vector namespace), and its scores are not comparable from
+  one agent to another. So each agent keeps its own order and the lists are
+  interleaved by place: every agent's first row, then every agent's second. At one
+  place the higher cosine to the query comes first, then the newer row. An agent
+  whose rows all fell below the quality gate (`gate_fallback`) comes after every
+  row that passed it. The list is cut at `limit`, or at the longest agent's
+  answer when that is longer.
+- **What a caller sees**: the agents are listed, and the rows recall returns are
+  read back, through the caller's reach, as every read is narrowed. An agent the
+  caller may not read and one that does not exist get the same answer.
+- **Load**: each search runs one recall per agent on the server's own database
+  connections, the ones an AI's recall reads through, so its statements queue
+  with the agents' recalls. The service, or a server, ranks one search at a time,
+  in the order the requests came; another waits up to 15 seconds for its turn and
+  is then `429`. A client sends a search at each pause in typing and cannot take
+  one back, so only a caller's newest request counts: an older one still waiting
+  is answered `409` at once, and one running starts no further agent's recall and
+  is answered `409`. A caller is one client and what it reads, and, when a
+  provider's token says who signed in with that client, one person: people
+  signed in with one client never replace each other's searches. No
+  agent's recall starts once 15 seconds have passed since the first began, and
+  `agents.searched` below `agents.readable` then says the answer is partial.
+- **The text goes where a recall's goes**: it is embedded by the configured
+  embedding service, an outside provider in `api` mode, and a search that reaches
+  that service updates what the server knows of its health, as a recall does.
 
 ## The dashboard
 
@@ -453,6 +533,54 @@ which would otherwise make one tool call for each. The first is
 - **What holds it**: `tests/test_api_v1_batch.py` sends the route to both
   servers as the server builds each.
 
+## The store's tool list
+
+Which tools `tools/list` shows is decided, in order, by the client's own
+`CPERSONA_TOOL_SURFACE` (its relay sends it with each request), the server's,
+the list the store's owner chose for the store, and the store's age
+([Configuration](configuration.md#core-settings)). The owner's choice saves
+setting the variable in every client's entry.
+
+- **Reading it**: `GET /api/v1/tool-surface`, beside the read API on the local
+  service and an HTTP server alike, answers
+  `{"ok": true, "surface": "default" | "full", "decided_by": "connection" |
+  "server" | "store_choice" | "store_age", "store_choice": "default" | "full" |
+  null}`: the list a client that connects next and sends this request's
+  `X-CPersona-Tool-Surface` header is shown, what decided it, and the store's own
+  choice. An HTTP server answers with the list it decided first (below), so its
+  `store_choice` can differ from what decided its list until it restarts.
+- **Choosing**: `POST /api/v1/tool-surface` with `{"choice": "default"}`,
+  `{"choice": "full"}`, or `{"choice": null}` to leave the list to the store's
+  age again, answered as the read is. Only on the local service, and only to its
+  owner: the request passes the checks the write route's does (the token, the
+  Host and `Origin` checks, the body budget), and with an access table, whose
+  `local` caller is narrowed to its grants, it is refused (`403`). A body that
+  says anything else changes nothing (`400`). An HTTP server's list is its
+  operator's setting, so there the route only reads (`405`). A store with a
+  choice is not given the daily notice that it can switch, and neither is a
+  connection whose list that choice decided, after the choice is cleared. Each
+  choice written leaves one line in the server's log, with the choice it
+  replaced.
+- **It reaches the next connection**: the server declares no `listChanged` and
+  sends no notice of a change, so a client reads the list when it connects, and
+  a connection the service has named keeps the list it was shown first. A
+  client connected when the choice is made keeps its tools until it reconnects.
+  The service remembers the 256 connections that asked most recently; one it
+  has forgotten is decided again when it next asks. Connections with no name --
+  an HTTP server's, which keeps no session, and one made to the local service
+  without the `X-CPersona-Connection` header a relay sends -- are shown what the
+  store decided the first time the server asked, and get a new choice at the
+  server's next start.
+- **Where it is kept**: in `<store>.tool-surface.json` beside the store, with
+  whether the store is new and when it was last told, owner-only and replaced
+  whole. It is read, changed and written under `<store>.tool-surface.json.lock`,
+  so a process that records the notice does not drop a choice another process
+  wrote, or the other way round, and a running server reads a choice another
+  process wrote. On a filesystem that does not lock, the file is only created,
+  never replaced: whether the store is new is still recorded, and a choice
+  answers `500`. A value this version does not know is no choice, and is kept
+  as it was written. 2.6 does not read the file.
+
 ## Callers that declare no session key
 
 A caller that sends no `session_key` used to land in the stdio process's one
@@ -475,8 +603,26 @@ the header.
   request in progress is use, and so is a connected client: each relay tells the
   service it is still there every five minutes, so a client that is open but quiet
   does not lose the service, and with it a pause it set.
-- **Explicit stop**: `cpersona service stop [KEY]`; `cpersona service list` shows
-  the recorded services without their tokens.
+- **Explicit stop**: `cpersona service stop [STORE or KEY]`; `cpersona service list`
+  shows the recorded services without their tokens. The next request of a client
+  starts the service again.
+- **Kept stopped**: `cpersona service hold [STORE or KEY]` stops the service and
+  keeps it stopped until `cpersona service start [STORE or KEY]`. The hold is
+  `<key>.hold`, whose presence alone is the state, written and removed under the
+  store's start lock. `ensure` refuses a held store before it stops an earlier
+  version's service or starts one, so a relay's first attempt and its recovery,
+  the dashboard and the importer all answer with why (`ServiceHeld`), saying the
+  user stopped it, instead of serving. `hold` writes the hold before it looks at
+  the liveness lock, and a service looks for the hold only once it holds that
+  lock and exits if it finds it: a service starting as the store is held either
+  sees the hold or is found and asked to stop, through its record once it writes
+  one. `start` lifts the hold and starts the service through `ensure` under one
+  lock, with the settings noted for the store (as the dashboard does), else its
+  own environment when that names the store, else it only lifts the hold. A
+  service of a client's own is not held: it serves one client, is recorded
+  nowhere, and its store is not a path. 2.7.0b1 does not know the hold: its
+  clients start a held store's service, which clients of later versions then
+  neither use nor stop, so the store keeps one writer.
 - **Restart**: when a relay finds nothing listening (the service stopped while
   idle, crashed, or the machine slept through its idle period), or what listens
   does not prove itself (the port now belongs to another program), or the service
@@ -532,6 +678,7 @@ the design was fixed.
 | `<key>.lock` | held while a relay finds or starts the service |
 | `<key>.alive` | held by the service for as long as it runs; whether it is held is how a relay tells that a service runs |
 | `<key>.log` | the service's output; started afresh when it passes 5 MB at a start |
+| `<key>.hold` | there while the user keeps the store stopped (`cpersona service hold`); the store's path and when it was held, for the list. Not `.json`, which every version lists as a record |
 
 The key is a hash of the store's path as the file is spelled. A service also holds
 the `.alive` file of the key 2.7.0a1 used for the same store (a hash of the path
@@ -589,3 +736,6 @@ narrows it to `0700`, since only this package writes there.
 10. A relay that is the first process of its namespace stops its store's service,
     and waits for it, before it exits: when its client closes, and on SIGTERM
     (`tests/test_270b1_own_service.py`).
+11. No client of this version starts or joins the service of a store kept stopped,
+    and no service of this version serves one; only `cpersona service start` lifts
+    the hold (`tests/test_service_hold.py`).

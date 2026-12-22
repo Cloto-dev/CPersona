@@ -162,8 +162,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   - **Who sees what**: only the agents the client's grants let it read. Memories,
     episodes, entities and blocks of any other agent are left out, and so is a
     mention, relation, alias or node that names one of them, so no id of a hidden
-    record reaches the page. The server's check, the store's files and the
-    calibration values for every agent are shown only to a client that reads
+    record reaches the page. The server's check, the store's files, the state of
+    its index files and the calibration values for every agent are shown only to a client that reads
     every agent; an agent's own calibration values to a client that reads it. Without an ACL the holder of the one token sees everything. A
     per-subject connection cannot open it yet.
   - **What it answers**: GET and HEAD only, the POST that opens a session, and
@@ -200,7 +200,8 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     `429`; one asked again while the same viewer's identical request is being
     answered waits for that answer instead of computing its own. The server keeps
     up to 16 network pictures, and a picture pushes out only one that took no
-    longer to draw.
+    longer to draw. After 2.7.0b1, the store's state is one of these requests too:
+    it reads every vector's label.
 
 - **Which database**: the one `--db` names, else `CPERSONA_DB_PATH`, else the
   one a CPersona server opened last, as `~/.cpersona/stores.json` records it.

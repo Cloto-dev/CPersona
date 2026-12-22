@@ -3625,13 +3625,15 @@ async def check_coarse_index(db, agent_id: str = "", fix: bool = False) -> list[
     """
     from cpersona import coarse_index, far_seats, vector_index
 
+    # Whether any setting reads the file is the rule the store's state reports
+    # by, so the two say the same of it.
+    if not coarse_index.enabled():
+        return []
     starts = []
     if config.FAR_SEATS_ENABLED:
         starts.append(far_seats.scan_start())
     if config.CUE_COARSE_MODE != "off":
         starts.append(vector.MAX_MEMORIES)
-    if not starts:
-        return []
     start = min(starts)
     # Whether a reader pays the live store's price without the file. Only the default
     # cue mode reads it and does not: its states are then observations, not costs.
@@ -3967,13 +3969,15 @@ def owned_paths() -> list[OwnedPath]:
         out.append(OwnedPath(directory, "dir", "the files above"))
     # The local services' records (service.py): each holds the token that reaches a
     # service, and through it that service's store; the logs hold what the services
-    # wrote. Named by pattern, since a record is named for a store and a version.
+    # wrote, and a hold the path of a store kept stopped. Named by pattern, since a
+    # record is named for a store and a version.
     from cpersona import service
 
     services = service.service_dir()
     for pattern, holds in (
         ("*.json", "the token that reaches a local service and its store"),
         ("*.log", "what a local service wrote to its log"),
+        ("*.hold", "which store the user keeps stopped, by its path"),
     ):
         out += [OwnedPath(p, "file", holds) for p in sorted(_glob.glob(os.path.join(_glob.escape(services), pattern)))]
     out.append(OwnedPath(services, "dir", "the local services' records and logs"))

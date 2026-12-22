@@ -4,7 +4,10 @@ The local service and an HTTP server both serve it, through the same app, so a
 client (the dashboard first, the command line and the desktop app later) reads a
 store on this machine and one on a server in the same way. Each answer is the one
 the dashboard's own routes give (``web.answer``), under the same names without the
-dashboard's prefix: ``/api/v1/overview`` answers what ``/api/overview`` does.
+dashboard's prefix: ``/api/v1/overview`` answers what ``/api/overview`` does. The
+one answer the dashboard does not give is a search ranked as recall ranks it
+(``search`` with ``sort=relevance``, cpersona/dashboard/ranked.py), which only a
+server that hands this app its recall can give; the dashboard refuses that sort.
 
 Who can read it is settled before a request reaches this app, by the server it is
 mounted in: the local service's token and loopback Host check, or an HTTP server's
@@ -17,11 +20,17 @@ its grants as its tools are.
 The read routes answer GET and HEAD only. A path that names no route answers 404
 here and never falls through to the MCP endpoint mounted beside it.
 
-``batch`` is the one route that writes: several adds, edits and deletes in one
-POST, each run by the tool a client would have called (``cpersona/batch.py``), so
-under the access check that call would meet. An HTTP server has it wherever it
-has this app, behind its bearer check as its MCP endpoint is: a caller with the
-credentials to write through the tools writes nothing here they could not.
+Two routes write: ``batch``, and on the local service ``tool-surface``. ``batch``
+takes several adds, edits and deletes in one POST, each run by the tool a client
+would have called (``cpersona/batch.py``), so under the access check that call
+would meet. An HTTP server has it wherever it has this app, behind its bearer
+check as its MCP endpoint is: a caller with the credentials to write through the
+tools writes nothing here they could not.
+
+``tool-surface`` answers which tool list a client that connects next is shown and
+what decided it (cpersona/tool_surface.py). On the local service its owner also
+sets the store's own choice there with a POST, behind the checks ``batch`` is
+behind; an HTTP server's list is its operator's setting, so there it only reads.
 """
 
 import asyncio
@@ -30,14 +39,18 @@ import re
 from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qs
 
-from cpersona import acl, config
-from cpersona.dashboard import web
+from cpersona import acl, config, tool_surface
+from cpersona.dashboard import ranked, web
 from cpersona.dashboard.scope import Scope
 
 PREFIX = "/api/v1"
 
 #: The route that writes, where a server gives this app the means to.
 BATCH = "batch"
+
+#: The tool list a client is shown; where the local service's owner sets the store's own.
+TOOL_SURFACE = "tool-surface"
+NOT_THE_OWNER = "Only the store's owner chooses its tool list."
 
 #: The data routes, as ``web.answer`` names them without the ``/api/`` prefix.
 ROUTES = frozenset(
@@ -133,6 +146,11 @@ async def _body(receive, limit: int) -> bytes | None:
             return b"".join(chunks)
 
 
+def _request_headers(scope) -> dict[str, str]:
+    """The request's headers by lower-case name (the last of a repeated one)."""
+    return {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in scope.get("headers", [])}
+
+
 def make_app(
     db_path: str,
     viewer: Callable[[], tuple[Scope | None, str]],
@@ -141,6 +159,7 @@ def make_app(
     local: bool = False,
     beside: dict[str, tuple[str, ...]] | None = None,
     writes: Callable[[object], Awaitable[tuple[int, dict]]] | None = None,
+    recall: ranked.Recall | None = None,
 ):
     """The ASGI app for ``PREFIX``.
 
@@ -167,9 +186,16 @@ def make_app(
     returns the status and the answer. Without it this app has no such route. What
     a caller may write is decided by the tools ``writes`` runs, each under the
     same access check as a call to that tool, so ``viewer`` is not asked.
+
+    ``recall`` runs one agent's recall for a search ranked as recall ranks it
+    (``search`` with ``sort=relevance``, cpersona/dashboard/ranked.py); the recall
+    waits on the server's running loop, so it runs there rather than in a worker
+    thread. Without it that sort is answered as the dashboard answers it, refused
+    as an unknown sort, never with rows in another order.
     """
     name = store_name(db_path)
     checking = OneCheck()
+    turns = ranked.Turns()
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
@@ -219,6 +245,47 @@ def make_app(
             except (ValueError, RecursionError):
                 return await as_json(400, {"ok": False, "error": "The request body is not JSON; nothing was run."})
             return await as_json(*await writes(payload))
+        if route == TOOL_SURFACE:
+            # Set where the write route is the owner's: the local service's.
+            sets = local and writes is not None
+            method = scope.get("method")
+            if method not in ("GET", "HEAD") and not (sets and method == "POST"):
+                return await as_json(
+                    405, {"ok": False, "error": "Method not allowed."}, ("GET", "HEAD", "POST") if sets else ("GET", "HEAD")
+                )
+            reach, why = viewer()
+            if reach is None:
+                return await as_json(403, {"ok": False, "error": why})
+            if method == "POST":
+                if reach.grants is not None:
+                    return await as_json(403, {"ok": False, "error": NOT_THE_OWNER})
+                raw = await _body(receive, config.HTTP_MAX_BODY_BYTES)
+                if raw is None:
+                    return await as_json(
+                        413, {"ok": False, "error": f"The request is longer than {config.HTTP_MAX_BODY_BYTES} bytes."}
+                    )
+                try:
+                    payload = json.loads(raw)
+                except (ValueError, RecursionError):
+                    return await as_json(400, {"ok": False, "error": "The request body is not JSON; nothing was changed."})
+                own = payload["choice"] if isinstance(payload, dict) and set(payload) == {"choice"} else ""
+                if own is not None and own not in (tool_surface.DEFAULT, tool_surface.FULL):
+                    return await as_json(
+                        400,
+                        {
+                            "ok": False,
+                            "error": 'Send {"choice": "default"}, {"choice": "full"}, or {"choice": null} to '
+                            "leave the choice to the store's age; nothing was changed.",
+                        },
+                    )
+                if not tool_surface.choose(own):
+                    return await as_json(
+                        500, {"ok": False, "error": "The choice could not be written beside the store; the server's log says why."}
+                    )
+            # The list a client that sends this request's header would be shown.
+            asked = _request_headers(scope).get(tool_surface.HEADER.lower(), "").strip().lower()
+            # An HTTP server's connections have no name, so it shows what it decided first.
+            return await as_json(200, {"ok": True, **tool_surface.described(asked, named=local)})
         if route != "health" and route not in ROUTES:
             return await as_json(404, {"ok": False, "error": "not found"})
         if scope.get("method") not in ("GET", "HEAD"):
@@ -241,6 +308,10 @@ def make_app(
                 return await as_json(502, {"ok": False, "error": f"The health check did not finish{said}"})
             return await as_json(200, out)
         q = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
+        if recall is not None and ranked.asked(route, q):
+            return await as_json(
+                *await ranked.answer(db_path, q, reach, recall=recall, turns=turns, detail=local and reach.grants is None)
+            )
         passed = None if local and reach.grants is None else reach
         code, out = await asyncio.to_thread(web.answer, db_path, f"/api/{route}", q, name, passed)
         return await as_json(code, out)
