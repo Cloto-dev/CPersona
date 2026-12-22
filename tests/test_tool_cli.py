@@ -127,7 +127,12 @@ def test_arguments_are_typed_from_the_schema():
     assert _args("reconstruct", "q", "--agent-id", "a", "--no-deep")[0]["deep"] is False
     # Text stays text, however much it looks like a number.
     assert _args("reconstruct", "--query", "42", "--agent_id", "7")[0] == {"query": "42", "agent_id": "7"}
+    # Quotes in text are the text's: a phrase searched for as it was written keeps them.
+    assert _args("reconstruct", '"the exact words"', "--agent_id", "a")[0]["query"] == '"the exact words"'
     assert _args("reconstruct", "--query=q", "--agent_id=a", "--time_cue", '{"days": 2}')[0]["time_cue"] == {"days": 2}
+    # A whole number is a number too; a word is neither.
+    assert _args("calibrate_threshold", "--agent_id", "a", "--z_factor", "2")[0]["z_factor"] == 2
+    assert _args("calibrate_threshold", "--agent_id", "a", "--z_factor", "1.5")[0]["z_factor"] == 1.5
 
 
 def test_the_main_argument_may_come_after_an_option_and_an_array_takes_several():
@@ -422,6 +427,25 @@ def test_a_command_that_is_a_container_s_first_process_stops_the_service_before_
             pass
         assert asked == expected
     assert tool_cli._key(store) == service.service_key(store)
+
+
+def test_a_remote_server_is_asked_for_the_full_tool_list_with_its_token(monkeypatch):
+    made = []
+
+    class Recorded:
+        def __init__(self, connect, headers, *, local):
+            made.append((connect(), headers, local))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(tool_cli, "_Sender", Recorded)
+    environ = {"CPERSONA_REMOTE_URL": " https://memory.example.test/mcp/ ", "CPERSONA_AUTH_TOKEN": "tok"}
+    with tool_cli._remote_sender(environ):
+        pass
+    ((address, headers, local),) = made
+    assert address == ("https://memory.example.test/mcp/", "tok") and local is False
+    assert headers == {service.TOOL_SURFACE_HEADER: "full"}
 
 
 def test_remote_needs_an_https_address_and_sends_nothing_otherwise(monkeypatch, capsys):
