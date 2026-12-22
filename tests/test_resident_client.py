@@ -21,12 +21,16 @@ def _wait_until(done, what: str, seconds: float = 15.0) -> None:
 
 
 class _Clock:
-    """The finder's clock, set by the test."""
-
-    sleep = staticmethod(time.sleep)
+    """The finder's clock, set by the test, and moved on by each wait."""
 
     def __init__(self, now: list):
-        self.monotonic = lambda: now[0]
+        self.now = now
+
+    def monotonic(self) -> float:
+        return self.now[0]
+
+    def sleep(self, seconds: float) -> None:
+        self.now[0] += seconds
 
 
 class _Child:
@@ -56,12 +60,12 @@ def test_the_wait_grows_with_each_failure_and_starts_again_after_a_success(tmp_p
             return _Child()
         return _Child(False)
 
-    finder = _finder(tmp_path, start=start)
+    finder = _finder(tmp_path, start=start, backoff=(30.0, 60.0, 120.0))
     waits = []
-    for _ in range(3):
+    for _ in range(4):
         assert not finder.find()
         waits.append(finder._retry_at - now[0])
-    assert waits == [30.0, 60.0, 60.0]
+    assert waits == [30.0, 60.0, 120.0, 120.0]
     good[0] = True
     assert finder.find() and finder.state() == ("in_use", None)
     os.remove(tmp_path / "svc" / "service.json")
@@ -100,12 +104,23 @@ def test_nothing_is_started_while_a_service_runs_that_does_not_answer(tmp_path, 
     assert started == []
 
 
+def test_a_look_gives_up_after_a_minute(tmp_path, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(resident_client, "time", _Clock(now))
+    held = resident.hold_liveness(str(tmp_path / "svc" / "service.alive"))
+    try:
+        assert not _finder(tmp_path).find()
+    finally:
+        os.close(held)
+    assert now[0] == pytest.approx(1060.0, abs=0.1)
+
+
 def test_a_service_that_ends_while_it_is_waited_for_is_replaced(tmp_path):
     alive = str(tmp_path / "svc" / "service.alive")
     started = []
 
     def start():
-        started.append(1)
+        started.append(threading.current_thread().daemon)
         resident.write_record(str(tmp_path / "svc" / "service.json"), {"port": 2, "pid": 1, "token": "new"})
         return _Child()
 
@@ -116,7 +131,7 @@ def test_a_service_that_ends_while_it_is_waited_for_is_replaced(tmp_path):
     assert started == [] and finder.state() == ("starting", None)
     os.close(held)
     _wait_until(lambda: finder.state()[0] == "in_use", "the next one")
-    assert started == [1]
+    assert started == [True], "a process that ends would wait for the service to come up"
 
 
 def test_the_record_of_an_ended_service_is_not_taken_for_the_one_started(tmp_path):
@@ -138,6 +153,36 @@ def test_the_record_of_an_ended_service_is_not_taken_for_the_one_started(tmp_pat
     assert asked == ["old", "new"]
 
 
+def test_a_client_waits_for_the_look_of_another(tmp_path, monkeypatch):
+    # One that holds the start lock lets go of it when its own look has ended, a little
+    # after START_SECS at the latest. A shorter wait gives up on a service that comes up.
+    waits = []
+    lock = resident.start_lock
+
+    def start_lock(path, seconds):
+        waits.append(seconds)
+        return lock(path, seconds)
+
+    monkeypatch.setattr(resident_client.resident, "start_lock", start_lock)
+    assert not _finder(tmp_path).find()
+    assert waits == [2 * resident_client.START_SECS] == [120.0]
+
+
+def test_a_record_that_cannot_be_read_is_part_of_the_reason(tmp_path, monkeypatch):
+    monkeypatch.setattr(resident_client, "START_SECS", 0.1)
+    held = resident.hold_liveness(str(tmp_path / "svc" / "service.alive"))
+    try:
+        finder = _finder(tmp_path)
+        assert not finder.find()
+        assert finder.state()[1].endswith("did not answer within 0 seconds")
+        (tmp_path / "svc" / "service.json").write_text("not json")
+        assert not finder.find()
+        why = str(resident_client.Finder._recorded(finder)[1])
+        assert why and finder.state()[1].endswith(f"did not answer within 0 seconds ({why})")
+    finally:
+        os.close(held)
+
+
 def test_a_look_that_only_looks_starts_nothing(tmp_path):
     started = []
     finder = _finder(tmp_path, start=lambda: started.append(1))
@@ -145,13 +190,14 @@ def test_a_look_that_only_looks_starts_nothing(tmp_path):
     assert started == [] and finder.state() == ("failed", "it is not running")
 
 
-def test_an_error_in_a_look_is_a_reason_and_not_a_look_that_never_ends(tmp_path):
+def test_an_error_in_a_look_is_a_reason_and_not_a_look_that_never_ends(tmp_path, caplog):
     def start():
         raise ZeroDivisionError("unforeseen")
 
     finder = _finder(tmp_path, start=start)
     assert not finder.find()
     assert finder.state() == ("failed", "ZeroDivisionError: unforeseen")
+    assert "the service is not available: ZeroDivisionError: unforeseen (tried again after 30 s)" in caplog.text
 
 
 def test_a_thread_the_system_refuses_is_a_reason(tmp_path, monkeypatch):
@@ -165,7 +211,7 @@ def test_a_thread_the_system_refuses_is_a_reason(tmp_path, monkeypatch):
     assert finder.state() == ("failed", "it could not be looked for: can't start new thread")
 
 
-def test_a_closed_finder_begins_no_look_and_ends_the_one_under_way(tmp_path):
+def test_a_closed_finder_begins_no_look_and_ends_the_one_under_way(tmp_path, caplog):
     held = resident.hold_liveness(str(tmp_path / "svc" / "service.alive"))
     finder = _finder(tmp_path)
     try:
@@ -178,6 +224,7 @@ def test_a_closed_finder_begins_no_look_and_ends_the_one_under_way(tmp_path):
     finder._retry_at = 0.0
     finder.seek()
     assert finder.state() == ("failed", "this process is stopping")
+    assert caplog.text == "", "a process that stops has nothing to warn of"
 
 
 def test_a_refused_service_is_neither_looked_for_nor_reported_as_failed(tmp_path):
@@ -199,8 +246,71 @@ def test_a_lost_service_is_forgotten_only_if_it_is_the_one_known(tmp_path):
     found = finder.endpoint()
     finder.lost(resident_client.Endpoint(1, "another"))
     assert finder.endpoint() == found
-    finder.lost(found)
+    # One that was found twice is one service, whichever of the two a request went to.
+    finder.lost(resident_client.Endpoint(1, "t"))
     assert finder.endpoint() is None and finder.state() == ("idle", None)
+
+
+@pytest.mark.parametrize("port, token", [(1, "t"), (3, "t"), (2, "s"), (2, "u")])
+def test_a_record_with_another_port_or_token_is_of_another_service(tmp_path, port, token):
+    path = str(tmp_path / "svc" / "service.json")
+    os.makedirs(tmp_path / "svc", mode=0o700)
+    resident.write_record(path, {"port": 2, "pid": 1, "token": "t"})
+    finder = _finder(tmp_path)
+    assert finder.find() and finder.endpoint() is not None
+    resident.write_record(path, {"port": port, "pid": 1, "token": token})
+    assert finder.endpoint() is None
+
+
+def test_a_record_that_can_no_longer_be_read_names_no_service(tmp_path):
+    path = tmp_path / "svc" / "service.json"
+    os.makedirs(tmp_path / "svc", mode=0o700)
+    resident.write_record(str(path), {"port": 2, "pid": 1, "token": "t"})
+    finder = _finder(tmp_path)
+    assert finder.find()
+    path.write_text("not json")
+    assert finder.endpoint() is None and finder.state() == ("idle", None)
+
+
+def test_a_look_a_caller_waits_for_is_a_look_too(tmp_path):
+    # Another thread's request asks for the state, and for a look, while it is under way.
+    seen = []
+
+    def accept(record):
+        seen.append(finder.state())
+        finder.seek()
+        return True
+
+    os.makedirs(tmp_path / "svc", mode=0o700)
+    resident.write_record(str(tmp_path / "svc" / "service.json"), {"port": 2, "pid": 1, "token": "t"})
+    finder = _finder(tmp_path, accept=accept)
+    assert finder.find()
+    assert seen == [("starting", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, taken", [(200, True), (500, True), (503, False), (504, True)])
+async def test_only_503_says_that_the_service_did_not_take_a_request(tmp_path, monkeypatch, status, taken):
+    os.makedirs(tmp_path / "svc", mode=0o700)
+    resident.write_record(str(tmp_path / "svc" / "service.json"), {"port": 2, "pid": 1, "token": "t"})
+    finder = _finder(tmp_path)
+    assert finder.find()
+    monkeypatch.setattr(finder, "seek", lambda: None)
+    monkeypatch.setattr(
+        resident_client.service_proof,
+        "AsyncProvingTransport",
+        lambda token: httpx.MockTransport(lambda request: httpx.Response(status)),
+    )
+    transport = resident_client.ResidentTransport(finder)
+    request = httpx.Request("GET", "http://any/")
+    if taken:
+        assert (await transport.handle_async_request(request)).status_code == status
+        assert finder.endpoint() is not None
+    else:
+        with pytest.raises(httpx.ConnectError):
+            await transport.handle_async_request(request)
+        assert finder.endpoint() is None
+    await transport.aclose()
 
 
 @pytest.mark.asyncio

@@ -223,8 +223,8 @@ class Finder:
                 self._failures += 1
                 self._retry_at = time.monotonic() + wait
         if endpoint is not None:
+            self._on_found()  # first: until it returns, the owner shows the last failure
             logger.info("%s was found on port %d", self._label, endpoint.port)
-            self._on_found()
         elif not self._closed:
             logger.warning("%s is not available: %s (tried again after %.0f s)", self._label, reason, wait)
 
