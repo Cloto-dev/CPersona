@@ -17706,6 +17706,16 @@ MUTATIONS += [
         breaks="with no model configured over HTTP, nodes written under the default name read as another model's",
         expect="test_dashboard_state_vectors.py::test_an_empty_label_is_legacy_only_where_its_writer_wrote_one",
     ),
+    Mutation(
+        id="M2284",
+        tests=_STATE_VECTORS,
+        target="dashboard load — every request the page says waits for a turn is one the server computes in turns",
+        file="cpersona/dashboard/web.py",
+        find='"/api/search", "/api/graph", "/api/map"})\n',
+        replace='"/api/search", "/api/map"})\n',
+        breaks="network pictures are drawn all at once, never refused with 429 and never shared, while the page says two at a time",
+        expect="test_dashboard_state_vectors.py::test_the_dashboard_page_dates_the_states_turn_after_the_release_that_lacks_it",
+    ),
 ]
 
 

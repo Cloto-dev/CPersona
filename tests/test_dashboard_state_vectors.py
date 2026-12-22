@@ -595,7 +595,7 @@ def test_the_dashboard_page_dates_the_states_turn_after_the_release_that_lacks_i
     in_b1 = {"the overview": "/api/overview", "a search": "/api/search", "a network picture": "/api/graph", "a map": "/api/map"}
     listed = re.search(r"\((.*)\)", dated).group(1).split(", ")
     assert listed == list(in_b1)
-    assert web.HEAVY_ROUTES - set(in_b1.values()) == {"/api/state"}
+    assert web.HEAVY_ROUTES == {*in_b1.values(), "/api/state"}
     assert "After 2.7.0b1, the store's state is one of these requests too" in since
 
 
