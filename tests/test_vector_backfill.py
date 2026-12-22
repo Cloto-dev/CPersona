@@ -275,6 +275,36 @@ async def test_a_request_holds_a_few_texts_and_a_bounded_number_of_characters(mo
 
 
 @pytest.mark.asyncio
+async def test_a_record_without_text_ends_the_request_before_it_and_is_passed_over(monkeypatch):
+    async with _Store() as store:
+        texts = ["first record", "second record", "third record", "fourth record"]
+        ids = await _seed("mem", texts)
+        async with database.transaction() as db:
+            await db.execute("UPDATE memories SET content = '' WHERE id = ?", (ids[1],))
+        client = _install(monkeypatch)
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.run_next()
+        # A request never reaches past a record it cannot send, so the cursor that
+        # follows each request never passes a record it did not send or pass over.
+        assert client.requests == [["first record"], ["third record", "fourth record"]]
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["done"], state["failed"], state["remaining"]) == (3, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_request_takes_texts_up_to_the_character_bound_and_not_one_past_it(monkeypatch):
+    monkeypatch.setattr(vector_backfill, "CHUNK_CHARS", 80)
+    async with _Store() as store:
+        texts = ["a" * 40, "b" * 40, "c" * 2, "d" * 37, "e" * 42]
+        await _seed("mem", texts)
+        client = _install(monkeypatch)
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.run_next()
+        # 80 characters go together; 81 do not.
+        assert client.requests == [["a" * 40, "b" * 40], ["c" * 2, "d" * 37], ["e" * 42]]
+
+
+@pytest.mark.asyncio
 async def test_memories_are_swept_before_episodes_and_an_episode_cursor_skips_the_memories(monkeypatch):
     async with _Store() as store:
         mems = _texts(2, "memory text")
@@ -832,6 +862,41 @@ async def test_a_backend_that_fails_request_after_request_is_asked_again_after_e
         assert [p["trigger"] for p in await store.sweeps()] == ["retry"]
 
 
+@pytest.mark.asyncio
+async def test_one_resume_waits_at_a_time_and_the_newest_wins(monkeypatch):
+    async with _Store() as store:
+        await _seed("mem", ["a record to fill"])
+        client = _install(monkeypatch)
+        client.down = True
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        back_off = vector_backfill._resume_task
+        assert back_off is not None and not back_off.done()
+        client.down = False
+        vector_backfill.wake_after_recovery()
+        await _settle()
+        assert back_off.cancelled(), "the back-off still waits beside the resume that replaced it"
+        assert [p["trigger"] for p in await store.sweeps()] == ["recovery"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_fails_unexpectedly_says_so_and_leaves_its_row_to_the_retry(monkeypatch):
+    async with _Store() as store:
+        await _seed("mem", ["a record to fill"])
+        _install(monkeypatch)
+        await vector_backfill.queue_vector_backfill("startup")
+
+        async def unreadable(*_args):
+            raise RuntimeError("the page could not be read")
+
+        monkeypatch.setattr(vector_backfill, "_page", unreadable)
+        _task_id, _agent, payload, _created = (await store.rows())[0]
+        with pytest.raises(RuntimeError):
+            await vector_backfill.backfill(json.loads(payload))
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["last_error"]) == ("queued", "RuntimeError: the page could not be read")
+
+
 # --------------------------------------------------------------------------------------
 # configurations that keep no local memory vector
 # --------------------------------------------------------------------------------------
@@ -1097,7 +1162,8 @@ async def test_the_state_says_running_while_a_run_fills(monkeypatch):
         client = _install(monkeypatch)
         client.gated = set(texts)
         await vector_backfill.queue_vector_backfill("startup")
-        assert (await vector_backfill.state())["backfill"]["state"] == "queued"
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["cursor"]) == ("queued", {"kind": "mem", "after_id": 0})
         run = asyncio.create_task(store.run_next())
         await asyncio.wait_for(client.reached.wait(), 5)
         state = await vector_backfill.state()
