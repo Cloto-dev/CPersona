@@ -890,7 +890,7 @@ def _read_header(fh, src: str, magic: bytes = MAGIC) -> tuple[dict, int, int]:
     return header, len(magic) + 4 + header_len, size
 
 
-def _array_reader(fh, arrays: bool = True):
+def _array_reader(fh, arrays: bool):
     """`read(offset, dtype, shape)`: one array of the open file `fh`.
 
     Mapped (POSIX) or read into memory (Windows, see `_maps_files`), and from the
@@ -913,7 +913,7 @@ def _array_reader(fh, arrays: bool = True):
     return read
 
 
-def _load_open(fh, src: str, arrays: bool = True) -> VectorIndex:
+def _load_open(fh, src: str, arrays: bool) -> VectorIndex:
     header, base, size = _read_header(fh, src)
 
     if header.get("format") != FORMAT_VERSION:

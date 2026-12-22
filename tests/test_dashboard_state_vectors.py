@@ -160,23 +160,25 @@ async def test_each_label_is_counted_with_how_it_compares_with_the_model_embeddi
                 await _memory(db, label=label, seed=seed)
         # A label beside no vector labels nothing: the row is not counted under it.
         await _memory(db, label=OTHER, embedding=False)
+        # A label is counted across the widths its vectors have.
+        await _memory(db, label=FP, seed=99, dim=DIM * 2)
         await _episode(db, label=OTHER, seed=1)
         await _episode(db, label=OTHER, seed=2)
         await _episode(db, label=FP, seed=3)
 
         out = _state()
-        assert out["memories"] == {"total": 9, "without_embedding": 1}
+        assert out["memories"] == {"total": 10, "without_embedding": 1}
         assert out["episodes"] == {"total": 3, "without_embedding": 0}
         # Nothing learned about the backend: no label is judged, as the server judges none.
         # Most first; two labels with as many rows, by label.
         assert out["by_model"]["memories"] == [
-            _label(FP, 3, "unknown"), _label("", 2, "unknown"), _label(LEGACY, 2, "unknown"), _label(OTHER, 1, "unknown"),
+            _label(FP, 4, "unknown"), _label("", 2, "unknown"), _label(LEGACY, 2, "unknown"), _label(OTHER, 1, "unknown"),
         ]
 
         await generation.refresh(_Named())
         out = _state()
         assert out["by_model"]["memories"] == [
-            _label(FP, 3, "current"), _label("", 2, "legacy"), _label(LEGACY, 2, "legacy"), _label(OTHER, 1, "mismatched"),
+            _label(FP, 4, "current"), _label("", 2, "legacy"), _label(LEGACY, 2, "legacy"), _label(OTHER, 1, "mismatched"),
         ]
         assert out["by_model"]["episodes"] == [_label(OTHER, 2, "mismatched"), _label(FP, 1, "current")]
 
@@ -187,13 +189,16 @@ async def test_each_label_is_counted_with_how_it_compares_with_the_model_embeddi
 @pytest.mark.asyncio
 async def test_blocks_and_nodes_are_counted_once_per_record_and_label(setup, tmp_path):
     async with _database() as db:
-        m1, m2, m3, m4, m5 = [await _memory(db, seed=i) for i in range(5)]
+        m1, m2, m3, m4, m5, m6, m7 = [await _memory(db, seed=i) for i in range(7)]
         e1 = await _episode(db)
         await _blocks(db, "mem", m1, [FP, FP, FP])
         await _blocks(db, "mem", m2, [LEGACY, LEGACY])
         await _blocks(db, "mem", m3, [OTHER, OTHER])
         await _blocks(db, "mem", m4, [FP, OTHER])  # one record under two labels
         await _blocks(db, "ep", e1, [FP, FP])
+        # Labels that sort before the current key and after the legacy one: neither is either.
+        await _blocks(db, "mem", m6, ["", ""])
+        await _blocks(db, "mem", m7, ["zz-model"])
         await _nodes(db, "mem", m1, [FP, FP])
         await _nodes(db, "ep", e1, [OTHER, OTHER, OTHER])
         assert m5  # a record with neither
@@ -205,18 +210,20 @@ async def test_blocks_and_nodes_are_counted_once_per_record_and_label(setup, tmp
         derived = _state()["derived"]
         assert derived["blocks"]["by_model"] == [
             _label(FP, 3, "unknown", "records"), _label(OTHER, 2, "unknown", "records"),
-            _label(LEGACY, 1, "unknown", "records"),
+            _label("", 1, "unknown", "records"), _label(LEGACY, 1, "unknown", "records"),
+            _label("zz-model", 1, "unknown", "records"),
         ]
         assert derived["nodes"]["by_model"] == [_label(FP, 1, "unknown", "records"), _label(OTHER, 1, "unknown", "records")]
 
         await generation.refresh(_Named())
         assert _state()["derived"] == {
-            "total_records": 6,
+            "total_records": 8,
             "blocks": {
-                "total_with_blocks": 5,
+                "total_with_blocks": 7,
                 "by_model": [
                     _label(FP, 3, "current", "records"), _label(OTHER, 2, "mismatched", "records"),
-                    _label(LEGACY, 1, "legacy", "records"),
+                    _label("", 1, "mismatched", "records"), _label(LEGACY, 1, "legacy", "records"),
+                    _label("zz-model", 1, "mismatched", "records"),
                 ],
             },
             "nodes": {
@@ -225,15 +232,18 @@ async def test_blocks_and_nodes_are_counted_once_per_record_and_label(setup, tmp
             },
         }
 
-        # A database without the nodes table reports none, rather than failing.
-        copy = str(tmp_path / "copy.db")
-        with contextlib.closing(sqlite3.connect(database.DB_PATH)) as src, contextlib.closing(sqlite3.connect(copy)) as dst:
-            src.backup(dst)
-            dst.execute("DROP TABLE record_nodes")
-            dst.commit()
-        derived = _state(copy)["derived"]
-        assert derived["nodes"] == {"total_with_nodes": 0, "by_model": []}
-        assert derived["blocks"]["total_with_blocks"] == 5
+        # A database without either table reports none of it, rather than failing,
+        # and still reports the other.
+        for dropped, kept, total in (("record_nodes", "blocks", 7), ("record_blocks", "nodes", 2)):
+            copy = str(tmp_path / f"without_{dropped}.db")
+            with contextlib.closing(sqlite3.connect(database.DB_PATH)) as src, contextlib.closing(sqlite3.connect(copy)) as dst:
+                src.backup(dst)
+                dst.execute(f"DROP TABLE {dropped}")
+                dst.commit()
+            derived = _state(copy)["derived"]
+            gone = "nodes" if kept == "blocks" else "blocks"
+            assert derived[gone] == {f"total_with_{gone}": 0, "by_model": []}
+            assert derived[kept][f"total_with_{kept}"] == total
 
 
 # ---- Who sees what
@@ -327,6 +337,11 @@ async def test_each_index_file_is_reported_as_the_health_check_would_report_it(s
         files = _indexes()
         assert (files["episodes_vecindex"]["status"], files["episodes_vecindex"]["rows_read_exactly"]) == ("ok", 1)
         assert (files["blocks_index"]["status"], files["blocks_index"]["changes_since_build"]) == ("ok", 1)
+        # Counted from the build, however many the log held before it.
+        built = block_index.load_block_index(_path("blocks_index"), arrays=False).built_seq
+        assert built > 2
+        await _blocks(db, "mem", ids["mem"][2], [FP] * (built + 1))
+        assert _indexes()["blocks_index"]["changes_since_build"] == built + 2
 
         # A second row past it is more than a fifth of the file.
         await _memory(db, seed=51)
@@ -424,13 +439,24 @@ async def test_a_header_that_parses_but_lacks_a_field_makes_that_file_unusable_a
 
 
 @pytest.mark.asyncio
-async def test_a_schema_change_since_the_build_leaves_every_file_unread(setup):
+async def test_a_schema_change_since_the_build_leaves_every_file_unread(setup, tmp_path):
     # A trigger dropped and made again could have missed writes, so recall reads
     # no file built before the schema changed, whatever the change logs say.
     async with _database() as db:
         await _corpus(db)
         await _build(db)
         assert {e["status"] for e in _indexes().values()} == {"ok"}
+
+        # A store whose schema reads older than the files' (an earlier backup put
+        # back beside them) is as different as a newer one.
+        copy = _copy(database.DB_PATH, tmp_path / "restored")
+        with contextlib.closing(sqlite3.connect(copy)) as conn:
+            cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+            conn.execute(f"PRAGMA schema_version = {cookie - 1}")
+        files = _indexes(path=copy)
+        assert files["blocks_index"]["status"] == "behind"
+        assert files["memories_vecindex"]["reason"] == vector_index.LOG_REFUSALS["schema_changed"]
+
         await db.execute("CREATE TABLE schema_moved (x)")
         await db.commit()
         files = _indexes()

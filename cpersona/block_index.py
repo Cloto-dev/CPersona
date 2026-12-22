@@ -450,7 +450,7 @@ def load_block_index(path: str | None = None, *, arrays: bool = True) -> BlockIn
         return _load_open(fh, src, arrays)
 
 
-def _load_open(fh, src: str, arrays: bool = True) -> BlockIndex:
+def _load_open(fh, src: str, arrays: bool) -> BlockIndex:
     header, base, size = vector_index._read_header(fh, src, MAGIC)
 
     if header.get("format") != FORMAT_VERSION:

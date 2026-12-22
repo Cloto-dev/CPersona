@@ -283,7 +283,7 @@ def load_coarse_index(table: str = "memories", path: str | None = None, *, array
         return _load_open(fh, src, arrays)
 
 
-def _load_open(fh, src: str, arrays: bool = True) -> CoarseIndex:
+def _load_open(fh, src: str, arrays: bool) -> CoarseIndex:
     header, base, size = vector_index._read_header(fh, src, MAGIC)
 
     if header.get("format") != FORMAT_VERSION:
