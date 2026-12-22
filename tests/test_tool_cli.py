@@ -146,6 +146,28 @@ def test_arguments_are_typed_from_the_schema():
     assert _args("calibrate_threshold", "--agent_id", "a", "--z_factor", "1.5")[0]["z_factor"] == 1.5
 
 
+def test_the_words_after_the_end_of_options_are_the_main_argument_whatever_they_look_like(capsys):
+    arguments, yes = _args("reconstruct", "--agent_id", "a", "--", "--yes")
+    assert arguments == {"agent_id": "a", "query": "--yes"} and yes is False
+    # Only the first `--` ends the options.
+    assert _args("reconstruct", "--agent_id", "a", "--", "--")[0]["query"] == "--"
+    # An array takes the words on both sides of it.
+    assert _args("get_contents", "mem:1", "--agent_id", "a", "--", "mem:2", "--deep")[0]["refs"] == ["mem:1", "mem:2", "--deep"]
+    assert _args("get_contents", "--agent_id", "a", "--", "mem:1")[0]["refs"] == ["mem:1"]
+    # One value more than the tool takes is refused, not dropped.
+    for argv in (
+        ("reconstruct", "q", "--agent_id", "a", "--", "more"),
+        ("reconstruct", "--agent_id", "a", "--", "q", "more"),
+        ("get_profile", "--agent_id", "a", "--", "more"),
+    ):
+        with pytest.raises(SystemExit) as refused:
+            _args(*argv)
+        assert refused.value.code == 2
+        assert "unrecognized arguments: " in capsys.readouterr().err
+    # With nothing after it, it says nothing.
+    assert _args("reconstruct", "q", "--agent_id", "a", "--")[0] == {"agent_id": "a", "query": "q"}
+
+
 def test_the_main_argument_may_come_after_an_option_and_an_array_takes_several():
     arguments, _ = _args("get_contents", "--agent_id", "a", "mem:1", "mem:2")
     assert arguments == {"agent_id": "a", "refs": ["mem:1", "mem:2"]}

@@ -567,14 +567,33 @@ def tool_parser(tool: dict) -> argparse.ArgumentParser:
     return parser
 
 
+def _before_and_after_options(argv: list[str]) -> tuple[list[str], list[str]]:
+    """``argv`` before ``--``, and the words after it, which are values whatever
+    they look like. Split here, as argparse reads options among them again on
+    Python 3.11 when positionals and options are intermixed."""
+    if "--" not in argv:
+        return argv, []
+    end = argv.index("--")
+    return argv[:end], argv[end + 1 :]
+
+
 def tool_arguments(tool: dict, argv: list[str], agent_id: str | None = None) -> tuple[dict, bool]:
     """The arguments ``argv`` gives ``tool``, typed from its schema, and whether
     --yes was given. ``agent_id`` fills in an ``agent_id`` the tool takes and
     ``argv`` does not give. Raises SystemExit as argparse does: 0 after --help,
     2 for a command line that is not the tool's."""
     parser = tool_parser(tool)
+    words, plain = _before_and_after_options(argv)
     # Intermixed: the main argument may come after an option, or around one.
-    found = vars(parser.parse_intermixed_args(argv))
+    found = vars(parser.parse_intermixed_args(words))
+    if plain:
+        given = found.get(_MAIN)
+        if isinstance(given, list):
+            found[_MAIN] = given + plain
+        elif _MAIN in found and given is None and len(plain) == 1:
+            found[_MAIN] = plain[0]
+        else:
+            parser.error(f"unrecognized arguments: {' '.join(plain)}")
     if destructive(tool):
         # A destructive call is the one its command line spells, whose records
         # included: a default nobody typed would choose them unseen, and --yes
@@ -666,8 +685,7 @@ def _close_commands(name: str) -> list[str]:
 
 
 def _remote_asked(argv: list[str]) -> bool:
-    words = argv[: argv.index("--")] if "--" in argv else argv
-    return "--remote" in words
+    return "--remote" in _before_and_after_options(argv)[0]
 
 
 def _write(text: str, stream) -> None:
