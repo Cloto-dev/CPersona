@@ -30,7 +30,7 @@ import time
 import pytest
 
 from cpersona import checks, config, entry, known_stores, proxy_stdio, server, service
-from cpersona._vendored_mcp_common import fileperms, resident
+from cpersona._vendored_mcp_common import fileperms, resident, service_proof
 from cpersona.dashboard import client
 from cpersona.importer import write
 from tests import test_local_service as local
@@ -225,19 +225,39 @@ def _start_outside_a_relay(env, extra) -> str:
     return key
 
 
-def test_hold_stops_a_service_that_records_itself_only_later(held_env, stand_in, tmp_path, monkeypatch):
+@pytest.mark.parametrize("left_behind", [False, True], ids=["no-record", "a-record-left-behind"])
+def test_hold_stops_a_service_that_records_itself_only_later(held_env, stand_in, tmp_path, monkeypatch, left_behind):
     # It took its liveness lock before the hold was written, so it does not look for
-    # the hold again; it has no record yet to be asked through.
+    # the hold again; it has no record yet to be asked through. Where a service that
+    # ended left its record behind, that one is asked first, to no effect: the
+    # running service is asked again once its own record, with its own token,
+    # replaces it.
     use, children = stand_in
     use(_HOLDING_STAND_IN)
     monkeypatch.setattr(service, "REPLACE_WAIT_SECS", 8.0)
+    key = _key(held_env)
+    if left_behind:
+        service._write_info(
+            key,
+            {
+                "key": key,
+                "store": service.store_path(held_env),
+                "port": 1,
+                "pid": os.getpid(),
+                "token": "left-behind",
+                "proof": service_proof.VERSION,
+            },
+        )
     locked = tmp_path / "locked"
-    key = _start_outside_a_relay(held_env, {"STAND_IN_LOCKED": str(locked), "STAND_IN_RECORD_AFTER": "1.0"})
+    assert _start_outside_a_relay(held_env, {"STAND_IN_LOCKED": str(locked), "STAND_IN_RECORD_AFTER": "1.0"}) == key
     deadline = time.monotonic() + 30
     while not locked.exists():
         assert time.monotonic() < deadline and children[0].alive(), service._log_tail(key)
         time.sleep(0.02)
-    assert service._read_info(key) is None
+    if left_behind:
+        assert service._read_info(key)["token"] == "left-behind"
+    else:
+        assert service._read_info(key) is None
     started = time.monotonic()
     assert service.hold(service.store_path(held_env)) is True
     assert time.monotonic() - started < 6.0

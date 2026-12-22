@@ -17679,6 +17679,16 @@ MUTATIONS += [
         also=(('    store = service.store_path()\n    if service.is_held(service.service_key(store)):\n', '    store = service.store_path()\n    if False:\n'),),
     ),
     Mutation(
+        id='M2172',
+        tests=('tests/test_service_hold.py',),
+        target='cpersona service hold — a service is asked again once a record with another token replaces one left behind',
+        file='cpersona/service.py',
+        find='        if info is not None and info["token"] != asked:\n',
+        replace='        if info is not None and asked is None:\n',
+        breaks="a service starting beside a dead one's record is never asked, runs on, and the hold reports after a minute that it did not stop",
+        expect='test_service_hold.py::test_hold_stops_a_service_that_records_itself_only_later[a-record-left-behind]',
+    ),
+    Mutation(
         id='M2173',
         tests=('tests/test_service_hold.py',),
         target='cpersona service start — a start refused before the hold is lifted says the store stays stopped',
