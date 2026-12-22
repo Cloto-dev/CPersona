@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:2314f580117522621d95597e31121a5a8585ca58 -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:a175dfec4918af7d11380e29fc8dcfcb5f55e6bc -->
 
 # ローカルサービス
 
@@ -158,9 +158,9 @@ Unicode の形式) にし、Windows ではシステムが揃える大文字・�
 1 つの接続を表す少数のものを除いて、すべて記録先の設定とみなします。除くものは
 `CPERSONA_TRANSPORT`・`CPERSONA_REMOTE_URL`・`CPERSONA_AUTH_TOKEN`・
 `CPERSONA_PROXY_MAX_INFLIGHT`・`CPERSONA_HTTP_HOST`・`CPERSONA_HTTP_PORT`・
-`CPERSONA_SERVICE_DIR`・`CPERSONA_LOCAL_SERVICE` (2.7.0b1 からは読まれない) と、
-中継がサービスに渡す変数です。パスの設定 (名前が `_PATH`・`_FILE`・`_DIR` で
-終わるもの) は、指している絶対パスで比べます。
+`CPERSONA_SERVICE_DIR`・`CPERSONA_AGENT_ID`・`CPERSONA_LOCAL_SERVICE`
+(2.7.0b1 からは読まれない) と、中継がサービスに渡す変数です。パスの設定 (名前が
+`_PATH`・`_FILE`・`_DIR` で終わるもの) は、指している絶対パスで比べます。
 
 動いているサービスと設定が違うクライアントは**拒否**します。そのクライアントが送る要求には、
 すべてエラーで答えます。エラーは違う設定の名前を挙げ、値は含めません。

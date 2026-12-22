@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/local-service.md@blob:d0ddc6fc2f331d5964d08e9afadb3b39c3e4ddd8 -->
+<!-- i18n-source: docs/local-service.md@blob:d242c812dc27a71efceb227e8e0a952d26b5fe50 -->
 
 # ローカルサービス { #the-local-service }
 
@@ -25,7 +25,7 @@
 
 サービスは、それを起動したクライアントの設定で稼働します。ストアに関する設定が異なるクライアントは拒否され、送信したすべてのリクエストに対して、異なる設定の名前を示し、その値は決して含まないエラーが返されます。1 つのストアのすべてのクライアントに同じ `CPERSONA_*` および `EMBEDDING_*` の値を設定するか、稼働中のサービスを停止して次のクライアントが自身の設定でサービスを起動するようにしてください ([トラブルシューティング](troubleshooting.md#a-client-is-refused-because-the-service-is-running-with-other-settings))。
 
-1 つの接続に関する次の設定は、クライアント間で異なっていてもかまいません: `CPERSONA_TRANSPORT`、`CPERSONA_REMOTE_URL`、`CPERSONA_AUTH_TOKEN`、`CPERSONA_PROXY_MAX_INFLIGHT`、`CPERSONA_HTTP_HOST`、`CPERSONA_HTTP_PORT`、`CPERSONA_SERVICE_DIR`。
+1 つの接続に関する次の設定は、クライアント間で異なっていてもかまいません: `CPERSONA_TRANSPORT`、`CPERSONA_REMOTE_URL`、`CPERSONA_AUTH_TOKEN`、`CPERSONA_PROXY_MAX_INFLIGHT`、`CPERSONA_HTTP_HOST`、`CPERSONA_HTTP_PORT`、`CPERSONA_SERVICE_DIR`、`CPERSONA_AGENT_ID`。
 
 ## サービスの一覧表示と停止 { #listing-and-stopping-services }
 
