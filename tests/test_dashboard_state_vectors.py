@@ -1,0 +1,411 @@
+"""What the store's state says about its vectors (``/api/state``, ``/api/v1/state``).
+
+Pinned here:
+
+- the records with a vector counted under each model label, with how the label
+  compares with the model embedding now (current, legacy, mismatched, or unknown
+  while this process has not learned what embeds);
+- the records that have blocks and nodes, counted once per record and label;
+- the four index files beside the store, each in the state the health check
+  would give it, with its size, its rows and how far behind the store it is;
+- what a viewer who reads only some agents is told: their own counts, and nothing
+  that describes every agent's records at once (the files, the index files).
+
+Each test runs on a database of its own, so the index files it builds beside it
+are not seen by any other test.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import sqlite3
+import tempfile
+
+import numpy as np
+import pytest
+
+from cpersona import acl, block_index, coarse_index, config, database, generation, vector_index
+from cpersona._vendored_mcp_common.embedding_client import BackendIdentity, EmbedOutcome
+from cpersona.dashboard import store, web
+from cpersona.dashboard.scope import Scope
+
+FP = "1:" + "a" * 64
+OTHER = "1:" + "b" * 64
+LEGACY = "legacy-model"
+DIM = 8
+INDEX_NAMES = ["memories_vecindex", "episodes_vecindex", "memories_coarseindex", "blocks_index"]
+
+
+@contextlib.asynccontextmanager
+async def _database():
+    """A database of its own, with its index files beside it, gone afterwards."""
+    saved = (database._db, database.DB_PATH, config.DB_PATH)
+    directory = tempfile.mkdtemp()
+    database._db = None
+    database.DB_PATH = config.DB_PATH = os.path.join(directory, "state.db")
+    caches = (vector_index._cache, coarse_index._cache, block_index._cache)
+    for cache in caches:
+        cache.clear()
+    try:
+        yield await database.get_db()
+    finally:
+        await database.close_db()
+        database._db, database.DB_PATH, config.DB_PATH = saved
+        for cache in caches:
+            cache.clear()
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    """A deployment that names its model (the legacy key) and reads every index file."""
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
+    monkeypatch.setattr(config, "EMBEDDING_MODEL_CONFIGURED", True)
+    monkeypatch.setattr(config, "EMBEDDING_MODEL", LEGACY)
+    monkeypatch.setattr(config, "FAR_SEATS_ENABLED", False)
+    monkeypatch.setattr(config, "CUE_COARSE_MODE", "auto")
+    monkeypatch.setattr(config, "BLOCK_INDEX_ENABLED", True)
+    monkeypatch.setattr(config, "BLOCK_RETRIEVAL_ENABLED", True)
+
+
+class _Named:
+    """A backend that reports its fingerprint, as CEmbedding does."""
+
+    async def capabilities_with_outcome(self):
+        identity = BackendIdentity(fingerprint=FP, fields={"model": "m"}, incomplete=())
+        return identity, EmbedOutcome(attempted=True, ok=True)
+
+
+def _vec(seed: int, dim: int = DIM) -> bytes:
+    v = np.random.default_rng(seed).standard_normal(dim).astype(np.float32)
+    return (v / np.linalg.norm(v)).tobytes()
+
+
+async def _memory(db, *, agent="a", label="", embedding=True, seed=0, dim=DIM) -> int:
+    cur = await db.execute(
+        "INSERT INTO memories (agent_id, content, timestamp, embedding, embedding_model)"
+        " VALUES (?, ?, '2026-10-01T00:00:00+00:00', ?, ?)",
+        (agent, f"memory {seed}", _vec(seed, dim) if embedding else None, label),
+    )
+    await db.commit()
+    return cur.lastrowid
+
+
+async def _episode(db, *, agent="a", label="", seed=0) -> int:
+    cur = await db.execute(
+        "INSERT INTO episodes (agent_id, summary, embedding, embedding_model) VALUES (?, ?, ?, ?)",
+        (agent, f"episode {seed}", _vec(seed), label),
+    )
+    await db.commit()
+    return cur.lastrowid
+
+
+async def _blocks(db, kind, parent_id, labels, *, agent="a"):
+    for i, label in enumerate(labels):
+        await db.execute(
+            "INSERT INTO record_blocks (parent_kind, parent_id, block_index, agent_id, start_char, end_char,"
+            " embedding_bits, embedding_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (kind, parent_id, i, agent, i * 10, i * 10 + 10, bytes([i + 1]), label),
+        )
+    await db.commit()
+
+
+async def _nodes(db, kind, parent_id, labels):
+    for i, label in enumerate(labels):
+        await db.execute(
+            "INSERT INTO record_nodes (parent_kind, parent_id, node_index, start_char, end_char, token_count,"
+            " window, embedding, embedding_model) VALUES (?, ?, ?, ?, ?, 10, 512, ?, ?)",
+            (kind, parent_id, i, i * 10, i * 10 + 10, _vec(i), label),
+        )
+    await db.commit()
+
+
+def _state(path=None, scope=None) -> dict:
+    path = path or database.DB_PATH
+    conn = store.open_store(path)
+    try:
+        if scope is not None:
+            scope.apply(conn)
+        return store.state(conn, path, scope)
+    finally:
+        conn.close()
+
+
+def _indexes(**kw) -> dict:
+    out = _state(**kw)["indexes"]
+    assert [e["name"] for e in out] == INDEX_NAMES
+    return {e["name"]: e for e in out}
+
+
+def _label(label, n, status, key="count"):
+    return {"label": label, key: n, "status": status}
+
+
+# ---- Model labels
+
+
+@pytest.mark.asyncio
+async def test_each_label_is_counted_with_how_it_compares_with_the_model_embedding_now(setup):
+    async with _database() as db:
+        seed = 0
+        for label, n in ((FP, 3), ("", 2), (LEGACY, 2), (OTHER, 1)):
+            for _ in range(n):
+                seed += 1
+                await _memory(db, label=label, seed=seed)
+        # A label beside no vector labels nothing: the row is not counted under it.
+        await _memory(db, label=OTHER, embedding=False)
+        await _episode(db, label=OTHER, seed=1)
+        await _episode(db, label=OTHER, seed=2)
+        await _episode(db, label=FP, seed=3)
+
+        out = _state()
+        assert out["memories"] == {"total": 9, "without_embedding": 1}
+        assert out["episodes"] == {"total": 3, "without_embedding": 0}
+        # Nothing learned about the backend: no label is judged, as the server judges none.
+        # Most first; two labels with as many rows, by label.
+        assert out["by_model"]["memories"] == [
+            _label(FP, 3, "unknown"), _label("", 2, "unknown"), _label(LEGACY, 2, "unknown"), _label(OTHER, 1, "unknown"),
+        ]
+
+        await generation.refresh(_Named())
+        out = _state()
+        assert out["by_model"]["memories"] == [
+            _label(FP, 3, "current"), _label("", 2, "legacy"), _label(LEGACY, 2, "legacy"), _label(OTHER, 1, "mismatched"),
+        ]
+        assert out["by_model"]["episodes"] == [_label(OTHER, 2, "mismatched"), _label(FP, 1, "current")]
+
+
+# ---- Blocks and nodes
+
+
+@pytest.mark.asyncio
+async def test_blocks_and_nodes_are_counted_once_per_record_and_label(setup, tmp_path):
+    async with _database() as db:
+        m1, m2, m3, m4, m5 = [await _memory(db, seed=i) for i in range(5)]
+        e1 = await _episode(db)
+        await _blocks(db, "mem", m1, [FP, FP, FP])
+        await _blocks(db, "mem", m2, [LEGACY, LEGACY])
+        await _blocks(db, "mem", m3, [OTHER, OTHER])
+        await _blocks(db, "mem", m4, [FP, OTHER])  # one record under two labels
+        await _blocks(db, "ep", e1, [FP, FP])
+        await _nodes(db, "mem", m1, [FP, FP])
+        await _nodes(db, "ep", e1, [OTHER, OTHER, OTHER])
+        assert m5  # a record with neither
+
+        # Before the backend is asked, the builders' current key is the configured name.
+        derived = _state()["derived"]
+        assert derived["blocks"]["by_model"] == [
+            _label(FP, 3, "mismatched", "records"), _label(OTHER, 2, "mismatched", "records"),
+            _label(LEGACY, 1, "current", "records"),
+        ]
+
+        await generation.refresh(_Named())
+        assert _state()["derived"] == {
+            "total_records": 6,
+            "blocks": {
+                "total_with_blocks": 5,
+                "by_model": [
+                    _label(FP, 3, "current", "records"), _label(OTHER, 2, "mismatched", "records"),
+                    _label(LEGACY, 1, "legacy", "records"),
+                ],
+            },
+            "nodes": {
+                "total_with_nodes": 2,
+                "by_model": [_label(FP, 1, "current", "records"), _label(OTHER, 1, "mismatched", "records")],
+            },
+        }
+
+        # A database without the nodes table reports none, rather than failing.
+        copy = str(tmp_path / "copy.db")
+        with contextlib.closing(sqlite3.connect(database.DB_PATH)) as src, contextlib.closing(sqlite3.connect(copy)) as dst:
+            src.backup(dst)
+            dst.execute("DROP TABLE record_nodes")
+            dst.commit()
+        derived = _state(copy)["derived"]
+        assert derived["nodes"] == {"total_with_nodes": 0, "by_model": []}
+        assert derived["blocks"]["total_with_blocks"] == 5
+
+
+# ---- Who sees what
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_of_some_agents_gets_their_counts_and_nothing_about_every_agent(setup):
+    async with _database() as db:
+        a = await _memory(db, agent="a", label=FP, seed=1)
+        b = await _memory(db, agent="b", label=OTHER, seed=2)
+        eb = await _episode(db, agent="b", label=OTHER)
+        await _blocks(db, "mem", a, [FP, FP], agent="a")
+        await _blocks(db, "mem", b, [OTHER, OTHER], agent="b")
+        await _nodes(db, "ep", eb, [OTHER, OTHER])
+
+        code, out = web.answer(database.DB_PATH, "/api/state", {}, "state.db", Scope({"a": acl.PERM_READ}))
+        assert code == 200
+        assert out["by_model"] == {"memories": [_label(FP, 1, "unknown")], "episodes": []}
+        assert out["derived"]["total_records"] == 1
+        assert out["derived"]["blocks"]["by_model"] == [_label(FP, 1, "mismatched", "records")]
+        assert out["derived"]["nodes"] == {"total_with_nodes": 0, "by_model": []}
+        # The index files hold every agent's rows, as the files' sizes describe every agent's.
+        assert "indexes" not in out and "files" not in out
+
+        # With every agent readable, all of it is there: the checks above can fail.
+        code, everyone = web.answer(database.DB_PATH, "/api/state", {}, "state.db", Scope({"*": acl.PERM_READ}))
+        assert code == 200
+        assert [e["name"] for e in everyone["indexes"]] == INDEX_NAMES and "files" in everyone
+        assert everyone["derived"]["total_records"] == 3
+        assert {r["label"] for r in everyone["by_model"]["memories"]} == {FP, OTHER}
+
+
+# ---- The index files
+
+
+async def _corpus(db, memories: int = 5, episodes: int = 5) -> dict:
+    ids = {"mem": [await _memory(db, seed=i) for i in range(memories)]}
+    ids["ep"] = [await _episode(db, seed=100 + i) for i in range(episodes)]
+    await _blocks(db, "mem", ids["mem"][0], [FP, FP, FP])
+    return ids
+
+
+async def _build(db) -> None:
+    """What the operator command and the server's queue do: every file built."""
+    await vector_index.start_logging()
+    for table in ("memories", "episodes"):
+        assert (await vector_index.build_index(db, table))["built"]
+    assert (await coarse_index.build_coarse_index(db, "memories"))["built"]
+    await vector_index.prune_log()
+    assert (await block_index.build_block_index())["built"]
+
+
+def _path(name: str) -> str:
+    suffix = dict((n, s) for n, _, s in store.INDEXES)[name]
+    return database.DB_PATH + suffix
+
+
+@pytest.mark.asyncio
+async def test_each_index_file_is_reported_as_the_health_check_would_report_it(setup):
+    async with _database() as db:
+        for name, entry in _indexes().items():
+            assert entry["status"] == "absent" and entry["bytes"] is None and entry["rows"] is None, name
+
+        ids = await _corpus(db)
+        await _build(db)
+        files = _indexes()
+        for name, rows in (("memories_vecindex", 5), ("episodes_vecindex", 5), ("memories_coarseindex", 5)):
+            assert files[name] == {
+                "name": name, "table": files[name]["table"], "status": "ok", "bytes": os.path.getsize(_path(name)),
+                "rows": rows, "dim": DIM, "rows_read_exactly": 0, "changes_since_build": None, "reason": None,
+            }
+        assert files["episodes_vecindex"]["table"] == "episodes"
+        assert files["blocks_index"] == {
+            "name": "blocks_index", "table": "record_blocks", "status": "ok",
+            "bytes": os.path.getsize(_path("blocks_index")), "rows": 3, "dim": None,
+            "rows_read_exactly": None, "changes_since_build": 0, "reason": None,
+        }
+
+        # One row past the watermark is read exactly on every query: still within
+        # the fifth of the file (5 rows) the health check allows before it reports.
+        await _memory(db, seed=50)
+        files = _indexes()
+        for name in ("memories_vecindex", "memories_coarseindex"):
+            assert (files[name]["status"], files[name]["rows_read_exactly"]) == ("ok", 1), name
+        # A row the file holds whose vector changed is read exactly too.
+        await db.execute("UPDATE episodes SET embedding = ? WHERE id = ?", (_vec(7), ids["ep"][0]))
+        await _blocks(db, "mem", ids["mem"][1], [FP])
+        await db.commit()
+        files = _indexes()
+        assert (files["episodes_vecindex"]["status"], files["episodes_vecindex"]["rows_read_exactly"]) == ("ok", 1)
+        assert (files["blocks_index"]["status"], files["blocks_index"]["changes_since_build"]) == ("ok", 1)
+
+        # A second row past it is more than a fifth of the file.
+        await _memory(db, seed=51)
+        files = _indexes()
+        for name in ("memories_vecindex", "memories_coarseindex"):
+            assert (files[name]["status"], files[name]["rows_read_exactly"]) == ("tail_grown", 2), name
+
+        # The change logs turned off: no file can vouch for its rows.
+        await vector_index.stop_logging(db)
+        await block_index.stop_logging(db)
+        await db.commit()
+        files = _indexes()
+        for name in ("memories_vecindex", "episodes_vecindex", "memories_coarseindex"):
+            assert files[name]["status"] == "log_refused", name
+            assert files[name]["reason"] == vector_index.LOG_REFUSALS["logging_off"]
+            assert files[name]["rows_read_exactly"] is None
+        assert files["blocks_index"]["status"] == "behind"
+
+        # A vector of another width: the files of that table are not used, whatever the log says.
+        await _memory(db, seed=52, dim=DIM * 2)
+        files = _indexes()
+        assert files["memories_vecindex"]["status"] == "dimension_drift"
+        assert files["memories_coarseindex"]["status"] == "dimension_drift"
+        assert files["episodes_vecindex"]["status"] == "log_refused"
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_does_not_hold_together_is_unusable_and_its_path_is_not_told(setup):
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        path = _path("episodes_vecindex")
+        with open(path, "r+b") as fh:
+            fh.truncate(os.path.getsize(path) - 1)
+        os.unlink(_path("blocks_index"))
+        os.mkdir(_path("blocks_index"))  # cannot even be opened as a file
+        files = _indexes()
+        for name in ("episodes_vecindex", "blocks_index"):
+            entry = files[name]
+            assert entry["status"] == "unusable", name
+            assert entry["rows"] is None
+            assert os.path.basename(_path(name)) in entry["reason"]
+            assert os.path.dirname(database.DB_PATH) not in entry["reason"]
+        assert files["memories_vecindex"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_file_no_setting_reads_is_reported_disabled_with_its_size(setup, monkeypatch):
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        monkeypatch.setattr(config, "CUE_COARSE_MODE", "off")
+        monkeypatch.setattr(config, "BLOCK_INDEX_ENABLED", False)
+        files = _indexes()
+        for name in ("memories_coarseindex", "blocks_index"):
+            assert files[name]["status"] == "disabled", name
+            assert files[name]["bytes"] == os.path.getsize(_path(name))
+            assert files[name]["rows"] is None
+        # The contiguous files have no setting of their own.
+        assert files["memories_vecindex"]["status"] == "ok"
+        # Either coarse reader alone reads the file.
+        monkeypatch.setattr(config, "FAR_SEATS_ENABLED", True)
+        assert _indexes()["memories_coarseindex"]["status"] == "ok"
+        monkeypatch.setattr(config, "FAR_SEATS_ENABLED", False)
+        monkeypatch.setattr(config, "CUE_COARSE_MODE", "on")
+        assert _indexes()["memories_coarseindex"]["status"] == "ok"
+        monkeypatch.setattr(config, "BLOCK_INDEX_ENABLED", True)
+        monkeypatch.setattr(config, "BLOCK_RETRIEVAL_ENABLED", False)
+        assert _indexes()["blocks_index"]["status"] == "disabled"
+
+
+@pytest.mark.asyncio
+async def test_a_database_without_the_change_logs_has_files_that_cannot_vouch_for_their_rows(setup, tmp_path):
+    # A database an older release migrated last, read by the dashboard, which never
+    # migrates: the logs' tables are not there to ask.
+    async with _database() as db:
+        await _corpus(db)
+        await _build(db)
+        copy = str(tmp_path / "old.db")
+        with contextlib.closing(sqlite3.connect(database.DB_PATH)) as src, contextlib.closing(sqlite3.connect(copy)) as dst:
+            src.backup(dst)
+            dst.execute("DROP TABLE vector_log_clock")
+            dst.execute("DROP TABLE block_log_clock")
+            dst.commit()
+        for _, _, suffix in store.INDEXES:
+            shutil.copy(database.DB_PATH + suffix, copy + suffix)
+        files = _indexes(path=copy)
+        for name in ("memories_vecindex", "episodes_vecindex", "memories_coarseindex"):
+            assert files[name]["status"] == "log_refused", name
+            assert files[name]["reason"] == vector_index.LOG_REFUSALS["no_log"]
+        assert files["blocks_index"]["status"] == "behind"
+        assert files["blocks_index"]["changes_since_build"] is None

@@ -310,6 +310,29 @@ async def test_a_client_that_reads_every_agent_sees_both(db):
 
 
 @pytest.mark.asyncio
+async def test_the_state_tells_a_client_of_some_agents_nothing_that_describes_every_agent(db):
+    # The index files and the store's files hold every agent's rows, so their sizes,
+    # rows and states are the whole store's activity: only a reader of every agent
+    # gets them, on the HTTP server and on the local service alike.
+    await _two_agents(db)
+    await db.execute("UPDATE memories SET embedding_model = agent_id")
+    await db.commit()
+    _clients(v={"a": acl.PERM_READ}, w={"*": acl.PERM_READ})
+    apps, _ = _apps()
+    some = (await _get(apps["remote"], "/api/v1/state", token="tok-v")).json()
+    assert "files" not in some and "indexes" not in some
+    assert some["by_model"]["memories"] == [{"label": "a", "count": 1, "status": "unknown"}]
+    every = (await _get(apps["remote"], "/api/v1/state", token="tok-w")).json()
+    assert "files" in every and len(every["indexes"]) == 4
+    assert [r["label"] for r in every["by_model"]["memories"]] == ["a", "b"]
+    acl.activate(acl.AclConfig(grants_by_client={"local": {"a": acl.PERM_READ}}, token_entries=()))
+    apps, _ = _apps()
+    local = (await _get(apps["local"], "/api/v1/state")).json()
+    assert "files" not in local and "indexes" not in local
+    assert local["by_model"] == some["by_model"]
+
+
+@pytest.mark.asyncio
 async def test_with_an_acl_the_local_service_reads_what_the_local_principal_may(db):
     # Every request to the local service is the reserved "local" principal, as the
     # stdio process was: the read API shows it no more than its tools would.
