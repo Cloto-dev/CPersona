@@ -8151,7 +8151,7 @@ MUTATIONS += [
         find="        streak = _backoff_step = 0\n        up = True\n",
         replace="        streak = _backoff_step = 0\n",
         breaks="a request of several that takes the backend down behind answered records is sent again as it was",
-        expect="test_vector_backfill.py::test_a_request_of_several_that_takes_the_backend_down_is_sent_one_by_one_after_the_wait",
+        expect="test_vector_backfill.py::test_a_record_that_takes_the_backend_down_holds_back_no_other",
     ),
     Mutation(
         id="M2255q",
