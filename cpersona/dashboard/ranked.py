@@ -65,6 +65,7 @@ starts once ``BUDGET_SECONDS`` have passed since the first began, and
 """
 
 import asyncio
+import math
 import sqlite3
 from collections.abc import Awaitable, Callable
 
@@ -80,6 +81,8 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 #: No agent's recall starts this long after the first one began.
 BUDGET_SECONDS = 15.0
+#: What recall's answer puts before a record's id in its ``ref``, by the kind of record.
+REF_PREFIX = {"memories": "mem:", "episodes": "ep:"}
 
 REPLACED = "A newer search from this caller replaced this one."
 BUSY = "Another search is being ranked; ask again in a moment."
@@ -220,10 +223,12 @@ def merge(answers: list[dict], kind: str, limit: int) -> list[int]:
     ``answers`` are the recalls' answers, each worst row first as recall gives them.
     A row that is not a record of ``kind`` (an episode in a search of memories, a
     profile) is not counted in its agent's places."""
-    prefix = "mem:" if kind == "memories" else "ep:"
+    prefix = REF_PREFIX[kind]
     keyed: list[tuple] = []
     seen: set[int] = set()
-    longest = 0
+    # `limit`, and the places recall holds beside its window when one agent's recall
+    # held them: one agent's search then returns its recall's answer whole.
+    most = limit
     for answer in answers:
         below_gate = bool(answer.get("gate_fallback"))
         place = 0
@@ -244,32 +249,24 @@ def merge(answers: list[dict], kind: str, limit: int) -> list[int]:
                 (
                     below_gate,
                     place,
-                    cosine is None,
-                    -(cosine or 0.0),
-                    when is None,
-                    -(when.timestamp() if when is not None else 0.0),
+                    # The highest cosine first, then the newest; a row without one last.
+                    math.inf if cosine is None else -cosine,
+                    math.inf if when is None else -when.timestamp(),
                     record_id,
                 )
             )
             place += 1
-        longest = max(longest, place)
+        most = max(most, place)
     keyed.sort()
-    # `limit`, and the places recall holds beside its window when one agent's recall
-    # held them: one agent's search then returns its recall's answer whole.
-    return [key[-1] for key in keyed[: max(limit, longest)]]
+    return [key[-1] for key in keyed[:most]]
 
 
 def _vector(states: list) -> str | None:
-    """The agents' recalls' ``vector`` states, as one."""
-    if not states:
-        return None
-    if set(states) == {"used"}:
-        return "used"
-    if "used" in states:
-        return "partial"
-    if set(states) == {"off"}:
-        return "off"
-    return "unavailable"
+    """The agents' recalls' ``vector`` states, as one: the state they share, if they do."""
+    distinct = set(states)
+    if len(distinct) > 1:
+        return "partial" if "used" in distinct else "unavailable"
+    return next(iter(distinct), None)
 
 
 async def answer(

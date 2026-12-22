@@ -758,7 +758,7 @@ async def _ranked_recall(agent_id: str, query: str, limit: int) -> dict:
     if vector._embedding_client is None:
         state = "off"
     elif query_vec or (
-        vector.remote_arm_armed(vector.VECTOR_SEARCH_MODE) and health.observed_state()["consecutive_failures"] == 0
+        vector.remote_arm_armed(vector.VECTOR_SEARCH_MODE) and not health.observed_state()["consecutive_failures"]
     ):
         state = "used"
     else:

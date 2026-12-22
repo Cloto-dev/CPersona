@@ -654,8 +654,15 @@ def _episode_row(r, query: str) -> dict:
 
 
 # ---- A ranked search (cpersona/dashboard/ranked.py): recall ranks, these read
-#: The kinds of record a ranked search returns, each named as its table and its list route.
-RANKED_KINDS = ("memories", "episodes")
+#: The kinds of record a ranked search returns, each named as its table and its list
+#: route: the columns its row is made from, and what makes the row its list shows.
+RANKED_KINDS = {
+    "memories": ("id, agent_id, project_id, channel, timestamp, content, recall_count, locked", _memory_row),
+    "episodes": (
+        "id, agent_id, project_id, channel, summary, keywords, start_time, end_time, resolved, created_at",
+        _episode_row,
+    ),
+}
 
 
 def agents_with_records(conn: sqlite3.Connection, kind: str) -> list[str]:
@@ -680,17 +687,9 @@ def rows_by_id(conn: sqlite3.Connection, kind: str, ids: list[int], query: str =
     if not ids or not _has_table(conn, kind):
         return {}
     marks = ",".join("?" * len(ids))
-    if kind == "memories":
-        sql = (
-            "SELECT id, agent_id, project_id, channel, timestamp, content, recall_count, locked "
-            f"FROM memories WHERE id IN ({marks})"
-        )
-        return {r["id"]: _memory_row(r, query) for r in conn.execute(sql, ids)}
-    sql = (
-        "SELECT id, agent_id, project_id, channel, summary, keywords, start_time, end_time, resolved, created_at "
-        f"FROM episodes WHERE id IN ({marks})"
-    )
-    return {r["id"]: _episode_row(r, query) for r in conn.execute(sql, ids)}
+    columns, as_listed = RANKED_KINDS[kind]
+    sql = f"SELECT {columns} FROM {kind} WHERE id IN ({marks})"
+    return {r["id"]: as_listed(r, query) for r in conn.execute(sql, ids)}
 
 
 def episode(conn: sqlite3.Connection, episode_id: int, part: str = "", offset: int = 0) -> dict | None:
