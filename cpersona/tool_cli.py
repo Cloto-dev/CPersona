@@ -25,12 +25,14 @@ How the call reaches the store is how a stdio client's does (cpersona/service.py
 the store's local service is found, or started when none runs, and the call goes
 to it over loopback on a proven connection. A terminal has none of the settings an
 MCP client gives its server, so the service is found or started with the settings
-the store's clients last ran it with, as ``cpersona dashboard`` and ``cpersona
-import`` do (cpersona/dashboard/client.py); a store no client has used yet is
-started with this command's settings, as a stdio client's relay would. With
-``--remote`` the call goes instead to the server ``CPERSONA_REMOTE_URL`` names,
-with ``CPERSONA_AUTH_TOKEN``, over https only, as the stdio proxy sends
-(cpersona/proxy_stdio.py).
+the store's clients last ran it with, as ``cpersona import --write`` does
+(cpersona/importer/write.py). A store whose settings are not noted is refused, as
+the importer refuses it: no client has opened it through a local service yet (it
+is new, or its server serves HTTP), and a service started here would run on this
+terminal's settings, write with them, and refuse the store's own clients
+afterwards. With ``--remote`` the call goes instead to the server
+``CPERSONA_REMOTE_URL`` names, with ``CPERSONA_AUTH_TOKEN``, over https only, as
+the stdio proxy sends (cpersona/proxy_stdio.py).
 
 Each command is one MCP conversation: ``initialize``, ``tools/list`` and, for a
 call, ``tools/call``. It asks for the full tool list (``X-CPersona-Tool-Surface:
@@ -70,9 +72,9 @@ SCOPE_ARGUMENTS = ("agent_id", "session_key", "channel", "project_id", "source_a
 #: any service is found or started for it.
 TOOL_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
-#: The exit codes: a call that failed or answered with an error, and a command
-#: line that was not run as written (a wrong argument, or a destructive tool
-#: without --yes).
+#: The exit codes: a call that failed or answered with an error (:func:`failed`),
+#: and a command line that was not run as written (a wrong argument, a destructive
+#: tool without --yes, or a store the command cannot reach).
 FAILED, NOT_RUN = 1, 2
 
 #: How long a request may take. A tool call can run for minutes (a deep check of
@@ -284,17 +286,14 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
         reader = client.reader_for(store, environ)
     except known_stores.UnusableNote as e:
         raise CommandError(str(e)) from None
+    if reader is None:
+        raise CommandError(_unnoted(store), NOT_RUN)
 
     def connect() -> tuple[str, str]:
         try:
-            if reader is not None:
-                # The store's clients have run its service: found, or started, with
-                # the settings they ran it with, which this terminal does not have.
-                found = reader.connect()
-            else:
-                # No client has run a service for the store yet: this command is
-                # its first client, and the service runs on this command's settings.
-                found = service.ensure({**environ, "CPERSONA_DB_PATH": store}, connection=connection)
+            # Found, or started, with the settings the store's clients ran its
+            # service with, which this terminal does not have.
+            found = reader.connect()
         except service.ServiceError as e:
             raise CommandError(str(e)) from None
         return found.url, found.token
@@ -308,6 +307,19 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
             yield sender
     finally:
         sender.close()
+
+
+def _unnoted(store: str) -> str:
+    """Why a store whose settings are not noted is not reached."""
+    if not os.path.exists(store):
+        # Most often a mistyped CPERSONA_DB_PATH: nothing is created for it.
+        return f"there is no store at {store}. Check CPERSONA_DB_PATH; a store is created by the client that uses it."
+    return (
+        f"the settings {store}'s local service runs with are not known here: no client has opened the store "
+        "through a local service yet (a server that serves HTTP does not note them). A service started from "
+        "this terminal would run on its settings and refuse the store's own clients afterwards. Open the "
+        "store once from the client that uses it, then run this again."
+    )
 
 
 def _key(store: str) -> str:
@@ -541,6 +553,11 @@ def tool_arguments(tool: dict, argv: list[str], agent_id: str | None = None) -> 
     parser = tool_parser(tool)
     # Intermixed: the main argument may come after an option, or around one.
     found = vars(parser.parse_intermixed_args(argv))
+    if destructive(tool):
+        # A destructive call is the one its command line spells, whose records
+        # included: a default nobody typed would choose them unseen, and --yes
+        # given at once would never show them.
+        agent_id = None
     props = _properties(tool)
     main = main_argument(tool)
     arguments: dict = {}
@@ -568,9 +585,13 @@ def tool_arguments(tool: dict, argv: list[str], agent_id: str | None = None) -> 
         arguments["agent_id"] = agent_id
     missing = [name for name in _required(tool) if name not in arguments]
     if missing:
-        how = (
-            " (or set CPERSONA_AGENT_ID, the agent id the cpersona plugin's notes name)" if "agent_id" in missing else ""
-        )
+        how = ""
+        if "agent_id" in missing:
+            how = (
+                " (a tool marked destructive takes no default agent id: name the agent whose records it changes)"
+                if destructive(tool)
+                else " (or set CPERSONA_AGENT_ID, the agent id the cpersona plugin's notes name)"
+            )
         parser.error("the following arguments are required: " + ", ".join(f"--{n}" for n in missing) + how)
     return arguments, bool(found.get(" yes"))
 
@@ -593,6 +614,31 @@ def _summary(tool: dict) -> str:
     text = " ".join(str(tool.get("description") or "").split())
     end = re.search(r"(?<=[.!?])\s", text)
     return text[: end.start()] if end else text
+
+
+def failed(result: dict) -> bool:
+    """Whether a call's result says it failed: marked as an error, or a tool's
+    own answer, its one text, saying so as the tools do (``ok`` false, or an
+    ``error``; cpersona-memory skill, "Failures")."""
+    if result.get("isError"):
+        return True
+    content = result.get("content")
+    if not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict):
+        return False
+    if content[0].get("type") != "text" or not isinstance(content[0].get("text"), str):
+        return False
+    try:
+        answer = json.loads(content[0]["text"])
+    except ValueError:
+        return False
+    return isinstance(answer, dict) and (answer.get("ok") is False or "error" in answer)
+
+
+def _close_commands(name: str) -> list[str]:
+    """The command's own words close to ``name``: a mistyped ``dashboard`` is no tool either."""
+    from cpersona import entry
+
+    return difflib.get_close_matches(name, list(entry.SUBCOMMANDS), n=2)
 
 
 def _remote_asked(argv: list[str]) -> bool:
@@ -648,12 +694,13 @@ def call_tool(argv: list[str], environ: dict[str, str] | None = None) -> int:
     command = f"cpersona {name}"
     if not TOOL_NAME.fullmatch(name):
         return _fail("cpersona", f"{name!r} is not a command or a tool. `cpersona --help` lists the commands.", NOT_RUN)
+    tools: dict[str, dict] | None = None
     try:
         with connected(_remote_asked(rest), environ) as session:
             tools = {tool["name"]: tool for tool in session.tools()}
             tool = tools.get(name)
             if tool is None:
-                close = difflib.get_close_matches(name, list(tools), n=3)
+                close = _close_commands(name) + difflib.get_close_matches(name, list(tools), n=3)
                 hint = f" Did you mean {', '.join(close)}?" if close else ""
                 return _fail(
                     "cpersona",
@@ -674,6 +721,10 @@ def call_tool(argv: list[str], environ: dict[str, str] | None = None) -> int:
                 )
             result = session.call(name, arguments)
     except CommandError as e:
-        return _fail(command, str(e), e.code)
+        close = _close_commands(name) if tools is None else []
+        # The tools were not read, so whether the word is one is not known; a
+        # command close to it may be what was meant.
+        hint = f" If you meant a command: {', '.join(f'cpersona {c}' for c in close)}." if close else ""
+        return _fail(command, str(e) + hint, e.code)
     _write(json.dumps(result, ensure_ascii=False), sys.stdout)
-    return FAILED if result.get("isError") else 0
+    return FAILED if failed(result) else 0
