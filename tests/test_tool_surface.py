@@ -822,6 +822,61 @@ def test_a_choice_that_was_not_written_leaves_what_was_known_of_the_store(unset,
     assert _record_on_disk() == before
 
 
+def _no_lock(monkeypatch, meanwhile=None) -> None:
+    """A filesystem that does not lock; ``meanwhile`` is what another process writes as this one tries."""
+
+    def refused(fd):
+        if meanwhile is not None:
+            with open(tool_surface.record_path(), "w") as handle:
+                json.dump(meanwhile, handle)
+        raise OSError(37, "No locks available")
+
+    monkeypatch.setattr(fileperms, "lock_file", refused)
+
+
+def test_without_a_lock_a_new_store_is_still_recorded_as_new(unset, monkeypatch):
+    _no_lock(monkeypatch)
+    tool_surface.store_was_created()
+    assert _record_on_disk() == {"store": "new"}
+    if fileperms.mode_bits_are_enforced():
+        assert os.stat(tool_surface.record_path()).st_mode & 0o077 == 0
+    _in_use(unset)
+    tool_surface._reset()  # the next start, with what the store holds by then
+    assert (tool_surface.store_kind(), tool_surface.surface()) == ("new", "default")
+    # And a store that was in use before is recorded as such.
+    os.remove(tool_surface.record_path())
+    tool_surface._reset()
+    assert tool_surface.store_kind() == "existing"
+    tool_surface._reset()
+    os.remove(unset)
+    assert tool_surface.store_kind() == "existing"
+    assert [name for name in os.listdir(unset.parent) if ".tmp" in name] == []
+
+
+def test_without_a_lock_the_first_record_never_replaces_one_another_process_wrote(unset, monkeypatch):
+    _no_lock(monkeypatch, meanwhile={"store": "existing", "chosen": "default"})
+    tool_surface.store_was_created()
+    assert _record_on_disk() == {"store": "existing", "chosen": "default"}
+    assert tool_surface.decision() == ("default", "store_choice")
+    assert [name for name in os.listdir(unset.parent) if ".tmp" in name] == []
+
+
+def test_without_a_lock_nothing_but_the_first_record_is_written(unset, monkeypatch):
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"
+    _no_lock(monkeypatch)
+    assert tool_surface.notice(_NOON) is not None
+    assert _record_on_disk() == {"store": "existing"}
+
+
+def test_a_choice_for_a_store_with_no_record_that_cannot_take_the_lock_is_not_written(unset, monkeypatch):
+    _no_lock(monkeypatch)
+    assert tool_surface.choose("full") is False
+    assert not os.path.exists(tool_surface.record_path())
+    # Nor does it hold in this process, where it would be gone at the next start.
+    assert tool_surface.decision() == ("default", "store_age")
+
+
 def test_a_record_that_cannot_be_replaced_is_reported_and_left_as_it_was(unset, monkeypatch):
     _in_use(unset)
     assert tool_surface.store_kind() == "existing"
@@ -834,6 +889,27 @@ def test_a_record_that_cannot_be_replaced_is_reported_and_left_as_it_was(unset, 
     assert tool_surface.choose("default") is False
     assert _record_on_disk() == before
     assert tool_surface.decision() == ("full", "store_age")
+
+
+def test_each_choice_written_leaves_one_line_in_the_log(unset, monkeypatch, caplog):
+    import logging
+
+    _in_use(unset)
+    caplog.set_level(logging.INFO, logger=tool_surface.__name__)
+    assert tool_surface.choose("default") is True
+    assert tool_surface.choose(None) is True
+
+    def said():
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.INFO and r.name == tool_surface.__name__]
+
+    assert said() == [
+        "tool surface: the store's own tool list is now default (it was none)",
+        "tool surface: the store's own tool list is now none (it was default)",
+    ]
+    caplog.clear()
+    _no_lock(monkeypatch)
+    assert tool_surface.choose("full") is False
+    assert said() == []
 
 
 @pytest.mark.asyncio
@@ -861,11 +937,31 @@ async def test_a_connection_keeps_the_list_it_was_shown_first(unset):
     _, after = await listed_to("bbbb2222bbbb2222")
     assert before == during == _registered() - GATEWAYS
     assert after == CORE | GATEWAYS
-    # A request no connection is named for (an HTTP server's) is decided as it comes.
+    tool_surface.choose(None)
+    assert tool_surface.shown_to("bbbb2222bbbb2222") == "default"
+    assert tool_surface.shown_to("cccc3333cccc3333") == "full"
+
+
+@pytest.mark.asyncio
+async def test_a_server_whose_connections_have_no_name_keeps_the_list_it_decided_first(unset, monkeypatch):
+    """An HTTP server keeps no session and a stdio server's one session is the process."""
+    _in_use(unset)
+    async with create_connected_server_and_client_session(server.registry.server) as connected:
+        before = set(await _listed(connected))
+        assert tool_surface.choose("default") is True
+        during = set(await _listed(connected))
+    assert before == during == _registered() - GATEWAYS
+    assert tool_surface.shown_to(None) == tool_surface.shown_to("") == "full"
+    assert tool_surface.decision(named=False) == ("full", "store_age")
+    # A connection with a name, and the next start, are decided by the choice.
+    assert tool_surface.shown_to("dddd4444dddd4444") == "default"
+    tool_surface._reset()
     assert tool_surface.shown_to(None) == "default"
     tool_surface.choose(None)
+    assert tool_surface.decision(named=False) == ("default", "store_choice")
+    # What a connection or the server asks for still comes first.
+    monkeypatch.setattr(tool_surface, "_connection_choice", lambda: "full")
     assert tool_surface.shown_to(None) == "full"
-    assert tool_surface.shown_to("bbbb2222bbbb2222") == "default"
 
 
 def test_the_oldest_connection_is_forgotten_at_the_bound(unset, monkeypatch):
@@ -877,6 +973,17 @@ def test_the_oldest_connection_is_forgotten_at_the_bound(unset, monkeypatch):
     assert set(tool_surface._shown) == {"two", "three"}
     assert tool_surface.shown_to("two") == "full"
     assert tool_surface.shown_to("one") == "default"
+
+
+def test_a_connection_that_keeps_asking_is_not_the_one_forgotten(unset, monkeypatch):
+    monkeypatch.setattr(tool_surface, "MAX_CONNECTIONS", 2)
+    _in_use(unset)
+    assert [tool_surface.shown_to(name) for name in ("long-lived", "brief")] == ["full", "full"]
+    tool_surface.choose("default")
+    assert tool_surface.shown_to("long-lived") == "full"  # it asks again
+    assert tool_surface.shown_to("another brief one") == "default"
+    assert set(tool_surface._shown) == {"long-lived", "another brief one"}
+    assert tool_surface.shown_to("long-lived") == "full"
 
 
 @pytest.mark.asyncio
@@ -971,6 +1078,16 @@ async def test_the_local_services_owner_sets_and_clears_the_stores_choice(api):
 
 
 @pytest.mark.asyncio
+async def test_an_http_server_answers_with_the_list_it_decided_first(api):
+    remote, local = _apps()["remote"], _apps()["local"]
+    assert (await _ask(remote)).json()["surface"] == "full"
+    assert (await _ask(local, "POST", {"choice": "default"})).status_code == 200
+    # Its connections have no name, so the choice reaches them at its next start.
+    assert (await _ask(remote)).json() == {"ok": True, "surface": "full", "decided_by": "store_age", "store_choice": "default"}
+    assert (await _ask(local)).json()["surface"] == "default"
+
+
+@pytest.mark.asyncio
 async def test_an_http_server_only_reads_the_choice(api):
     response = await _ask(_apps()["remote"], "POST", {"choice": "default"})
     assert response.status_code == 405
@@ -1025,6 +1142,50 @@ async def test_a_choice_that_could_not_be_written_is_answered_so(api, monkeypatc
     response = await _ask(_apps()["local"], "POST", {"choice": "default"})
     assert response.status_code == 500
     assert response.json()["ok"] is False
+
+
+async def _tools_listed_by_the_local_service(headers: dict) -> list[str]:
+    """tools/list through the local service's app and the session manager it serves with."""
+    import contextlib
+
+    import httpx
+
+    manager = server._http_session_manager()
+
+    async def endpoint(scope, receive, send):
+        await manager.handle_request(scope, receive, send)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+
+    app = server._build_local_service_app(_TOKEN, _PORT, endpoint, lifespan, server._Activity(), lambda: None, lambda: False)
+    sent = {
+        "host": _HOST,
+        "Authorization": f"Bearer {_TOKEN}",
+        "content-type": "application/json",
+        "accept": "application/json, text/event-stream",
+        **headers,
+    }
+    async with manager.run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{_HOST}") as client:
+            response = await client.post("/mcp/", headers=sent, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert response.status_code == 200, response.text
+    data = next(line[5:].strip() for line in response.text.splitlines() if line.startswith("data:"))
+    return [tool["name"] for tool in json.loads(data)["result"]["tools"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("asked, shown", [(" Full ", "full"), ("default", "default"), ("", "default")])
+async def test_the_list_a_client_asks_for_in_the_header_is_the_one_it_is_shown(unset, named, asked, shown):
+    """On a new store, so only the header can make the list the full one."""
+    headers = {service.TOOL_SURFACE_HEADER: asked} if asked else {}
+    if named:
+        headers[service.CONNECTION_HEADER] = "eeee5555eeee5555"
+    listed = await _tools_listed_by_the_local_service(headers)
+    assert len(listed) == len(set(listed))
+    assert set(listed) == (_registered() - GATEWAYS if shown == "full" else CORE | GATEWAYS)
 
 
 # ---------------------------------------------------------------------------

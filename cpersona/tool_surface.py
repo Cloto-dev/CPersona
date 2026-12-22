@@ -25,7 +25,8 @@ detects, the user decides, the agent relays -- the `suggestion` contract
 A connection keeps the list it was shown first. A client builds the tools its
 model may call from `tools/list` and this server declares no `listChanged`, so
 nothing tells a connected client that the list moved; the owner's choice is for
-the connections that come after it.
+the connections that come after it, and on a server that cannot tell its
+connections apart, for its next start.
 """
 
 from __future__ import annotations
@@ -70,10 +71,15 @@ _UNREAD = ("unread",)
 
 # The list each connection of the local service was shown first, by the name its
 # relay gives it. Bounded, because connections come and go for as long as the
-# service runs; at the bound the oldest is forgotten, and a client still connected
-# under that name is decided again the next time it asks.
+# service runs; at the bound the one that asked least recently is forgotten, and a
+# client still connected under that name is decided again the next time it asks.
 _shown: dict[str, str] = {}
 MAX_CONNECTIONS = 256
+
+# What the store decided, as this process first read it, for the requests it
+# cannot tell one connection from another by: an HTTP server's, which keeps no
+# session, and a stdio server's, whose one session is the process.
+_unnamed: tuple[str, str] | None = None
 
 # How the server reads the header of the request being answered; "" outside one.
 _connection_choice: Callable[[], str] | None = None
@@ -170,12 +176,49 @@ def _locked(path: str) -> Iterator[bool]:
         os.close(fd)
 
 
+def _publish(path: str, record: dict, *, over: bool) -> bool:
+    """Write ``record`` as the file at ``path``, whole and owner-only; whether it was written.
+
+    ``over`` replaces a file that is there. Without it, a file that is there is
+    left as it is and nothing is written: the record is linked into place, which
+    fails rather than replace one.
+    """
+    tmp = ""
+    written = False
+    try:
+        tmp = fileperms.temp_beside(path)
+        with fileperms.open_private(tmp, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        if over:
+            os.replace(tmp, path)
+            tmp = ""
+        else:
+            os.link(tmp, path)
+        written = True
+    except FileExistsError:
+        pass  # another process wrote it first; the next read takes theirs
+    except OSError as exc:
+        logger.warning("tool surface: %s could not be written (%s)", path, exc)
+    if tmp:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+    if written:
+        _read_as[path] = _signature(path)
+    return written
+
+
 def _keep(changes: dict, base: dict | None = None) -> bool:
     """Write ``changes`` over the record the file holds now; whether it was written.
 
     ``base`` stands for the record where neither the file nor this process has one.
     A None value removes its key. The rest of the record is the file's, read under
     the lock, so what another process wrote is kept.
+
+    Without the lock (a filesystem that does not lock), a record is only created:
+    the first one, which says whether the store is new, is written if no file is
+    there yet, so a new store is not taken for an old one once it fills up. A
+    change to a record that is there, or the owner's choice, waits for the lock,
+    because it could undo what another process wrote.
     """
     path = record_path()
     if _in_memory():
@@ -187,24 +230,11 @@ def _keep(changes: dict, base: dict | None = None) -> bool:
         # The answer stands for this process either way. A later one decides
         # again, and a store that was new has records by then, so say what was lost.
         _records[path] = record
-        if not held:
-            return False
-        tmp = ""
-        try:
-            tmp = fileperms.temp_beside(path)
-            with fileperms.open_private(tmp, "w", encoding="utf-8") as handle:
-                json.dump(record, handle)
-            os.replace(tmp, path)
-        except OSError as exc:
-            logger.warning("tool surface: %s could not be written (%s)", path, exc)
-            if tmp:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-            return False
-        _read_as[path] = _signature(path)
-        return True
+        if held:
+            return _publish(path, record, over=True)
+        if set(changes) == {"store"}:
+            return _publish(path, record, over=False)
+        return False
 
 
 def _record() -> dict | None:
@@ -274,9 +304,13 @@ def choose(own: str | None) -> bool:
     if own is not None and own not in (DEFAULT, FULL):
         raise ValueError(f"not a tool list: {own!r}")
     base = {"store": store_kind()}
+    was = store_choice()
     path = record_path()
     known = _records.get(path)
     if _keep({CHOSEN: own}, base=base):
+        # Every later connection's list follows from it, so it is in the log as the
+        # write route's requests are, to say when the list changed and why.
+        logger.info("tool surface: the store's own tool list is now %s (it was %s)", own or "none", was or "none")
         return True
     # Unwritten, it would hold in this process alone and be gone at its next
     # start, so the owner is told it was not made, and it is not.
@@ -287,20 +321,33 @@ def choose(own: str | None) -> bool:
     return False
 
 
-def decision(asked: str | None = None) -> tuple[str, str]:
+def _by_the_store() -> tuple[str, str]:
+    own = store_choice()
+    if own:
+        return own, BY_STORE_CHOICE
+    return (FULL if store_kind() == EXISTING else DEFAULT), BY_STORE_AGE
+
+
+def _by_the_store_once() -> tuple[str, str]:
+    global _unnamed
+    if _unnamed is None:
+        _unnamed = _by_the_store()
+    return _unnamed
+
+
+def decision(asked: str | None = None, *, named: bool = True) -> tuple[str, str]:
     """The list to show and what decided it (``BY_*``).
 
-    ``asked`` is what the connection sent; None reads it from the request being answered.
+    ``asked`` is what the connection sent; None reads it from the request being
+    answered. ``named`` is False for a connection that has no name (`shown_to`):
+    the store decides for it as it did the first time this process asked.
     """
     if asked is None:
         asked = _connection_choice() if _connection_choice is not None else ""
     said = chosen(asked)
     if said:
         return said, BY_CONNECTION if asked in config.TOOL_SURFACES else BY_SERVER
-    own = store_choice()
-    if own:
-        return own, BY_STORE_CHOICE
-    return (FULL if store_kind() == EXISTING else DEFAULT), BY_STORE_AGE
+    return _by_the_store() if named else _by_the_store_once()
 
 
 def surface() -> str:
@@ -311,24 +358,29 @@ def surface() -> str:
 def shown_to(connection: str | None) -> str:
     """The list ``tools/list`` shows this connection: the one it was shown first.
 
-    A connection has a name only on the local service, whose relays give one; an
-    HTTP server keeps no session, and a request there is decided as it comes.
+    A connection has a name only on the local service, whose relays give one. An
+    HTTP server keeps no session, and a stdio server's one session is the process,
+    so where there is no name the store decides as it did the first time this
+    process asked: the owner's choice reaches those at the server's next start.
     """
     if not connection:
-        return surface()
-    shown = _shown.get(connection)
+        return decision(named=False)[0]
+    shown = _shown.pop(connection, None)
     if shown is None:
         shown = surface()
         if len(_shown) >= MAX_CONNECTIONS:
             del _shown[next(iter(_shown))]
-        _shown[connection] = shown
+    _shown[connection] = shown  # last, as the one that asked most recently
     return shown
 
 
-def described(asked: str = "") -> dict:
+def described(asked: str = "", *, named: bool = True) -> dict:
     """What the versioned API answers: the list a connection that sent ``asked``
-    is shown next, what decided it, and the store's own choice (None for none)."""
-    shown, by = decision(asked)
+    is shown next, what decided it, and the store's own choice (None for none).
+
+    ``named`` as for `decision`: False where the server's connections have no name.
+    """
+    shown, by = decision(asked, named=named)
     return {"surface": shown, "decided_by": by, "store_choice": store_choice() or None}
 
 
@@ -375,6 +427,8 @@ def notice(now: datetime | None = None) -> dict | None:
 
 def _reset() -> None:
     """Forget what was read and shown, as a fresh process has (tests)."""
+    global _unnamed
     _records.clear()
     _read_as.clear()
     _shown.clear()
+    _unnamed = None

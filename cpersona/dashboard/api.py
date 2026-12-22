@@ -17,16 +17,17 @@ its grants as its tools are.
 The read routes answer GET and HEAD only. A path that names no route answers 404
 here and never falls through to the MCP endpoint mounted beside it.
 
-``batch`` is the one route that writes: several adds, edits and deletes in one
-POST, each run by the tool a client would have called (``cpersona/batch.py``), so
-under the access check that call would meet. An HTTP server has it wherever it
-has this app, behind its bearer check as its MCP endpoint is: a caller with the
-credentials to write through the tools writes nothing here they could not.
+Two routes write: ``batch``, and on the local service ``tool-surface``. ``batch``
+takes several adds, edits and deletes in one POST, each run by the tool a client
+would have called (``cpersona/batch.py``), so under the access check that call
+would meet. An HTTP server has it wherever it has this app, behind its bearer
+check as its MCP endpoint is: a caller with the credentials to write through the
+tools writes nothing here they could not.
 
 ``tool-surface`` answers which tool list a client that connects next is shown and
 what decided it (cpersona/tool_surface.py). On the local service its owner also
-sets the store's own choice there with a POST, behind the checks the write route
-is behind; an HTTP server's list is its operator's setting, so there it only reads.
+sets the store's own choice there with a POST, behind the checks ``batch`` is
+behind; an HTTP server's list is its operator's setting, so there it only reads.
 """
 
 import asyncio
@@ -272,7 +273,8 @@ def make_app(
                     )
             # The list a client that sends this request's header would be shown.
             asked = _request_headers(scope).get(tool_surface.HEADER.lower(), "").strip().lower()
-            return await as_json(200, {"ok": True, **tool_surface.described(asked)})
+            # An HTTP server's connections have no name, so it shows what it decided first.
+            return await as_json(200, {"ok": True, **tool_surface.described(asked, named=local)})
         if route != "health" and route not in ROUTES:
             return await as_json(404, {"ok": False, "error": "not found"})
         if scope.get("method") not in ("GET", "HEAD"):

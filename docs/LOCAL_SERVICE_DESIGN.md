@@ -468,7 +468,8 @@ setting the variable in every client's entry.
   "server" | "store_choice" | "store_age", "store_choice": "default" | "full" |
   null}`: the list a client that connects next and sends this request's
   `X-CPersona-Tool-Surface` header is shown, what decided it, and the store's own
-  choice.
+  choice. An HTTP server answers with the list it decided first (below), so its
+  `store_choice` can differ from what decided its list until it restarts.
 - **Choosing**: `POST /api/v1/tool-surface` with `{"choice": "default"}`,
   `{"choice": "full"}`, or `{"choice": null}` to leave the list to the store's
   age again, answered as the read is. Only on the local service, and only to its
@@ -477,17 +478,25 @@ setting the variable in every client's entry.
   `local` caller is narrowed to its grants, it is refused (`403`). A body that
   says anything else changes nothing (`400`). An HTTP server's list is its
   operator's setting, so there the route only reads (`405`). A store with a
-  choice is not given the daily notice that it can switch.
+  choice is not given the daily notice that it can switch. Each choice written
+  leaves one line in the server's log, with the choice it replaced.
 - **It reaches the next connection**: the server declares no `listChanged` and
   sends no notice of a change, so a client reads the list when it connects, and
   a connection the service has named keeps the list it was shown first. A
   client connected when the choice is made keeps its tools until it reconnects.
+  The service remembers the 256 connections that asked most recently; one it
+  has forgotten is decided again when it next asks. A server whose connections
+  have no name -- an HTTP server, which keeps no session, or a stdio server,
+  whose one session is the process -- keeps what the store decided the first
+  time it asked, and takes a new choice at its next start.
 - **Where it is kept**: in `<store>.tool-surface.json` beside the store, with
   whether the store is new and when it was last told, owner-only and replaced
   whole. It is read, changed and written under `<store>.tool-surface.json.lock`,
   so a process that records the notice does not drop a choice another process
   wrote, or the other way round, and a running server reads a choice another
-  process wrote. A value this version does not know is no choice, and is kept
+  process wrote. On a filesystem that does not lock, the file is only created,
+  never replaced: whether the store is new is still recorded, and a choice
+  answers `500`. A value this version does not know is no choice, and is kept
   as it was written. 2.6 does not read the file.
 
 ## Callers that declare no session key
