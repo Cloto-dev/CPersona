@@ -3091,8 +3091,8 @@ MUTATIONS += [
         tests=('tests/test_coarse_index_health.py',),
         target='coarse_index health — silent while no setting reads the index',
         file='cpersona/checks.py',
-        find='    if not starts:\n        return []\n    start = min(starts)\n',
-        replace='    if not starts:\n        starts = [vector.MAX_MEMORIES]\n    start = min(starts)\n',
+        find='    if not coarse_index.enabled():\n        return []\n    starts = []\n',
+        replace='    starts = [] if coarse_index.enabled() else [vector.MAX_MEMORIES]\n',
         breaks='the check warns about an index no setting reads',
         expect='test_coarse_index_health.py::test_settings_off_say_nothing_however_large_the_store',
     ),
@@ -4846,7 +4846,7 @@ MUTATIONS += [
         tests=('tests/test_audit_2611_siblings.py',),
         target='block index load — every array comes from the handle the header came from (bug-793)',
         file='cpersona/block_index.py',
-        find='    _map = vector_index._array_reader(fh)\n',
+        find='    _map = vector_index._array_reader(fh, arrays)\n',
         replace=(
             '    def _map(offset, dtype, shape):\n'
             '        if vector_index._maps_files():\n'
