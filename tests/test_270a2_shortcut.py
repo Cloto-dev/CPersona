@@ -8,7 +8,6 @@ escapes, then the Exec quoting) and PowerShell's single-quoted string.
 """
 
 import os
-import sqlite3
 import subprocess
 import unicodedata
 
@@ -18,6 +17,7 @@ import pytest_asyncio
 from cpersona import database
 from cpersona.dashboard import shortcut
 from cpersona.dashboard.__main__ import main as dashboard_main
+from store_copy import copy_store
 
 INTERP = "/opt/py/bin/python3"
 
@@ -155,10 +155,7 @@ def test_bug_990_a_path_with_another_control_or_line_separator_gets_no_launcher(
 @pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold a control character")
 def test_bug_990_the_command_line_reports_the_refusal_and_makes_nothing(tmp_path, py, monkeypatch, capsys):
     db = str(tmp_path / "a\x0bb.db")
-    src, dst = sqlite3.connect(database.DB_PATH), sqlite3.connect(db)
-    src.backup(dst)
-    src.close()
-    dst.close()
+    copy_store(database.DB_PATH, db)
     monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / "stores.json"))
     home = tmp_path / "home"
     (home / "Desktop").mkdir(parents=True)

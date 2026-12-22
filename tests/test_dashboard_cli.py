@@ -16,7 +16,6 @@ import json
 import os
 import re
 import socket
-import sqlite3
 import threading
 import time
 
@@ -30,6 +29,7 @@ from cpersona import known_stores as stores
 from cpersona.dashboard import __main__ as dashboard_cli
 from cpersona.dashboard import client, remote, web
 from cpersona.dashboard.__main__ import main as dashboard_main
+from store_copy import copy_store
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -49,12 +49,7 @@ def _fresh(tmp_path, monkeypatch):
 
 def _db(tmp_path, name="a.db"):
     path = tmp_path / name
-    src = sqlite3.connect(database.DB_PATH)
-    dst = sqlite3.connect(path)
-    src.backup(dst)
-    src.close()
-    dst.close()
-    return str(path)
+    return copy_store(database.DB_PATH, path)
 
 
 # ---- the store list
