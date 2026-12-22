@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/troubleshooting.md@blob:4ae96826e3f28fb2c6e69516548f4677c24b9610 -->
+<!-- i18n-source: docs/troubleshooting.md@blob:67c0f4af18b417f6e59bea984c9ba347a4fde592 -->
 
 # トラブルシューティング { #troubleshooting }
 
@@ -32,6 +32,8 @@ HTTP 経由では、削除やファイルエクスポートを含むすべての
 ## サービスが "is running with other settings" であるためクライアントが拒否される { #a-client-is-refused-because-the-service-is-running-with-other-settings }
 
 2.7 以降、1 つのストアのクライアントは 1 つのローカルサービスを共有し、そのサービスはそれを起動したクライアントの設定で稼働します。設定が異なるクライアントは拒否され、エラーには異なる設定の名前が示されます。ここでの設定とは、1 つの接続を表す少数の変数を除いた `CPERSONA_*` および `EMBEDDING_*` 変数です。そのストアを使用しているほかのクライアントと同じ設定をこのクライアントに適用するか、それらのクライアントを閉じてサービスがアイドル状態になり停止するのを待ってください。`cpersona service stop` を実行すると即座に停止します。
+
+`CPersona is stopped for <store>` と返されてクライアントが拒否される場合は、別の原因です。ストアは `cpersona service hold` で停止されており、ストアのパスまたは `cpersona service list` が表示するキーを指定して `cpersona service start` を実行するまで、どのクライアントもストアを再び起動しません ([サービスの一覧表示と停止](local-service.md#listing-and-stopping-services))。ストアの停止中に開いた AI アプリでは、CPersona が起動に失敗したサーバーとして表示される場合があります。ストアを起動したあと、アプリ内で CPersona を再接続するか、アプリを再起動してください。
 → [ローカルサービス: 1 つのストアのクライアントは設定を共有する](local-service.md#clients-of-one-store-share-its-settings)
 
 ## `store` が `skipped` を返す { #store-answers-skipped }
