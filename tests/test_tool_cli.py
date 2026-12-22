@@ -351,6 +351,8 @@ def test_only_a_single_text_answer_is_read_for_a_failure():
     assert tool_cli.failed({"content": [text, text]}) is False
     assert tool_cli.failed({"content": [{"type": "image", "text": '{"ok": false}'}]}) is False
     assert tool_cli.failed({"content": []}) is False and tool_cli.failed({}) is False
+    # As a result arrives: read from JSON, its strings are equal to the literals, not the same objects.
+    assert tool_cli.failed(json.loads('{"content": [{"type": "text", "text": "{\\"ok\\": false}"}]}')) is True
 
 
 def test_a_destructive_tool_without_yes_is_not_called_and_says_what_it_would_have_done(stand_in, capsys):
@@ -378,6 +380,10 @@ def test_an_unknown_tool_is_refused_with_the_names_close_to_it(stand_in, capsys)
     err = capsys.readouterr().err
     assert "reconstuct is not a command or a tool" in err and "Did you mean reconstruct" in err
     assert "tools/call" not in stand_in["server"].methods()
+    # Three tools at most, as difflib ranks them.
+    stand_in["server"].tools = [{"name": n} for n in ("list_a", "list_b", "list_c", "list_d")]
+    assert tool_cli.call_tool(["list_"]) == 2
+    assert "Did you mean list_d, list_c, list_b?" in capsys.readouterr().err
 
 
 def test_a_word_that_cannot_be_a_tool_is_refused_without_reaching_the_service(stand_in, capsys):
