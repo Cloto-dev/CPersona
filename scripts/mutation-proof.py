@@ -7913,6 +7913,26 @@ MUTATIONS += [
         breaks="a record whose store fell back between a failing sweep's retries stays without a vector until the next trigger",
         expect="test_vector_backfill.py::test_a_write_that_falls_back_before_the_queue_gives_the_sweep_up_is_still_filled",
     ),
+    Mutation(
+        id="M2254",
+        tests=("tests/test_vector_backfill.py",),
+        target="vector backfill — a client that raises is a request that failed",
+        file="cpersona/vector_backfill.py",
+        find='    except Exception as e:\n        return [], f"the embedding request raised {type(e).__name__}"\n',
+        replace='    except ValueError as e:\n        return [], f"the embedding request raised {type(e).__name__}"\n',
+        breaks="a client that breaks during an outage spends the sweep's retries, and the queue discards it",
+        expect="test_vector_backfill.py::test_a_client_that_raises_is_a_request_that_failed",
+    ),
+    Mutation(
+        id="M2255",
+        tests=("tests/test_vector_backfill.py",),
+        target="vector backfill — an answer with another number of vectors is a request that failed",
+        file="cpersona/vector_backfill.py",
+        find="    if not embeddings or len(embeddings) != len(texts):\n",
+        replace="    if not embeddings:\n",
+        breaks="vectors that cannot be matched to their texts are written beside records",
+        expect="test_vector_backfill.py::test_a_request_answered_with_another_number_of_vectors_writes_none_of_them",
+    ),
 ]
 
 # Behaviours that isolate one agent, user or session from another, or that

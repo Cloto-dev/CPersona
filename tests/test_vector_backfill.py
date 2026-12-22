@@ -15,8 +15,11 @@ after -- or the queue is drained by hand.
 """
 
 import asyncio
+import dataclasses
+import importlib.util
 import json
 import os
+import sys
 import tempfile
 import time
 
@@ -214,6 +217,19 @@ async def test_a_run_stops_at_the_record_cap_exactly_and_its_continuation_sends_
         assert sorted(client.sent(texts)) == sorted(texts), "a record was sent twice or never"
         assert await store.sweeps() == []
         assert all([await _vector("memories", i) for i in ids])
+
+
+@pytest.mark.asyncio
+async def test_the_last_request_of_a_run_carries_what_the_record_cap_leaves(monkeypatch):
+    monkeypatch.setattr(vector_backfill, "EMBED_BATCH", 3)
+    monkeypatch.setattr(vector_backfill, "RECORD_CAP", 5)
+    async with _Store() as store:
+        ids = await _seed("mem", _texts(9))
+        client = _install(monkeypatch)
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.run_next()
+        assert [len(r) for r in client.requests] == [3, 2]
+        assert [(p["kind"], p["after_id"]) for p in await store.sweeps()] == [("mem", ids[4])]
 
 
 @pytest.mark.asyncio
@@ -880,6 +896,46 @@ async def test_what_tells_a_refused_record_from_an_absent_backend_is_asked_of_th
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("off_by", [-1, 1])
+async def test_a_request_answered_with_another_number_of_vectors_writes_none_of_them(monkeypatch, off_by):
+    async with _Store() as store:
+        texts = _texts(4)
+        ids = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        embed = client.embed
+
+        async def miscounted(request):
+            vectors = await embed(request)
+            return (vectors + vectors)[: len(request) + off_by] if len(request) > 1 else vectors
+
+        monkeypatch.setattr(client, "embed", miscounted)
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        assert client.requests == [texts, *([text] for text in texts)], "the miscounted vectors were used"
+        for text, row in zip(texts, ids):
+            assert await _vector("memories", row) == vector.pack_for_storage(fake_embed_one(text))
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_raises_is_a_request_that_failed(monkeypatch):
+    async with _Store() as store:
+        await _seed("mem", _texts(4))
+        client = _install(monkeypatch)
+
+        async def broken(_request):
+            raise RuntimeError("the client broke")
+
+        monkeypatch.setattr(client, "embed_with_outcome", broken)
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["last_error"]) == (
+            "paused_backend",
+            "the embedding request raised RuntimeError",
+        )
+
+
+@pytest.mark.asyncio
 async def test_a_run_that_a_bound_stops_after_one_failed_request_waits_for_the_backend(monkeypatch):
     """A slow failure can use up a run's clock before its texts go again one by one: a
     continuation from the same place would send the same request at once, and again."""
@@ -956,6 +1012,7 @@ async def test_a_new_sweep_starts_the_back_off_from_its_first_wait(monkeypatch):
         assert (await vector_backfill.state())["backfill"]["state"] == "idle"
         assert (await admin_handlers.do_delete_memory(refused, AGENT))["ok"]
 
+        monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.01, 3600.0))
         client.down = True
         stored = await memory_handlers.do_store(AGENT, {"content": "stored in a short outage"})
         assert stored["embedded"] is False
@@ -975,6 +1032,7 @@ async def test_another_round_starts_the_back_off_from_its_first_wait(monkeypatch
         client = _install(monkeypatch)
         await _a_refused_record_uses_up_the_back_off(store, client, texts[0])
 
+        monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.01, 3600.0))
         client.down = True
         stored = await memory_handlers.do_store(AGENT, {"content": "stored in a short outage"})
         assert stored["embedded"] is False
@@ -1605,6 +1663,22 @@ async def test_a_sweep_the_next_start_carries_on_starts_the_back_off_from_its_fi
         assert await vector_backfill.queue_vector_backfill("startup") is False
         await store.drain()
         assert delays == [0.01], "the next start carried on the last one's back-off"
+
+
+def test_a_new_process_starts_from_what_the_reset_between_tests_leaves():
+    """The suite resets this module before each test, so a wrong starting value would
+    show in no other test."""
+    spec = importlib.util.spec_from_file_location("a_new_process", vector_backfill.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    sys.modules["a_new_process"] = fresh  # where its dataclasses look themselves up
+    try:
+        spec.loader.exec_module(fresh)
+        vector_backfill._reset()
+        for name in ("_claimed", "_repairs", "_backoff_step", "_rescan_wanted", "_parked", "_parked_for", "_resume_task"):
+            assert getattr(fresh, name) == getattr(vector_backfill, name), name
+        assert dataclasses.asdict(fresh.progress) == dataclasses.asdict(vector_backfill.progress)
+    finally:
+        del sys.modules["a_new_process"]
 
 
 def test_a_repair_meets_the_sweep_on_a_second_event_loop_as_on_the_first():
