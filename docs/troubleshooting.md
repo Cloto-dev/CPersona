@@ -52,6 +52,15 @@ refused, and the error names the settings that differ. Settings here are the
 connection. Give the client the same settings as the others that use the store,
 or close those clients and let the service stop once it is idle;
 `cpersona service stop` stops it at once.
+
+A client told `CPersona is stopped for <store>` is refused for another reason:
+the store was stopped with `cpersona service hold`, and no client starts it again
+until `cpersona service start` does, with the store's path or the key
+`cpersona service list` shows
+([listing and stopping services](local-service.md#listing-and-stopping-services)).
+An AI app opened while the store was stopped may show CPersona as a server that
+failed to start; after starting the store, reconnect CPersona in the app or
+restart the app.
 → [The local service: clients of one store share its settings](local-service.md#clients-of-one-store-share-its-settings)
 
 ## `store` answers `skipped`
