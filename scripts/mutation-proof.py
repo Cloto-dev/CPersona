@@ -17745,6 +17745,26 @@ MUTATIONS += [
         breaks="after one refusal every other caller's search waits out its time and is refused, with the turn free",
         expect="test_api_v1_ranked_search.py::test_a_search_that_finds_no_turn_in_time_is_refused",
     ),
+    Mutation(
+        id="M2279",
+        tests=("tests/test_api_v1_ranked_search.py",),
+        target="a ranked search across agents — only a ref of the kind asked for names a record",
+        file="cpersona/dashboard/ranked.py",
+        find="not ref.startswith(prefix) or not ref[len(prefix):].isdigit():\n",
+        replace="not ref.startswith(prefix) and not ref[len(prefix):].isdigit():\n",
+        breaks="an episode with an id of two digits or more puts an unrelated memory among the results",
+        expect="test_api_v1_ranked_search.py::test_only_a_ref_of_the_kind_asked_for_names_a_record_and_a_record_is_listed_once",
+    ),
+    Mutation(
+        id="M2280",
+        tests=("tests/test_api_v1_ranked_search.py",),
+        target="a ranked search — one that was replaced stays replaced when the newer one is refused",
+        file="cpersona/dashboard/ranked.py",
+        find="            return self._newest.get(caller) == ticket\n",
+        replace="            return self._newest.get(caller, ticket) == ticket\n",
+        breaks="a replaced search runs every agent's recall again once the one that replaced it ran out of time",
+        expect="test_api_v1_ranked_search.py::test_a_replaced_search_stays_replaced_when_the_newer_one_is_refused",
+    ),
 ]
 
 

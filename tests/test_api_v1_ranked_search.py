@@ -34,7 +34,7 @@ from cpersona import (
     update_check,
     vector,
 )
-from cpersona.dashboard import api, graph, overall, ranked, remote, web
+from cpersona.dashboard import api, graph, overall, ranked, remote, store, web
 from cpersona.database import get_db
 from tests.conftest import FakeEmbeddingClient
 from tests.test_api_v1 import TOKEN, _apps, _clients, _get
@@ -511,6 +511,17 @@ async def test_across_agents_a_row_of_another_kind_holds_no_place(db, monkeypatc
     assert [r["id"] for r in (await _ranked(apps["local"])).json()["rows"]] == [a[0], b[0], a[1], b[1]]
 
 
+def test_only_a_ref_of_the_kind_asked_for_names_a_record_and_a_record_is_listed_once():
+    # "ep:12" is no memory: cut as a memory's ref would be, it would name memory 2.
+    answer = _answer(_row("mem:5"), _row("ep:12"), _row("mem:5"), _row("mem:7"))
+    assert ranked.merge([answer], "memories", 50) == [5, 7]
+
+
+def test_a_store_without_the_table_has_no_rows_to_read_by_id():
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        assert store.rows_by_id(conn, "episodes", [1]) == {}
+
+
 # ---- When the query has no vector
 
 @pytest.mark.asyncio
@@ -948,6 +959,23 @@ async def test_a_request_that_came_later_does_not_take_a_free_turn_at_its_deadli
     await asyncio.wait_for(x, 10)
     assert late == [(429, {"ok": False, "error": ranked.BUSY})]
     assert await asyncio.wait_for(y, 10) == (200, {"ran": True})
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_search_stays_replaced_when_the_newer_one_is_refused():
+    turns = ranked.Turns()
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def older(current):
+        held.set()
+        await release.wait()
+        return 200, {"current": current()}
+
+    running = asyncio.create_task(turns.run("x", older, 10))
+    await asyncio.wait_for(held.wait(), 10)
+    assert (await turns.run("x", _answered, 0))[0] == 429
+    release.set()
+    assert await asyncio.wait_for(running, 10) == (200, {"current": False})
 
 
 @pytest.mark.asyncio
