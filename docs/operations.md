@@ -122,7 +122,8 @@ the calling agent should be instructed to watch the first.
     Instruct your agent to surface this field to the user and follow its
     `runbook` (usually: start or repoint the embedding server, then recall
     again; the [local embedding service](embedding-server.md) CPersona starts
-    itself, and while it does the advisory only says so). A shortened runbook means "you were already told", and
+    itself, and while it does the advisory only says so). A shortened runbook
+    means "you were already told", and
     `advisory_scope` says who "you" was: `session` when the process is yours
     alone, `process` on the HTTP transport, where the state is the whole
     server's. On a shared server a fault repeats its full runbook, because the server cannot tell whether your session saw it (bug-251).
