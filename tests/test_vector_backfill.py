@@ -805,6 +805,9 @@ async def test_a_merge_queues_the_fill_and_its_preview_does_not(monkeypatch):
 @pytest.mark.asyncio
 async def test_an_import_queues_the_fill_and_its_preview_does_not(monkeypatch, tmp_path):
     async with _Store() as store:
+        # A record already owed a vector, so the preview is refused by being a
+        # preview and not by there being nothing to fill.
+        await _seed("mem", ["a record stored before the import"])
         _install(monkeypatch)
         path = tmp_path / "records.jsonl"
         path.write_text(
