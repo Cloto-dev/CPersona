@@ -264,6 +264,8 @@ async def test_a_viewer_of_some_agents_gets_their_counts_and_nothing_about_every
 async def _corpus(db, memories: int = 5, episodes: int = 5) -> dict:
     ids = {"mem": [await _memory(db, seed=i) for i in range(memories)]}
     ids["ep"] = [await _episode(db, seed=100 + i) for i in range(episodes)]
+    # Logged as a running server logs them, so the build starts past the clock's zero.
+    await block_index.start_logging()
     await _blocks(db, "mem", ids["mem"][0], [FP, FP, FP])
     return ids
 
