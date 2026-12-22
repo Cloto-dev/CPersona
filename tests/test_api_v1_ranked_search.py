@@ -655,11 +655,11 @@ async def test_a_newer_search_from_the_same_caller_replaces_the_older_ones(db, m
     turns = _turns(monkeypatch)
     recalls = _stub(monkeypatch, Recalls(hold="first"))
     apps, _ = _apps()
-    app, local = apps["local"], [t for t in turns]
+    app, local_turns = apps["local"], turns[0]  # the local service's app is built first
     first = asyncio.create_task(_ranked(app, q="first"))
     await asyncio.wait_for(recalls.held.wait(), 10)
     second = asyncio.create_task(_ranked(app, q="second"))
-    await _until(lambda: len(local[0]._waiting) == 1)
+    await _until(lambda: len(local_turns._waiting) == 1)
     third = asyncio.create_task(_ranked(app, q="third"))
     # The waiting one is answered at once, while the first still holds the turn.
     replaced = await asyncio.wait_for(second, 10)
@@ -676,7 +676,10 @@ async def test_a_newer_search_from_the_same_caller_replaces_the_older_ones(db, m
 
 @pytest.mark.asyncio
 async def test_one_search_runs_at_a_time_and_another_callers_waits_its_turn(db, monkeypatch):
+    # Two agents, so the first search, once its first recall returns, asks whether
+    # it was replaced before it runs the second.
     await _store(AGENT, CORPUS[:1])
+    await _store(OTHER, CORPUS[1:2])
     _clients(v={"*": acl.PERM_READ}, w={"*": acl.PERM_READ})
     recalls = _stub(monkeypatch, Recalls(hold="first"))
     apps, _ = _apps()
@@ -688,7 +691,8 @@ async def test_one_search_runs_at_a_time_and_another_callers_waits_its_turn(db, 
     await asyncio.sleep(0.05)
     assert not other.done()
     recalls.release.set()
-    assert (await asyncio.wait_for(first, 10)).status_code == 200
+    done = await asyncio.wait_for(first, 10)
+    assert done.status_code == 200 and done.json()["agents"]["searched"] == 2
     assert (await asyncio.wait_for(other, 10)).status_code == 200
     assert recalls.most_at_once == 1
 
