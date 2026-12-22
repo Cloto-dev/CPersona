@@ -260,14 +260,15 @@ From 2.7.0a2 the service also answers the dashboard's reads under `/api/v1/`, an
 an HTTP server answers the same routes, so a client reads a store on this machine
 and one on a server in the same way. The answers are the dashboard's own: the
 route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
-(`cpersona/dashboard/api.py`).
+(`cpersona/dashboard/api.py`). The one answer the dashboard does not give is
+[a search ranked as recall ranks it](#a-search-ranked-as-recall-ranks-it).
 
 | Route | Answers |
 |---|---|
 | `overview` | what the store holds and when it was written, with the latest memories and the ones recalled most |
 | `state` | what the store says about itself: the records a vector search cannot reach, the records with a vector under each model label (`by_model`), the records with blocks and nodes (`derived`), the files beside it and the state of each index file (`indexes`), the calibration it keeps |
 | `tree`, `memories`, `memory` | one folder's children (`path`, a JSON list of folder names), the memories of a folder or a search (`q`, `path`, `month`, `limit`, `offset`), one memory (`id`) |
-| `search` | the full-text search (`q`, `case`, `sort`, `limit`, `offset`) |
+| `search` | the full-text search (`q`, `case`, `sort`, `limit`, `offset`), or with `sort=relevance` [a search ranked as recall ranks it](#a-search-ranked-as-recall-ranks-it) (`q`, `kind`, `agent`, `limit`) |
 | `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) with the newest 500 entities it mentions and how many there are, or the rest of them (`id`, `part=entities`, `offset`) |
 | `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) with its newest 500 mentions and 500 relations and how many there are of each, or the rest of one list (`id`, `part=mentions` or `part=relations`, `offset`) |
 | `profiles` | the profiles (`agent`) |
@@ -328,7 +329,64 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   caller that asked for it has gone; one asked meanwhile is `429`.
 - **One contract**: `tests/test_api_v1.py` sends every route to the local service
   and to an HTTP server as the server builds each, and compares each answer with
-  the dashboard's.
+  the dashboard's. `tests/test_api_v1_ranked_search.py` sends the ranked search to
+  both and compares its order with the recall tool's own answer.
+
+### A search ranked as recall ranks it
+
+`GET /api/v1/search?sort=relevance` answers what an AI's `recall` would for the
+text in `q`: the memories or episodes it returns, in its order, for a person
+searching in a client such as the desktop app. The service runs recall's own
+code, and the search is not a recall: no recall count or last-recalled time is
+raised, no row reaches the recall log, no notice an agent is owed (the degraded
+advisory, the update notice, a suggestion) is used up, and nothing is written. A
+service from before this sort refuses it as an unknown sort (`400`), as the
+dashboard's own search does, so a client never shows another order as recall's.
+
+- **The request**: `q`, the text as typed (the full-text search's operators are
+  not read); `kind`, `memories` (the default) or `episodes`; `agent`, one agent's
+  exact id, else every agent the caller reads; `limit`, 1 to 100 (default 50).
+  An `offset` other than 0 and `case=1` are `400`. An empty `q` returns no rows
+  and runs no recall.
+- **The answer**: `rows`, best first, each in the shape `memories` or `episodes`
+  gives it; `total`, how many rows there are; `vector`, whether the query was
+  ranked with a vector (`used`; `partial` when only some agents' recalls had one;
+  `unavailable` when the embedding failed and recall ranked by its keyword arms;
+  `off` without an embedding service; null when no recall ran); and `agents`,
+  `searched` of `readable`, the agents the caller reads that hold records of that
+  kind.
+- **For one agent**: its recall's answer at the same `limit`, whole and in its
+  order. `limit` also sets how deep each of recall's arms looks, so the first 10
+  rows at 50 may differ from a recall of 10. Recall shares the limit between
+  memories and episodes, so fewer rows of one kind can come back, and it can hold
+  a few places beside the limit (the block arm's, the propagation seat), so a few
+  more can.
+- **Across agents**: recall ranks within one agent (each has its own thresholds,
+  gate calibration and vector namespace), and its scores are not comparable from
+  one agent to another. So each agent keeps its own order and the lists are
+  interleaved by place: every agent's first row, then every agent's second. At one
+  place the higher cosine to the query comes first, then the newer row. An agent
+  whose rows all fell below the quality gate (`gate_fallback`) comes after every
+  row that passed it. The list is cut at `limit`, or at the longest agent's
+  answer when that is longer.
+- **What a caller sees**: the agents are listed, and the rows recall returns are
+  read back, through the caller's reach, as every read is narrowed. An agent the
+  caller may not read and one that does not exist get the same answer.
+- **Load**: each search runs one recall per agent on the server's own database
+  connections, the ones an AI's recall reads through, so its statements queue
+  with the agents' recalls. The service, or a server, ranks one search at a time,
+  in the order the requests came; another waits up to 15 seconds for its turn and
+  is then `429`. A client sends a search at each pause in typing and cannot take
+  one back, so only a caller's newest request counts: an older one still waiting
+  is answered `409` at once, and one running starts no further agent's recall and
+  is answered `409`. A caller is one client and what it reads, and, when a
+  provider's token says who signed in with that client, one person: people
+  signed in with one client never replace each other's searches. No
+  agent's recall starts once 15 seconds have passed since the first began, and
+  `agents.searched` below `agents.readable` then says the answer is partial.
+- **The text goes where a recall's goes**: it is embedded by the configured
+  embedding service, an outside provider in `api` mode, and a search that reaches
+  that service updates what the server knows of its health, as a recall does.
 
 ## The dashboard
 

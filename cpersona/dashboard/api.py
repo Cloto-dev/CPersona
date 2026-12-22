@@ -4,7 +4,10 @@ The local service and an HTTP server both serve it, through the same app, so a
 client (the dashboard first, the command line and the desktop app later) reads a
 store on this machine and one on a server in the same way. Each answer is the one
 the dashboard's own routes give (``web.answer``), under the same names without the
-dashboard's prefix: ``/api/v1/overview`` answers what ``/api/overview`` does.
+dashboard's prefix: ``/api/v1/overview`` answers what ``/api/overview`` does. The
+one answer the dashboard does not give is a search ranked as recall ranks it
+(``search`` with ``sort=relevance``, cpersona/dashboard/ranked.py), which only a
+server that hands this app its recall can give; the dashboard refuses that sort.
 
 Who can read it is settled before a request reaches this app, by the server it is
 mounted in: the local service's token and loopback Host check, or an HTTP server's
@@ -37,7 +40,7 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qs
 
 from cpersona import acl, config, tool_surface
-from cpersona.dashboard import web
+from cpersona.dashboard import ranked, web
 from cpersona.dashboard.scope import Scope
 
 PREFIX = "/api/v1"
@@ -156,6 +159,7 @@ def make_app(
     local: bool = False,
     beside: dict[str, tuple[str, ...]] | None = None,
     writes: Callable[[object], Awaitable[tuple[int, dict]]] | None = None,
+    recall: ranked.Recall | None = None,
 ):
     """The ASGI app for ``PREFIX``.
 
@@ -182,9 +186,16 @@ def make_app(
     returns the status and the answer. Without it this app has no such route. What
     a caller may write is decided by the tools ``writes`` runs, each under the
     same access check as a call to that tool, so ``viewer`` is not asked.
+
+    ``recall`` runs one agent's recall for a search ranked as recall ranks it
+    (``search`` with ``sort=relevance``, cpersona/dashboard/ranked.py); the recall
+    waits on the server's running loop, so it runs there rather than in a worker
+    thread. Without it that sort is answered as the dashboard answers it, refused
+    as an unknown sort, never with rows in another order.
     """
     name = store_name(db_path)
     checking = OneCheck()
+    turns = ranked.Turns()
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
@@ -297,6 +308,10 @@ def make_app(
                 return await as_json(502, {"ok": False, "error": f"The health check did not finish{said}"})
             return await as_json(200, out)
         q = {k: v[0] for k, v in parse_qs(scope.get("query_string", b"").decode("latin-1")).items()}
+        if recall is not None and ranked.asked(route, q):
+            return await as_json(
+                *await ranked.answer(db_path, q, reach, recall=recall, turns=turns, detail=local and reach.grants is None)
+            )
         passed = None if local and reach.grants is None else reach
         code, out = await asyncio.to_thread(web.answer, db_path, f"/api/{route}", q, name, passed)
         return await as_json(code, out)

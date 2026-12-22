@@ -2621,6 +2621,7 @@ async def do_recall(
     providers_: providers.Providers | None = None,
     query_vec_out: list | None = None,
     gate_out: dict | None = None,
+    count_as_recall: bool = True,
 ) -> dict:
     """Recall, optionally returning the recall trace (docs/RECALL_PROCESS_DESIGN.md §1).
 
@@ -2654,6 +2655,14 @@ async def do_recall(
     was handed rows and refused every one (bug-832), so a caller can tell a pool
     the gate emptied from one nothing reached without asking for the trace. A
     library argument, not a tool one; nothing is added to the response.
+
+    ``count_as_recall`` False ranks exactly as a recall does and counts as none: no
+    returned row's recall count or last-recalled time is raised, and none of the
+    notices a recall carries (the degraded advisory, the update notice, the coarse
+    index and tool list suggestions) is given or used up, so nothing is written
+    and no agent misses a notice it was owed. A person's search through the
+    read API asks for this (cpersona/dashboard/ranked.py): it is not an AI's recall.
+    A library argument, not a tool one.
     """
     # Half of a surrogate pair cannot be bound as text. Whether a recall survived
     # one depended on which arm reached SQLite with it first, so it is refused
@@ -2694,6 +2703,7 @@ async def do_recall(
         **({"depth_seats": depth_seats} if depth_seats else {}),
         **({"query_vec_out_": query_vec_out} if query_vec_out is not None else {}),
         **({"gate_out_": gate_out} if gate_out is not None else {}),
+        **({"count_as_recall": False} if not count_as_recall else {}),
     )
     if not trace:
         return await _recall_reading_keywords_once(agent_id, query, limit, **kwargs)
@@ -2790,6 +2800,7 @@ async def _do_recall(
     depth_seats: int = 0,
     query_vec_out_: list | None = None,
     gate_out_: dict | None = None,
+    count_as_recall: bool = True,
 ) -> dict:
     """Recall relevant memories using multi-strategy search.
 
@@ -3680,7 +3691,8 @@ async def _do_recall(
     # for the fallback rule to drift apart.
     session_key_resolved, session_key_declared = resolve_session_key(session_key)
     if (
-        not deep
+        count_as_recall
+        and not deep
         and not gate_fallback
         and recall_counts
         and not session.is_paused_for(session_key_resolved)
@@ -3759,6 +3771,10 @@ async def _do_recall(
             }
     elif cue_ignored is not None:
         result["time_cue"] = {"policy": cue.POLICY, "ignored": cue_ignored["reason"], "period": cue_ignored["period"]}
+    if not count_as_recall:
+        # Not a recall (do_recall's count_as_recall): the notices below are told once
+        # per session or per store, and one given here would reach no agent.
+        return result
     advisory = health.maybe_advisory(session_key_resolved, session_key_declared)
     if advisory is not None:
         result["advisory"] = advisory
