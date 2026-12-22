@@ -91,6 +91,11 @@ def index_path(table: str = "memories") -> str:
     return f"{config.DB_PATH}.{table}.coarseindex"
 
 
+def enabled() -> bool:
+    """Whether a setting reads the file: the far seats, or the time cue in any mode but off."""
+    return config.FAR_SEATS_ENABLED or config.CUE_COARSE_MODE != "off"
+
+
 def bits_width(dim: int) -> int:
     """Bytes a row's bits occupy: one bit per dimension, padded to a whole byte."""
     return (dim + 7) // 8

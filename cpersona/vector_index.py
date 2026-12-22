@@ -283,11 +283,23 @@ async def changed_since_build(db, index, table: str) -> tuple[np.ndarray | None,
     import sqlite3
 
     try:
-        rows = await db.execute_fetchall(
-            _changes_statement(), (index.built_seq, LOG_KINDS[table], MAX_CHANGED_IDS + 1)
-        )
+        rows = await db.execute_fetchall(_changes_statement(), changes_params(index, table))
     except sqlite3.OperationalError:
         return None, "no_log"
+    return judge_changes(rows, index)
+
+
+def changes_params(index, table: str) -> tuple:
+    """The parameters of `_changes_statement` for `index`, built over `table`."""
+    return (index.built_seq, LOG_KINDS[table], MAX_CHANGED_IDS + 1)
+
+
+def judge_changes(rows, index) -> tuple[np.ndarray | None, str]:
+    """What `changed_since_build` answers from the rows `_changes_statement` returned.
+
+    Apart from the query so that a reader on a plain ``sqlite3`` connection (the
+    dashboard's) judges a file by the same rules as the server does.
+    """
     if not rows:
         return None, "no_log"
     logging_on, generation, head, pruned_through, cookie = rows[0][:5]
@@ -1026,15 +1038,24 @@ async def rows_read_exactly(db, index: VectorIndex, table: str, iso, changed=())
     ``changed`` is the fourth group (bug-514): the rows the change log says
     changed since the build (``changed_since_build``), read by id like the holes.
     """
+    rows = await db.execute_fetchall(*read_exactly_statement(index, table, iso, changed))
+    return int(rows[0][0])
+
+
+def read_exactly_statement(index, table: str, iso, changed=()) -> tuple[str, tuple]:
+    """The statement `rows_read_exactly` runs, and its parameters.
+
+    Apart from the call so that a reader on a plain ``sqlite3`` connection (the
+    dashboard's) counts with the same predicate.
+    """
     holes_ids = tuple(index.excluded_ids) + tuple(index.unembedded_ids) + tuple(int(i) for i in changed)
     holes = " OR id IN (SELECT value FROM json_each(?))" if holes_ids else ""
     holes_params = (json.dumps([int(i) for i in holes_ids]),) if holes_ids else ()
-    rows = await db.execute_fetchall(
+    return (
         f"SELECT COUNT(*) FROM {table}"
         f" WHERE (id > ?{holes}) AND embedding IS NOT NULL{iso.and_clause}",
         (index.watermark, *holes_params, *iso.params),
     )
-    return int(rows[0][0])
 
 
 async def _status(table: str) -> dict:

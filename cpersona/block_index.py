@@ -145,12 +145,14 @@ class BlockIndex:
 # --------------------------------------------------------------------------------------
 
 
+#: The block change log's clock: (logging, generation, head, pruned_through).
+CLOCK_STATEMENT = "SELECT logging, generation, head, pruned_through FROM block_log_clock WHERE id = 0"
+
+
 async def _clock(db) -> tuple[int, int, int, int] | None:
     """(logging, generation, head, pruned_through), or None before schema 19."""
     try:
-        rows = await db.execute_fetchall(
-            "SELECT logging, generation, head, pruned_through FROM block_log_clock WHERE id = 0"
-        )
+        rows = await db.execute_fetchall(CLOCK_STATEMENT)
     except sqlite3.OperationalError:
         # An operator tool opens the database without migrating it.
         return None
