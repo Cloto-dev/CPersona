@@ -28,11 +28,12 @@ the store's local service is found, or started when none runs, and the call goes
 to it over loopback on a proven connection. A terminal has none of the settings an
 MCP client gives its server, so the service is found or started with the settings
 the store's clients last ran it with, as ``cpersona import --write`` does
-(cpersona/importer/write.py). A store whose settings are not noted is refused, as
-the importer refuses it: no client has opened it through a local service yet (it
-is new, or its server serves HTTP), and a service started here would run on this
-terminal's settings, write with them, and refuse the store's own clients
-afterwards. With ``--remote`` the call goes instead to the server
+(cpersona/importer/write.py). Where no settings are noted for the store (no
+client has opened it through a local service yet, or its clients turn the notes
+off with ``CPERSONA_DASHBOARD_STORES=false``), a service that is running is used
+as it is, and none is started: one started here would run on this terminal's
+settings, write with them, and refuse the store's own clients afterwards. The
+command is then refused. With ``--remote`` the call goes instead to the server
 ``CPERSONA_REMOTE_URL`` names, with ``CPERSONA_AUTH_TOKEN``, over https only, as
 the stdio proxy sends (cpersona/proxy_stdio.py).
 
@@ -284,20 +285,23 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
                 holder["own"].end()
         return
     store = _store(environ)
-    try:
-        reader = client.reader_for(store, environ)
-    except known_stores.UnusableNote as e:
-        raise CommandError(str(e)) from None
-    if reader is None:
-        raise CommandError(_unnoted(store), NOT_RUN)
 
     def connect() -> tuple[str, str]:
         try:
-            # Found, or started, with the settings the store's clients ran its
-            # service with, which this terminal does not have.
-            found = reader.connect()
-        except service.ServiceError as e:
+            reader = client.reader_for(store, environ)
+            if reader is not None:
+                # Found, or started, with the settings the store's clients ran its
+                # service with, which this terminal does not have.
+                found = reader.connect()
+            elif os.path.exists(store):
+                # Not known here: the service that runs is used, and none is started.
+                found = service.ensure({**environ, "CPERSONA_DB_PATH": store}, any_settings=True, start=False)
+            else:
+                found = None  # nothing is looked for, or made, for a mistyped path
+        except (known_stores.UnusableNote, service.ServiceError) as e:
             raise CommandError(str(e)) from None
+        if found is None:
+            raise CommandError(_unnoted(store), NOT_RUN)
         return found.url, found.token
 
     sender = _Sender(connect, headers, local=True)
@@ -312,15 +316,17 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
 
 
 def _unnoted(store: str) -> str:
-    """Why a store whose settings are not noted is not reached."""
+    """Why a store whose settings are not noted, and whose service does not run, is not reached."""
     if not os.path.exists(store):
         # Most often a mistyped CPERSONA_DB_PATH: nothing is created for it.
         return f"there is no store at {store}. Check CPERSONA_DB_PATH; a store is created by the client that uses it."
     return (
-        f"the settings {store}'s local service runs with are not known here: no client has opened the store "
-        "through a local service yet (a server that serves HTTP does not note them). A service started from "
-        "this terminal would run on its settings and refuse the store's own clients afterwards. Open the "
-        "store once from the client that uses it, then run this again."
+        f"no local service this command can use is running for {store}, and the settings its clients run one with "
+        "are not known here: no client has opened the store through a local service yet (a server that serves "
+        "HTTP does not note them), or its clients set CPERSONA_DASHBOARD_STORES=false, which keeps them from "
+        "being noted. A service started from this terminal would run on its settings and refuse the store's own "
+        "clients afterwards. Open the store once from the client that uses it, then run this again; where "
+        "CPERSONA_DASHBOARD_STORES is false, run it while that client is open."
     )
 
 

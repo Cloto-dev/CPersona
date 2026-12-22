@@ -870,7 +870,8 @@ def ensure(
     connection: str | None = None,
     patient: bool = True,
     any_settings: bool = False,
-) -> Service:
+    start: bool = True,
+) -> Service | None:
     """Find the service for this client's store, starting one if none is running.
 
     Raises :class:`SettingsMismatch` when the running service has other settings,
@@ -882,6 +883,11 @@ def ensure(
     ``any_settings=True`` takes the running service whatever its settings: for a
     client that only reads what the store holds (the dashboard), which the
     settings do not change. A service it starts still gets ``environ``'s settings.
+
+    ``start=False`` only finds one, for a command that does not know the settings
+    to start it with, and returns None when there is none it can use. It stops
+    none either: a service of an earlier version, which is otherwise stopped to
+    start this version's, is used as it is, as nothing would take its place.
     """
     env = dict(os.environ if environ is None else environ)
     store = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
@@ -892,9 +898,12 @@ def ensure(
         key = service_key(store)
         settings = store_settings(env)
         with _locked(key), _legacy_locked(store):
-            _stop_legacy(key, store, patient)
-            running = _running(key, store, None if any_settings else settings, connection, patient)
-            return running if running is not None else _start(key, store, settings, env, connection)
+            if start:
+                _stop_legacy(key, store, patient)
+            running = _running(key, store, None if any_settings else settings, connection, patient, replace=start)
+            if running is not None or not start:
+                return running
+            return _start(key, store, settings, env, connection)
     except OSError as e:
         # An unwritable or missing directory, a record that cannot be written, or
         # a lock that was not granted in time: the relay reports these to its
@@ -905,10 +914,17 @@ def ensure(
 
 
 def _running(
-    key: str, store: str, settings: dict[str, str] | None, connection: str | None, patient: bool = True
+    key: str,
+    store: str,
+    settings: dict[str, str] | None,
+    connection: str | None,
+    patient: bool = True,
+    replace: bool = True,
 ) -> Service | None:
     """The running service for ``key``; None when no service is running for the store,
     so one may be started. ``settings`` None takes it whatever its settings.
+    ``replace=False`` stops no service of an earlier version: it returns the
+    running one, or None when that one cannot prove itself and so cannot be used.
 
     Raises :class:`ServiceError` when a service holds the store's liveness lock but
     cannot be used: none is started while it runs. Where it is about to end, or
@@ -941,6 +957,8 @@ def _running(
         raise _held_but_unreachable(key, store, f"it has no record ({path} is missing)")
     port, token, pid = info["port"], str(info.get("token", "")), info.get("pid")
     if not _proves(info):
+        if not replace:
+            return None
         # Recorded by the relay of an earlier version, whose service cannot prove
         # itself: replaced, as an older version's service is, without a probe.
         _replace(key, store, port, token, info.get("version"), REPLACE_WAIT_SECS if patient else 0.0, proven=False)
@@ -973,7 +991,7 @@ def _running(
         raise _held_but_unreachable(
             key, store, f"does not answer as this store's service on port {port}, the port its record names"
         )
-    if _older(seen.get("version")):
+    if replace and _older(seen.get("version")):
         # Replaced rather than joined, whatever its settings: the store has one
         # writer, and it is the newest version that is asked for it.
         _replace(key, store, port, token, seen.get("version"), REPLACE_WAIT_SECS if patient else 0.0)

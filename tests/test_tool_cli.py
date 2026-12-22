@@ -855,11 +855,32 @@ def test_a_store_whose_settings_are_not_noted_is_refused_and_nothing_is_started(
         assert tool_cli.call_tool(argv, env) == 2
         err = capsys.readouterr().err
         assert ("there is no store at" if noted == "no file" else "Open the store once from the client") in err
+        # The other reason nothing is noted, which opening the store again does not change.
+        assert ("CPERSONA_DASHBOARD_STORES=false" in err) is (noted != "no file")
     assert tool_cli.list_tools([], env) == 2
     # No service was started, and a mistyped path is left as nothing.
     assert service.known_services() == []
     if noted == "no file":
         assert not os.path.exists(os.path.dirname(store))
+        assert not os.path.exists(real["CPERSONA_SERVICE_DIR"])
+
+
+def test_a_store_whose_clients_turn_the_notes_off_is_reached_while_its_service_runs(real):
+    # CPERSONA_DASHBOARD_STORES=false notes no settings however often the client
+    # opens the store. The service that client runs is used as it is, whatever
+    # this terminal's settings; once it has stopped, none is started here.
+    running = service.ensure(real | {"CPERSONA_DASHBOARD_STORES": "false", "CPERSONA_MAX_MEMORIES": "7"})
+    terminal = real | {"CPERSONA_MAX_MEMORIES": "9"}
+    assert _text(_run(terminal, "store", "unnoted", "--agent_id", "a"))["result"] == "stored"
+    assert _text(_run(terminal, "list_memories", "--agent_id", "a"))["count"] == 1
+    assert [(row["key"], row["pid"]) for row in service.known_services()] == [(running.key, running.pid)]
+    assert '"settings"' not in _read(real["CPERSONA_DASHBOARD_STORES_PATH"])
+
+    service.stop()
+    refused = _run(terminal, "list_memories", "--agent_id", "a")
+    assert refused.returncode == 2 and refused.stdout == ""
+    assert "CPERSONA_DASHBOARD_STORES is false, run it while that client is open" in refused.stderr
+    assert service.known_services() == []
 
 
 def test_the_command_does_not_load_the_server(real):
