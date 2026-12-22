@@ -56,7 +56,9 @@ The settings that describe one connection may differ between clients:
 ```sh
 cpersona service list          # the services recorded on this machine, without their tokens
 cpersona service stop          # ask every recorded service to stop
-cpersona service stop KEY      # ask one service to stop
+cpersona service stop KEY      # ask one service to stop; a store's path works too
+cpersona service hold STORE    # stop it and keep it stopped
+cpersona service start STORE   # start it again; a key from the list works too
 ```
 
 A service also stops by itself when nothing has used it for
@@ -69,6 +71,23 @@ A stopped service is started again by the next request of any client of its
 store. The relay sends that request again only when nothing had run, so nothing
 runs twice. State held in memory, such as a no-persist pause, does not survive
 the restart, and the client is told when it was lost.
+
+`cpersona service hold` stops a store's service and keeps it stopped, whether or
+not it was running: until `cpersona service start` starts it again, every request
+of its clients is answered with an error saying the user stopped CPersona for
+that store, and nothing is read or saved. The dashboard and
+`cpersona import --write` are refused the same way when they would go through
+the service. `cpersona service list` marks each store kept stopped
+with `"held": true`, and lists it even when no service of it is recorded.
+`cpersona service stop` does not lift the hold. Without a name, `hold` keeps
+every running store stopped and `start` starts every store kept stopped.
+
+`cpersona service start` starts the service with the settings the store's last
+service ran with, as the dashboard does, so the AI apps that use the store are
+not refused. When none are noted, it uses its own environment if
+`CPERSONA_DB_PATH` there names the same store; otherwise it lifts the hold
+without starting the service, and the first AI app that uses the store starts
+it.
 
 ## Updating CPersona
 
@@ -85,6 +104,14 @@ client of a store past 2.7.0a1.
 To go back to 2.6, run `cpersona service stop` first, so that no 2.7 service is
 left writing the store beside the 2.6 servers.
 
+A store is kept stopped only by the versions that know `cpersona service hold`,
+which 2.7.0b1 does not. An AI app still on 2.7.0b1 starts a held store's service
+on its next request; clients of later versions then neither use nor stop that
+service, so the store still has one writer, and `cpersona service list` shows the
+store running and held. An AI app that was open before an update keeps the
+version it started with until it is restarted. Update every client of a store
+before relying on the hold.
+
 ## Files
 
 The services are recorded in `~/.cpersona/services/` (`CPERSONA_SERVICE_DIR`
@@ -96,6 +123,7 @@ moves it), which only the owner can read:
 | `<key>.lock` | held while a client finds or starts the service |
 | `<key>.alive` | held by the service for as long as it runs |
 | `<key>.log` | the service's output, started afresh when it passes 5 MiB at a start |
+| `<key>.hold` | there while the store is kept stopped (`cpersona service hold`), with the store's path |
 
 The key is a hash of the store's path as the file is spelled. When a service
 fails to start, or a client cannot reach it, the error names the log to read.
