@@ -126,6 +126,10 @@ CONNECTION_SETTINGS = frozenset(
         # Which tools the client is shown (cpersona/tool_surface.py): a view of
         # the store, so clients of one service may differ in it.
         "CPERSONA_TOOL_SURFACE",
+        # The agent a client calls as by default (the agent plugin's hooks and
+        # `cpersona <tool>` read it, the server never does). A terminal or a host
+        # that sets it is one client among others that do not.
+        "CPERSONA_AGENT_ID",
     }
 )
 SETTING_PREFIXES = ("CPERSONA_", "EMBEDDING_")

@@ -48,8 +48,8 @@ running service so that the next client starts one with its own
 
 The settings that describe one connection may differ between clients:
 `CPERSONA_TRANSPORT`, `CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`,
-`CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT` and
-`CPERSONA_SERVICE_DIR`.
+`CPERSONA_PROXY_MAX_INFLIGHT`, `CPERSONA_HTTP_HOST`, `CPERSONA_HTTP_PORT`,
+`CPERSONA_SERVICE_DIR` and `CPERSONA_AGENT_ID`.
 
 ## Listing and stopping services
 

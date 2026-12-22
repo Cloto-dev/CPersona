@@ -578,6 +578,20 @@ def test_the_command_against_a_real_service(real):
     assert _text(_run(real, "list_memories", "--agent_id", "a"))["count"] == 0
 
 
+def test_the_default_agent_id_is_not_a_setting_of_the_store():
+    # A terminal that sets it, as the command reads it, would otherwise start the
+    # store's service with it and have every client that does not set it refused.
+    env = {"CPERSONA_DB_PATH": "/a.db", "CPERSONA_AGENT_ID": "a", "CPERSONA_MAX_MEMORIES": "5"}
+    assert set(service.store_settings(env)) == {"CPERSONA_DB_PATH", "CPERSONA_MAX_MEMORIES"}
+
+
+def test_a_first_command_with_an_agent_id_set_leaves_the_service_to_every_client(real):
+    _text(_run(real, "store", "first", "--agent_id", "a", CPERSONA_AGENT_ID="a"))
+    # The relay of a client that does not set it finds that service, not a refusal.
+    without = {k: v for k, v in real.items() if k != "CPERSONA_AGENT_ID"}
+    service.ensure(without)
+
+
 def test_a_terminal_without_the_store_s_settings_uses_the_service_its_clients_ran(real):
     # The first command started the service with these settings, and it noted them.
     _text(_run(real, "store", "noted", "--agent_id", "a"))
