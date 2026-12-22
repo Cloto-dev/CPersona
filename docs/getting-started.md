@@ -427,8 +427,9 @@ Three things account for most setup problems:
   Windows, write the path as `C:/Users/you/.claude/cpersona.db`.
 - **A store comes back `embedded: false`, or recall carries an `advisory`?**
   The entry points at an embedding server that is not answering: start the one
-  from step 2. If CPersona runs it, it is starting, or `advisory` says why it
-  cannot. To run without one on purpose, see
+  from step 2. If CPersona runs it, it is starting or cannot start, and the
+  `advisory` says why it cannot, from the second recall on at the latest. To run
+  without one on purpose, see
   [Running without an embedding server](#running-without-an-embedding-server).
 - `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` are the generic aliases of
   `CPERSONA_EMBEDDING_MODE` / `CPERSONA_EMBEDDING_URL`. The prefixed form wins

@@ -530,6 +530,32 @@ async def test_a_recall_is_not_told_to_wait_for_a_service_that_hangs(home, clien
     assert len(home.log("start")) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tried_again", [False, True])
+async def test_a_failed_start_is_in_the_state_at_once_and_in_the_second_recall(home, client, db, tried_again):
+    # docs/embedding-server.md tells a reader which of the two knows first. A recall
+    # reports a failure from the second failed request on, whichever server failed it, so
+    # the first recall made after the failure ranks by keyword and says nothing.
+    said = "cannot start: onnxruntime is not installed"
+    home.behave(says=said)
+    client.finder.seek()  # as the memory service does when it starts
+    looks_ended()
+    told = []
+    for _ in range(3):
+        if tried_again:
+            client.finder._retry_at = 0.0
+        found = await memory_handlers.do_recall("a", "kettle", 5)
+        state = embedding_service.state()
+        assert state["state"] == "failed" and said in state["reason"]
+        told.append(found.get("advisory"))
+        looks_ended()
+    first, *later = told
+    assert first is None
+    assert [a["severity"] for a in later] == ["fault", "fault"]
+    assert all(said in a["evidence"] and said in a["runbook"] for a in later)
+    assert len(home.log("start")) == (4 if tried_again else 1)
+
+
 # ---- Who is told the token and the text
 
 

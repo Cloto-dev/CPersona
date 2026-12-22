@@ -652,7 +652,8 @@ and the backfill for rows written while the backend was down.
 - **Vector search disabled** — the embedding server is not reachable. Confirm it
   is running at the configured URL and that the mode is `http`. With neither
   configured, CPersona starts its local embedding service itself, and the
-  `advisory` says why it cannot; do not start one by hand.
+  `advisory` says why it cannot, from the second recall on at the latest; do not
+  start one by hand.
 - **Nothing recalls after moving machines** — the database moved and the
   embedding server did not, or the embedding model/dimension changed. CPersona
   recalibrates on a dimension change; otherwise run `calibrate_threshold`.
