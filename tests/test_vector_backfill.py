@@ -29,6 +29,7 @@ import pytest
 
 from cpersona import (
     admin_handlers,
+    blocks,
     checks,
     config,
     database,
@@ -888,6 +889,27 @@ async def test_a_report_only_health_check_fills_nothing_and_queues_nothing(monke
         assert await store.sweeps() == []
         assert client.sent(_texts(3)) == []
         assert [await _vector("memories", i) for i in ids] == [None, None, None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fix", "checks", "held"),
+    [(True, None, True), (True, ["null_embedding"], True), (True, ["fts_integrity"], False), (False, None, False)],
+)
+async def test_a_health_check_holds_the_sweep_off_only_while_it_fills_vectors(monkeypatch, fix, checks, held):
+    holds, repairing = [], vector_backfill.repairing
+
+    def noted():
+        holds.append(1)
+        return repairing()
+
+    monkeypatch.setattr(vector_backfill, "repairing", noted)
+    async with _Store():
+        _install(monkeypatch)
+        assert (await memory_handlers.do_store(AGENT, {"content": "a record with its vector"}))["embedded"] is True
+        report = await maintenance_handlers.do_check_health(fix=fix, checks=checks)
+        assert "null_embedding" not in {i["check"] for i in report["issues"]}, "nothing lacks a vector here"
+    assert bool(holds) is held
 
 
 @pytest.mark.asyncio
@@ -2216,6 +2238,23 @@ async def test_a_store_or_an_archive_that_fell_back_queues_one_sweep(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_write_that_got_its_vector_queues_nothing_for_the_records_that_have_none(monkeypatch):
+    """A write asks for a sweep on its own record's account only. Records without a
+    vector are there throughout, so a write that asked anyway would queue one."""
+    async with _Store() as store:
+        await _seed("mem", ["a memory without a vector"])
+        await _seed("ep", ["an episode without a vector"])
+        _install(monkeypatch)
+        stored = await memory_handlers.do_store(AGENT, {"content": "stored while up"})
+        assert stored["embedded"] is True
+        assert store.queued_by == []
+        assert (await memory_handlers.do_archive_episode(AGENT, [], summary="archived while up"))["ok"]
+        assert store.queued_by == []
+        assert (await admin_handlers.do_update_memory(stored["id"], "edited while up", AGENT))["ok"]
+        assert store.queued_by == []
+
+
+@pytest.mark.asyncio
 async def test_an_edit_that_fell_back_behind_the_cursor_is_filled_by_another_round(monkeypatch):
     monkeypatch.setattr(vector_backfill, "RECORD_CAP", 2)
     async with _Store() as store:
@@ -2601,6 +2640,27 @@ async def test_a_write_that_falls_back_before_the_queue_gives_the_sweep_up_is_st
 
 
 @pytest.mark.asyncio
+async def test_another_task_the_queue_gives_up_on_queues_no_sweep(monkeypatch):
+    """The round a caller asked for is the sweep's to make once its own row is gone."""
+    monkeypatch.setattr(tasks, "TASK_RETRY_DELAY", 0)
+    failures = []
+
+    async def fails(_payload):
+        failures.append(1)
+        raise RuntimeError("the blocks could not be built")
+
+    monkeypatch.setattr(blocks, "build_blocks", fails)
+    async with _Store() as store:
+        await _seed("mem", ["a record without a vector"])
+        _install(monkeypatch)
+        monkeypatch.setattr(vector_backfill, "_rescan_wanted", True)
+        await store.queue.enqueue(blocks.TASK_TYPE, "", {})
+        await store.drain()
+        assert len(failures) == tasks.TASK_MAX_RETRIES
+        assert store.queued_by == []
+
+
+@pytest.mark.asyncio
 async def test_a_pause_does_not_drop_the_sweep(monkeypatch):
     async with _Store() as store:
         ids = await _seed("mem", _texts(2))
@@ -2609,6 +2669,17 @@ async def test_a_pause_does_not_drop_the_sweep(monkeypatch):
         session.pause_for(session.TRANSPORT_KEY, False, 600)
         await store.drain()
         assert all([await _vector("memories", i) for i in ids])
+
+
+@pytest.mark.asyncio
+async def test_a_task_no_version_here_knows_is_discarded_and_not_run_as_a_sweep(monkeypatch):
+    async with _Store() as store:
+        ids = await _seed("mem", _texts(2))
+        _install(monkeypatch)
+        for unknown in ("a later version's task", "one more, of another version"):
+            await store.queue.enqueue(unknown, "", vector_backfill._payload("mem", 0))
+        await store.drain()
+        assert [await _vector("memories", i) for i in ids] == [None, None]
 
 
 @pytest.mark.asyncio

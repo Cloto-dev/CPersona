@@ -455,7 +455,9 @@ jobs:
     # mutation-equivalents.yml judges them once a day instead. A change to a file
     # every mutation depends on (pyproject, uv.lock, a test helper) or to the
     # harness itself runs them all here too, and every run still counts the
-    # anchors of the whole catalog. On the last 40 merges the scope would have run
+    # anchors of the whole catalog. That case is the longest: a shard that holds an
+    # equivalent mutant adds two whole-suite runs, about 14 minutes on a runner, to
+    # the 17 minutes its other mutants take. On the last 40 merges the scope would have run
     # a median of 144 mutations of about 1,300; the cost is that a mutation of an
     # untouched file that a change broke goes red on master, not on the PR.
     if: github.event_name != 'schedule'  # locked/pinned — see lint
@@ -468,10 +470,10 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     # Each mutant runs its own test files first and falls back to the full suite
-    # only when they stay green. The ceiling stays at 30 minutes for the case
-    # where every `tests` list goes stale and every mutant falls back; each test
-    # remains bounded by its 60s timeout.
-    timeout-minutes: 30
+    # only when they stay green. The ceiling leaves room for the longest case above,
+    # which ran past 30 minutes, and ends a run in which every `tests` list went stale
+    # and every mutant falls back; each test remains bounded by its 60s timeout.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
