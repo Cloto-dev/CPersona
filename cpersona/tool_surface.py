@@ -69,16 +69,16 @@ _records: dict[str, dict] = {}
 _read_as: dict[str, tuple | None] = {}
 _UNREAD = ("unread",)
 
-# The list each connection of the local service was shown first, by the name its
-# relay gives it. Bounded, because connections come and go for as long as the
+# The list each connection of the local service was shown first and what decided
+# it (`decision`), by the name its relay gives it. Bounded, because connections come and go for as long as the
 # service runs; at the bound the one that asked least recently is forgotten, and a
 # client still connected under that name is decided again the next time it asks.
-_shown: dict[str, str] = {}
+_shown: dict[str, tuple[str, str]] = {}
 MAX_CONNECTIONS = 256
 
-# What the store decided, as this process first read it, for the requests it
-# cannot tell one connection from another by: an HTTP server's, which keeps no
-# session, and a stdio server's, whose one session is the process.
+# What the store decided, as this process first read it, for the requests that name
+# no connection: an HTTP server's, which keeps no session, and one made to the
+# local service without a relay's header.
 _unnamed: tuple[str, str] | None = None
 
 # How the server reads the header of the request being answered; "" outside one.
@@ -358,20 +358,31 @@ def surface() -> str:
 def shown_to(connection: str | None) -> str:
     """The list ``tools/list`` shows this connection: the one it was shown first.
 
-    A connection has a name only on the local service, whose relays give one. An
-    HTTP server keeps no session, and a stdio server's one session is the process,
-    so where there is no name the store decides as it did the first time this
-    process asked: the owner's choice reaches those at the server's next start.
+    A connection has a name only on the local service, whose relays give one; an
+    HTTP server keeps no session. Where there is no name the store decides as it
+    did the first time this process asked: the owner's choice reaches those at the
+    server's next start.
     """
     if not connection:
         return decision(named=False)[0]
     shown = _shown.pop(connection, None)
     if shown is None:
-        shown = surface()
+        shown = decision()
         if len(_shown) >= MAX_CONNECTIONS:
             del _shown[next(iter(_shown))]
     _shown[connection] = shown  # last, as the one that asked most recently
-    return shown
+    return shown[0]
+
+
+def _seen_by(connection: str | None) -> tuple[str, str]:
+    """The list this connection has and what decided it, as `shown_to` answered it.
+
+    One that has not asked, or that was forgotten, is answered as if it asked now,
+    and nothing is kept for it: it has been shown no list here.
+    """
+    if not connection:
+        return decision(named=False)
+    return _shown.get(connection) or decision()
 
 
 def described(asked: str = "", *, named: bool = True) -> dict:
@@ -392,16 +403,19 @@ def _told_at(record: dict) -> datetime | None:
     return told if told.tzinfo is not None else None
 
 
-def notice(now: datetime | None = None) -> dict | None:
+def notice(now: datetime | None = None, *, connection: str | None = None) -> dict | None:
     """The `suggestion` for a store shown the full list because nobody chose, or None.
 
     Once in `NOTICE_EVERY` per store, whichever session's recall comes first.
     Nothing is said to a connection, a server or a store whose owner chose,
-    either way: `full` is how the owner answers this.
+    either way: `full` is how the owner answers this. ``connection`` is the name
+    `shown_to` was given. What it was shown is what counts, not what the record
+    says now: one that has the default list is not told it has the full one, and
+    does not spend the day's one notice.
     """
-    if chosen() or store_kind() != EXISTING:
-        return None
     if store_choice():
+        return None
+    if _seen_by(connection) != (FULL, BY_STORE_AGE):
         return None
     record = _record() or {"store": EXISTING}
     now = now or datetime.now(timezone.utc)

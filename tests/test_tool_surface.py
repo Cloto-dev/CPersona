@@ -748,6 +748,62 @@ def test_nothing_is_said_about_a_store_whose_owner_chose(unset, own):
     assert tool_surface.notice(_NOON) is not None
 
 
+def test_a_connection_that_has_the_default_list_is_not_told_it_has_the_full_one(unset):
+    """The notice is about the list the connection was shown, not the one the record would decide now."""
+    _in_use(unset)
+    tool_surface.choose("default")
+    # A server whose connections have no name, and a named connection of the local service.
+    assert tool_surface.shown_to(None) == tool_surface.shown_to("aaaa1111aaaa1111") == "default"
+    tool_surface.choose(None)
+    assert tool_surface.notice(_NOON) is None
+    assert tool_surface.notice(_NOON, connection="aaaa1111aaaa1111") is None
+    # The store's one notice of the day was not spent on them.
+    assert _record_on_disk() == {"store": "existing"}
+    # Connections that come after are shown the full list and told so.
+    assert tool_surface.shown_to("bbbb2222bbbb2222") == "full"
+    assert tool_surface.notice(_NOON, connection="bbbb2222bbbb2222")["surface"] == "full"
+    assert _record_on_disk() == {"store": "existing", "told_at": _NOON.isoformat()}
+
+
+@pytest.mark.parametrize("own", ["full", "default"])
+@pytest.mark.parametrize("connection", [None, "aaaa1111aaaa1111"])
+def test_nothing_is_said_to_a_connection_shown_the_full_list_before_the_owner_chose(unset, own, connection):
+    _in_use(unset)
+    assert tool_surface.shown_to(connection) == "full"
+    tool_surface.choose(own)
+    assert tool_surface.notice(_NOON, connection=connection) is None
+    assert "told_at" not in _record_on_disk()
+
+
+def test_a_connection_that_has_not_asked_for_the_list_is_told_and_nothing_is_kept_for_it(unset):
+    _in_use(unset)
+    assert tool_surface.notice(_NOON, connection="aaaa1111aaaa1111") is not None
+    assert tool_surface._shown == {}
+    tool_surface.choose("default")
+    assert tool_surface.shown_to("aaaa1111aaaa1111") == "default"
+
+
+@pytest.mark.asyncio
+async def test_a_recall_asks_for_the_notice_of_its_own_connection(unset):
+    from cpersona import session
+
+    _in_use(unset)
+    tool_surface.choose("default")
+    assert tool_surface.shown_to("aaaa1111aaaa1111") == "default"
+    tool_surface.choose(None)
+    assert tool_surface.shown_to(None) == "full"
+
+    async def recalled_by(name):
+        token = session.CONNECTION.set(name)
+        try:
+            return await memory_handlers.do_recall(AGENT, "anything at all", 5)
+        finally:
+            session.CONNECTION.reset(token)
+
+    assert "suggestion" not in await recalled_by("aaaa1111aaaa1111")
+    assert (await recalled_by(None))["suggestion"]["kind"] == "tool_surface"
+
+
 def test_a_choice_another_process_wrote_is_read_by_a_running_one(unset):
     _in_use(unset)
     assert tool_surface.surface() == "full"
@@ -944,7 +1000,7 @@ async def test_a_connection_keeps_the_list_it_was_shown_first(unset):
 
 @pytest.mark.asyncio
 async def test_a_server_whose_connections_have_no_name_keeps_the_list_it_decided_first(unset, monkeypatch):
-    """An HTTP server keeps no session and a stdio server's one session is the process."""
+    """An HTTP server keeps no session, so it cannot tell a new connection from one that has a list."""
     _in_use(unset)
     async with create_connected_server_and_client_session(server.registry.server) as connected:
         before = set(await _listed(connected))

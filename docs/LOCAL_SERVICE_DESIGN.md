@@ -478,17 +478,20 @@ setting the variable in every client's entry.
   `local` caller is narrowed to its grants, it is refused (`403`). A body that
   says anything else changes nothing (`400`). An HTTP server's list is its
   operator's setting, so there the route only reads (`405`). A store with a
-  choice is not given the daily notice that it can switch. Each choice written
-  leaves one line in the server's log, with the choice it replaced.
+  choice is not given the daily notice that it can switch, and neither is a
+  connection that was shown the default list before the choice was cleared. Each
+  choice written leaves one line in the server's log, with the choice it
+  replaced.
 - **It reaches the next connection**: the server declares no `listChanged` and
   sends no notice of a change, so a client reads the list when it connects, and
   a connection the service has named keeps the list it was shown first. A
   client connected when the choice is made keeps its tools until it reconnects.
   The service remembers the 256 connections that asked most recently; one it
-  has forgotten is decided again when it next asks. A server whose connections
-  have no name -- an HTTP server, which keeps no session, or a stdio server,
-  whose one session is the process -- keeps what the store decided the first
-  time it asked, and takes a new choice at its next start.
+  has forgotten is decided again when it next asks. Connections with no name --
+  an HTTP server's, which keeps no session, and one made to the local service
+  without the `X-CPersona-Connection` header a relay sends -- are shown what the
+  store decided the first time the server asked, and get a new choice at the
+  server's next start.
 - **Where it is kept**: in `<store>.tool-surface.json` beside the store, with
   whether the store is new and when it was last told, owner-only and replaced
   whole. It is read, changed and written under `<store>.tool-surface.json.lock`,

@@ -43,7 +43,8 @@ tools by name and a client cannot call a tool its list does not show. A store on
 variable or chooses a list for the store. A client can set it in the environment
 of its own MCP entry, and the relay carries it to the server, so two clients of
 one store can see different lists. A client reads the list when it connects, so a
-change reaches the next connection.
+change reaches the next connection; an HTTP server takes a new choice for the
+store at its next start.
 
 ## Everyday memory
 

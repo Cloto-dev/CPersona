@@ -3785,7 +3785,7 @@ async def _do_recall(
         # One field, so one thing to relay at a time: a store shown the full tool
         # list because nobody chose says so on a recall that has nothing else to
         # suggest, and keeps its turn for the next one otherwise.
-        suggestion = tool_surface.notice()
+        suggestion = tool_surface.notice(connection=session.CONNECTION.get())
     if suggestion is not None:
         result["suggestion"] = suggestion
     return result
