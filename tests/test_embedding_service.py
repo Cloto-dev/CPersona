@@ -57,7 +57,9 @@ class Home:
         resident.write_record(embedding_model.record_path(), embedding_model._agreement())
 
     def behave(self, **how) -> None:
-        (self.dir / "fake.json").write_text(json.dumps({"digests": DIGESTS, **how}))
+        # In one step: a service may be reading it.
+        (self.dir / "fake.new").write_text(json.dumps({"digests": DIGESTS, **how}))
+        os.replace(self.dir / "fake.new", self.dir / "fake.json")
 
     def log(self, event: str | None = None) -> list[dict]:
         path = self.dir / "fake.log"
@@ -73,7 +75,7 @@ class Home:
 
     def kill(self, how=signal.SIGTERM) -> None:
         """End the services this test started, and wait for them to be gone."""
-        for child in self.children:
+        for child in list(self.children):  # not the one a client starts in its place meanwhile
             child.proc.send_signal(how)  # nothing once it has been reaped
             child.proc.wait(15)
 

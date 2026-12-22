@@ -296,12 +296,13 @@ class ResidentTransport(httpx.AsyncBaseTransport):
         raise httpx.ConnectError(self.finder.why(), request=request)
 
     async def _connected(self, to: Endpoint) -> service_proof.AsyncProvingTransport:
-        if self._to != to:
-            before = self._connections
-            self._to, self._connections = to, service_proof.AsyncProvingTransport(to.token)
-            if before is not None:
-                await before.aclose()
-        return self._connections
+        if self._to == to:
+            return self._connections
+        before, connections = self._connections, service_proof.AsyncProvingTransport(to.token)
+        self._to, self._connections = to, connections
+        if before is not None:
+            await before.aclose()
+        return connections  # not self._connections: another request may have changed it meanwhile
 
     async def aclose(self) -> None:
         self.finder.close()
