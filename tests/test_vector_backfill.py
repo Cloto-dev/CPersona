@@ -20,6 +20,7 @@ import os
 import tempfile
 import time
 
+import httpx
 import pytest
 
 from cpersona import (
@@ -36,7 +37,7 @@ from cpersona import (
     vector,
     vector_backfill,
 )
-from cpersona._vendored_mcp_common.embedding_client import EmbedOutcome
+from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient, EmbedOutcome
 from tests.conftest import FakeEmbeddingClient, fake_embed_one
 
 AGENT = "agent.vectors"
@@ -678,7 +679,9 @@ async def test_an_absent_backend_parks_the_sweep_and_a_recall_that_reaches_it_re
         await store.queue.enqueue("update_profile", AGENT, "the profile written behind the sweep")
         await store.drain()
 
-        assert len(client.requests) == vector_backfill.MAX_CONSECUTIVE_FAILURES
+        # The request of several texts, then its first two texts alone and a text no
+        # backend refuses.
+        assert [len(request) for request in client.requests] == [4, 1, 1, len(vector_backfill._PROBE)]
         assert await store.sweeps() == [], "the sweep's task was kept or retried"
         assert (await admin_handlers.do_get_profile(AGENT))["profile"] == "the profile written behind the sweep"
         state = (await vector_backfill.state())["backfill"]
@@ -717,7 +720,7 @@ async def test_a_backend_that_stops_answering_mid_run_parks_the_sweep_where_the_
         monkeypatch.setattr(client, "embed_with_outcome", answer_once_then_go_away)
         await vector_backfill.queue_vector_backfill("startup")
         await store.drain()
-        assert len(client.requests) == 1 + vector_backfill.MAX_CONSECUTIVE_FAILURES
+        assert len(client.requests) == 1 + 1 + vector_backfill.MAX_CONSECUTIVE_FAILURES
         state = (await vector_backfill.state())["backfill"]
         assert (state["state"], state["done"], state["failed"]) == ("paused_backend", 4, 0)
         assert state["cursor"] == {"kind": "mem", "after_id": ids[3]}
@@ -820,6 +823,80 @@ async def test_a_record_the_backend_refuses_takes_no_other_record_of_its_request
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refused",
+    [
+        pytest.param({0, 1}, id="side by side, first"),
+        pytest.param({5, 6}, id="side by side, inside a request"),
+        pytest.param({3, 4}, id="across two requests"),
+        pytest.param({3, 4, 5, 6, 7}, id="five in a row"),
+        pytest.param({0, 1, 2, 3, 4, 5, 6, 7, 8}, id="nine in a row, first"),
+    ],
+)
+async def test_records_the_backend_refuses_side_by_side_hold_back_no_other(monkeypatch, refused):
+    async with _Store() as store:
+        texts = _texts(14)
+        ids = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        client.always_fail.update(texts[i] for i in refused)
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        filled = {n for n, i in enumerate(ids) if await _vector("memories", i) is not None}
+        assert filled == set(range(14)) - refused, "a record the backend answers for was left without its vector"
+        assert vector_backfill.progress.done_written == 14 - len(refused)
+        assert await store.sweeps() == []
+
+
+@pytest.mark.asyncio
+async def test_what_tells_a_refused_record_from_an_absent_backend_is_asked_of_the_backend(monkeypatch):
+    """With the real client, which answers a repeated request of one text from its
+    cache: an answer it kept from before the backend went away says nothing."""
+    async with _Store() as store:
+        texts = _texts(14)
+        ids = await _seed("mem", texts)
+        refused = set(texts[:4])
+        away = False
+
+        def service(request):
+            nonlocal away
+            if request.method != "POST":
+                return httpx.Response(404)
+            asked = json.loads(request.content)["texts"]
+            if away or refused.intersection(asked):
+                return httpx.Response(400)
+            away = texts[4] in asked  # fills the records after the refused ones, then goes away
+            return httpx.Response(200, json={"embeddings": [fake_embed_one(text) for text in asked]})
+
+        client = EmbeddingClient(mode="http", http_url="http://embedding.invalid/embed")
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(service))
+        monkeypatch.setattr(vector, "_embedding_client", client)
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        assert [await _vector("memories", i) is not None for i in ids] == [False] * 4 + [True] * 4 + [False] * 6
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["cursor"]) == ("paused_backend", {"kind": "mem", "after_id": ids[7]})
+        assert state["failed"] == 4, "the records behind the absent backend were passed over as refused"
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_a_bound_stops_after_one_failed_request_waits_for_the_backend(monkeypatch):
+    """A slow failure can use up a run's clock before its texts go again one by one: a
+    continuation from the same place would send the same request at once, and again."""
+    monkeypatch.setattr(vector_backfill, "REQUEST_CAP", 1)
+    async with _Store() as store:
+        await _seed("mem", _texts(4))
+        client = _install(monkeypatch)
+        client.down = True
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.run_next()
+        assert [len(request) for request in client.requests] == [4]
+        assert await store.sweeps() == []
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["cursor"]) == ("paused_backend", {"kind": "mem", "after_id": 0})
+
+
+@pytest.mark.asyncio
 async def test_a_record_the_backend_refuses_stops_the_back_off_once_every_wait_has_passed(monkeypatch):
     """A request that fails at the end of the records is also what a record the
     backend refuses looks like: asked through each wait once, then left to a recall."""
@@ -847,6 +924,71 @@ async def test_a_record_the_backend_refuses_stops_the_back_off_once_every_wait_h
         assert (state["state"], state["remaining"]) == ("idle", 1)
 
 
+async def _a_refused_record_uses_up_the_back_off(store, client, text):
+    """Park the sweep on one refused record until it waits for a recall."""
+    client.always_fail.add(text)
+    await vector_backfill.queue_vector_backfill("startup")
+    for _ in range(len(vector_backfill.BACKOFF_SECS) + 2):
+        await store.drain()
+        await _settle()
+    assert (await vector_backfill.state())["backfill"]["state"] == "paused_backend"
+    assert len(client.sent([text])) == 1 + len(vector_backfill.BACKOFF_SECS)
+
+
+async def _recall(text="a query that reaches the backend"):
+    async with database.connection() as db:
+        await vector._search_vector(db, AGENT, text, 5)
+    await _settle()
+
+
+@pytest.mark.asyncio
+async def test_a_new_sweep_starts_the_back_off_from_its_first_wait(monkeypatch):
+    """The waits one sweep used up are not taken from the next one: a store that falls
+    back in a short outage is asked about again without a recall."""
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.01, 0.01))
+    async with _Store() as store:
+        texts = ["a record the backend refuses"]
+        (refused,) = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        await _a_refused_record_uses_up_the_back_off(store, client, texts[0])
+        await _recall()
+        await store.drain()
+        assert (await vector_backfill.state())["backfill"]["state"] == "idle"
+        assert (await admin_handlers.do_delete_memory(refused, AGENT))["ok"]
+
+        client.down = True
+        stored = await memory_handlers.do_store(AGENT, {"content": "stored in a short outage"})
+        assert stored["embedded"] is False
+        await store.drain()
+        client.down = False
+        await _settle()  # the back-off; nobody recalls
+        await store.drain()
+        assert await _vector("memories", stored["id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_another_round_starts_the_back_off_from_its_first_wait(monkeypatch):
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.01, 0.01))
+    async with _Store() as store:
+        texts = ["a record the backend refuses"]
+        await _seed("mem", texts)
+        client = _install(monkeypatch)
+        await _a_refused_record_uses_up_the_back_off(store, client, texts[0])
+
+        client.down = True
+        stored = await memory_handlers.do_store(AGENT, {"content": "stored in a short outage"})
+        assert stored["embedded"] is False
+        client.down = False
+        await _recall()
+        client.down = True  # away again before the run the recall woke
+        await store.drain()
+        assert await _vector("memories", stored["id"]) is None
+        client.down = False
+        await _settle()  # the back-off; nobody recalls
+        await store.drain()
+        assert await _vector("memories", stored["id"]) is not None
+
+
 @pytest.mark.asyncio
 async def test_a_backend_that_fails_request_after_request_is_asked_again_after_every_wait(monkeypatch):
     monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.01,))
@@ -858,7 +1000,7 @@ async def test_a_backend_that_fails_request_after_request_is_asked_again_after_e
         for _ in range(3):
             await store.drain()
             await _settle()  # the back-off
-        assert len(client.requests) == 3 * vector_backfill.MAX_CONSECUTIVE_FAILURES
+        assert len(client.requests) == 3 * (1 + vector_backfill.MAX_CONSECUTIVE_FAILURES)
         assert [p["trigger"] for p in await store.sweeps()] == ["retry"]
 
 
