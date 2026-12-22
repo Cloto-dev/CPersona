@@ -875,6 +875,33 @@ async def test_records_the_backend_refuses_side_by_side_hold_back_no_other(monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "goes_away, sizes",
+    [
+        # The four, the refused two alone and the question; the second again, which failed
+        # behind the first, and the rest. Then the second round, one text to a request.
+        pytest.param(False, [4, 1, 1, 2, 1, 1, 1, 4, 4] + [1, 1, 2, 1, 2], id="answers the rest"),
+        # The count starts again after an answer: the outage takes no more requests than one
+        # that nothing was refused before.
+        pytest.param(True, [4, 1, 1, 2, 1, 1, 1, 4] + [4, 1, 1, 2], id="goes away later"),
+    ],
+)
+async def test_an_answer_after_refused_records_starts_the_count_of_failures_again(monkeypatch, goes_away, sizes):
+    async with _Store() as store:
+        texts = _texts(40 if goes_away else 12)
+        ids = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        client.always_fail.update(texts[:2])
+        client.takes_down = lambda request: goes_away and texts[8] in request
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        assert [len(request) for request in client.requests] == sizes
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["failed"]) == ("paused_backend" if goes_away else "idle", 2)
+        assert state["cursor"] == ({"kind": "mem", "after_id": ids[7]} if goes_away else None)
+
+
+@pytest.mark.asyncio
 async def test_what_tells_a_refused_record_from_an_absent_backend_is_asked_of_the_backend(monkeypatch):
     """With the real client, which answers a repeated request of one text from its
     cache: an answer it kept from before the backend went away says nothing."""
