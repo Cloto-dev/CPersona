@@ -672,10 +672,11 @@ async def test_a_reason_is_of_this_start_and_not_of_an_earlier_one(home, client)
     assert "earlier" not in client.finder.state()[1]
 
 
-def test_a_start_that_ends_without_a_word_is_not_given_an_earlier_reason(home, monkeypatch):
+@pytest.mark.parametrize("room", [0, 1000], ids=["a log as long as one is kept", "a shorter one"])
+def test_a_start_that_ends_without_a_word_is_not_given_an_earlier_reason(home, monkeypatch, room):
     log = home.dir / "service.log"
     log.write_text("x ERROR: of an earlier start\n")
-    monkeypatch.setattr(service, "LOG_MAX_BYTES", log.stat().st_size)  # as long as a log is kept
+    monkeypatch.setattr(service, "LOG_MAX_BYTES", log.stat().st_size + room)
     monkeypatch.setattr(embedding_service, "_argv", lambda: [sys.executable, "-c", "raise SystemExit(1)"])
     started = embedding_service._start()
     wait_until(lambda: not started.alive(), "it to end")
