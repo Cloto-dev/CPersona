@@ -165,7 +165,12 @@ def _install(monkeypatch) -> _Client:
 
 
 async def _settle():
-    """Let a resume the sweep scheduled for itself run."""
+    """Let a resume the sweep scheduled for itself run to its end: its queue row is a
+    write, which a fixed number of turns of the loop may not see finished. A second
+    at most, so a resume that is a long back-off is left waiting."""
+    task = vector_backfill._resume_task
+    if task is not None:
+        await asyncio.wait({task}, timeout=1)
     for _ in range(5):
         await asyncio.sleep(0)
 
@@ -417,6 +422,100 @@ async def test_a_recall_marks_its_request_to_the_backend_while_it_waits(monkeypa
         assert vector._last_recall_ended > before
 
 
+@pytest.mark.asyncio
+async def test_recalls_that_keep_coming_end_the_wait_though_no_poll_sees_one(monkeypatch):
+    """Recalls each over before a poll looks hold the backend as one long recall does."""
+    monkeypatch.setattr(vector_backfill, "QUIET_SECS", 0.2)
+    monkeypatch.setattr(vector_backfill, "YIELD_SECS", 0.01)
+    monkeypatch.setattr(vector_backfill, "RECALL_WAIT_SECS", 0.1)
+    stop = asyncio.Event()
+
+    async def short_recalls():
+        while not stop.is_set():
+            with vector.recall_priority_scope():
+                pass
+            await asyncio.sleep(0.05)
+
+    stream = asyncio.create_task(short_recalls())
+    wait = asyncio.create_task(vector_backfill.wait_for_recall_quiet(time.monotonic() + 60))
+    try:
+        done, _ = await asyncio.wait({wait}, timeout=3)
+        assert wait in done, "the sweep waited for as long as the recalls kept coming"
+        assert wait.result() is False
+    finally:
+        stop.set()
+        wait.cancel()
+        await stream
+
+
+def _watch_the_wait(monkeypatch) -> asyncio.Event:
+    """An event set once the sweep is waiting for recalls to leave the backend."""
+    waiting = asyncio.Event()
+    wait = vector_backfill.wait_for_recall_quiet
+
+    async def watched(deadline):
+        waiting.set()
+        return await wait(deadline)
+
+    monkeypatch.setattr(vector_backfill, "wait_for_recall_quiet", watched)
+    return waiting
+
+
+@pytest.mark.asyncio
+async def test_a_remote_search_holds_the_sweep_off_while_it_waits(monkeypatch):
+    monkeypatch.setattr(config, "VECTOR_SEARCH_MODE", "remote")
+    monkeypatch.setattr(config, "STORE_BLOB", True)
+    async with _Store() as store:
+        await _seed("mem", ["a record to fill"])
+        client = _install(monkeypatch)
+        gate, asked = asyncio.Event(), asyncio.Event()
+
+        async def remote_search(*_args, **_kwargs):
+            asked.set()
+            await gate.wait()
+            return []
+
+        monkeypatch.setattr(vector, "_search_vector_remote", remote_search)
+        waiting = _watch_the_wait(monkeypatch)
+        await vector_backfill.queue_vector_backfill("startup")
+        db = await database.get_db()
+        recall = asyncio.create_task(vector._search_vector(db, AGENT, "a query the remote index answers", 5))
+        await asyncio.wait_for(asked.wait(), 5)
+        run = asyncio.create_task(store.run_next())
+        await asyncio.wait_for(waiting.wait(), 5)
+        await asyncio.sleep(0.1)
+        assert client.requests == [], "the sweep sent a request while a remote search was waiting"
+        gate.set()
+        assert await asyncio.wait_for(recall, 5) == []
+        await asyncio.wait_for(run, 5)
+        assert client.requests == [["a record to fill"]]
+
+
+@pytest.mark.asyncio
+async def test_a_remote_search_that_answers_wakes_a_parked_sweep(monkeypatch):
+    monkeypatch.setattr(config, "VECTOR_SEARCH_MODE", "remote")
+    monkeypatch.setattr(config, "STORE_BLOB", True)
+    async with _Store() as store:
+        (row,) = await _seed("mem", ["a record to fill"])
+        client = _install(monkeypatch)
+        client.down = True
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        assert (await vector_backfill.state())["backfill"]["state"] == "paused_backend"
+        client.down = False
+
+        async def remote_search(*_args, **_kwargs):
+            return []
+
+        monkeypatch.setattr(vector, "_search_vector_remote", remote_search)
+        db = await database.get_db()
+        assert await vector._search_vector(db, AGENT, "a query the remote index answers", 5) == []
+        await _settle()
+        assert [p["trigger"] for p in await store.sweeps()] == ["recovery"]
+        await store.drain()
+        assert await _vector("memories", row) is not None
+
+
 # --------------------------------------------------------------------------------------
 # giving way to a repair, and what a repair reports and leaves
 # --------------------------------------------------------------------------------------
@@ -605,7 +704,7 @@ async def test_the_back_off_asks_the_backend_again_without_a_recall(monkeypatch)
         await store.drain()
         assert await store.sweeps() == []
         client.down = False
-        await asyncio.sleep(0.05)
+        await _settle()  # the back-off
         assert [p["trigger"] for p in await store.sweeps()] == ["retry"]
         await store.drain()
         assert all([await _vector("memories", i) for i in ids])
@@ -625,7 +724,7 @@ async def test_a_latched_fault_holds_a_new_sweep_and_the_retry_asks_anyway(monke
         assert client.requests == [], "a new sweep asked a backend a recall had found away"
         assert (await vector_backfill.state())["backfill"]["state"] == "paused_backend"
 
-        await asyncio.sleep(0.05)  # the back-off; no recall clears the fault meanwhile
+        await _settle()  # the back-off; no recall clears the fault meanwhile
         assert health.is_faulted()
         await store.drain()
         assert all([await _vector("memories", i) for i in ids])
@@ -633,6 +732,9 @@ async def test_a_latched_fault_holds_a_new_sweep_and_the_retry_asks_anyway(monke
 
 @pytest.mark.asyncio
 async def test_records_a_failed_request_passed_over_are_filled_by_a_second_round(monkeypatch):
+    # One text a request: a failed request of several is sent again one text at a
+    # time in the same run, and only a failed request of one is passed over.
+    monkeypatch.setattr(vector_backfill, "EMBED_BATCH", 1)
     async with _Store() as store:
         texts = _texts(10)
         ids = await _seed("mem", texts)
@@ -670,6 +772,64 @@ async def test_a_record_that_never_fills_ends_the_sweep_once_a_recall_shows_the_
         assert await _vector("memories", ids[1]) is None
         state = (await vector_backfill.state())["backfill"]
         assert (state["state"], state["remaining"]) == ("idle", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_backend_refuses_takes_no_other_record_of_its_request_with_it(monkeypatch):
+    async with _Store() as store:
+        texts = _texts(4)
+        ids = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        client.always_fail.add(texts[1])
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        assert client.requests[0] == texts, "the four records did not go out in one request"
+        # Their request failed, so each went again on its own.
+        assert client.requests[1:5] == [[text] for text in texts]
+        assert [await _vector("memories", i) is not None for i in ids] == [True, False, True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_backend_refuses_stops_the_back_off_once_every_wait_has_passed(monkeypatch):
+    """A request that fails at the end of the records is also what a record the
+    backend refuses looks like: asked through each wait once, then left to a recall."""
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.01, 0.01))
+    async with _Store() as store:
+        texts = ["a record the backend refuses"]
+        (row,) = await _seed("mem", texts)
+        client = _install(monkeypatch)
+        client.always_fail.add(texts[0])
+        await vector_backfill.queue_vector_backfill("startup")
+        for _ in range(6):
+            await store.drain()
+            await _settle()  # the back-off, while there is one
+        assert len(client.sent(texts)) == 1 + len(vector_backfill.BACKOFF_SECS)
+        assert await store.sweeps() == []
+        assert (await vector_backfill.state())["backfill"]["state"] == "paused_backend"
+
+        async with database.connection() as db:
+            await vector._search_vector(db, AGENT, "a query that reaches the backend", 5)
+        await _settle()
+        await store.drain()
+        assert len(client.sent(texts)) == 2 + len(vector_backfill.BACKOFF_SECS)
+        assert await _vector("memories", row) is None
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["remaining"]) == ("idle", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_fails_request_after_request_is_asked_again_after_every_wait(monkeypatch):
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.01,))
+    async with _Store() as store:
+        await _seed("mem", _texts(10))
+        client = _install(monkeypatch)
+        client.down = True
+        await vector_backfill.queue_vector_backfill("startup")
+        for _ in range(3):
+            await store.drain()
+            await _settle()  # the back-off
+        assert len(client.requests) == 3 * vector_backfill.MAX_CONSECUTIVE_FAILURES
+        assert [p["trigger"] for p in await store.sweeps()] == ["retry"]
 
 
 # --------------------------------------------------------------------------------------
@@ -863,6 +1023,34 @@ async def test_one_sweep_at_a_time_and_nothing_when_every_record_has_its_vector(
 
 
 @pytest.mark.asyncio
+async def test_a_write_that_falls_back_while_the_last_run_ends_is_still_filled(monkeypatch):
+    """Between the run's return and the queue deleting its row, a store falls back."""
+    async with _Store() as store:
+        await _seed("mem", ["a record stored before the start"])
+        client = _install(monkeypatch)
+        await vector_backfill.queue_vector_backfill("startup")
+        run = vector_backfill.backfill
+        late = []
+
+        async def a_store_falls_back_as_the_run_returns(payload):
+            outcome = await run(payload)
+            if not late:
+                client.down = True
+                stored = await memory_handlers.do_store(AGENT, {"content": "stored as the run ended"})
+                client.down = False
+                assert stored["embedded"] is False
+                late.append(stored["id"])
+            return outcome
+
+        monkeypatch.setattr(vector_backfill, "backfill", a_store_falls_back_as_the_run_returns)
+        await store.drain()
+        assert await _vector("memories", late[0]) is not None, "the record stored as the run ended was not filled"
+        assert await store.sweeps() == []
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["remaining"]) == ("idle", 0)
+
+
+@pytest.mark.asyncio
 async def test_a_pause_does_not_drop_the_sweep(monkeypatch):
     async with _Store() as store:
         ids = await _seed("mem", _texts(2))
@@ -912,8 +1100,27 @@ async def test_the_state_says_running_while_a_run_fills(monkeypatch):
         assert (await vector_backfill.state())["backfill"]["state"] == "queued"
         run = asyncio.create_task(store.run_next())
         await asyncio.wait_for(client.reached.wait(), 5)
-        assert (await vector_backfill.state())["backfill"]["state"] == "running"
+        state = await vector_backfill.state()
+        assert state["backfill"]["state"] == "running"
+        # The sweep holds the lock it shares with a repair while it writes a chunk;
+        # that is not a repair.
+        assert state["repair_busy"] is False
+        entered, leave = asyncio.Event(), asyncio.Event()
+
+        async def repair():
+            async with vector_backfill.repairing():
+                entered.set()
+                await leave.wait()
+
+        waiting = asyncio.create_task(repair())
+        await asyncio.sleep(0)
+        assert not entered.is_set(), "the repair did not wait for the chunk"
+        assert (await vector_backfill.state())["repair_busy"] is True, "a repair waiting for the chunk is running"
         client.gate.set()
+        await asyncio.wait_for(entered.wait(), 5)
+        leave.set()
+        await asyncio.wait_for(waiting, 5)
+        assert (await vector_backfill.state())["repair_busy"] is False
         await asyncio.wait_for(run, 5)
         state = (await vector_backfill.state())["backfill"]
         assert (state["state"], state["done"], state["remaining"], state["cursor"]) == ("idle", 2, 0, None)
@@ -972,4 +1179,52 @@ async def test_the_server_queues_the_sweep_at_startup_and_lets_a_parked_one_go_a
     monkeypatch.setattr(vector, "_embedding_client", vector._embedding_client)
 
     await server.main()
-    assert order == [("queue", "startup", True), ("serving",), ("stop",), ("queue stopped",)]
+    # Let go after the queue stops: a run the queue finishes while it stops may park.
+    assert order == [("queue", "startup", True), ("serving",), ("queue stopped",), ("stop",)]
+
+
+@pytest.mark.asyncio
+async def test_the_shutdown_leaves_nothing_the_next_start_reads(monkeypatch):
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (3600.0, 7200.0))
+    async with _Store() as store:
+        await _seed("mem", _texts(3))
+        client = _install(monkeypatch)
+        client.down = True
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        assert (await vector_backfill.state())["backfill"]["state"] == "paused_backend"
+
+        vector_backfill.stop()  # the server's shutdown, then the next start in this process
+        state = (await vector_backfill.state())["backfill"]
+        assert (state["state"], state["last_error"]) == ("idle", None)
+        delays = []
+        monkeypatch.setattr(vector_backfill, "_schedule_resume", lambda delay, _trigger: delays.append(delay))
+        assert await vector_backfill.queue_vector_backfill("startup") is True, "the next start found the last sweep"
+        await store.drain()
+        assert delays == [3600.0], "the next start carried on the last one's back-off"
+
+
+def test_a_repair_meets_the_sweep_on_a_second_event_loop_as_on_the_first():
+    """A host that runs the server on one event loop after another, in one process."""
+
+    async def contend():
+        holding, release = asyncio.Event(), asyncio.Event()
+
+        async def first():
+            async with vector_backfill.repairing():
+                holding.set()
+                await release.wait()
+
+        async def second():
+            async with vector_backfill.repairing():
+                pass
+
+        held = asyncio.create_task(first())
+        await holding.wait()
+        waiting = asyncio.create_task(second())
+        await asyncio.sleep(0)  # waits on the lock, which binds it to this loop
+        release.set()
+        await asyncio.wait_for(asyncio.gather(held, waiting), 5)
+
+    asyncio.run(contend())
+    asyncio.run(contend())

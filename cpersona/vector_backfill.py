@@ -52,6 +52,7 @@ import asyncio
 import contextlib
 import logging
 import time
+import weakref
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 
@@ -114,7 +115,11 @@ RECALL_WAIT_SECS = 5.0
 #: repeated. A run none of whose requests came back is taken the same way, however
 #: few it sent. A recall that reaches the backend ends the wait early, and the run it
 #: wakes passes over records whose requests still fail: the backend has just
-#: answered, so the failure is theirs.
+#: answered, so the failure is theirs. The texts of a failed request of several go
+#: again one to a request, so a record the backend refuses is passed over alone. A
+#: run that reached the end with fewer failed requests than the count above asks
+#: again through each wait once and then waits for a recall: a request or two that
+#: fail say as much about their records as about the backend.
 MAX_CONSECUTIVE_FAILURES = 3
 BACKOFF_SECS: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0)
 
@@ -153,8 +158,14 @@ class BackfillProgress:
 #: The progress of the sweep in this process. Read by :func:`state`; changed only here.
 progress = BackfillProgress()
 
-#: Held by a repair that fills missing vectors in this process (:func:`repairing`).
+#: Held by a repair that fills missing vectors in this process (:func:`repairing`),
+#: and by the sweep while it writes one chunk. Read through :func:`_lock_for_this_loop`.
 reembed_lock = asyncio.Lock()
+_reembed_lock_loop: weakref.ref[asyncio.AbstractEventLoop] | None = None
+# Repairs that fill missing vectors in this process, from the moment one asks for the
+# lock until it ends. The lock cannot say whether a repair is running: the sweep holds
+# it too, while it writes a chunk.
+_repairs = 0
 
 # The cursor of a sweep that stopped for the backend or for a repair, and which of
 # the two. It has no queue row while it waits: a row would be drained at once and
@@ -302,7 +313,8 @@ async def queue_vector_backfill(trigger: str) -> bool:
     vector, without an embedding client, or without a queue. Never raises.
 
     ``trigger`` names what asked, for the log and the queued payload: ``startup``,
-    ``store_fallback``, ``import``, ``merge`` or ``repair``.
+    ``store_fallback``, ``import``, ``merge``, ``repair``, or ``requeue`` for a
+    sweep asked for while the last run was ending (:func:`after_run`).
     """
     global _rescan_wanted, _claimed
     kinds = _target_kinds()
@@ -349,6 +361,20 @@ async def queue_vector_backfill(trigger: str) -> bool:
         _claimed = False
 
 
+async def after_run() -> None:
+    """Queue the sweep a caller asked for while the run that just ended still had its row.
+
+    The queue deletes a run's row after the run returns. A caller in between (a
+    store that fell back, say) found the row, asked that sweep to go round once
+    more, and queued nothing. A run that queued its continuation, or that waits in
+    memory, carries the request on; one that reached the end had already read it,
+    and with its row gone nothing would visit the record the caller was about until
+    the next trigger. Called by the queue once the row is deleted. Never raises.
+    """
+    if _rescan_wanted:
+        await queue_vector_backfill("requeue")
+
+
 # --------------------------------------------------------------------------------------
 # giving way: to recalls, to a repair, to a backend that is away
 # --------------------------------------------------------------------------------------
@@ -358,10 +384,10 @@ async def wait_for_recall_quiet(deadline: float) -> bool:
     """Wait until the embedding backend is free of this process's recalls.
 
     True once no recall is waiting on the backend and the last one ended QUIET_SECS
-    ago. False when a recall is still waiting after RECALL_WAIT_SECS, or once the
-    run's ``deadline`` has passed with one waiting: the run then stops and queues its
-    continuation. Polls rather than waits on an event, so it holds nothing bound to
-    an event loop.
+    ago. False when that has not happened within RECALL_WAIT_SECS, or by the run's
+    ``deadline``: a recall still waiting, or recalls that keep coming, each over
+    before a poll sees it. The run then stops and queues its continuation. Polls
+    rather than waits on an event, so it holds nothing bound to an event loop.
     """
     give_up = min(time.monotonic() + RECALL_WAIT_SECS, deadline)
     while True:
@@ -374,7 +400,32 @@ async def wait_for_recall_quiet(deadline: float) -> bool:
         quiet_left = QUIET_SECS - (now - vector._last_recall_ended)
         if quiet_left <= 0:
             return True
+        if now >= give_up:
+            # Recalls closer together than QUIET_SECS keep the backend as busy as
+            # one recall that does not end, though no poll finds one waiting.
+            return False
         await asyncio.sleep(quiet_left)
+
+
+def _lock_for_this_loop() -> asyncio.Lock:
+    """The lock between a repair and the sweep, made for the running event loop.
+
+    An asyncio.Lock binds to the loop of the first acquire that has to wait and
+    raises on any other, so a process that runs the server on one loop after
+    another (a host that restarts it, a script, a test suite) failed the first
+    repair that met the sweep on the second loop. A new loop gets a new lock, as
+    the store's own locks do (``database._follow_running_loop``); whoever held the
+    old one ran on a loop that is gone.
+    """
+    global reembed_lock, _reembed_lock_loop
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return reembed_lock
+    if _reembed_lock_loop is None or _reembed_lock_loop() is not loop:
+        reembed_lock = asyncio.Lock()
+        _reembed_lock_loop = weakref.ref(loop)
+    return reembed_lock
 
 
 @contextlib.asynccontextmanager
@@ -385,14 +436,17 @@ async def repairing():
     so a sweep running beside it would embed the same rows again and lose every
     compare-and-swap. A sweep that reaches a request while this is held stops
     without failing and carries on when the repair ends. A repair waits at most for
-    the one chunk the sweep is writing. A repair in another process (the checkup
-    command) is not seen here; the compare-and-swap still keeps either side from
-    writing over the other.
+    the one chunk the sweep is writing, and counts as running while it waits. A
+    repair in another process (the checkup command) is not seen here; the
+    compare-and-swap still keeps either side from writing over the other.
     """
+    global _repairs
+    _repairs += 1
     try:
-        async with reembed_lock:
+        async with _lock_for_this_loop():
             yield
     finally:
+        _repairs -= 1
         if _parked_for == "repair":
             _schedule_resume(0.0, "continue")
 
@@ -403,17 +457,30 @@ def wake_after_recovery() -> None:
         _schedule_resume(0.0, "recovery")
 
 
-def _park(point_kind: str, after_id: int, pass_num: int, why: str, error: str | None = None) -> None:
-    """Stop the sweep without a queue row, keeping its cursor here."""
+def _park(
+    point_kind: str, after_id: int, pass_num: int, why: str, error: str | None = None, *, few: bool = False
+) -> None:
+    """Stop the sweep without a queue row, keeping its cursor here.
+
+    ``few``: the run reached the end of the records having sent fewer failed
+    requests than say the backend is away, and none came back. That is also what a
+    record the backend refuses looks like, so once every back-off has passed with
+    no answer the sweep stops asking and waits for a recall to show the backend
+    answers (:func:`wake_after_recovery`). Asking on, every BACKOFF_SECS[-1], would
+    keep an embedding server that stops when idle from ever stopping.
+    """
     global _parked, _parked_for, _backoff_step
     _parked = _payload(point_kind, after_id, pass_num, "continue")
     _parked_for = "backend" if why == _BACKEND else "repair"
     if _parked_for == "backend":
-        delay = BACKOFF_SECS[min(_backoff_step, len(BACKOFF_SECS) - 1)]
-        _backoff_step += 1
         _set_progress(
             state="paused_backend", cursor_kind=point_kind, cursor_after_id=after_id, last_error=error
         )
+        if few and _backoff_step >= len(BACKOFF_SECS):
+            logger.info("vector backfill: no answer through every back-off, waiting for a recall (%s)", error)
+            return
+        delay = BACKOFF_SECS[min(_backoff_step, len(BACKOFF_SECS) - 1)]
+        _backoff_step += 1
         logger.info("vector backfill: the embedding backend is away, trying again in %.0f s (%s)", delay, error)
         _schedule_resume(delay, "retry")
     else:
@@ -459,11 +526,19 @@ async def _resume_after(delay: float, trigger: str) -> None:
 
 
 def stop() -> None:
-    """Let go of a sweep waiting in memory; for the server's shutdown. Its queue row,
-    if it has one, stays for the next start."""
-    global _parked, _parked_for
+    """Let go of a sweep waiting in memory; for the server's shutdown, once the queue
+    has stopped. Its queue row, if it has one, stays for the next start and carries
+    the counts the progress needs. The parked sweep, the back-off and the progress
+    go back to a fresh process's, so the next start in the same process neither
+    finds a sweep that no longer exists nor resumes a back-off the last one reached.
+    The count of repairs is left alone (each repair takes itself off it when it
+    ends, cancelled or not), and the lock follows the running loop by itself."""
+    global _parked, _parked_for, _backoff_step
     _parked = _parked_for = None
     _cancel_resume()
+    _backoff_step = 0
+    for field in fields(BackfillProgress):
+        setattr(progress, field.name, field.default)
 
 
 # --------------------------------------------------------------------------------------
@@ -597,7 +672,7 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
         # until it answers again or the back-off asks.
         _park(start_kind, point.after_id, point.pass_num, _BACKEND, health.observed_state().get("evidence"))
         return "the embedding backend is away; the sweep waits for it"
-    if reembed_lock.locked():
+    if _lock_for_this_loop().locked():
         _park(start_kind, point.after_id, point.pass_num, _REPAIR)
         return "a repair is filling the same rows; the sweep carries on after it"
 
@@ -616,12 +691,18 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
     last_error: str | None = None
     cursor = (start_kind, point.after_id)
     stopped_by: str | None = None
+    # A run that reached the end with fewer failed requests than say the backend is
+    # away, none of them answered (see _park).
+    few = False
 
     for kind in KINDS[point.kind_index :]:
         if kind not in kinds:
             continue
         page_after = point.after_id if kind == start_kind else 0
         cursor = (kind, page_after)
+        # The last record of a failed request of several, whose records go again one
+        # to a request.
+        alone_through = 0
         while stopped_by is None:
             async with background_connection() as db:
                 page = await _page(db, kind, page_after)
@@ -642,17 +723,17 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
                         # Before the chunk, so the cursor names the last row this
                         # run finished and the continuation starts after it.
                         break
-                chunk = _chunk(page, index, RECORD_CAP - sent)
-                if reembed_lock.locked():
+                chunk = _chunk(page, index, 1 if row_id <= alone_through else RECORD_CAP - sent)
+                if _lock_for_this_loop().locked():
                     stopped_by = _REPAIR
                     break
                 if not await wait_for_recall_quiet(deadline):
                     stopped_by = "a recall holding the embedding backend"
                     break
-                if reembed_lock.locked():  # a repair may have begun during the wait
+                if _lock_for_this_loop().locked():  # a repair may have begun during the wait
                     stopped_by = _REPAIR
                     break
-                async with reembed_lock:
+                async with _lock_for_this_loop():
                     wrote, unusable, error = await _fill(kind, chunk)
                 sent += len(chunk)
                 requests += 1
@@ -663,6 +744,16 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
                     answered += 1
                     written += wrote
                     passed += unusable
+                elif len(chunk) > 1:
+                    # Its records go again one to a request, not passed over: a
+                    # record the backend refuses then takes no other with it, and a
+                    # backend that is away fails the next requests as well.
+                    if streak == 0:
+                        streak_from = cursor
+                    streak += 1
+                    last_error = error
+                    alone_through = chunk[-1][0]
+                    chunk = []
                 else:
                     if streak == 0:
                         streak_from = cursor
@@ -670,8 +761,9 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
                     streak_rows += len(chunk)
                     passed += len(chunk)
                     last_error = error
-                index += len(chunk)
-                cursor = (kind, chunk[-1][0])
+                if chunk:
+                    index += len(chunk)
+                    cursor = (kind, chunk[-1][0])
                 _set_progress(
                     cursor_kind=cursor[0],
                     cursor_after_id=cursor[1],
@@ -693,13 +785,14 @@ async def _run(point: _Point, kinds: tuple[str, ...]) -> str:
         # two requests behind a backend that is not up yet. Ended here, it would be
         # passed over, and nothing would come back for it once the backend starts.
         stopped_by = _BACKEND
+        few = True
     report = f"filled {written} of {sent} records in {requests} embedding requests, {passed} passed over"
     if stopped_by == _BACKEND:
         # The records of the failed requests are not passed over: the sweep asks for
         # them again when it resumes, so they are not counted as failures either.
         resume_from = streak_from or cursor
         _set_progress(failed=point.failed + passed - streak_rows)
-        _park(resume_from[0], resume_from[1], point.pass_num, _BACKEND, last_error)
+        _park(resume_from[0], resume_from[1], point.pass_num, _BACKEND, last_error, few=few)
         return f"stopped: {stopped_by} failed {streak} requests in a row ({last_error}); {report}"
     if stopped_by == _REPAIR:
         _park(cursor[0], cursor[1], point.pass_num, _REPAIR)
@@ -765,7 +858,7 @@ async def state() -> dict:
         else None
     )
     return {
-        "repair_busy": reembed_lock.locked(),
+        "repair_busy": _repairs > 0,
         "backfill": {
             "state": reported,
             "scope": progress.scope,
@@ -782,11 +875,10 @@ async def state() -> dict:
 
 def _reset() -> None:
     """Test-only: the state of a fresh process."""
-    global reembed_lock, _rescan_wanted, _claimed, _backoff_step
+    global reembed_lock, _reembed_lock_loop, _rescan_wanted, _claimed, _repairs
     stop()
-    for field in fields(BackfillProgress):
-        setattr(progress, field.name, field.default)
-    reembed_lock = asyncio.Lock()
     _rescan_wanted = False
+    reembed_lock = asyncio.Lock()
+    _reembed_lock_loop = None
     _claimed = False
-    _backoff_step = 0
+    _repairs = 0

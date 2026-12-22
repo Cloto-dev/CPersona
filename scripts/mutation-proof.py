@@ -7328,7 +7328,7 @@ MUTATIONS += [
         tests=("tests/test_vector_backfill.py",),
         target="vector backfill — a chunk is embedded and written under the repair lock",
         file="cpersona/vector_backfill.py",
-        find="                async with reembed_lock:\n                    wrote, unusable, error = await _fill(kind, chunk)\n",
+        find="                async with _lock_for_this_loop():\n                    wrote, unusable, error = await _fill(kind, chunk)\n",
         replace="                if True:\n                    wrote, unusable, error = await _fill(kind, chunk)\n",
         breaks="a repair that starts while a chunk is out embeds that chunk's records a second time",
         expect="test_vector_backfill.py::test_a_repair_and_the_sweep_never_embed_the_same_record_twice",

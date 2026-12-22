@@ -364,6 +364,10 @@ class MemoryTaskQueue:
                         outcome = await vector_backfill.backfill(payload)
                         logger.info("MemoryTaskQueue: task %d: %s", task_id, outcome)
                         await self._delete_task(task_id)
+                        # A caller that found this row while the run was ending asked
+                        # it for one more round and queued nothing; with the row gone,
+                        # that sweep is queued now.
+                        await vector_backfill.after_run()
                     else:
                         logger.error("MemoryTaskQueue: unknown task type %s, discarding", task_type)
                         await self._delete_task(task_id)

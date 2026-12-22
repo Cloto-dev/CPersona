@@ -5861,15 +5861,16 @@ async def main():
         # behind in the module that held it: a stopped queue or a closed client
         # left set is what the next main() in the same process (a host that
         # restarts the server, a test) would pick up.
-        # A vector fill waiting in memory for the backend is let go before the
-        # queue stops (a run's queue row stays for the next start). It cancels a
-        # timer and raises nothing, so it needs no place in the chain below.
-        vector_backfill.stop()
         try:
             if tasks._task_queue:
                 await tasks._task_queue.stop()
         finally:
             tasks._task_queue = None
+            # A vector fill waiting in memory is let go once the queue has stopped,
+            # so a run that parked while the queue finished it leaves no parked
+            # sweep for the next start to find (a run's queue row stays for it).
+            # It cancels a timer and raises nothing.
+            vector_backfill.stop()
             try:
                 await close_db()
             finally:
