@@ -16,10 +16,15 @@ arguments and the environment alone.
 - ``cpersona import ROOT --profile NAME`` reads another system's memories and
   reports what bringing them in would carry; with ``--write`` it sends them to
   the store's local service.
-- ``cpersona`` under stdio (the default transport) relays to the local service:
-  the store's own, or one started for this client alone (cpersona/service.py,
-  ``own_service``).
-- Anything else starts the server in this process, as before.
+- ``cpersona tools`` lists the MCP tools, and ``cpersona <tool> ...`` calls one
+  without an MCP client (cpersona/tool_cli.py).
+- ``cpersona --help`` says all of this; any other word that is neither a command
+  nor a tool is refused with that answer. Up to 2.7.0b1 such a word was ignored,
+  and the command started a stdio server that waited on the terminal.
+- ``cpersona`` with no arguments, under stdio (the default transport), relays to
+  the local service: the store's own, or one started for this client alone
+  (cpersona/service.py, ``own_service``).
+- Under any other transport it starts the server in this process, as before.
 """
 
 import importlib.util
@@ -38,19 +43,27 @@ HOOK_SCRIPTS = (
 )
 
 
+def hook_module():
+    """The plugin's hook script, loaded; None when it is not installed."""
+    script = next((path for path in HOOK_SCRIPTS if path.is_file()), None)
+    if script is None:
+        return None
+    spec = importlib.util.spec_from_file_location("cpersona_agent_hooks", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _hook_command(args: list[str]) -> int:
     """Run the plugin's hook for the event named in ``args``.
 
     A hook never blocks its host: with no script to run, it adds nothing and
     exits 0, as the script itself does on input it cannot read.
     """
-    script = next((path for path in HOOK_SCRIPTS if path.is_file()), None)
-    if script is None:
+    module = hook_module()
+    if module is None:
         print("cpersona hook: the hook script is not installed", file=sys.stderr)
         return 0
-    spec = importlib.util.spec_from_file_location("cpersona_agent_hooks", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     return module.main(["cpersona hook", *args])
 
 
@@ -69,31 +82,84 @@ def _service_command(args: list[str]) -> int:
     return 2
 
 
+def _dashboard_command(args: list[str]) -> int:
+    from cpersona.dashboard.__main__ import main as dashboard_main
+
+    return dashboard_main(args)
+
+
+def _embedding_command(args: list[str]) -> int:
+    from cpersona.embedding_model import main as embedding_main
+
+    return embedding_main(args)
+
+
+def _import_command(args: list[str]) -> int:
+    from cpersona.importer.cli import main as import_main
+
+    try:
+        return import_main(args)
+    except KeyboardInterrupt:
+        # Python ends an interrupted program the way the terminal expects,
+        # which is what stops a shell loop around it. The command has said
+        # what it did, and a traceback would bury that.
+        sys.tracebacklimit = 0
+        raise
+
+
+def _tools_command(args: list[str]) -> int:
+    from cpersona import tool_cli
+
+    return tool_cli.list_tools(args)
+
+
+#: The words the command takes for itself. A tool is called by its MCP name in
+#: the same place, so no tool may be named as one of these or as one of
+#: HELP_WORDS (tests/test_tool_cli.py checks the server's tools).
+SUBCOMMANDS = {
+    "dashboard": _dashboard_command,
+    "service": _service_command,
+    "embedding": _embedding_command,
+    "hook": _hook_command,
+    "import": _import_command,
+    "tools": _tools_command,
+}
+HELP_WORDS = ("help", "-h", "--help")
+
+USAGE = """\
+usage: cpersona [COMMAND ... | TOOL ...]
+
+With no arguments, cpersona is the MCP server: under stdio, the default
+transport, it relays its client to the store's local service.
+
+commands:
+  dashboard              open the read-only dashboard of a store
+  service list|stop      list or stop the local services on this machine
+  embedding ...          install, check or remove the embedding model
+  hook EVENT             run the agent plugin's hook for EVENT
+  import ROOT            bring in memories another tool keeps as files
+  tools                  list the MCP tools; each runs as a command
+
+  TOOL [MAIN] [--NAME VALUE ...] [--yes] [--remote]
+                         call one MCP tool and print its result as JSON;
+                         `cpersona TOOL --help` lists its arguments"""
+
+
 def run() -> None:
     """Entry point for the ``cpersona`` console script and ``python -m cpersona``."""
-    if sys.argv[1:2] == ["dashboard"]:
-        from cpersona.dashboard.__main__ import main as dashboard_main
+    if len(sys.argv) > 1:
+        word = sys.argv[1]
+        if word in SUBCOMMANDS:
+            sys.exit(SUBCOMMANDS[word](sys.argv[2:]))
+        if word in HELP_WORDS:
+            print(USAGE)
+            sys.exit(0)
+        if word.startswith("-"):
+            print(f"cpersona: unknown option {word}\n\n{USAGE}", file=sys.stderr)
+            sys.exit(2)
+        from cpersona import tool_cli
 
-        sys.exit(dashboard_main(sys.argv[2:]))
-    if sys.argv[1:2] == ["service"]:
-        sys.exit(_service_command(sys.argv[2:]))
-    if sys.argv[1:2] == ["embedding"]:
-        from cpersona.embedding_model import main as embedding_main
-
-        sys.exit(embedding_main(sys.argv[2:]))
-    if sys.argv[1:2] == ["hook"]:
-        sys.exit(_hook_command(sys.argv[2:]))
-    if sys.argv[1:2] == ["import"]:
-        from cpersona.importer.cli import main as import_main
-
-        try:
-            sys.exit(import_main(sys.argv[2:]))
-        except KeyboardInterrupt:
-            # Python ends an interrupted program the way the terminal expects,
-            # which is what stops a shell loop around it. The command has said
-            # what it did, and a traceback would bury that.
-            sys.tracebacklimit = 0
-            raise
+        sys.exit(tool_cli.call_tool(sys.argv[1:]))
     from cpersona import service
 
     if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio":

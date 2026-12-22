@@ -1,0 +1,681 @@
+"""``cpersona <tool>``: call one MCP tool from a terminal, without an MCP client.
+
+::
+
+    cpersona tools                              # the tools, from the server's tools/list
+    cpersona <tool> --help                      # one tool's arguments, from its input schema
+    cpersona <tool> [MAIN] [--name value ...] [--yes] [--remote]
+
+A tool is named as MCP names it. Its arguments are the ones its input schema
+declares, each typed from that schema; one of them, the main one, may also be
+given without its name (:func:`main_argument`). What is printed is the MCP result
+of the call as JSON, unchanged. Nothing here describes a tool by hand: the list,
+the help and the types all come from ``tools/list``, so they cannot drift from
+the tools.
+
+A tool whose definition is marked destructive (``destructiveHint``, read as the
+server's gateways read it: :func:`destructive`) runs only with ``--yes``. Without
+it the tool is not called; the command says what it would have been called
+with and exits 2. ``--yes`` stops a mistyped command or a script that went
+wrong. It does not stop an agent, which can add it; an agent is held by its
+host's permission for each command, so a host should allow ``cpersona <tool>``
+tool by tool rather than ``cpersona`` as a whole.
+
+How the call reaches the store is how a stdio client's does (cpersona/service.py):
+the store's local service is found, or started when none runs, and the call goes
+to it over loopback on a proven connection. A terminal has none of the settings an
+MCP client gives its server, so the service is found or started with the settings
+the store's clients last ran it with, as ``cpersona dashboard`` and ``cpersona
+import`` do (cpersona/dashboard/client.py); a store no client has used yet is
+started with this command's settings, as a stdio client's relay would. With
+``--remote`` the call goes instead to the server ``CPERSONA_REMOTE_URL`` names,
+with ``CPERSONA_AUTH_TOKEN``, over https only, as the stdio proxy sends
+(cpersona/proxy_stdio.py).
+
+Each command is one MCP conversation: ``initialize``, ``tools/list`` and, for a
+call, ``tools/call``. It asks for the full tool list (``X-CPersona-Tool-Surface:
+full``): a command line carries no tool definitions into a model's context, so
+there is no reason to show it fewer tools, and every tool is called by its own
+name.
+
+Nothing here imports the server: the command starts without loading it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import difflib
+import json
+import os
+import re
+import sys
+from collections.abc import Callable, Iterator
+
+import httpx
+
+#: The protocol version this command speaks. Every version the server's MCP
+#: library answers carries initialize, tools/list and tools/call alike.
+PROTOCOL_VERSION = "2025-06-18"
+
+#: This command's own options. No tool may take an argument by one of these names:
+#: the command would take it for itself (tests/test_tool_cli.py checks the server's tools).
+OWN_OPTIONS = ("yes", "remote", "help")
+
+#: Arguments that name whose records a call is about, or which session's: never
+#: the main argument of a tool that requires none (:func:`main_argument`).
+SCOPE_ARGUMENTS = ("agent_id", "session_key", "channel", "project_id", "source_agent_id", "target_agent_id")
+
+#: What a tool name looks like. Another word is no tool, and is refused before
+#: any service is found or started for it.
+TOOL_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+#: The exit codes: a call that failed or answered with an error, and a command
+#: line that was not run as written (a wrong argument, or a destructive tool
+#: without --yes).
+FAILED, NOT_RUN = 1, 2
+
+#: How long a request may take. A tool call can run for minutes (a deep check of
+#: a large store), as it may through the stdio relay.
+TIMEOUT = httpx.Timeout(30.0, read=300.0)
+
+
+class CommandError(Exception):
+    """What went wrong, in words, and the exit code it ends the command with."""
+
+    def __init__(self, message: str, code: int = FAILED):
+        super().__init__(message)
+        self.code = code
+
+
+class RpcError(CommandError):
+    """The server answered a request with a JSON-RPC error."""
+
+
+# --- the conversation --------------------------------------------------------------
+
+
+class Session:
+    """One MCP conversation, through ``send``: a JSON-RPC message in, the messages
+    the server answered it with out."""
+
+    def __init__(self, send: Callable[[dict], list[dict]]):
+        self._send = send
+        self._next_id = 0
+
+    def request(self, method: str, params: dict | None = None) -> dict:
+        self._next_id += 1
+        asked = self._next_id
+        answers = self._send({"jsonrpc": "2.0", "id": asked, "method": method, "params": params or {}})
+        answer = next((a for a in answers if isinstance(a, dict) and a.get("id") == asked), None)
+        if answer is None:
+            raise CommandError(f"the server sent no answer to {method}")
+        if "error" in answer:
+            raise RpcError(f"the server refused {method}: {json.dumps(answer['error'], ensure_ascii=False)}")
+        result = answer.get("result")
+        if not isinstance(result, dict):
+            raise CommandError(f"the server answered {method} without a result")
+        return result
+
+    def initialize(self) -> None:
+        self.request(
+            "initialize",
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "cpersona-command-line", "version": _version()},
+            },
+        )
+        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def tools(self) -> list[dict]:
+        tools: list[dict] = []
+        cursor = None
+        while True:
+            result = self.request("tools/list", {"cursor": cursor} if cursor else {})
+            tools += [t for t in result.get("tools") or [] if isinstance(t, dict) and isinstance(t.get("name"), str)]
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return tools
+
+    def call(self, name: str, arguments: dict) -> dict:
+        return self.request("tools/call", {"name": name, "arguments": arguments})
+
+
+def _version() -> str:
+    from cpersona import __version__
+
+    return __version__
+
+
+def _messages(response: httpx.Response) -> list[dict]:
+    """The JSON-RPC messages a response carries, read as the stdio relay reads them."""
+    from cpersona import proxy_stdio
+
+    if not 200 <= response.status_code < 300:
+        raise CommandError(f"the server answered HTTP {response.status_code}: {response.text.strip()[:200]}")
+    try:
+        texts = proxy_stdio._response_messages(response)
+    except proxy_stdio._NotJsonRpc:
+        raise CommandError(
+            f"the server answered with something that is not a JSON-RPC message: {response.text.strip()[:200]}"
+        ) from None
+    return [json.loads(text) for text in texts]
+
+
+class _Sender:
+    """Sends a message over HTTP to the address ``connect`` gives.
+
+    ``connect`` returns the MCP address and the token to send with it. For the
+    local service it is asked again, once, when the service did not take a
+    message: nothing listens at the address (the service stopped), or what
+    answers refused the message unread (401, 503). Nothing ran then, so the
+    message can go to the service found again. A remote server's message is sent
+    once: one that got no answer may have run.
+    """
+
+    def __init__(self, connect: Callable[[], tuple[str, str]], headers: dict, *, local: bool):
+        self._connect = connect
+        self._headers = headers
+        self._local = local
+        self.url, self.token = connect()
+        if local:
+            from cpersona._vendored_mcp_common import service_proof
+
+            # Proven on each new connection and never through a proxy: a program
+            # that took the port after the service stopped gets neither the token
+            # nor a message (cpersona/_vendored_mcp_common/service_proof.py).
+            self._client = httpx.Client(
+                transport=service_proof.ProvingTransport(lambda: self.token), timeout=TIMEOUT, trust_env=False
+            )
+        else:
+            # A redirect is not followed: it would carry the token to wherever it points.
+            self._client = httpx.Client(timeout=TIMEOUT, follow_redirects=False)
+
+    def close(self) -> None:
+        self._client.close()
+
+    def _post(self, message: dict) -> httpx.Response:
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **self._headers}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return self._client.post(self.url, json=message, headers=headers)
+
+    def __call__(self, message: dict) -> list[dict]:
+        from cpersona import proxy_stdio
+
+        try:
+            try:
+                response = self._post(message)
+                unread = self._local and response.status_code in proxy_stdio.UNREAD_STATUSES
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if not self._local:
+                    raise
+                unread = True
+            if unread:
+                self.url, self.token = self._connect()
+                response = self._post(message)
+        except httpx.HTTPError as e:
+            raise CommandError(f"the server did not answer: {type(e).__name__}: {e}") from None
+        if "id" not in message and response.status_code == 202:
+            return []  # a notification: accepted, and owed no answer
+        return _messages(response)
+
+
+# --- reaching the store ------------------------------------------------------------
+
+
+def _store(environ: dict[str, str]) -> str:
+    """The database the command works on: ``CPERSONA_DB_PATH``, else the only store
+    a CPersona server has opened on this machine.
+
+    There is no fallback on the store opened last, as the read-only dashboard
+    has: a command can write, and with several stores that would be a guess
+    about whose memories it changes.
+    """
+    named = environ.get("CPERSONA_DB_PATH")
+    if named:
+        return named
+    from cpersona import known_stores
+
+    seen = [row["path"] for row in known_stores.known()]
+    if len(seen) == 1:
+        return seen[0]
+    listed = "".join(f"\n  {path}" for path in seen) or " none"
+    raise CommandError(
+        f"which store? Set CPERSONA_DB_PATH to the store's database file. Stores CPersona servers have opened:{listed}",
+        NOT_RUN,
+    )
+
+
+@contextlib.contextmanager
+def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
+    from cpersona import known_stores, service
+    from cpersona.dashboard import client
+
+    connection = service.connection_id()
+    headers = {service.CONNECTION_HEADER: connection, service.TOOL_SURFACE_HEADER: "full"}
+    if service.own_service(environ):
+        # Its store is not named by a path (":memory:", a "file:" name), so no
+        # service is shared for it: one is started for this command alone, as a
+        # relay starts one for its client, and stopped when the command ends.
+        holder: dict = {}
+
+        def connect_own() -> tuple[str, str]:
+            if "own" in holder:
+                raise CommandError("this command's CPersona service stopped before the command ended")
+            holder["own"] = service.start_own(environ, connection=connection)
+            return holder["own"].service.url, holder["own"].service.token
+
+        try:
+            sender = _Sender(connect_own, headers, local=True)
+            try:
+                yield sender
+            finally:
+                sender.close()
+        except service.ServiceError as e:
+            raise CommandError(str(e)) from None
+        finally:
+            if "own" in holder:
+                holder["own"].end()
+        return
+    store = _store(environ)
+    try:
+        reader = client.reader_for(store, environ)
+    except known_stores.UnusableNote as e:
+        raise CommandError(str(e)) from None
+
+    def connect() -> tuple[str, str]:
+        try:
+            if reader is not None:
+                # The store's clients have run its service: found, or started, with
+                # the settings they ran it with, which this terminal does not have.
+                found = reader.connect()
+            else:
+                # No client has run a service for the store yet: this command is
+                # its first client, and the service runs on this command's settings.
+                found = service.ensure({**environ, "CPERSONA_DB_PATH": store}, connection=connection)
+        except service.ServiceError as e:
+            raise CommandError(str(e)) from None
+        return found.url, found.token
+
+    sender = _Sender(connect, headers, local=True)
+    try:
+        # A command that is the first process of a container stops the service
+        # before it exits, as a relay does: the system kills every other process
+        # of the container when it exits, the service wherever it is in a write.
+        with service._stop_on_exit(sender, _key(store)):
+            yield sender
+    finally:
+        sender.close()
+
+
+def _key(store: str) -> str:
+    """The key of the service for ``store``; "" when the working directory to resolve it is gone."""
+    from cpersona import service
+
+    try:
+        return service.service_key(service.store_path({"CPERSONA_DB_PATH": store}))
+    except OSError:
+        return ""
+
+
+@contextlib.contextmanager
+def _remote_sender(environ: dict[str, str]) -> Iterator[_Sender]:
+    from cpersona import service
+    from cpersona.dashboard import client
+
+    url = environ.get("CPERSONA_REMOTE_URL", "").strip()
+    if not url:
+        raise CommandError("CPERSONA_REMOTE_URL is not set: --remote calls the server whose MCP address it holds.", NOT_RUN)
+    try:
+        # https only, as the stdio proxy and `cpersona dashboard --remote` send
+        # the token: over plain http, whatever listens at the address receives it.
+        client.remote_name(url)
+    except RuntimeError as e:
+        raise CommandError(str(e), NOT_RUN) from None
+    token = environ.get("CPERSONA_AUTH_TOKEN", "")
+    sender = _Sender(lambda: (url, token), {service.TOOL_SURFACE_HEADER: "full"}, local=False)
+    try:
+        yield sender
+    finally:
+        sender.close()
+
+
+@contextlib.contextmanager
+def connected(remote: bool, environ: dict[str, str] | None = None) -> Iterator[Session]:
+    """An initialized MCP session with the store's service, or the remote server."""
+    env = dict(os.environ if environ is None else environ)
+    with (_remote_sender if remote else _local_sender)(env) as sender:
+        session = Session(sender)
+        session.initialize()
+        yield session
+
+
+# --- reading a tool's definition -----------------------------------------------------
+
+
+def destructive(tool: dict) -> bool:
+    """Whether ``tool`` runs only with --yes: the rule the server's gateways sort
+    tools by (``_gateway_of`` in cpersona/server.py). A tool marked read-only is
+    not; any other is when it is marked destructive."""
+    annotations = tool.get("annotations") or {}
+    if annotations.get("readOnlyHint"):
+        return False
+    return bool(annotations.get("destructiveHint"))
+
+
+def _schema(tool: dict) -> dict:
+    schema = tool.get("inputSchema")
+    return schema if isinstance(schema, dict) else {}
+
+
+def _properties(tool: dict) -> dict[str, dict]:
+    props = _schema(tool).get("properties")
+    return {k: v if isinstance(v, dict) else {} for k, v in props.items()} if isinstance(props, dict) else {}
+
+
+def _required(tool: dict) -> list[str]:
+    required = _schema(tool).get("required")
+    return [name for name in required if isinstance(name, str)] if isinstance(required, list) else []
+
+
+def main_argument(tool: dict) -> str | None:
+    """The argument that may be given without its name: the first required one
+    other than ``agent_id``, which has a default (:func:`default_agent_id`). A tool
+    that requires none takes its first text argument that does not name whose
+    records or which session the call is about (``store``'s ``content``)."""
+    props = _properties(tool)
+    if "required" in _schema(tool):
+        return next((name for name in _required(tool) if name != "agent_id" and name in props), None)
+    return next(
+        (name for name, prop in props.items() if name not in SCOPE_ARGUMENTS and _kinds(prop) == {"string"}),
+        None,
+    )
+
+
+def _kinds(schema: dict) -> set[str]:
+    """The JSON types ``schema`` allows; empty for any."""
+    kind = schema.get("type")
+    if isinstance(kind, str):
+        return {kind}
+    if isinstance(kind, list):
+        return {k for k in kind if isinstance(k, str)}
+    kinds: set[str] = set()
+    for key in ("anyOf", "oneOf"):
+        for option in schema.get(key) or []:
+            if isinstance(option, dict):
+                inner = _kinds(option)
+                if not inner:
+                    return set()
+                kinds |= inner
+    return kinds
+
+
+def _kind_of(value: object) -> str:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "null"
+
+
+def _value(schema: dict, text: str) -> object:
+    """``text`` as the value ``schema`` asks for. Raises ValueError naming the type."""
+    kinds = _kinds(schema)
+    if kinds == {"string"}:
+        return text
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        pass
+    else:
+        kind = _kind_of(parsed)
+        if not kinds or kind in kinds or (kind == "integer" and "number" in kinds):
+            return parsed
+    if not kinds or "string" in kinds:
+        return text
+    raise ValueError(f"expected {' or '.join(sorted(kinds))}")
+
+
+def _list_value(schema: dict, texts: list[str]) -> list:
+    """An array argument from its occurrences: each a JSON list, or one item."""
+    items = schema.get("items") if isinstance(schema.get("items"), dict) else {}
+    values: list = []
+    for text in texts:
+        if text.lstrip().startswith("["):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                values += parsed
+                continue
+        values.append(_value(items, text))
+    return values
+
+
+# --- the command line of one tool --------------------------------------------------
+
+#: Where the parser keeps the main argument given without its name.
+_MAIN = " main"
+
+
+def _help(prop: dict, required: bool) -> str:
+    parts = ["Required." if required else "", str(prop.get("description") or "").strip()]
+    if isinstance(prop.get("enum"), list):
+        parts.append("One of: " + ", ".join(json.dumps(v, ensure_ascii=False) for v in prop["enum"]) + ".")
+    if "default" in prop:
+        parts.append(f"Default: {json.dumps(prop['default'], ensure_ascii=False)}.")
+    # argparse formats help with %, and a description may carry one.
+    return " ".join(p for p in parts if p).replace("%", "%%")
+
+
+def _metavar(prop: dict) -> str:
+    kinds = _kinds(prop)
+    if kinds == {"array"}:
+        return "VALUE"
+    if len(kinds) == 1:
+        return {"string": "TEXT", "integer": "INT", "number": "NUMBER", "object": "JSON"}.get(next(iter(kinds)), "VALUE")
+    return "VALUE"
+
+
+def _option_strings(name: str) -> list[str]:
+    return [f"--{name}"] + ([f"--{name.replace('_', '-')}"] if "_" in name else [])
+
+
+def tool_parser(tool: dict) -> argparse.ArgumentParser:
+    """The parser of ``cpersona <tool>``, built from the tool's definition alone."""
+    name = tool["name"]
+    props = _properties(tool)
+    required = set(_required(tool))
+    main = main_argument(tool)
+    epilog = ["Prints the MCP result of the call as JSON. Arrays take the option once per item, or a JSON list."]
+    if destructive(tool):
+        epilog.append("This tool is marked destructive: it runs only with --yes.")
+    parser = argparse.ArgumentParser(
+        prog=f"cpersona {name}",
+        # Not %-formatted by argparse (only text naming %(prog) is), unlike the help of each argument.
+        description=str(tool.get("description") or ""),
+        epilog=" ".join(epilog),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    if main is not None:
+        many = _kinds(props[main]) == {"array"}
+        parser.add_argument(
+            _MAIN,
+            nargs="*" if many else "?",
+            metavar=main.upper(),
+            help=f"the same as --{main}",
+        )
+    for prop_name, prop in props.items():
+        flags = _option_strings(prop_name)
+        helptext = _help(prop, prop_name in required)
+        if _kinds(prop) == {"boolean"}:
+            parser.add_argument(*flags, dest=prop_name, action=argparse.BooleanOptionalAction, help=helptext)
+        else:
+            parser.add_argument(*flags, dest=prop_name, action="append", metavar=_metavar(prop), help=helptext)
+    parser.add_argument("--yes", dest=" yes", action="store_true", help="run a tool that is marked destructive")
+    parser.add_argument(
+        "--remote",
+        dest=" remote",
+        action="store_true",
+        help="call the server at $CPERSONA_REMOTE_URL (its https MCP address) with $CPERSONA_AUTH_TOKEN, "
+        "instead of the store's local service",
+    )
+    return parser
+
+
+def tool_arguments(tool: dict, argv: list[str], agent_id: str | None = None) -> tuple[dict, bool]:
+    """The arguments ``argv`` gives ``tool``, typed from its schema, and whether
+    --yes was given. ``agent_id`` fills in an ``agent_id`` the tool takes and
+    ``argv`` does not give. Raises SystemExit as argparse does: 0 after --help,
+    2 for a command line that is not the tool's."""
+    parser = tool_parser(tool)
+    # Intermixed: the main argument may come after an option, or around one.
+    found = vars(parser.parse_intermixed_args(argv))
+    props = _properties(tool)
+    main = main_argument(tool)
+    arguments: dict = {}
+    for name, prop in props.items():
+        given = found.get(name)
+        if name == main and found.get(_MAIN) not in (None, []):
+            if given is not None:
+                parser.error(f"{main.upper()} and --{main} are one argument; give it once")
+            given = found[_MAIN] if isinstance(found[_MAIN], list) else [found[_MAIN]]
+        if given is None:
+            continue
+        if isinstance(given, bool):
+            arguments[name] = given
+            continue
+        try:
+            if _kinds(prop) == {"array"}:
+                arguments[name] = _list_value(prop, given)
+            elif len(given) > 1:
+                parser.error(f"--{name} is given {len(given)} times; it takes one value")
+            else:
+                arguments[name] = _value(prop, given[0])
+        except ValueError as e:
+            parser.error(f"--{name}: {e}")
+    if "agent_id" in props and "agent_id" not in arguments and agent_id:
+        arguments["agent_id"] = agent_id
+    missing = [name for name in _required(tool) if name not in arguments]
+    if missing:
+        how = (
+            " (or set CPERSONA_AGENT_ID, the agent id the cpersona plugin's notes name)" if "agent_id" in missing else ""
+        )
+        parser.error("the following arguments are required: " + ", ".join(f"--{n}" for n in missing) + how)
+    return arguments, bool(found.get(" yes"))
+
+
+def default_agent_id() -> str | None:
+    """The agent id the cpersona agent plugin is set to, as its hooks read it:
+    the plugin's ``agent_id`` option, else ``CPERSONA_AGENT_ID``. None when neither
+    names one; the command then never guesses one."""
+    from cpersona import entry
+
+    module = entry.hook_module()
+    return module.configured_agent_id() if module is not None else None
+
+
+# --- the commands ------------------------------------------------------------------
+
+
+def _summary(tool: dict) -> str:
+    """The first sentence of a tool's description."""
+    text = " ".join(str(tool.get("description") or "").split())
+    end = re.search(r"(?<=[.!?])\s", text)
+    return text[: end.start()] if end else text
+
+
+def _remote_asked(argv: list[str]) -> bool:
+    words = argv[: argv.index("--")] if "--" in argv else argv
+    return "--remote" in words
+
+
+def _write(text: str, stream) -> None:
+    """``text`` and a line end, as UTF-8 whatever the console's code page."""
+    out = getattr(stream, "buffer", None)
+    if out is None:
+        stream.write(text + "\n")
+        stream.flush()
+        return
+    stream.flush()
+    out.write((text + "\n").encode("utf-8"))
+    out.flush()
+
+
+def _fail(command: str, message: str, code: int) -> int:
+    _write(f"{command}: {message}", sys.stderr)
+    return code
+
+
+def list_tools(argv: list[str], environ: dict[str, str] | None = None) -> int:
+    """``cpersona tools [--remote]``."""
+    parser = argparse.ArgumentParser(
+        prog="cpersona tools",
+        description="List the MCP tools, each of which runs as `cpersona <tool>`.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--remote", action="store_true", help="list the tools of the server at $CPERSONA_REMOTE_URL")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return int(e.code or 0)
+    try:
+        with connected(args.remote, environ) as session:
+            tools = session.tools()
+    except CommandError as e:
+        return _fail("cpersona tools", str(e), e.code)
+    width = max((len(t["name"]) for t in tools), default=0)
+    lines = [f"{t['name']:<{width}}  {'[--yes] ' if destructive(t) else ''}{_summary(t)}" for t in tools]
+    lines.append("")
+    lines.append("`cpersona <tool> --help` lists a tool's arguments. [--yes]: marked destructive, runs only with --yes.")
+    _write("\n".join(lines), sys.stdout)
+    return 0
+
+
+def call_tool(argv: list[str], environ: dict[str, str] | None = None) -> int:
+    """``cpersona <tool> ...``: ``argv`` starts with the tool's name."""
+    name, rest = argv[0], argv[1:]
+    command = f"cpersona {name}"
+    if not TOOL_NAME.fullmatch(name):
+        return _fail("cpersona", f"{name!r} is not a command or a tool. `cpersona --help` lists the commands.", NOT_RUN)
+    try:
+        with connected(_remote_asked(rest), environ) as session:
+            tools = {tool["name"]: tool for tool in session.tools()}
+            tool = tools.get(name)
+            if tool is None:
+                close = difflib.get_close_matches(name, list(tools), n=3)
+                hint = f" Did you mean {', '.join(close)}?" if close else ""
+                return _fail(
+                    "cpersona",
+                    f"{name} is not a command or a tool.{hint} `cpersona --help` lists the commands, "
+                    "and `cpersona tools` the tools.",
+                    NOT_RUN,
+                )
+            try:
+                arguments, yes = tool_arguments(tool, rest, default_agent_id())
+            except SystemExit as e:
+                return int(e.code or 0)
+            if destructive(tool) and not yes:
+                return _fail(
+                    command,
+                    "not run. The tool is marked destructive, so it runs only with --yes. It would have been "
+                    f"called with: {json.dumps(arguments, ensure_ascii=False, sort_keys=True)}",
+                    NOT_RUN,
+                )
+            result = session.call(name, arguments)
+    except CommandError as e:
+        return _fail(command, str(e), e.code)
+    _write(json.dumps(result, ensure_ascii=False), sys.stdout)
+    return FAILED if result.get("isError") else 0

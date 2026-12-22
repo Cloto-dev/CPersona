@@ -1,0 +1,599 @@
+"""``cpersona <tool>`` (cpersona/tool_cli.py): one MCP tool called from a terminal.
+
+Most tests drive the pieces directly, with the server's own tool definitions as
+tools/list gives them; the last ones run the command against a real local service
+in a subprocess.
+"""
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import time
+
+import httpx
+import pytest
+
+from cpersona import entry, server, service, tool_cli
+
+
+def _listed() -> dict[str, dict]:
+    """The server's tools, each as tools/list sends it."""
+    return {t.name: t.model_dump(mode="json", exclude_none=True) for t in server.registry._tools}
+
+
+TOOLS = _listed()
+
+
+# --- the names the command takes for itself -------------------------------------
+
+
+def test_no_tool_is_named_as_a_word_the_command_takes_for_itself():
+    # A tool named `tools`, `import` or `help` would never be called: the command
+    # takes the word first. A new tool or a new subcommand must not do that.
+    assert {"dashboard", "service", "embedding", "hook", "import", "tools"} <= set(entry.SUBCOMMANDS)
+    taken = set(entry.SUBCOMMANDS) | set(entry.HELP_WORDS)
+    assert len(TOOLS) >= 30, "gate collapsed: the registry looks empty"
+    assert not taken & set(TOOLS), sorted(taken & set(TOOLS))
+
+
+def test_no_tool_argument_is_named_as_one_of_the_command_s_own_options():
+    own = {f"--{name}" for name in tool_cli.OWN_OPTIONS}
+    assert own == {"--yes", "--remote", "--help"}
+    clashing = [
+        (name, flag)
+        for name, tool in TOOLS.items()
+        for prop in tool["inputSchema"].get("properties", {})
+        for flag in tool_cli._option_strings(prop)
+        if flag in own
+    ]
+    assert not clashing, clashing
+    # And every tool's command line can be built: argparse refuses a clash outright.
+    for tool in TOOLS.values():
+        tool_cli.tool_parser(tool)
+
+
+def test_a_tool_named_as_a_subcommand_or_taking_an_own_option_is_what_the_check_finds(monkeypatch):
+    # The two checks above, shown to fail on what they exist to find.
+    monkeypatch.setitem(entry.SUBCOMMANDS, "reconstruct", lambda args: 0)
+    with pytest.raises(AssertionError):
+        test_no_tool_is_named_as_a_word_the_command_takes_for_itself()
+    bad = {**TOOLS["recall"], "inputSchema": {"type": "object", "properties": {"yes": {"type": "boolean"}}}}
+    monkeypatch.setitem(TOOLS, "recall", bad)
+    with pytest.raises(AssertionError):
+        test_no_tool_argument_is_named_as_one_of_the_command_s_own_options()
+
+
+# --- which tools need --yes ------------------------------------------------------
+
+
+def test_the_tools_that_need_yes_are_the_ones_the_gateways_count_destructive():
+    needs_yes = {name for name, tool in TOOLS.items() if tool_cli.destructive(tool)}
+    by_gateway = {t.name for t in server.registry._tools if server._gateway_of(t) == server.DESTRUCTIVE_GATEWAY}
+    assert needs_yes == by_gateway
+    assert {"delete_memory", "delete_agent_data", "merge_memories"} <= needs_yes
+    assert not {"store", "reconstruct", "update_memory", "list_memories"} & needs_yes
+
+
+@pytest.mark.parametrize(
+    ("annotations", "needs_yes"),
+    [
+        ({"readOnlyHint": False, "destructiveHint": True}, True),
+        ({"destructiveHint": True}, True),
+        ({"readOnlyHint": True, "destructiveHint": True}, False),
+        ({"readOnlyHint": False, "destructiveHint": False}, False),
+        ({}, False),
+    ],
+)
+def test_destructive_is_read_as_the_gateways_read_it(annotations, needs_yes):
+    assert tool_cli.destructive({"name": "t", "annotations": annotations}) is needs_yes
+
+
+# --- the main argument and the types ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tool", "main"),
+    [
+        ("reconstruct", "query"),
+        ("recall", "query"),
+        ("get_contents", "refs"),
+        ("store", "content"),
+        ("get_operating_context", "section"),
+        ("update_memory", "memory_id"),
+        ("delete_memory", "memory_id"),
+        ("merge_memories", "source_agent_id"),
+        # Requires only the agent: nothing else is its main argument.
+        ("declare_associations", None),
+        ("get_profile", None),
+        # Requires nothing and takes no text but scope and session keys.
+        ("list_memories", None),
+        ("persistence_status", None),
+        ("check_health", None),
+    ],
+)
+def test_the_main_argument(tool, main):
+    assert tool_cli.main_argument(TOOLS[tool]) == main
+
+
+def _args(tool: str, *argv: str, agent: str | None = None):
+    return tool_cli.tool_arguments(TOOLS[tool], list(argv), agent)
+
+
+def test_arguments_are_typed_from_the_schema():
+    arguments, yes = _args("reconstruct", "what we decided", "--agent_id", "a", "--count", "3", "--deep")
+    assert arguments == {"agent_id": "a", "query": "what we decided", "count": 3, "deep": True} and yes is False
+    assert _args("reconstruct", "q", "--agent-id", "a", "--no-deep")[0]["deep"] is False
+    # Text stays text, however much it looks like a number.
+    assert _args("reconstruct", "--query", "42", "--agent_id", "7")[0] == {"query": "42", "agent_id": "7"}
+    assert _args("reconstruct", "--query=q", "--agent_id=a", "--time_cue", '{"days": 2}')[0]["time_cue"] == {"days": 2}
+
+
+def test_the_main_argument_may_come_after_an_option_and_an_array_takes_several():
+    arguments, _ = _args("get_contents", "--agent_id", "a", "mem:1", "mem:2")
+    assert arguments == {"agent_id": "a", "refs": ["mem:1", "mem:2"]}
+    arguments, _ = _args("get_contents", "--refs", "mem:1", "--refs", '{"ref": "mem:2", "node": 3}', agent="a")
+    assert arguments["refs"] == ["mem:1", {"ref": "mem:2", "node": 3}]
+    assert _args("get_contents", "--refs", '["mem:1", "ep:2"]', agent="a")[0]["refs"] == ["mem:1", "ep:2"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["q", "--query", "q2"], "give it once"),
+        (["q", "--count", "x"], "--count: expected integer"),
+        (["q", "--count", "1", "--count", "2"], "--count is given 2 times"),
+        (["q", "--nosuch", "1"], "unrecognized arguments"),
+        # No abbreviations: a prefix of one argument would become another's.
+        (["q", "--cou", "1"], "unrecognized arguments"),
+        (["--agent_id", "a"], "required: --query"),
+        (["q", "--time_cue", "[1]"], "--time_cue: expected object"),
+    ],
+)
+def test_a_command_line_that_is_not_the_tool_s_is_refused(capsys, argv, said):
+    with pytest.raises(SystemExit) as ended:
+        _args("reconstruct", *argv, agent="a")
+    assert ended.value.code == 2
+    assert said in capsys.readouterr().err
+
+
+def test_the_agent_id_comes_from_the_plugin_s_setting_when_not_given(monkeypatch):
+    for name in ("CLAUDE_PLUGIN_OPTION_AGENT_ID", "CPERSONA_AGENT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    assert tool_cli.default_agent_id() is None
+    monkeypatch.setenv("CPERSONA_AGENT_ID", "codex")
+    assert tool_cli.default_agent_id() == "codex"
+    # The plugin's own option wins, as it does in the plugin's notes.
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_AGENT_ID", "claude-code")
+    assert tool_cli.default_agent_id() == "claude-code"
+
+    assert _args("reconstruct", "q", agent="d")[0]["agent_id"] == "d"
+    assert _args("reconstruct", "q", "--agent_id", "given", agent="d")[0]["agent_id"] == "given"
+    # Never added to a tool that takes no agent_id.
+    assert "agent_id" not in _args("get_queue_status", agent="d")[0]
+
+
+def test_without_an_agent_id_a_tool_that_requires_one_says_how_to_give_it(capsys):
+    with pytest.raises(SystemExit) as ended:
+        _args("get_profile", agent=None)
+    assert ended.value.code == 2
+    err = capsys.readouterr().err
+    assert "required: --agent_id" in err and "CPERSONA_AGENT_ID" in err
+
+
+def test_help_is_built_from_the_definition_and_survives_a_percent_sign(capsys):
+    tool = {
+        "name": "t",
+        "description": "Does 100% of it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"q": {"type": "string", "description": "the 50% part"}, "n": {"type": "integer", "default": 5}},
+            "required": ["q"],
+        },
+        "annotations": {"destructiveHint": True},
+    }
+    with pytest.raises(SystemExit) as ended:
+        tool_cli.tool_arguments(tool, ["--help"])
+    assert ended.value.code == 0
+    out = capsys.readouterr().out
+    assert "Does 100% of it." in out and "Required. the 50% part" in out and "Default: 5." in out
+    assert "runs only with --yes" in out
+
+
+# --- the conversation ------------------------------------------------------------
+
+
+class _Server:
+    """A stand-in for the server's MCP endpoint: what it was sent, and its tools."""
+
+    def __init__(self, tools=None, result=None, pages=1):
+        self.sent: list[dict] = []
+        self.tools = list((tools or TOOLS).values())
+        self.result = result if result is not None else {"content": [{"type": "text", "text": "{}"}], "isError": False}
+        self.pages = pages
+
+    def __call__(self, message: dict) -> list[dict]:
+        self.sent.append(message)
+        if "id" not in message:
+            return []
+        method = message["method"]
+        if method == "initialize":
+            result = {"protocolVersion": tool_cli.PROTOCOL_VERSION, "capabilities": {}}
+        elif method == "tools/list":
+            page = int(message["params"].get("cursor") or 0)
+            size = -(-len(self.tools) // self.pages)
+            result = {"tools": self.tools[page * size : (page + 1) * size]}
+            if page + 1 < self.pages:
+                result["nextCursor"] = str(page + 1)
+        else:
+            result = self.result
+        # An answer to another request first: only the one with this id is taken.
+        return [{"jsonrpc": "2.0", "id": -1, "result": {}}, {"jsonrpc": "2.0", "id": message["id"], "result": result}]
+
+    def methods(self) -> list[str]:
+        return [m["method"] for m in self.sent]
+
+
+@pytest.fixture
+def stand_in(monkeypatch):
+    holder = {"server": _Server(), "remote": []}
+
+    @contextlib.contextmanager
+    def connected(remote, environ=None):
+        holder["remote"].append(remote)
+        session = tool_cli.Session(holder["server"])
+        session.initialize()
+        yield session
+
+    monkeypatch.setattr(tool_cli, "connected", connected)
+    for name in ("CLAUDE_PLUGIN_OPTION_AGENT_ID", "CPERSONA_AGENT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    return holder
+
+
+def test_a_call_is_initialize_then_the_list_then_the_call_and_prints_the_result_unchanged(stand_in, capsys):
+    result = {"content": [{"type": "text", "text": '{"ok": true, "記憶": 1}'}], "isError": False, "structuredContent": {"a": 1}}
+    stand_in["server"].result = result
+    assert tool_cli.call_tool(["reconstruct", "q", "--agent_id", "a"]) == 0
+    server_ = stand_in["server"]
+    assert server_.methods() == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+    assert server_.sent[0]["params"]["protocolVersion"] == tool_cli.PROTOCOL_VERSION
+    assert server_.sent[-1]["params"] == {"name": "reconstruct", "arguments": {"query": "q", "agent_id": "a"}}
+    assert json.loads(capsys.readouterr().out) == result
+    assert stand_in["remote"] == [False]
+
+
+def test_a_result_marked_as_an_error_is_printed_and_ends_the_command_with_1(stand_in, capsys):
+    stand_in["server"].result = {"content": [{"type": "text", "text": "boom"}], "isError": True}
+    assert tool_cli.call_tool(["reconstruct", "q", "--agent_id", "a"]) == 1
+    assert json.loads(capsys.readouterr().out)["isError"] is True
+
+
+def test_a_destructive_tool_without_yes_is_not_called_and_says_what_it_would_have_done(stand_in, capsys):
+    assert tool_cli.call_tool(["delete_memory", "12", "--agent_id", "a"]) == 2
+    assert "tools/call" not in stand_in["server"].methods()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cpersona delete_memory: not run" in captured.err
+    assert '{"agent_id": "a", "memory_id": 12}' in captured.err
+
+    assert tool_cli.call_tool(["delete_memory", "12", "--agent_id", "a", "--yes"]) == 0
+    assert stand_in["server"].sent[-1]["params"] == {"name": "delete_memory", "arguments": {"agent_id": "a", "memory_id": 12}}
+
+
+def test_remote_is_chosen_before_the_list_is_read(stand_in):
+    assert tool_cli.call_tool(["reconstruct", "q", "--agent_id", "a", "--remote"]) == 0
+    # A value that is the word itself does not count once `--` ends the options.
+    assert tool_cli.call_tool(["reconstruct", "--agent_id", "a", "--", "--remote"]) == 0
+    assert stand_in["remote"] == [True, False]
+    assert stand_in["server"].sent[-1]["params"]["arguments"]["query"] == "--remote"
+
+
+def test_an_unknown_tool_is_refused_with_the_names_close_to_it(stand_in, capsys):
+    assert tool_cli.call_tool(["reconstuct", "q"]) == 2
+    err = capsys.readouterr().err
+    assert "reconstuct is not a command or a tool" in err and "Did you mean reconstruct" in err
+    assert "tools/call" not in stand_in["server"].methods()
+
+
+def test_a_word_that_cannot_be_a_tool_is_refused_without_reaching_the_service(stand_in, capsys):
+    assert tool_cli.call_tool(["what did we decide"]) == 2
+    assert stand_in["remote"] == []
+    assert "is not a command or a tool" in capsys.readouterr().err
+
+
+def test_the_tool_list_names_every_tool_and_marks_the_ones_that_need_yes(stand_in, capsys):
+    stand_in["server"].pages = 3
+    assert tool_cli.list_tools([]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    rows = {line.split()[0]: line for line in lines if line and not line.startswith("`")}
+    assert set(rows) == set(TOOLS)
+    assert "[--yes]" in rows["delete_memory"] and "[--yes]" not in rows["reconstruct"]
+    assert rows["store"].endswith(tool_cli._summary(TOOLS["store"]))
+    assert stand_in["server"].methods().count("tools/list") == 3
+
+
+def test_a_json_rpc_error_is_a_failure_with_its_reason():
+    def send(message):
+        return [{"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32602, "message": "bad params"}}]
+
+    with pytest.raises(tool_cli.RpcError, match="bad params"):
+        tool_cli.Session(send).request("tools/call")
+    with pytest.raises(tool_cli.CommandError, match="no answer"):
+        tool_cli.Session(lambda m: [{"jsonrpc": "2.0", "id": 99, "result": {}}]).request("tools/list")
+
+
+# --- reaching the service ---------------------------------------------------------
+
+
+def _sender(monkeypatch, handler, addresses, *, local):
+    """A sender whose HTTP goes to ``handler``, connecting to each of ``addresses`` in turn."""
+    asked = []
+
+    def connect():
+        asked.append(addresses[len(asked)])
+        return asked[-1]
+
+    sender = tool_cli._Sender(connect, {"X-Test": "1"}, local=local)
+    sender._client.close()
+    sender._client = httpx.Client(transport=httpx.MockTransport(handler))
+    return sender, asked
+
+
+def _answer(request):
+    body = json.loads(request.content)
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"to": str(request.url)}})
+
+
+@pytest.mark.parametrize("failure", ["connect", 503, 401])
+def test_a_local_message_the_service_did_not_take_goes_once_to_the_service_found_again(monkeypatch, failure):
+    def handler(request):
+        if request.url.host == "first":
+            if failure == "connect":
+                raise httpx.ConnectError("refused", request=request)
+            return httpx.Response(failure)
+        assert request.headers["authorization"] == "Bearer t2" and request.headers["x-test"] == "1"
+        return _answer(request)
+
+    sender, asked = _sender(monkeypatch, handler, [("http://first/mcp/", "t1"), ("http://second/mcp/", "t2")], local=True)
+    assert tool_cli.Session(sender).request("tools/list") == {"to": "http://second/mcp/"}
+    assert len(asked) == 2
+
+
+@pytest.mark.parametrize("failure", ["connect", 503])
+def test_a_remote_message_is_sent_once(monkeypatch, failure):
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        if failure == "connect":
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(failure, text="unavailable")
+
+    sender, asked = _sender(monkeypatch, handler, [("https://remote/mcp/", "tok"), ("https://other/mcp/", "x")], local=False)
+    with pytest.raises(tool_cli.CommandError):
+        tool_cli.Session(sender).request("tools/call")
+    assert len(sent) == 1 and len(asked) == 1
+
+
+def test_the_local_service_is_asked_for_the_full_tool_list(monkeypatch, tmp_path):
+    from cpersona.dashboard import client
+
+    made = []
+
+    class Recorded:
+        def __init__(self, connect, headers, *, local):
+            made.append((headers, local))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(tool_cli, "_Sender", Recorded)
+    monkeypatch.setattr(client, "reader_for", lambda *a, **k: None)
+    with tool_cli._local_sender({"CPERSONA_DB_PATH": str(tmp_path / "a.db")}):
+        pass
+    ((headers, local),) = made
+    assert headers[service.TOOL_SURFACE_HEADER] == "full" and local is True
+    assert service.CONNECTION_HEADER in headers
+
+
+def test_a_command_that_is_a_container_s_first_process_stops_the_service_before_it_exits(monkeypatch, tmp_path):
+    from cpersona.dashboard import client
+
+    class Sender:
+        url, token = "http://127.0.0.1:4321/mcp/", "t"
+
+        def __init__(self, connect, headers, *, local):
+            pass
+
+        def close(self):
+            pass
+
+    asked = []
+    monkeypatch.setattr(tool_cli, "_Sender", Sender)
+    monkeypatch.setattr(client, "reader_for", lambda *a, **k: None)
+    monkeypatch.setattr(service, "_ask_to_stop", lambda port, token, *a: asked.append((port, token)))
+    monkeypatch.setattr(service, "_ended", lambda key, wait: True)
+    store = str(tmp_path / "a.db")
+    for first, expected in ((False, []), (True, [(4321, "t")])):
+        monkeypatch.setattr(service, "_first_process", lambda first=first: first)
+        with tool_cli._local_sender({"CPERSONA_DB_PATH": store}):
+            pass
+        assert asked == expected
+    assert tool_cli._key(store) == service.service_key(store)
+
+
+def test_remote_needs_an_https_address_and_sends_nothing_otherwise(monkeypatch, capsys):
+    monkeypatch.setattr(httpx.Client, "send", lambda *a, **k: pytest.fail("sent"))
+    for url, said in (("", "CPERSONA_REMOTE_URL is not set"), ("http://example.test/mcp/", "https")):
+        environ = {"CPERSONA_REMOTE_URL": url, "CPERSONA_AUTH_TOKEN": "secret-token"}
+        with pytest.raises(tool_cli.CommandError) as refused:
+            with tool_cli.connected(True, environ):
+                pass
+        assert said in str(refused.value) and refused.value.code == 2
+        assert "secret-token" not in str(refused.value)
+
+
+def test_the_store_is_the_one_named_else_the_only_one_known(monkeypatch, tmp_path):
+    notes = tmp_path / "stores.json"
+    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(notes))
+    a, b = tmp_path / "a.db", tmp_path / "b.db"
+    a.touch()
+    b.touch()
+    assert tool_cli._store({"CPERSONA_DB_PATH": "/named.db"}) == "/named.db"
+    with pytest.raises(tool_cli.CommandError, match="none") as none:
+        tool_cli._store({})
+    assert none.value.code == 2
+    notes.write_text(json.dumps({"stores": [{"path": str(a), "last_used": "2026-01-02"}]}))
+    assert tool_cli._store({}) == str(a)
+    notes.write_text(json.dumps({"stores": [{"path": str(a), "last_used": "2026-01-02"}, {"path": str(b), "last_used": "2026-01-03"}]}))
+    with pytest.raises(tool_cli.CommandError, match="which store") as several:
+        tool_cli._store({})
+    # Several: named, never the one used last.
+    assert str(a) in str(several.value) and str(b) in str(several.value)
+
+
+# --- the command's other words ----------------------------------------------------
+
+
+@pytest.mark.parametrize("word", ["--help", "-h", "help"])
+def test_help_answers_and_starts_nothing(monkeypatch, capsys, word):
+    monkeypatch.setattr(sys, "argv", ["cpersona", word])
+    monkeypatch.setattr(service, "run_relay", lambda: pytest.fail("relayed"))
+    monkeypatch.setattr(tool_cli, "connected", lambda *a, **k: pytest.fail("connected"))
+    with pytest.raises(SystemExit) as ended:
+        entry.run()
+    assert ended.value.code == 0
+    out = capsys.readouterr().out
+    assert out.startswith("usage: cpersona") and all(f"\n  {name}" in out for name in entry.SUBCOMMANDS)
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [(["--version"], "unknown option --version"), (["two words"], "is not a command or a tool")],
+)
+def test_a_word_that_is_neither_a_command_nor_a_tool_no_longer_starts_a_server(monkeypatch, capsys, argv, said):
+    monkeypatch.setattr(sys, "argv", ["cpersona", *argv])
+    monkeypatch.setattr(service, "run_relay", lambda: pytest.fail("relayed"))
+    monkeypatch.setattr(server, "serve", lambda: pytest.fail("served"))
+    with pytest.raises(SystemExit) as ended:
+        entry.run()
+    assert ended.value.code == 2
+    assert said in capsys.readouterr().err
+
+
+def test_a_tool_word_goes_to_the_tool_command(monkeypatch):
+    called = []
+    monkeypatch.setattr(sys, "argv", ["cpersona", "reconstruct", "q"])
+    monkeypatch.setattr(tool_cli, "call_tool", lambda argv: called.append(argv) or 0)
+    monkeypatch.setattr(service, "run_relay", lambda: pytest.fail("relayed"))
+    with pytest.raises(SystemExit):
+        entry.run()
+    assert called == [["reconstruct", "q"]]
+
+
+# --- against a real service -------------------------------------------------------
+
+
+@pytest.fixture
+def real(tmp_path, monkeypatch):
+    """The environment of a terminal whose store is tmp_path/a.db; the services it
+    starts are stopped at the end."""
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path / "svc"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(service.SETTING_PREFIXES)}
+    env |= {
+        "HOME": str(tmp_path / "home"),
+        "CPERSONA_SERVICE_DIR": str(tmp_path / "svc"),
+        "CPERSONA_DB_PATH": str(tmp_path / "a.db"),
+        "CPERSONA_DASHBOARD_STORES_PATH": str(tmp_path / "stores.json"),
+        "EMBEDDING_MODE": "none",
+        "CPERSONA_UPDATE_CHECK": "false",
+    }
+    yield env
+    service.stop()
+
+
+def _run(env, *argv, **extra):
+    done = subprocess.run(
+        [sys.executable, "-m", "cpersona", *argv],
+        env=env | extra,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+    )
+    return done
+
+
+def _text(done) -> dict:
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(json.loads(done.stdout)["content"][0]["text"])
+
+
+def test_the_command_against_a_real_service(real):
+    # The store is new, so a client that asks for nothing is shown the default
+    # list (the gateways): every tool by its name is shown only to one that asks.
+    listed = _run(real, "tools")
+    assert listed.returncode == 0, listed.stderr[-2000:]
+    names = {line.split()[0] for line in listed.stdout.splitlines() if line and not line.startswith("`")}
+    assert {"list_memories", "delete_memory", "reconstruct", "check_update"} <= names
+    assert "read_ops" not in names
+
+    stored = _text(_run(real, "store", "the cat sat on the mat", "--agent_id", "a"))
+    assert stored["result"] == "stored"
+    row = stored["id"]
+    assert _text(_run(real, "list_memories", CPERSONA_AGENT_ID="a"))["count"] == 1
+
+    refused = _run(real, "delete_memory", str(row), "--agent_id", "a")
+    assert refused.returncode == 2 and refused.stdout == ""
+    assert f'"memory_id": {row}' in refused.stderr
+    assert _text(_run(real, "list_memories", "--agent_id", "a"))["count"] == 1
+
+    assert _text(_run(real, "delete_memory", str(row), "--agent_id", "a", "--yes"))["deleted_id"] == row
+    assert _text(_run(real, "list_memories", "--agent_id", "a"))["count"] == 0
+
+
+def test_a_terminal_without_the_store_s_settings_uses_the_service_its_clients_ran(real):
+    # The first command started the service with these settings, and it noted them.
+    _text(_run(real, "store", "noted", "--agent_id", "a"))
+    deadline = time.monotonic() + 10
+    while '"settings"' not in _read(real["CPERSONA_DASHBOARD_STORES_PATH"]) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    # A terminal with none of them, and no store named: the only store known, through
+    # the service its clients run. With this terminal's own settings it would be refused.
+    bare = {k: v for k, v in real.items() if k not in ("CPERSONA_DB_PATH", "EMBEDDING_MODE")}
+    bare["CPERSONA_MAX_MEMORIES"] = "7"
+    assert _text(_run(bare, "list_memories", "--agent_id", "a"))["count"] == 1
+
+
+def _read(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def test_the_command_does_not_load_the_server(real):
+    program = (
+        "import sys\n"
+        "from cpersona import entry\n"
+        "sys.argv = ['cpersona', 'list_memories', '--agent_id', 'a']\n"
+        "try:\n"
+        "    entry.run()\n"
+        "finally:\n"
+        "    print('server loaded' if 'cpersona.server' in sys.modules else 'server not loaded', file=sys.stderr)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", program], env=real, capture_output=True, text=True, timeout=180)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stderr.strip().endswith("server not loaded")
+
+
+def test_a_store_named_by_no_path_gets_a_service_of_the_command_s_own_that_ends_with_it(real):
+    memory = real | {"CPERSONA_DB_PATH": ":memory:"}
+    assert _text(_run(memory, "store", "only here", "--agent_id", "a"))["result"] == "stored"
+    # Its own: a second command does not see the first one's store.
+    assert _text(_run(memory, "list_memories", "--agent_id", "a"))["count"] == 0
+    # And none was recorded as a store's service.
+    assert service.known_services() == []
