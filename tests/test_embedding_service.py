@@ -377,8 +377,11 @@ async def test_a_service_another_client_restarted_is_found_through_its_record(ho
 
 
 @pytest.mark.asyncio
-async def test_a_service_that_is_stopping_is_looked_for_again(home, client):
+@pytest.mark.parametrize("connected", [True, False], ids=["on an open connection", "on a new one"])
+async def test_a_service_that_is_stopping_is_looked_for_again(home, client, connected):
     await _in_use(client)
+    if connected:  # proven already, so it is the request itself that is answered 503
+        assert await client.embed(["before"])
     home.behave(stopping=True)
     result, outcome = await client.embed_with_outcome(["late"])
     assert result is None and "is starting" in outcome.error
@@ -482,6 +485,18 @@ async def test_a_reason_is_of_this_start_and_not_of_an_earlier_one(home, client)
     await soon(lambda: client.finder.state()[0] == "failed", "the start to fail")
     assert "of this start" in client.finder.state()[1]
     assert "earlier" not in client.finder.state()[1]
+
+
+def test_a_start_that_ends_without_a_word_is_not_given_an_earlier_reason(home, monkeypatch):
+    log = home.dir / "service.log"
+    log.write_text("x ERROR: of an earlier start\n")
+    monkeypatch.setattr(embedding_service, "_argv", lambda: [sys.executable, "-c", "raise SystemExit(1)"])
+    started = embedding_service._start()
+    wait_until(lambda: not started.alive(), "it to end")
+    assert started.why() == "it ended as it started: it said nothing (log: ~/.cembedding/service.log)"
+    # Without a line marked as an error, the last line is the best there is.
+    log.write_text(log.read_text() + "first\nModuleNotFoundError: no onnxruntime\n\n")
+    assert "as it started: ModuleNotFoundError: no onnxruntime (log" in started.why()
 
 
 @pytest.mark.asyncio
@@ -741,6 +756,22 @@ async def test_the_state_route_tells_a_reader_of_everything_about_the_vectors(ho
 
 
 # ---- The server: at its start, and when the user agrees while it runs
+
+
+@pytest.mark.asyncio
+async def test_the_service_is_started_before_anything_needs_a_vector(home, monkeypatch):
+    monkeypatch.setattr(vector, "_embedding_client", None)
+    client = vector.build_embedding_client()
+    began = time.monotonic()
+    home.behave(delay=0.5)
+    await server._use_embedding_client(client)
+    try:
+        assert time.monotonic() - began < 0.4, "the server waited for the service"
+        assert vector._embedding_client is client
+        await soon(lambda: client.finder.state()[0] == "in_use", "the service to be found")
+        assert home.texts() == []
+    finally:
+        await client.close()
 
 
 @pytest.mark.asyncio
