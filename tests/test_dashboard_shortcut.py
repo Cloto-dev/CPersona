@@ -16,6 +16,7 @@ import pytest_asyncio
 from cpersona import database
 from cpersona.dashboard import shortcut
 from cpersona.dashboard.__main__ import main as dashboard_main
+from store_copy import copy_store
 
 ODD = "My Store $HOME 100% `x`.db"  # a space, a shell variable, a percent, a backtick
 
@@ -126,15 +127,10 @@ def test_a_block_spanning_lines_runs_in_windows_powershell():
 
 
 def test_the_command_line_makes_the_shortcut_and_starts_no_dashboard(tmp_path, monkeypatch, capsys):
-    import sqlite3
-
     from cpersona.dashboard import web
 
     db = str(tmp_path / "s.db")
-    src, dst = sqlite3.connect(database.DB_PATH), sqlite3.connect(db)
-    src.backup(dst)
-    src.close()
-    dst.close()
+    copy_store(database.DB_PATH, db)
     monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / "stores.json"))
     seen = {}
     monkeypatch.setattr(shortcut, "install", lambda path: seen.setdefault("args", path) and ["/somewhere/x"])

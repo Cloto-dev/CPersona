@@ -23,7 +23,6 @@ import hashlib
 import json
 import logging
 import os
-import sqlite3
 import sys
 import threading
 import webbrowser
@@ -36,6 +35,7 @@ from cpersona import known_stores as stores
 from cpersona.dashboard import api, remote, web
 from cpersona.dashboard.__main__ import main as dashboard_main
 from cpersona.dashboard.scope import Scope
+from store_copy import copy_store
 
 TOKEN = "bearer-for-tests"
 PLANTED = "f" * 64
@@ -59,12 +59,7 @@ def _fresh(tmp_path, monkeypatch):
 
 def _copy_store(path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
-    src = sqlite3.connect(database.DB_PATH)
-    dst = sqlite3.connect(path)
-    src.backup(dst)
-    src.close()
-    dst.close()
-    return str(path)
+    return copy_store(database.DB_PATH, path)
 
 
 def _tilde_layout(tmp_path, monkeypatch):

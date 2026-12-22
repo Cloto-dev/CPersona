@@ -27,6 +27,7 @@ import pytest_asyncio
 from cpersona import config, database
 from cpersona.dashboard import remote, web
 from cpersona.dashboard.__main__ import main as dashboard_main
+from store_copy import copy_store
 
 SECRET = "TOP SECRET u12 note"
 
@@ -47,10 +48,8 @@ def _fresh(tmp_path, monkeypatch):
 
 def _db(tmp_path):
     path = tmp_path / "owner.db"
-    src = sqlite3.connect(database.DB_PATH)
+    copy_store(database.DB_PATH, path)
     dst = sqlite3.connect(path)
-    src.backup(dst)
-    src.close()
     dst.execute(
         "INSERT INTO memories (agent_id, project_id, channel, content, timestamp) VALUES (?,?,?,?,?)",
         ("owner", "", "", SECRET, "2026-07-01T00:00:00+00:00"),
