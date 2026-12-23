@@ -465,7 +465,9 @@ afterwards.
   `check_update(apply=true)` without the user's explicit go-ahead — it installs
   software, and the server must be restarted afterwards. It installs only on a
   server started with `CPERSONA_UPDATE_CHECK=apply`; on any other it answers
-  `applied: false`, and the user runs `install.command` themselves.
+  `applied: false`, and the user runs `install.command` themselves. Where
+  `install.method` is `managed` there is no command, and the `message` names the
+  program that updates the server instead.
 - A `suggestion` key on a `recall` response (once per session) says the memory
   has grown past what a time cue's search reads, with no coarse index to search
   the rest. Relay its `message` to the user and propose the build. Run its `fix`

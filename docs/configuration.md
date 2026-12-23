@@ -77,7 +77,7 @@
 | `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | Result sets smaller than this are never autocut. Autocut fires on similarity-scale signals — under confidence ordering (`CPERSONA_CONFIDENCE_ORDERING=legacy`), or on the homogeneous raw-cosine list `cascade` produces — and is deliberately inert under `rsf`/`rrf` ([contract §6](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals)), so the fusion mode decides whether this setting does anything |
 | `CPERSONA_FUSED_GATE_ENABLED` | `true` | The post-fusion quality gate. Disabling it is a last resort: filtering falls back to the pool-size heuristic, which is coarser but still rejects weak matches — what you lose is the operating point measured for this corpus |
 | `CPERSONA_DEGRADED_ADVISORY` | `true` | Attach an `advisory` to recall responses while embeddings are unavailable ([runbook](operations.md#detecting-a-dead-embedding-server)) |
-| `CPERSONA_UPDATE_CHECK` | `true` | Check pypi.org once per process start for a newer — or withdrawn — release of this server, and report it through `recall` / `check_health` / `check_update` ([what it sends](architecture.md#transports)). `false` disables the feature entirely: no request, no cache file, no notice. `apply` is on, and is the only value under which [`check_update(apply=true)`](tools.md#server-version) installs: under `true` that call starts nothing and names the command for a person to run. A value that is none of the three disables the feature, with a warning, rather than taking the default as other on/off settings do. Updating is never automatic with any value |
+| `CPERSONA_UPDATE_CHECK` | `true` | Check pypi.org once per process start for a newer — or withdrawn — release of this server, and report it through `recall` / `check_health` / `check_update` ([what it sends](architecture.md#transports)). `false` disables the feature entirely: no request, no cache file, no notice. `apply` is on, and is the only value under which [`check_update(apply=true)`](tools.md#server-version) installs: under `true` that call starts nothing and names the command for a person to run. A value that is none of the three disables the feature, with a warning, rather than taking the default as other on/off settings do. Unset, it is off in an install that another program manages (the `cpersona-managed-by` file, below). Updating is never automatic with any value |
 | `CPERSONA_UPDATE_CHECK_INTERVAL_SECONDS` | `86400` | How long that verdict stays usable, cached in `update-check.json` beside the database — a restart inside the window makes no request |
 | `CPERSONA_EPISODE_PENALTY_ENABLED` | `false` | Episode boundary penalty ([contract §3](behavior-contracts.md#3-episode-boundary-penalty)) |
 | `CPERSONA_EPISODE_DECAY_RATE` | `0.01` | Penalty decay rate per hour before the boundary |
@@ -91,6 +91,17 @@ The generic aliases `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` / `EMBEDDING_MODEL`
 / `EMBEDDING_API_URL` / `EMBEDDING_API_KEY` are also accepted, and the
 `CPERSONA_`-prefixed form wins when both are set.
 The marketplace catalog and the Quick Start use the generic names.
+
+**If you package CPersona** in an environment your program builds and updates
+itself, write a text file named `cpersona-managed-by` at the root of that
+environment (Python's `sys.prefix`) before you start the server. Its first line
+is your program's name as people know it, in UTF-8 and at most 80 characters.
+CPersona then makes no update request unless `CPERSONA_UPDATE_CHECK` is set,
+shows no install command, installs nothing on `check_update(apply=true)`, and
+names your program as the one that updates it. A file whose first line cannot
+be used as a name still counts. It is a file and not a setting because the
+clients of one store must run with the same settings: a variable only your
+program sets would shut the person's other clients out.
 
 ## Reconstruction count
 
