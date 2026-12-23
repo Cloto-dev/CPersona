@@ -26,7 +26,8 @@ and the rules it keeps, are in the [design record](LOCAL_SERVICE_DESIGN.md).
 On a Mac, CPersona starts the service without launchd in some cases: nobody is logged in
 on the screen; the store, a file named in the settings or CPersona itself is in a folder
 macOS asks you about (Desktop, Documents, Downloads, iCloud Drive) or on another
-volume; or the settings name an embedding server on another computer. The permissions
+volume; or the settings name an embedding server on another computer, other than
+`api.openai.com` or a public IP address. The permissions
 you gave the app would not count for a service that launchd starts. Such a service ends
 a few seconds after you quit the app that started it, and the next request of any client
 starts it again. The client's log says when a service was started this way, and why.

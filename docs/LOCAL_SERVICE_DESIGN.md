@@ -750,7 +750,9 @@ the design was fixed.
       app, because a job of launchd's does not have it: a path in the settings, the
       service directory or the program itself is in a folder macOS asks about (Desktop,
       Documents, Downloads, iCloud Drive) or on another volume, or the settings name an
-      embedding server on another computer. A proxy on another computer does not count: only
+      embedding server that may be on the local network: one on another computer, unless its
+      address is on the internet for certain (`api.openai.com`, which mode `api` uses by
+      itself, or a public IP address). No name is looked up for this. A proxy on another computer does not count: only
       the check for a newer release needs it, and starting directly for that would end the
       service with the app for everyone behind a proxy.
     - The path of an `export_memories` or `import_memories` call is not known at the start.

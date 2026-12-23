@@ -820,16 +820,25 @@ def test_another_home_does_not_hide_the_folders_of_the_account(account, tmp_path
         # No address that can be read.
         ({"CPERSONA_EMBEDDING_URL": "http://[::1:8401/embed"}, True),
         ({"CPERSONA_EMBEDDING_URL": "localhost:8401/embed"}, True),
-        # The mode's own default is a provider's.
-        ({"CPERSONA_EMBEDDING_MODE": "api"}, True),
-        ({"EMBEDDING_MODE": "api", "EMBEDDING_HTTP_URL": "http://127.0.0.1:8401/embed"}, True),
+        # Private addresses, and names that could be of a computer nearby.
+        ({"CPERSONA_EMBEDDING_URL": "http://10.0.0.2:8401/embed"}, True),
+        ({"CPERSONA_EMBEDDING_API_URL": "https://api.openai.com.lan/v1/embeddings"}, True),
+        # The internet: the provider the mode uses by itself, and an address of no local network.
+        ({"CPERSONA_EMBEDDING_MODE": "api"}, False),
+        ({"EMBEDDING_MODE": "api", "EMBEDDING_API_URL": "https://api.openai.com/v1/embeddings"}, False),
+        ({"CPERSONA_EMBEDDING_API_URL": "https://1.1.1.1/v1/embeddings"}, False),
     ],
 )
-def test_an_embedding_server_elsewhere_keeps_the_service_with_the_app(account, env, direct):
+def test_an_embedding_server_that_may_be_nearby_keeps_the_service_with_the_app(account, env, direct):
     why = _asked(account, env)
     assert (why is not None) is direct
     if direct:
-        assert why.startswith("the embedding server in its settings is not on this computer")
+        assert why.startswith("the embedding server in its settings may be on the local network")
+
+
+def test_the_provider_on_the_internet_is_the_one_the_server_uses_by_itself():
+    with open(os.path.join(os.path.dirname(service.__file__), "config.py"), encoding="utf-8") as fh:
+        assert f'"EMBEDDING_API_URL", "https://{launchd.DEFAULT_PROVIDER}/' in fh.read()
 
 
 def test_the_settings_that_name_a_server_are_the_ones_the_server_reads():

@@ -238,6 +238,8 @@ def _open_files() -> tuple[int, int]:
 
 # --- when it may not be launchd's --------------------------------------------------
 
+#: The provider that mode ``api`` uses unless it is given another (cpersona/config.py).
+DEFAULT_PROVIDER = "api.openai.com"
 #: The variables beside the settings that name what the service reads; each may name
 #: more than one path.
 ALSO_READ = ("PYTHONPATH", "SSL_CERT_DIR", "SSL_CERT_FILE")
@@ -273,7 +275,7 @@ def why_not(cwd: str, env: dict[str, str], log: str) -> str | None:
         if os.path.isabs(path) and places.asks_first(path):
             return f"{what} is in a folder macOS asks the person about, or on another volume"
     if _asks_elsewhere(env, ai_apps.EMBEDDING_URLS):
-        return "the embedding server in its settings is not on this computer, and macOS asks about the local network"
+        return "the embedding server in its settings may be on the local network, which macOS asks the person about"
     return None
 
 
@@ -293,26 +295,29 @@ def _program() -> dict[str, str]:
 
 
 def _asks_elsewhere(env: dict[str, str], names: tuple[str, ...]) -> bool:
-    """Whether the settings name an embedding server on another computer, or one whose
-    address cannot be read; ``names`` are the settings that hold one.
+    """Whether the settings name an embedding server that may be on the local network;
+    ``names`` are the settings that hold one. With mode ``api`` and no address the
+    provider's is used (config.EMBEDDING_API_URL), which is on the internet.
 
     A proxy on another computer does not count. With an embedding server on this one,
     only the look for a newer release goes through it, and to go without that is less
     than to lose the service with every app that is quit.
     """
-    mode = env.get("CPERSONA_EMBEDDING_MODE") or env.get("EMBEDDING_MODE")
-    if mode == "api" and not any(env.get(name) for name in names if name.endswith("_API_URL")):
-        return True  # the default is a provider's (config.EMBEDDING_API_URL)
-    return not all(_on_this_computer(env[name]) for name in names if env.get(name))
+    return not all(_needs_no_answer(env[name]) for name in names if env.get(name))
 
 
-def _on_this_computer(url: str) -> bool:
+def _needs_no_answer(url: str) -> bool:
+    """Whether ``url`` is on this computer or, for certain, on the internet: macOS asks
+    about neither. Most names could be of a computer nearby, and none is looked up."""
     import ipaddress
     from urllib.parse import urlsplit
 
     try:
         host = urlsplit(url).hostname or ""
-        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+        if host in ("localhost", DEFAULT_PROVIDER):
+            return True
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or address.is_global
     except ValueError:  # no address, but the name of a computer; or no URL
         return False
 

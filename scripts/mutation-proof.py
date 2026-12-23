@@ -22260,12 +22260,12 @@ MUTATIONS += [
     Mutation(
         id="M2510",
         tests=("tests/test_service_launchd.py",),
-        target="launchd start: a service that asks another computer for vectors stays the app's",
+        target="launchd start: a service that may ask the local network for vectors stays the app's",
         file="cpersona/launchd.py",
-        find="    return not all(_on_this_computer(env[name]) for name in names if env.get(name))\n",
+        find="    return not all(_needs_no_answer(env[name]) for name in names if env.get(name))\n",
         replace="    return False\n",
         breaks="the service has no permission for the local network, and every record is stored without a vector",
-        expect="test_an_embedding_server_elsewhere_keeps_the_service_with_the_app",
+        expect="test_an_embedding_server_that_may_be_nearby_keeps_the_service_with_the_app",
     ),
     Mutation(
         id="M2511",
