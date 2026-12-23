@@ -400,6 +400,18 @@ def differing_settings(mine: dict[str, str], theirs: dict[str, str]) -> list[str
     return sorted(name for name in set(mine) | set(theirs) if mine.get(name) != theirs.get(name))
 
 
+def refused_settings(key: str, environ: dict[str, str]) -> list[str]:
+    """The names of the settings for which the service recorded for ``key`` refuses a
+    client with ``environ``; none when it has no usable record. Compared as
+    :func:`_running` compares them, by the record's own digests, so nothing is asked
+    of the service."""
+    info = _read_info(key)
+    theirs = info.get("settings") if info is not None else None
+    if not isinstance(theirs, dict):
+        return []
+    return differing_settings(settings_digest(store_settings(environ), str(info.get("salt", ""))), theirs)
+
+
 def service_key(store: str) -> str:
     return _hash(canonical_store(store))
 
@@ -1383,13 +1395,45 @@ def start_own(environ: dict[str, str] | None = None, *, connection: str | None =
     return Own(Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid if isinstance(pid, int) else proc.pid, True, 0), proc)
 
 
-def known_services() -> list[dict]:
+#: How long a look that must not count as use waits for a service to prove itself.
+#: Longer than the 2 seconds Windows takes to refuse a port nothing listens on: a
+#: shorter wait took a record left by a service that had ended for a busy one.
+QUIET_PROOF_SECS = 4.0
+
+
+def _quiet_look(info: dict) -> dict:
+    """Whether the service ``info`` records runs, asked without counting as use.
+
+    Only the proof is asked, which carries no token and which the service answers
+    before it counts a request (server.LocalServiceMiddleware). ``state`` is
+    ``running`` (it proved itself), ``not_running`` (refused, or something else is on
+    its port), ``not_answering`` (no answer in time), or ``unknown``: a service of a
+    version that cannot prove itself is not asked, because telling it from another
+    program would take its token or its lock, and taking a lock makes files.
+    """
+    if not _proves(info):
+        return {"running": None, "state": "unknown"}
+    try:
+        service_proof.prove(info["port"], info["token"], QUIET_PROOF_SECS)
+    except httpx.TimeoutException:
+        return {"running": None, "state": "not_answering"}
+    except httpx.HTTPError:
+        return {"running": False, "state": "not_running"}
+    return {"running": True, "state": "running"}
+
+
+def known_services(*, count_as_use: bool = True) -> list[dict]:
     """The services recorded in the directory, without their tokens, then the stores
     kept stopped (:func:`hold`) that have no record. Each row says whether its
     store is ``held``.
 
     A held store's service withdraws its record as it ends, so without the second
     part a store the user stopped would leave the list.
+
+    Asking a service what it is counts as use of it, so it runs for another idle
+    period. ``count_as_use=False`` asks only for its proof (:func:`_quiet_look`),
+    takes no lock and makes no file; each row then also has a ``state``, and
+    ``running`` is None where that could not be told.
     """
     rows = []
     try:
@@ -1400,18 +1444,23 @@ def known_services() -> list[dict]:
         if name.endswith(".json"):
             info = _read_info(name[: -len(".json")])
             if info is not None:
-                if _proves(info):
+                quiet = {} if count_as_use else _quiet_look(info)
+                if quiet:
+                    running = quiet["running"]
+                elif _proves(info):
                     state, _seen = _probe(info["port"], info.get("token", ""), timeout=1.0)
+                    running = state == ANSWERED
                 else:
                     # A service of a version that cannot prove itself is asked only
                     # while one holds the store: its port may belong to anything now.
                     with _locked(info["key"]):
                         held = _liveness_held(info["key"])
                     state = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=False)[0] if held else ABSENT
-                running = state == ANSWERED
+                    running = state == ANSWERED
                 rows.append(
                     {k: v for k, v in info.items() if k not in ("token", "salt", "settings")}
                     | {"running": running, "held": is_held(info["key"])}
+                    | quiet
                 )
     listed = {row["key"] for row in rows}
     for name in names:
@@ -1420,6 +1469,7 @@ def known_services() -> list[dict]:
             info = _hold_info(key)
             rows.append(
                 {"key": key, "store": info.get("store"), "held_at": info.get("held_at"), "running": False, "held": True}
+                | ({} if count_as_use else {"state": "not_running"})
             )
     return rows
 

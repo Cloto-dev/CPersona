@@ -398,6 +398,23 @@ class AsyncProvingTransport(httpx.AsyncBaseTransport):
         await self._connections.aclose()
 
 
+def prove(port: int, token: str, timeout: float) -> None:
+    """Return when the service on ``port`` proves it holds ``token``; raise otherwise:
+    ``httpx.TimeoutException`` when it did not answer in ``timeout`` seconds, another
+    ``httpx.HTTPError`` when nothing listens there or what does is not that service.
+
+    Nothing but the question is sent, so the token stays here, and the service does
+    not count the question as use (it stops when idle all the same).
+    """
+    try:
+        _Backend(lambda: token).connect_tcp("127.0.0.1", port, timeout=timeout).close()
+    except Exception as e:
+        mapped = _mapped(e)
+        if mapped is None:
+            raise
+        raise mapped from None
+
+
 def request(method: str, url: str, token: str, *, headers: dict | None = None, **kwargs) -> httpx.Response:
     """One request to the local service at ``url``, with ``token``, on a proven connection.
 
