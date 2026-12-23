@@ -7,6 +7,7 @@ records without nodes sent 64, which with long Japanese records is more than the
 server takes by default, and then no record had a token report.
 """
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,6 @@ from cpersona import checks, health, nodes, vector
 from cpersona._vendored_mcp_common.embedding_client import EmbedOutcome
 from cpersona.config import MAX_CONTENT_LENGTH
 from cpersona.database import get_db
-from cpersona.utils import batches
 
 
 @pytest.fixture(autouse=True)
@@ -58,12 +58,16 @@ class _Backend:
     ],
 )
 def test_batches_hold_so_many_rows_and_so_many_characters(sizes, runs):
+    from cpersona.utils import batches
+
     rows = ["x" * size for size in sizes]
     got = list(batches(rows, lambda text: text, 3, 10))
     assert [[len(text) for text in run] for run in got] == runs
 
 
 def test_a_row_without_a_text_has_no_length():
+    from cpersona.utils import batches
+
     assert list(batches([None, "x"], lambda text: text, 3, 10)) == [[None, "x"]]
 
 
@@ -96,8 +100,6 @@ async def test_the_scan_for_nodes_sends_no_more_than_a_server_takes(monkeypatch)
     records += [("memory", 100 + i, "short") for i in range(130)]
 
     assert await nodes.overflowing(records) == records[:64]
-
-    import json
 
     assert [text for request in backend.requests for text in request] == [text for _, _, text in records]
     assert max(len(json.dumps({"texts": request})) for request in backend.requests) < 1024 * 1024
