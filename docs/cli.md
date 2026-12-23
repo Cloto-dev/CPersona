@@ -45,8 +45,9 @@ over projects there, or whose file is a link to such a place, and says how many;
 app's own settings file is read wherever it leads. To
 have such a project read, run the command in its folder. A store kept there is listed
 by its path, with its service, and the answer says that it did not look for the file
-(`"there": null`). It cannot see everything, connectors added in an account
-for example, and the answer ends with what it could not see.
+(`"there": null`, also for a store whose path is not known). It cannot see
+everything, connectors added in an account for example, and the answer ends with what
+it could not see.
 
 The `cpersona-setup` skill of the [agent
 plugin](getting-started.md#let-the-agent-do-it-claude-code) starts with this command,
