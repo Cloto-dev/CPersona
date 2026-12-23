@@ -93,6 +93,13 @@ async def _healthy(_arguments):
     return {"status": "healthy", "issues": []}
 
 
+async def _until(holds):
+    """Wait for ``holds``, five seconds at most: a repair that never began fails its test."""
+    async with asyncio.timeout(5):
+        while not holds():
+            await asyncio.sleep(0.01)
+
+
 def _written() -> str:
     """Every row of every table, as another process reads the committed file."""
     with contextlib.closing(sqlite3.connect(f"file:{database.DB_PATH}?mode=ro", uri=True)) as conn:
@@ -309,9 +316,7 @@ async def test_one_repair_runs_at_a_time_and_the_state_says_when(monkeypatch):
         app = _local()
         assert (await _vectors(app))["repair_busy"] is False
         first = asyncio.create_task(_ask(app, {"checks": ["null_embedding"]}))
-        await asyncio.wait_for(client.reached.wait(), 5)
-        while not client.sent(texts):  # the first request is the probe of the vectors' width
-            await asyncio.sleep(0.01)
+        await _until(lambda: client.sent(texts))  # the first request is the probe of the vectors' width
         assert (await _vectors(app))["repair_busy"] is True
         for body in ({"checks": ["fts_integrity"]}, {"checks": BOTH, "dry_run": True}):
             second = await _ask(app, body)
@@ -354,8 +359,7 @@ async def test_a_dry_run_holds_the_turn_and_is_not_called_a_repair(monkeypatch):
     async with _store():
         app = _local()
         first = asyncio.create_task(_ask(app, {"checks": BOTH, "dry_run": True}))
-        while not calls:
-            await asyncio.sleep(0.01)
+        await _until(lambda: calls)
         assert (await _ask(app, {"checks": BOTH})).status_code == 429
         assert (await _vectors(app))["repair_busy"] is False
         release.set()
@@ -394,8 +398,7 @@ async def test_a_repair_goes_on_when_its_caller_goes_and_keeps_the_service(monke
         activity = server._Activity()
         app = _local(activity)
         gone = asyncio.create_task(_ask(app, {"checks": ["null_embedding"]}))
-        while not client.sent(texts):
-            await asyncio.sleep(0.01)
+        await _until(lambda: client.sent(texts))
         gone.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await gone
@@ -412,8 +415,7 @@ async def test_a_repair_goes_on_when_its_caller_goes_and_keeps_the_service(monke
         await asyncio.wait_for(watch, 5)
         assert stopped == [1]
         assert all([await _vector("memories", i) for i in ids])
-        while server._repairing.busy():
-            await asyncio.sleep(0.01)
+        await _until(lambda: not server._repairing.busy())
     assert [r.getMessage() for r in caplog.records if "repair route" in r.getMessage()] == [
         "repair route: null_embedding: status healthy, 1 findings"
     ]
@@ -434,8 +436,7 @@ async def _serving():
     holder["server"] = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
     serving = asyncio.create_task(holder["server"].serve(sockets=socks))
     try:
-        while not holder["server"].started:
-            await asyncio.sleep(0.01)
+        await _until(lambda: holder["server"].started)
         yield port, serving
     finally:
         holder["server"].should_exit = holder["server"].force_exit = True
@@ -463,8 +464,7 @@ async def test_a_service_asked_to_stop_finishes_the_repair_and_answers_it_first(
         client.gated = set(texts)
         async with _serving() as (port, serving):
             reader, writer = await _post_over_tcp(port, "/api/v1/repair", b'{"checks": ["null_embedding"]}')
-            while not client.sent(texts):
-                await asyncio.sleep(0.01)
+            await _until(lambda: client.sent(texts))
             stopping, other = await _post_over_tcp(port, "/api/v1/stop")
             assert b'{"stopping":true}' in await asyncio.wait_for(stopping.read(), 5)
             other.close()
@@ -487,8 +487,7 @@ async def test_a_caller_that_hangs_up_leaves_a_repair_that_ends_before_the_servi
         client.gated = set(texts)
         async with _serving() as (port, serving):
             _reader, writer = await _post_over_tcp(port, "/api/v1/repair", b'{"checks": ["null_embedding"]}')
-            while not client.sent(texts):
-                await asyncio.sleep(0.01)
+            await _until(lambda: client.sent(texts))
             writer.transport.abort()
             await asyncio.sleep(0.2)
             assert vector_backfill.repair_busy() is True
@@ -608,9 +607,12 @@ async def test_a_paused_connection_repairs_nothing_and_queues_nothing(monkeypatc
 def test_a_service_nobody_uses_is_idle_unless_a_repair_runs():
     activity = server._Activity()
     activity.last = time.monotonic() - 100
-    assert activity.idle_for() >= 100
+    assert 100 <= activity.idle_for() < 105
     with vector_backfill.repair_running(), vector_backfill.repair_running():
         assert activity.idle_for() == 0.0
     assert activity.idle_for() >= 100
     activity.in_flight = 1
     assert activity.idle_for() == 0.0
+    # Since the last use, however long ago that is.
+    activity.in_flight, activity.last = 0, -1000.5
+    assert activity.idle_for() > 1000
