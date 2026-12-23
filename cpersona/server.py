@@ -2867,7 +2867,8 @@ registry.auto_tool(
     "text) / unlisted (this version is not on the index at all — a development "
     "checkout; not a defect) / unknown (no check has completed, e.g. no network) / "
     "disabled. `install` names how this process was installed (uvx / pip / checkout / "
-    "unknown) and the exact command that would update it. "
+    "managed / unknown) and the exact command that would update it; for managed (another "
+    "program keeps this install) there is none, and `note` names the program to update. "
     "refresh=true performs the fetch now (3s budget) and updates the cache. "
     "apply=true runs that command as an argv list (never a shell), returning "
     "exit_code and the last 40 lines of output, and ONLY on a server started with "
@@ -2884,7 +2885,8 @@ registry.auto_tool(
     "Unaffected by pause_persistence: an install writes no memory row. "
     "Set CPERSONA_UPDATE_CHECK=false to disable the feature entirely: no fetch, no "
     "cache, no notice on recall or check_health, and this tool answers "
-    "state=disabled.",
+    "state=disabled. A managed install is off in the same way unless that setting is "
+    "set, and apply=true never starts anything there.",
     {
         "type": "object",
         "properties": {
@@ -5904,8 +5906,8 @@ async def main():
             calibration_task = _schedule_startup_calibration()
 
         # One outbound GET per process start, on a task nothing awaits (see
-        # _schedule_startup_update_check). CPERSONA_UPDATE_CHECK=false makes
-        # run_startup_check a no-op rather than skipping the schedule here, so
+        # _schedule_startup_update_check). CPERSONA_UPDATE_CHECK=false, or an install
+        # another program manages, makes run_startup_check a no-op rather than skipping the schedule here, so
         # there is one place that decides what "disabled" means.
         update_task = _schedule_startup_update_check()
 

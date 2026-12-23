@@ -698,7 +698,8 @@ async def do_check_update(refresh: bool = False, apply: bool = False) -> dict:
       in-memory verdict.
     - ``apply=true`` — runs the detected update command as an argv list, and
       only where the operator allowed it (``CPERSONA_UPDATE_CHECK=apply``;
-      ``update_check.apply`` refuses otherwise and starts nothing). Never
+      ``update_check.apply`` refuses otherwise, and in an install another
+      program manages, and starts nothing). Never
       implicit, never a shell string, and never enough on its own: the process
       that answered this call keeps running the old code until it is restarted.
 
@@ -736,8 +737,7 @@ async def do_check_update(refresh: bool = False, apply: bool = False) -> dict:
         if not current["enabled"]:
             result["apply_result"] = {
                 "applied": False,
-                "reason": "update checking is disabled (CPERSONA_UPDATE_CHECK=false), so "
-                "there is no verdict to act on",
+                "reason": f"{update_check.disabled_reason()}, so there is no verdict to act on",
             }
         else:
             result["apply_result"] = await update_check.apply()
