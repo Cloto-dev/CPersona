@@ -53,8 +53,10 @@ Load the `cpersona-setup` skill instead when:
 - the CPersona tools are **not** connected and the user wants memory, or they were
   there and are missing or refused;
 - a `recall` or `reconstruct` response carries an `advisory` field, a `store`
-  response comes back `embedded: false`, or the user reports that memory search has
-  got worse. The `advisory` says that search by meaning is not contributing.
+  response comes back `embedded: false`, or the user reports that memory search
+  stopped working. When it only got worse and neither of the two signs is there,
+  stay here: see "Recall quality knobs" below, `calibrate_threshold` first after the
+  memory grew. The `advisory` says that search by meaning is not contributing.
   **Surface it to the user** first, and never serve keyword-only recall in silence;
   the memories are intact, and storing keeps working;
 - two agents do not find each other's memories;
@@ -382,7 +384,7 @@ such as `Bash(cpersona check_health --agent_id my-agent --yes)`.
 
 ## Key facts
 
-- Schema v21 (auto-migrating) · ~56,546 LOC Python across focused modules · MIT.
+- Schema v21 (auto-migrating) · ~56,809 LOC Python across focused modules · MIT.
 - Zero LLM dependency at the storage layer → deterministic, no API cost.
 - Single SQLite file → the user owns their memory; back it up with the
   owner-only `.backup` recipe under Operating knowledge (WAL-safe — a plain

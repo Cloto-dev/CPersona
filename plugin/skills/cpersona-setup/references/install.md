@@ -217,48 +217,77 @@ there already:
 
 - `claude mcp add-json` refuses a name that exists. `claude mcp remove cpersona -s
   user` takes the old entry away with everything in it, so do that only when you
-  can write the whole new one.
+  can write the whole new one. `-s` is the entry's `scope`: `local` and `project`
+  are run in its `folder`.
 - `codex mcp add` replaces the whole entry without asking. A setting you do not
   repeat, a token included, is gone.
 
 So use them for a new entry. For an old one use the script below, unless the user
 tells you everything that is in it: `doctor` names the `CPERSONA_*` and `EMBEDDING_*`
 settings of an entry, and not whatever else it holds. The two commands keep no copy
-of the settings file, so make one first (`settings_file` in `doctor`'s answer names
-it; write its `~` out, as the quotes keep it from being expanded):
+of the settings file, so make one first (the entry's `settings_file` in `doctor`'s
+answer names it; write its `~` out, as the quotes keep it from being expanded):
 
 ```bash
 (umask 077; cp "FILE" "FILE.before-cpersona-$(date +%Y%m%d-%H%M%S)")
 ```
+
+**Change the entry the problem names.** One app can have several called `cpersona`,
+in different places: `scope` is `user`, or for one folder `local` or `project`.
+Take all of the following from the entry whose `id` stands in the problem's
+`entries`, and not from the app:
+
+- `FILE` is the entry's own `settings_file`;
+- `FOLDER` is its `folder` when `scope` is `local`, and `None` otherwise: Claude Code
+  keeps such an entry in its user file, under that folder;
+- a `project` entry is in the project's folder, in a file other people may get with
+  the project. Say so when you propose the change.
 
 **For one setting of an entry, or an app without a command** (Claude Desktop,
 Cursor, VS Code), run this after the user agreed to the change. It keeps a copy
 only the user can read, changes the one entry, leaves the rest of the file as it
 was, and prints names only. An app that is open can write its file at the same
 moment, so close it first; when it is the one you run in, give the user the script
-to run once it is closed. Fill in the first six lines:
+to run once it is closed. Fill in the first eight lines:
 
 ```python
 FILE = "/absolute/path/of/the/settings/file.json"
 SERVERS = "mcpServers"  # "servers" in VS Code
+FOLDER = None  # the entry's folder when its scope is "local"
 NAME = "cpersona"  # the entry's name, as doctor shows it
 SET = {"CPERSONA_DB_PATH": "/absolute/path/cpersona.db"}  # settings to add or change
 REMOVE = []  # settings to take out, such as "EMBEDDING_MODE"
 START = None  # {"command": "uvx", "args": [...]} for a new entry or another way to start it
+UNDO = None  # the copy an earlier run named: only puts the entry back as it is there
 
 import json, os, time
 
 if SET.get("CPERSONA_DB_PATH", "").startswith("~"):
     raise SystemExit("Write the store's whole path, without ~: nothing was changed.")
 path = os.path.realpath(os.path.expanduser(FILE))
-raw = open(path, "rb").read() if os.path.exists(path) else b"{}"
-try:
-    data = json.loads(raw.decode("utf-8-sig"))
-except ValueError:
-    raise SystemExit("Not plain JSON: nothing was changed. Ask the user to edit it in the app.") from None
-servers = data.setdefault(SERVERS, {})
-if NAME not in servers and START is None:
+raw = open(path, "rb").read() if os.path.exists(path) else b""
+
+
+def read(content):
+    """The settings, and the servers in them that NAME is one of."""
+    try:
+        data = json.loads(content.decode("utf-8-sig").strip() or "{}")
+    except ValueError:
+        raise SystemExit("Not plain JSON: nothing was changed. Ask the user to edit it in the app.") from None
+    place = data
+    if FOLDER is not None:
+        wanted = os.path.normpath(os.path.expanduser(FOLDER))
+        projects = data.get("projects", {})
+        place = next((projects[p] for p in projects if os.path.normpath(p) == wanted), None)
+        if place is None:
+            raise SystemExit("No settings for that folder: nothing was changed.")
+    return data, place.setdefault(SERVERS, {})
+
+
+data, servers = read(raw)
+if NAME not in servers and START is None and UNDO is None:
     raise SystemExit("No such entry: nothing was changed.")
+before = read(open(os.path.expanduser(UNDO), "rb").read())[1].get(NAME) if UNDO else None
 
 
 def private(name, content):
@@ -268,26 +297,42 @@ def private(name, content):
     return name
 
 
-stamp = time.strftime("%Y%m%d-%H%M%S")
+stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 10**9:09}"
 copy = private(f"{path}.before-cpersona-{stamp}", raw)
-entry = servers.setdefault(NAME, {})
-entry.update(START or {})
-env = entry.setdefault("env", {})
-env.update(SET)
-for name in REMOVE:
-    env.pop(name, None)
+if UNDO:
+    servers.pop(NAME, None)
+    if before is not None:
+        servers[NAME] = before
+else:
+    entry = servers.setdefault(NAME, {})
+    entry.update(START or {})
+    env = entry.setdefault("env", {})
+    env.update(SET)
+    for name in REMOVE:
+        env.pop(name, None)
 new = private(f"{path}.new-{stamp}", (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode())
 if os.path.exists(path):
     os.chmod(new, os.stat(path).st_mode & 0o777)
 os.replace(new, path)
-print("Changed", NAME, "- set:", sorted(SET), "removed:", sorted(REMOVE), "- copy:", copy)
+if UNDO:
+    print("Put back", NAME, "- as in the copy" if before is not None else "- taken out: the copy has none", "- copy:", copy)
+else:
+    print("Changed", NAME, "- set:", sorted(SET), "removed:", sorted(REMOVE), "- copy:", copy)
 ```
 
 Pass it to `python3 -` on standard input, or write it to a file in a temporary
-folder of your own. It does not read TOML: for Codex, name the line in
+folder of your own. `START` takes the place of the whole command and all its
+arguments. `doctor` does not show the arguments, so ask the user first whether the
+entry has any beside those you know, such as `--index-url`. It does not read TOML: for Codex, name the line in
 `[mcp_servers.cpersona.env]` of `config.toml` and let the user change it. An app
 whose settings are not plain JSON (comments in VS Code's file) is changed by the
 user as well: give them the lines to paste.
 
-To undo a change, put the entry back with the same script. Putting the whole copy
-back also takes away what the app has written to its file since.
+**To undo a change**, run the same script with the same `FILE`, `SERVERS`, `FOLDER`
+and `NAME`, and with `UNDO` set to the copy it named. It takes that one entry from the
+copy, with the values you have not seen, and prints none of them; an entry that was
+not there before is taken out. Do not open the copy, and do not type the old values:
+it holds the tokens of every server. The copy made before an app's own command works
+the same way, when the file is JSON. For Codex, the user puts the section
+`[mcp_servers.cpersona]` back from the copy. Putting the whole copy back would also take
+away what the app has written to its file since.

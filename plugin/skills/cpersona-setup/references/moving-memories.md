@@ -205,6 +205,16 @@ store is moved, merged or deleted by itself, and the ground rules above hold:
    under the `agent_id` the user's sessions recall under, when it is another one.
 4. Check as in Step 6. The other store stays where it is.
 
-A remote server reads and writes files on its own computer, not on the user's:
-[the operations runbook](https://cloto-dev.github.io/CPersona/2.7/operations/)
-says how its owner restores an export there.
+**To a remote CPersona**, step 3 is its owner's: both tools read and write files on the
+server's own computer, so a path on the user's means nothing there. Ask before the
+export whether the owner, who may be the user, can do these; without them, do not make
+the file.
+
+1. The owner copies the export to the server, readable by the server's account only.
+   Where `CPERSONA_EXPORT_DIR` is set there, it has to be in that folder, and it may
+   not be larger than `CPERSONA_MAX_IMPORT_BYTES` (100 MiB unless set):
+   [Export and import](https://cloto-dev.github.io/CPersona/2.7/configuration/#export-and-import).
+2. `import_memories` with the path **on the server**, in an app that is connected to it
+   with the owner's access: first with `dry_run=true`, then without.
+3. Check as in Step 6. The copy on the server and the export here hold every memory in
+   plain text: remind both that the files are theirs to delete.

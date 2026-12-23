@@ -218,6 +218,32 @@ def test_the_commands_doctor_names_run_as_they_stand(answer, tmp_path, monkeypat
     assert "`RUN embedding install --yes`" in _flat(INSTALL)
 
 
+def test_setup_can_be_finished_where_doctor_cannot_run():
+    text = _flat(SETUP / "SKILL.md")
+    fallback = text.split("### When `doctor` cannot run", 1)[1].split("## 2. Choose the way", 1)[0]
+    assert "**You cannot run commands**" in fallback and "give the user the command" in fallback
+    assert "none of the commands with `RUN` works either" in fallback and "(#check-without-doctor)" in fallback
+    check = text.split("### Check, without `doctor`", 1)[1].split("## References", 1)[0]
+    # The two points held before there was a doctor.
+    assert "each app lists `cpersona` as connected" in check and "store of each entry by its whole path" in check
+
+
+def test_a_worse_recall_that_nothing_reports_has_a_way_to_go():
+    repair = _flat(REPAIR).split("## Recall got worse, and nothing is reported", 1)[1].split("## Other symptoms", 1)[0]
+    memory = _flat(SKILLS / "cpersona-memory" / "SKILL.md")
+    for remedy in ("calibrate_threshold", "set_recall_precision", "`suggestion`"):
+        assert remedy in repair and remedy in memory, remedy
+    assert "(references/repair.md#recall-got-worse-and-nothing-is-reported)" in _flat(SETUP / "SKILL.md")
+    assert 'stay here: see "Recall quality knobs" below' in memory and "### Recall quality knobs" in memory
+
+
+def test_moving_to_a_remote_server_names_a_page_that_says_how():
+    section = _flat(MOVING).split("**To a remote CPersona**", 1)[1]
+    assert "/configuration/#export-and-import)" in section and "`import_memories` with the path **on the server**" in section
+    guide = _read(ROOT / "docs" / "configuration.md").split("\n## Export and import\n", 1)[1].split("\n## ", 1)[0]
+    assert all(name in section and name in guide for name in ("CPERSONA_EXPORT_DIR", "CPERSONA_MAX_IMPORT_BYTES"))
+
+
 # ---- the commands for a computer without doctor print names only
 
 
@@ -378,6 +404,99 @@ def test_a_settings_file_may_be_named_as_doctor_writes_it(tmp_path):
     run = _change(tmp_path, file, FILE="'~/mcp.json'")
     assert run.returncode == 0, run.stderr
     assert json.loads(file.read_text(encoding="utf-8"))["mcpServers"]["cpersona"]["env"]["CPERSONA_DB_PATH"] == "/absolute/path/cpersona.db"
+
+
+def _scoped(home: Path) -> Path:
+    """A Claude Code file with a good entry for every folder and a broken one for one."""
+    (home / "proj").mkdir()
+    good = {"command": "uvx", "args": ["cpersona"], "env": {"CPERSONA_DB_PATH": str(home / "good.db"), "EMBEDDING_API_KEY": CANARY}}
+    broken = good | {"env": {"CPERSONA_DB_PATH": "~/a.db"}}
+    file = home / ".claude.json"
+    file.write_text(json.dumps({
+        "mcpServers": {"cpersona": good},
+        "projects": {str(home / "other"): {}, str(home / "proj"): {"allowedTools": [], "mcpServers": {"cpersona": broken}}},
+    }), encoding="utf-8")  # fmt: skip
+    (home / "proj" / ".mcp.json").write_text(json.dumps({"mcpServers": {"shared": broken}}), encoding="utf-8")
+    return file
+
+
+def test_the_entry_a_problem_names_is_the_one_that_is_changed(tmp_path, monkeypatch):
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path / ".cpersona" / "services"))
+    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / ".cpersona" / "stores.json"))
+    file = _scoped(tmp_path)
+    page = _flat(INSTALL)
+    assert "Take all of the following from the entry whose `id` stands in the problem's `entries`, and not from the app" in page
+    assert "`FILE` is the entry's own `settings_file`" in page and "`FOLDER` is its `folder` when `scope` is `local`" in page
+    before = json.loads(file.read_text(encoding="utf-8"))
+    told = _looked(tmp_path)
+    named = {entry_id for problem in told["problems"] if problem["code"] == "store_path_not_fixed" for entry_id in problem["entries"]}
+    entries = [entry for app in told["apps"] for entry in app["entries"] if entry["id"] in named]
+    assert sorted(entry["scope"] for entry in entries) == ["local", "project"]
+    for entry in entries:
+        lines = {"FILE": repr(entry["settings_file"]), "NAME": repr(entry["name"]), "SET": "{'CPERSONA_DB_PATH': '/a/b.db'}"}
+        if entry["scope"] == "local":
+            lines["FOLDER"] = repr(entry["folder"])
+        assert _change(tmp_path, file, **lines).returncode == 0
+    after = json.loads(file.read_text(encoding="utf-8"))
+    changed = after["projects"][str(tmp_path / "proj")]["mcpServers"]["cpersona"]["env"]
+    assert changed["CPERSONA_DB_PATH"] == "/a/b.db"
+    changed["CPERSONA_DB_PATH"] = "~/a.db"
+    assert after == before, "something beside the entry the problem names was changed"
+    shared = json.loads((tmp_path / "proj" / ".mcp.json").read_text(encoding="utf-8"))
+    assert shared["mcpServers"]["shared"]["env"] == {"CPERSONA_DB_PATH": "/a/b.db"}
+
+
+def test_a_folder_the_file_does_not_have_changes_nothing(tmp_path):
+    file = _scoped(tmp_path)
+    before = file.read_bytes()
+    for start in ("None", "{'command': 'uvx'}"):  # nor is another entry made beside it
+        run = _change(tmp_path, file, FOLDER="'~/no-such'", START=start)
+        assert run.returncode != 0 and "No settings for that folder: nothing was changed" in run.stderr
+        run = _change(tmp_path, file, FOLDER="'~/other'")
+        assert run.returncode != 0 and "No such entry: nothing was changed" in run.stderr
+    assert file.read_bytes() == before
+
+
+def _copy_named(run: subprocess.CompletedProcess) -> str:
+    return run.stdout.rsplit("- copy: ", 1)[1].strip()
+
+
+@pytest.mark.parametrize("scope", ["user", "local"])
+def test_a_change_is_undone_without_the_old_values_being_seen(tmp_path, scope):
+    file = _scoped(tmp_path)
+    where = {"FOLDER": "'~/proj'"} if scope == "local" else {}
+    before = json.loads(file.read_text(encoding="utf-8"))
+    run = _change(tmp_path, file, START="{'command': 'other', 'args': []}", REMOVE="['EMBEDDING_API_KEY']", **where)
+    assert run.returncode == 0, run.stderr
+    # The app writes to its file in between.
+    now = json.loads(file.read_text(encoding="utf-8"))
+    assert now != before
+    file.write_text(json.dumps(now | {"numStartups": 9}), encoding="utf-8")
+
+    undo = _change(tmp_path, file, UNDO=repr(_copy_named(run)), **where)
+
+    assert undo.returncode == 0, undo.stderr
+    assert json.loads(file.read_text(encoding="utf-8")) == before | {"numStartups": 9}
+    assert "Put back cpersona - as in the copy" in undo.stdout and CANARY not in undo.stdout + undo.stderr
+    assert "run the same script with the same `FILE`, `SERVERS`, `FOLDER` and `NAME`, and with `UNDO` set" in _flat(INSTALL)
+    step = _flat(SETUP / "SKILL.md").split("If a step fails", 1)[1].split("## 6. Check", 1)[0]
+    assert "`UNDO`" in step and "Do not open the copy" in step
+
+
+def test_undoing_a_new_entry_takes_it_out(tmp_path):
+    file = tmp_path / "mcp.json"
+    run = _change(tmp_path, file, START="{'command': 'uvx'}")
+    undo = _change(tmp_path, file, UNDO=repr(_copy_named(run)))
+    assert undo.returncode == 0 and "taken out" in undo.stdout
+    assert json.loads(file.read_text(encoding="utf-8")) == {"mcpServers": {}}
+
+
+def test_an_empty_settings_file_takes_an_entry(tmp_path):
+    # doctor says that such a file has no entry, so the installation goes on with it.
+    file = tmp_path / "mcp.json"
+    file.write_text("\n", encoding="utf-8")
+    assert _change(tmp_path, file, START="{'command': 'uvx'}").returncode == 0
+    assert list(json.loads(file.read_text(encoding="utf-8"))["mcpServers"]) == ["cpersona"]
 
 
 def test_a_file_that_is_not_plain_json_is_left_alone(tmp_path):

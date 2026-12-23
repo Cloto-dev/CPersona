@@ -77,7 +77,9 @@ Then read, in this order:
 
 - `problems`: each has a code, what it means (`says`) and the step to take
   (`next`), the serious ones first;
-- `apps` and their `entries`: how each AI app reaches CPersona. `connection` is
+- `apps` and their `entries`: how each AI app reaches CPersona. `scope` says where
+  one holds: `user` everywhere, `local` and `project` in its `folder` only, so one app
+  can have two of the same name. `connection` is
   `local`, `relay` (to a remote one) or `remote`; `"on": false` is an entry that is
   turned off. One with `"sure": false`, whose `connection` is `unknown`, may not be
   CPersona at all: ask the user what it is, and leave it alone. An app with other
@@ -95,6 +97,10 @@ Tell the user what you found in a few plain sentences: which apps are connected,
 where the memories are kept, and what is wrong.
 
 ### When `doctor` cannot run
+
+**You cannot run commands** (a chat app without a shell): give the user the command to
+run in their own terminal and ask for its answer. It holds no token and no address, so
+it can be pasted here. Every other command goes the same way.
 
 uv answers that no such version is available, or uv is not there. Without uv,
 `python -m pip show cpersona` prints the installed version: later than 2.7.0b1,
@@ -119,16 +125,29 @@ uv answers that no such version is available, or uv is not there. Without uv,
 
 Do not fill the gap by opening a settings file. Say what stays unknown.
 
+When uv has no such version, none of the commands with `RUN` works either:
+
+- CPersona's own embedding service is not in the releases there are. Propose an
+  embedding server the user runs ([install.md, "Install the embedding
+  server"](references/install.md#2-install-the-embedding-server)).
+- `service stop` belongs to 2.7. With an earlier release each app has a server of its
+  own, and restarting the app is enough. With one from 2.7.0a1 to 2.7.0b1, run
+  `uvx cpersona@X service list`, X being the version the entries name, and then
+  `uvx cpersona@X service stop KEY` with the key of the store from that list.
+- Finish with [Check, without `doctor`](#check-without-doctor).
+
 ## 2. Choose the way
 
 | What the user wants, or what the look showed | Go to |
 | --- | --- |
 | Only to know how it is connected | Tell them, and stop here |
+| An entry that may be CPersona (`entry_not_understood`) | Ask the user what it is before you connect anything |
 | Nothing is connected yet (`no_entry`, `no_app_found`) | [install.md](references/install.md) |
 | Another app shall use the same memory | [install.md, "One memory for several apps"](references/install.md#one-memory-for-several-apps) |
 | A CPersona on a server or another computer | [install.md, "A remote CPersona"](references/install.md#a-remote-cpersona) |
 | `doctor` lists a problem, tools are missing or refused, or the agents do not share memories | [repair.md](references/repair.md) |
-| A recall carries an `advisory`, or finds less than it used to | [repair.md, "When recall is degraded"](references/repair.md#when-recall-is-degraded) |
+| A recall carries an `advisory`, or a `store` comes back `embedded: false` | [repair.md, "When recall is degraded"](references/repair.md#when-recall-is-degraded) |
+| Recall finds less than it used to, and neither of the two is there | [repair.md, "Recall got worse, and nothing is reported"](references/repair.md#recall-got-worse-and-nothing-is-reported) |
 | Memories from another system | Connect first if needed, then [moving-memories.md](references/moving-memories.md) |
 | The agent does not use its memory unasked | [policy-block.md](references/policy-block.md) |
 
@@ -177,8 +196,11 @@ Show, before anything runs:
    other settings, run `RUN service stop KEY` once, with the store's `key` from
    `doctor`: the running service keeps the settings it was started with.
 
-If a step fails, undo that entry before you try another way. Undo the entry
-rather than putting the whole copy back: the app has written to its file since.
+If a step fails, undo that entry before you try another way: the script puts it back
+from the copy without showing it to you (`UNDO`, at the end of
+[install.md, "Changing an entry"](references/install.md#changing-an-entry)). Do not
+open the copy, and do not put the whole of it back: the app has written to its file
+since.
 
 ## 6. Check
 
@@ -198,6 +220,17 @@ general "it works":
 - The [policy block](references/policy-block.md) is in the always-loaded file
   with the chosen `agent_id`, or the user declined it and knows that the next
   session then has no way to learn which `agent_id` to use.
+
+### Check, without `doctor`
+
+Where `doctor` could not run, these two take the place of the first point, and the
+others hold as they are:
+
+- each app lists `cpersona` as connected, or the user reads that in the app's own
+  window, and a new session in it has the tools `store` and `reconstruct`;
+- you can name the store of each entry by its whole path, without `~`: the one you
+  wrote, or the one the user read out of the entry. For an entry nobody can name it
+  for, say so, and that the setup is finished except for this.
 
 After a first setup, ask whether the user keeps memories in another system (a
 chat assistant's memory, a `MEMORY.md`, an Obsidian vault, another memory

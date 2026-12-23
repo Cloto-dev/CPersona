@@ -21,10 +21,10 @@ that answered. What `next` leaves to you:
 | --- | --- |
 | `store_settings_differ`, `service_settings_differ` | The names that differ are shown, the values are not. Ask the user which value is meant. Change every entry of the store in one go, then restart and stop the service once ([install.md](install.md#changing-an-entry)) |
 | `store_path_not_fixed` | The app has been saving to another store than the user thinks, and that store can hold memories by now. It is most likely one in `stores` that no entry uses (`used_by` is empty). After the path is written out, offer to bring them over ([moving-memories.md](moving-memories.md#from-another-cpersona-store)); never delete it |
-| `store_held` | The user stopped CPersona themselves. Do not start it unless they ask |
+| `store_held` | The user stopped CPersona themselves. Do not start it unless they ask. An app that starts 2.7.0b1 or an earlier release is not stopped by it and still writes the store |
 | `memories_apart` | Can be on purpose. If not, agree on the memory to keep before an entry changes: see below |
-| `entry_not_understood` | Not known to be CPersona. Ask what it is, and change nothing in it |
-| `old_version_shares_store` | Update that app's entry to the release the others start; do not take the others back. `doctor` reports only an entry that names its release. One whose `version` is `null` starts the newest stable one or whatever is installed, which can be older than 2.7: call `check_update` in that app, whose `running` is the version |
+| `entry_not_understood` | Not known to be CPersona. Ask what it is, and change nothing in it. It can be a CPersona in a container or behind a script, so nothing is installed before the user has answered |
+| `old_version_shares_store` | Update that app's entry to the release the others start; do not take the others back. An entry whose `version` is `null` starts the newest stable one or whatever is installed, which can be older than 2.7: call `check_update` in that app, whose `running` is the version |
 | `service_record_unusable` | The guide it speaks of: [Files](https://cloto-dev.github.io/CPersona/2.7/local-service/#files) |
 | `embedding_not_set_up`, `embedding_url_without_mode`, `embedding_mode_unsupported`, `embedding_off` | Search by meaning: see [When recall is degraded](#when-recall-is-degraded) |
 | `no_entry`, `no_app_found` | Nothing to repair. Ask about a connector or another computer first, then [install.md](install.md) |
@@ -111,6 +111,24 @@ advisory owns that state.
 It carries both setup paths (the reference backend and any conforming server),
 the causes of a fault in the order worth checking, the verification sequence,
 and the backfill for rows written while the backend was down.
+
+## Recall got worse, and nothing is reported
+
+No `advisory`, `embedded: true` on a new `store`, and nothing in `doctor` about
+search: the backend works, so leave it alone. What helps is in the `cpersona-memory`
+skill, "Recall quality knobs" and "Maintenance". Try them in this order, one at a
+time, with the question that went wrong:
+
+1. The memory grew or changed a lot, such as after an import: propose
+   `calibrate_threshold(agent_id)`, which sets the threshold for what is stored now.
+2. Too little comes back, or too much that does not belong:
+   `get_recall_precision`, then propose `set_recall_precision` one step to `lenient`
+   or to `strict`.
+3. A `recall` response carries a `suggestion` key: the memory has grown past what a
+   search with a time in it reads. Relay its `message` and propose its `fix`. It
+   rewrites a file that holds every agent's records, so ask first.
+4. Records written while the backend was off have no vectors:
+   `check_health(agent_id, fix=true)` adds them.
 
 ## Other symptoms
 
