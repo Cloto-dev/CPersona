@@ -169,7 +169,8 @@ def tool_surface_headers(environ=None) -> dict[str, str]:
 #: How long a relay waits for a service it started to answer.
 START_TIMEOUT_SECS = 60.0
 #: How long one look at a recorded service, or one request that it stop, waits for
-#: its answer.
+#: its answer; and how long a relay that may only look once waits for the start lock,
+#: which another client's start usually holds for less.
 PROBE_TIMEOUT_SECS = 2.0
 #: How long a relay waits for a recorded service that is running but slow to answer
 #: before it gives up, rather than start a second service on the same store.
@@ -620,9 +621,12 @@ def withdraw(key: str, token: str) -> None:
         logger.warning("the service record %s was not removed: %s", _info_path(key), e)
 
 
-def _locked(key: str):
-    """Held while a relay finds or starts the service for ``key``."""
-    return resident.start_lock(os.path.join(service_dir(), f"{key}.lock"), START_TIMEOUT_SECS * 2)
+def _locked(key: str, patient: bool = True):
+    """Held while a relay finds or starts the service for ``key``. While another holds
+    it, it is waited for: as long as a start queued behind another may take, or
+    :data:`PROBE_TIMEOUT_SECS` with ``patient`` False."""
+    wait = START_TIMEOUT_SECS * 2 if patient else PROBE_TIMEOUT_SECS
+    return resident.start_lock(os.path.join(service_dir(), f"{key}.lock"), wait)
 
 
 def hold_liveness(key: str) -> int | None:
@@ -674,12 +678,12 @@ def _replace(key: str, store: str, port: int, token: str, version: object, wait:
 
 
 @contextlib.contextmanager
-def _legacy_locked(store: str):
+def _legacy_locked(store: str, patient: bool = True):
     """Hold the start locks the relays of :data:`LEGACY_KEYED_VERSIONS` take, so none
     of them starts its service while this relay stops one or starts its own."""
     with contextlib.ExitStack() as stack:
         for key in legacy_keys(store):
-            stack.enter_context(_locked(key))
+            stack.enter_context(_locked(key, patient))
         yield
 
 
@@ -1052,8 +1056,9 @@ def ensure(
     :class:`ServiceHeld` when the user keeps the store stopped (:func:`hold`), and
     :class:`ServiceError` when one cannot be found or started, the service
     directory included. ``patient=False`` looks once instead of waiting for a
-    running service that is slow to answer or about to end: for a relay that
-    asks again with every request after its first attempt failed.
+    running service that is slow to answer or about to end, and waits only
+    :data:`PROBE_TIMEOUT_SECS` for a start lock another client holds: for a relay
+    that asks again with every request after its first attempt failed.
 
     ``any_settings=True`` takes the running service whatever its settings: for a
     client that only reads what the store holds (the dashboard), which the
@@ -1077,7 +1082,7 @@ def ensure(
         store = store_path(env)
         key = service_key(store)
         settings = store_settings(env)
-        with _locked(key), _legacy_locked(store):
+        with _locked(key, patient), _legacy_locked(store, patient):
             # Before anything else: a store the user keeps stopped has no service of
             # this version started, nor another version's stopped for one.
             if release:
@@ -1091,9 +1096,19 @@ def ensure(
                 return running
             return _start(key, store, settings, env, connection)
     except OSError as e:
-        # An unwritable or missing directory, a record that cannot be written, or
-        # a lock that was not granted in time: the relay reports these to its
-        # client as it reports a service that would not start.
+        if isinstance(e, TimeoutError) and e.errno is None:
+            # start_lock's own, which carries no system error: the directory is
+            # usable, and other clients held the lock for the whole wait, one that
+            # hangs or several in turn, each waiting for a service that does not answer.
+            raise ServiceError(
+                f"the CPersona service for {store} was not looked for, because other clients of this store "
+                f"were finding or starting it the whole time this one waited ({e}). This client tries again "
+                "with its next request. If this goes on, the service may be running without answering any of "
+                f"them: {_how_to_end(key)}. Or one of the processes that have that lock file open hangs: "
+                "close the AI apps that use this store and open them again."
+            ) from None
+        # An unwritable or missing directory, or a record that cannot be written: the
+        # relay reports these to its client as it reports a service that would not start.
         raise ServiceError(
             f"the CPersona service for {store} could not use its directory {service_dir()}: {e}"
         ) from None
@@ -1629,8 +1644,9 @@ def _recoverer(connection: str):
     ``sent_with=None`` is a relay that has had no service yet: the service found is
     the first this client uses, so there is no state to lose and the message goes
     to it. Each such message looks once rather than waiting for a service that is
-    busy or ending; the relay's first attempt already waited. So does a message
-    that fails after a recovery waited for the same service and could not have it.
+    busy or ending, or for long behind another client that holds the start lock; the
+    relay's first attempt already waited. So does a message that fails after a
+    recovery waited for the same service and could not have it.
     """
     import asyncio
 
@@ -1654,9 +1670,10 @@ def _recoverer(connection: str):
                 return None
             # A recovery that waited for the service and still could not have it
             # has done the waiting. The messages that fail after it look once, as
-            # a relay with no service does, so each is answered at once: waiting
-            # again would hold every one of them, one behind the other, for up to
-            # 32 seconds apiece for as long as the service stays unusable.
+            # a relay with no service does, so each is answered within a few seconds:
+            # waiting again would hold every one of them, one behind the other, for up
+            # to 32 seconds apiece for as long as the service stays unusable, and for
+            # up to two minutes apiece behind a client that hangs with the start lock.
             try:
                 service = await asyncio.to_thread(ensure, connection=connection, patient=not waited_in_vain)
             except ServiceHeld as e:

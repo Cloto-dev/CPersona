@@ -9,6 +9,7 @@ clock and a refusal the test controls.
 
 import asyncio
 import contextlib
+import errno
 import os
 import threading
 import types
@@ -74,6 +75,21 @@ def test_the_start_lock_is_held_once_a_refusal_ends(monkeypatch, tmp_path):
     assert held and not outcomes and len(released) == 1
 
 
+def test_a_start_lock_that_fails_is_not_taken_for_one_another_holds(monkeypatch, tmp_path):
+    # On a file system without locks, no other process holds it and no wait helps.
+    failure, attempts = OSError(errno.ENOLCK, "No locks available"), []
+
+    def fail(fd):
+        attempts.append(fd)
+        raise failure
+
+    monkeypatch.setattr(fileperms, "try_lock_file", fail)
+    slept = _use_clock(monkeypatch, 100.0, 101.0, 105.5)
+    with pytest.raises(OSError) as raised, resident.start_lock(str(tmp_path / "k.lock"), 5.0):
+        pytest.fail("the lock was held although the only attempt failed")
+    assert raised.value is failure and len(attempts) == 1 and slept == []
+
+
 def test_the_wait_for_a_start_lock_that_is_never_let_go_ends(tmp_path):
     # With the lock itself, not a stand-in: a wait inside the system call has no
     # limit on macOS and Linux, whatever limit the caller gives.
@@ -122,9 +138,14 @@ def test_a_relay_waits_for_the_start_lock_twice_as_long_as_a_start_may_take(monk
         return contextlib.nullcontext()
 
     monkeypatch.setattr(resident, "start_lock", start_lock)
+    path = os.path.join(service.service_dir(), "k.lock")
     with service._locked("k"):
         pass
-    assert asked == [(os.path.join(service.service_dir(), "k.lock"), service.START_TIMEOUT_SECS * 2)]
+    assert asked == [(path, service.START_TIMEOUT_SECS * 2)]
+    # One that asks again with every request waits for one look's time only.
+    with service._locked("k", patient=False):
+        pass
+    assert asked[1:] == [(path, service.PROBE_TIMEOUT_SECS)] == [(path, 2.0)]
 
 
 def test_the_owned_paths_of_a_store_whose_path_sorts_after_memory_are_listed(monkeypatch, tmp_path):
