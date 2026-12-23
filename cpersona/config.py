@@ -867,6 +867,21 @@ SUPPORTED_EMBEDDING_MODES = ("none", "http", "api")
 EMBEDDING_URL = os.environ.get("CPERSONA_EMBEDDING_URL") or os.environ.get("EMBEDDING_HTTP_URL", "")
 EMBEDDING_API_KEY = os.environ.get("CPERSONA_EMBEDDING_API_KEY") or os.environ.get("EMBEDDING_API_KEY", "")
 EMBEDDING_API_URL = os.environ.get("CPERSONA_EMBEDDING_API_URL") or os.environ.get("EMBEDDING_API_URL", "https://api.openai.com/v1/embeddings")
+
+#: Whether an embedding mode is written. A server's URL without one is not used: the mode
+#: above then resolves to "none", as it did before there was a local embedding service.
+EMBEDDING_MODE_CONFIGURED = bool(os.environ.get("CPERSONA_EMBEDDING_MODE") or os.environ.get("EMBEDDING_MODE"))
+
+#: Whether the configuration names an embedding mode or an embedding server. Where it
+#: names neither, the resolved mode above reads "none" and the local embedding service is
+#: used once the user has agreed to its model (cpersona/embedding_service.py), so what
+#: asks which mode is in use asks ``embedding_service.mode``.
+EMBEDDING_CONFIGURED = EMBEDDING_MODE_CONFIGURED or bool(
+    os.environ.get("CPERSONA_EMBEDDING_URL")
+    or os.environ.get("EMBEDDING_HTTP_URL")
+    or os.environ.get("CPERSONA_EMBEDDING_API_URL")
+    or os.environ.get("EMBEDDING_API_URL")
+)
 EMBEDDING_MODEL = os.environ.get("CPERSONA_EMBEDDING_MODEL") or os.environ.get("EMBEDDING_MODEL", "text-embedding-3-small")
 
 #: Whether the model name above was configured or defaulted. Derived from the same

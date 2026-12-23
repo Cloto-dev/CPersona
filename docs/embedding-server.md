@@ -9,6 +9,42 @@ the reference server, which model to use, and how to move a store to another
 model. Setting one up is
 [step 2 of Getting started](getting-started.md#2-set-up-an-embedding-server-recommended).
 
+**With nothing configured, CPersona runs the server itself.** This needs two
+things, and no setting:
+
+- the `cembedding` package with its `onnx` extra, installed in the environment
+  CPersona runs in (`uvx --with "cembedding[onnx]" cpersona`, or
+  `pip install "cembedding[onnx]"` beside a `pip install cpersona`). It has to be a
+  release that has the local service (`EMBEDDING_TRANSPORT=resident` in its README).
+  After changing a client's entry, change the entries of the other clients of the
+  store too, restart them, and run `cpersona service stop` once: a CPersona service
+  that is running keeps the environment it was started from. A `pip install` into that
+  environment is noticed without it;
+- the user's agreement to the model: `cpersona embedding install` says what it
+  fetches (bge-m3 as int8 ONNX, about 0.6 GB), asks, and fetches it. Nothing else
+  in CPersona downloads a model.
+
+CPersona then finds the embedding service of the user, or starts it, in the
+background: when it starts, and whenever it needs a vector and finds none running.
+One service is shared by all of the user's stores. It stops after 30 minutes
+without a request. No store and no recall waits for it: a record stored
+meanwhile gets its vector later, and a recall ranks by keyword and says that the
+service is starting. A service that does not start, or that ends each time before it
+has embedded anything, is tried again after 30 seconds, then less often, down to every
+5 minutes. Its files, `service.log` among them, are in `~/.cembedding`.
+
+`GET /api/v1/state` says under `vectors` whether vectors are in use, and why not; a
+start that failed is there at once. The `advisory` of a recall is later: as with any
+embedding server, a recall's first failed request is not reported yet, and the second in
+a row is. The first recall after a failed start can therefore rank by keyword and carry
+no `advisory`; those after it give the reason of the last failure until a service works.
+
+A configured `CPERSONA_EMBEDDING_MODE` or `CPERSONA_EMBEDDING_URL` turns this off,
+and so does `CPERSONA_VECTOR_SEARCH_MODE=remote`. A mode is used as it says. A URL is
+used only with a mode, `CPERSONA_EMBEDDING_MODE=http`; without one there are no
+embeddings at all, and `vectors` in `GET /api/v1/state` says so. The rest of this page
+is about a server you run yourself.
+
 ## The contract
 
 CPersona is embedding-server-agnostic. Point `CPERSONA_EMBEDDING_URL` at any

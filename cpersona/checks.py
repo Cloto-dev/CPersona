@@ -93,7 +93,7 @@ from typing import NamedTuple
 
 import aiosqlite
 
-from cpersona import associations, blocks, config, generation, health, nodes, operating_context, vector
+from cpersona import associations, blocks, config, embedding_service, generation, health, nodes, operating_context, vector
 from cpersona._vendored_mcp_common import fileperms
 from cpersona.isolation import isolation_where
 from cpersona.config import (
@@ -768,6 +768,13 @@ def _unrepairable_null_hint(*, blobs_expected: bool = True) -> str | None:
             "so a NULL blob is the resting state rather than a backlog"
         )
     if not vector._embedding_client:
+        if not config.EMBEDDING_CONFIGURED:
+            return (
+                "Nothing to repair: there is no embedding backend, so no embeddings are "
+                "produced and a NULL blob is the resting state. What is missing for the "
+                f"local embedding service: {embedding_service.missing() or 'nothing'}. Once it "
+                "is in use the background fill writes the vectors by itself"
+            )
         if config.EMBEDDING_MODE == "none":
             return (
                 "Nothing to repair: CPERSONA_EMBEDDING_MODE is 'none', so no embeddings "
@@ -912,6 +919,9 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
                     "CPERSONA_EMBEDDING_API_KEY). Correct it and restart CPersona — the "
                     "embedding server itself is not involved"
                     if misconfigured
+                    else "CPersona starts its local embedding service itself and tries again "
+                    "by itself; re-run this check in a minute to confirm recovery"
+                    if embedding_service.mode() == embedding_service.LOCAL
                     else "the configured embedding backend did not answer; restart or "
                     "reconfigure it, then re-run this check to confirm recovery"
                 ),

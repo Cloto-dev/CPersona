@@ -390,6 +390,7 @@ class EmbeddingClient:
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         max_dimension: int = DEFAULT_MAX_DIMENSION,
         max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.mode = mode
         self._http_url = http_url
@@ -397,6 +398,13 @@ class EmbeddingClient:
         self._api_url = api_url
         self._model = model
         self._client = None
+        # How requests are sent, when not to the host the URL names: a resident
+        # service is found through its record (resident_client.ResidentTransport).
+        self._transport = transport
+        #: What the last embedding request came to, for showing whether the backend
+        #: answers. A caller reads the outcome it was given, never this one, which
+        #: may be another call's. None until a request has been made.
+        self.last_outcome: EmbedOutcome | None = None
         # LRU cache: key=text_hash, value=(embedding, timestamp)
         self._cache: OrderedDict[str, tuple[list[float], float]] = OrderedDict()
         if cache_size < 0:
@@ -424,7 +432,11 @@ class EmbeddingClient:
     async def initialize(self):
         """Create persistent HTTP client."""
         install_httpx_log_redaction()
-        self._client = httpx.AsyncClient(timeout=self._timeout)
+        # Nothing from the environment (a proxy, a .netrc) has a say in a connection
+        # the transport was made for.
+        self._client = httpx.AsyncClient(
+            timeout=self._timeout, transport=self._transport, trust_env=self._transport is None
+        )
         logger.info(
             "EmbeddingClient initialized (mode=%s, cache=%d, ttl=%ds, timeout=%ds)",
             self.mode,
@@ -610,6 +622,12 @@ class EmbeddingClient:
         result, and a caller never has to re-issue a request to find out why the
         first one failed.
         """
+        result, outcome = await self._embed(texts)
+        if outcome.attempted:
+            self.last_outcome = outcome
+        return result, outcome
+
+    async def _embed(self, texts: list[str]) -> tuple[list[list[float]] | None, EmbedOutcome]:
         if self.mode == "none" or not self._client:
             return None, EmbedOutcome(attempted=False, ok=False)
 

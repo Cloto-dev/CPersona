@@ -15,8 +15,8 @@
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CPERSONA_DB_PATH` | `data/cpersona.db` | SQLite database path, relative to the client's working directory — set it to an absolute path to keep one memory across sessions |
-| `CPERSONA_EMBEDDING_MODE` | `none` | Embedding mode: `http` (a local embedding server), `api` (an OpenAI-compatible endpoint — `CPERSONA_EMBEDDING_API_URL` defaults to OpenAI's, so this mode bills per request), or `none` |
-| `CPERSONA_EMBEDDING_URL` | *(unset)* | Embedding server URL, e.g. `http://127.0.0.1:8401/embed` |
+| `CPERSONA_EMBEDDING_MODE` | *(unset)* | Embedding mode: `http` (a local embedding server), `api` (an OpenAI-compatible endpoint — `CPERSONA_EMBEDDING_API_URL` defaults to OpenAI's, so this mode bills per request), or `none`. With neither a mode nor a URL configured, CPersona runs [its own local embedding service](embedding-server.md) once the user has installed the model and the `cembedding` package; a written `none` keeps embeddings off |
+| `CPERSONA_EMBEDDING_URL` | *(unset)* | Embedding server URL, e.g. `http://127.0.0.1:8401/embed`. Used only with a mode; a URL without one leaves embeddings off |
 | `CPERSONA_EMBEDDING_API_URL` | `https://api.openai.com/v1/embeddings` | The endpoint the `api` mode posts to; any OpenAI-compatible embeddings endpoint |
 | `CPERSONA_EMBEDDING_API_KEY` | *(unset)* | The key the `api` mode sends as a bearer token |
 | `CPERSONA_EMBEDDING_MODEL` | `text-embedding-3-small` | The model the `api` mode asks for. The `http` mode sends no model name — the backend chooses — so there the value is only a label for what was stored, used when the backend reports no fingerprint (see `CPERSONA_EMBEDDING_MODEL_MODE`) |

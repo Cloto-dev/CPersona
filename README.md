@@ -69,6 +69,11 @@ claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"
 uvx cpersona dashboard
 ```
 
+Step 1 and the two `EMBEDDING_*` settings are not needed where CPersona runs the embedding server
+itself: `uvx cpersona embedding install` fetches the model once you agree, and the `cembedding` package,
+in a release that has the local service, has to be installed beside `cpersona`
+([how](https://cloto-dev.github.io/CPersona/2.7/embedding-server/)).
+
 [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) covers the other clients,
 Windows, containers, and the short policy block that makes every future session use the memory.
 

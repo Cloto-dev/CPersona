@@ -27,8 +27,7 @@
         },
         {
           "name": "CPERSONA_EMBEDDING_MODE",
-          "description": "Embedding mode: 'http' to use an embedding server for vector search, 'none' for lexical layers only.",
-          "default": "none"
+          "description": "Embedding mode: 'http' to use an embedding server for vector search, 'none' for lexical layers only. Leave it unset, and the URL too, to let CPersona run a local embedding server itself once its model and the cembedding package are installed."
         },
         {
           "name": "CPERSONA_EMBEDDING_URL",

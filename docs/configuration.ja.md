@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:9180198f35d797bce9d9f6f6660e92d385e6abd3 -->
+<!-- i18n-source: docs/configuration.md@blob:8ff37a9d436b114d4c67258ce3ef4b0d20271fec -->
 
 # 設定リファレンス { #configuration }
 
@@ -19,8 +19,8 @@
 | 変数 | 既定値 | 説明 |
 |------|--------|------|
 | `CPERSONA_DB_PATH` | `data/cpersona.db` | クライアントの作業ディレクトリからの相対パスで指定する SQLite データベースのパスです。セッション間で 1 つの記憶を維持するには、絶対パスを設定します |
-| `CPERSONA_EMBEDDING_MODE` | `none` | 埋め込みモードです。`http` (ローカルの埋め込みサーバー)、`api` (OpenAI 互換エンドポイント。`CPERSONA_EMBEDDING_API_URL` の既定値は OpenAI のエンドポイントであるため、このモードではリクエストごとに課金されます)、または `none` を指定します |
-| `CPERSONA_EMBEDDING_URL` | *(未設定)* | 埋め込みサーバーの URL です (例: `http://127.0.0.1:8401/embed`) |
+| `CPERSONA_EMBEDDING_MODE` | *(未設定)* | 埋め込みモードです。`http` (ローカルの埋め込みサーバー)、`api` (OpenAI 互換エンドポイント。`CPERSONA_EMBEDDING_API_URL` の既定値は OpenAI のエンドポイントであるため、このモードではリクエストごとに課金されます)、または `none` を指定します。モードも URL も設定されていない場合、ユーザーがモデルと `cembedding` パッケージをインストールしていれば、CPersona は [独自のローカル埋め込みサービス](embedding-server.md) を実行します。`none` を明示的に記述すると、埋め込みはオフのままになります |
+| `CPERSONA_EMBEDDING_URL` | *(未設定)* | 埋め込みサーバーの URL です (例: `http://127.0.0.1:8401/embed`)。モードと併せて指定した場合にのみ使用されます。モードなしで URL のみを指定した場合、埋め込みはオフのままになります |
 | `CPERSONA_EMBEDDING_API_URL` | `https://api.openai.com/v1/embeddings` | `api` モードが POST するエンドポイントです。任意の OpenAI 互換の埋め込みエンドポイントを指定できます |
 | `CPERSONA_EMBEDDING_API_KEY` | *(未設定)* | `api` モードが bearer トークンとして送信するキーです |
 | `CPERSONA_EMBEDDING_MODEL` | `text-embedding-3-small` | `api` モードが要求するモデルです。`http` モードではモデル名を送信せず (バックエンドが選択します)、この値は保存されたデータに対するラベルとしてのみ扱われ、バックエンドがフィンガープリントを返さない場合に使用されます (`CPERSONA_EMBEDDING_MODEL_MODE` を参照してください) |

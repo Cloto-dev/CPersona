@@ -31,6 +31,7 @@ from cpersona import coarse_index
 from cpersona import coarse_notice
 from cpersona import coverage
 from cpersona import cue
+from cpersona import embedding_service
 from cpersona import excerpts
 from cpersona import far_seats
 from cpersona import generation
@@ -2748,7 +2749,7 @@ async def do_recall(
     # it. Asking is bounded by generation's refresh interval and only a traced call asks.
     await generation.refresh()
     rec.set("config", {
-        "embedding_mode": config.EMBEDDING_MODE, "embedding_model": generation.trace_model(), "scan_window": MAX_MEMORIES,
+        "embedding_mode": embedding_service.mode(), "embedding_model": generation.trace_model(), "scan_window": MAX_MEMORIES,
         "vector_reach": config.VECTOR_REACH, "vector_far_limit": config.VECTOR_FAR_LIMIT,
         "fused_gate_enabled": config.FUSED_GATE_ENABLED, "autocut_enabled": AUTOCUT_ENABLED,
     })

@@ -12,6 +12,9 @@ agreement and the fetch.
 - ``cpersona embedding status`` says whether the model is there.
 - ``cpersona embedding remove`` deletes it, and with it the agreement.
 
+Once it is agreed to and in place, and the ``cembedding`` package is installed beside
+cpersona, CPersona finds or starts that service by itself (cpersona/embedding_service.py).
+
 The files are pinned: a repository commit and each file's size and SHA-256,
 written here. A fetch that stops part way is continued from where it stopped
 (an HTTP range request), and a file is put in place only once its digest
@@ -27,6 +30,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -170,6 +174,29 @@ def status(verify: bool = False) -> dict:
         if damaged:
             return {**found, "state": "damaged", "damaged": damaged}
     return {**found, "state": "ready"}
+
+
+#: What a user does about :func:`package_missing`. An environment uvx made is not one to
+#: install into, so there it is the client's entry that changes. The last part is for the
+#: service that answers the clients of a store: a new entry is not seen by one that runs.
+_ADD_PACKAGE = (
+    "With uvx: put `--with \"cembedding[onnx]\"` before `cpersona` in the entry of each client, restart the "
+    "clients, then run `uvx cpersona service stop` once (a CPersona service that is running keeps the environment it "
+    "was started from). Otherwise: run `pip install -U \"cembedding[onnx]\"` where cpersona is installed"
+)
+
+
+def package_missing() -> str | None:
+    """Why this environment cannot run the model as a local service, or None.
+
+    ``cembedding`` runs it, installed in the environment CPersona runs in, in a
+    version that has the service. Asked without importing the service.
+    """
+    if importlib.util.find_spec("cembedding") is None:
+        return f"the cembedding package is not installed beside cpersona. {_ADD_PACKAGE}"
+    if importlib.util.find_spec("cembedding.service") is None:
+        return f"the installed cembedding package has no local service, which a newer version has. {_ADD_PACKAGE}"
+    return None
 
 
 def _fetch(client, f: ModelFile, part: str, say) -> None:
@@ -346,6 +373,11 @@ def _install_command(args) -> int:
         print(f"The embedding model is not in place: {e}", file=sys.stderr)
         return 1
     print(f"The embedding model is in place in {model_dir()}.")
+    lacks = package_missing()
+    if lacks is None:
+        print("CPersona starts the service that runs it when it needs one, unless another embedding backend is configured.")
+    else:
+        print(f"CPersona cannot run it from this environment yet: {lacks}.")
     return 0
 
 
