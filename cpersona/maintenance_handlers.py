@@ -123,13 +123,17 @@ async def do_check_health(
     A fix run that fills missing vectors holds the background fill of vectors off
     for as long as it runs (``vector_backfill.repairing``): it embeds the rows it is
     about to fill before it takes the write lock, and the fill would otherwise embed
-    the same rows beside it.
+    the same rows beside it. Any fix run counts as a repair while it runs
+    (``vector_backfill.repair_running``).
     """
+    if not fix:
+        return await _check_health(agent_id, fix, checks, session_key)
     selected = checks or checks_registry.HEALTH_CHECK_NAMES
-    if fix and any(check in selected for check, _ in _NULL_EMBEDDING_TABLES):
-        async with vector_backfill.repairing():
-            return await _check_health(agent_id, fix, checks, session_key)
-    return await _check_health(agent_id, fix, checks, session_key)
+    with vector_backfill.repair_running():
+        if any(check in selected for check, _ in _NULL_EMBEDDING_TABLES):
+            async with vector_backfill.repairing():
+                return await _check_health(agent_id, fix, checks, session_key)
+        return await _check_health(agent_id, fix, checks, session_key)
 
 
 async def _check_health(agent_id: str, fix: bool, checks: list | None, session_key: str) -> dict:
@@ -489,7 +493,7 @@ async def _check_health(agent_id: str, fix: bool, checks: list | None, session_k
         issues.append(issue)
         severity_summary[issue["severity"]] += 1
 
-    if fix:
+    if fix and vector_backfill.REPAIR_CONTINUES.get():
         # What a repair left without a vector -- past the per-run cap, cleared by a
         # repair of a vector's width, or behind a sweep's cursor -- and a sweep the
         # stale-queue repair deleted, are the background fill's to finish. Queued only

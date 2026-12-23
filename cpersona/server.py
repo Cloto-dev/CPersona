@@ -5016,7 +5016,8 @@ class _Activity:
         self.last = time.monotonic()
 
     def idle_for(self) -> float:
-        return 0.0 if self.in_flight else time.monotonic() - self.last
+        # A repair is use until it ends, though its caller may have gone (its request with it).
+        return 0.0 if self.in_flight or vector_backfill.repair_busy() else time.monotonic() - self.last
 
 
 # A relay's connection name: what service.connection_id() makes (32 hex digits).

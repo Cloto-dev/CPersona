@@ -69,6 +69,7 @@ import logging
 import math
 import time
 import weakref
+from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 
@@ -174,10 +175,14 @@ progress = BackfillProgress()
 #: and by the sweep while it writes one chunk. Read through :func:`_lock_for_this_loop`.
 reembed_lock = asyncio.Lock()
 _reembed_lock_loop: weakref.ref[asyncio.AbstractEventLoop] | None = None
-# Repairs that fill missing vectors in this process, from the moment one asks for the
-# lock until it ends. The lock cannot say whether a repair is running: the sweep holds
-# it too, while it writes a chunk.
+# Repairs in this process (repair_running), from the moment one is asked for until it
+# ends. The lock cannot say whether a repair is running: the sweep holds it too, while
+# it writes a chunk.
 _repairs = 0
+
+#: Whether a repair queues a sweep for the vectors it leaves missing. The repair route of
+#: the versioned API sets it for the ``check_health`` call it makes; no tool argument does.
+REPAIR_CONTINUES: ContextVar[bool] = ContextVar("cpersona_repair_continues", default=True)
 
 # The cursor of a sweep that stopped for the backend or for a repair, and which of
 # the two. It has no queue row while it waits: a row would be drained at once and
@@ -417,6 +422,27 @@ def _lock_for_this_loop() -> asyncio.Lock:
     return reembed_lock
 
 
+@contextlib.contextmanager
+def repair_running():
+    """Count a repair (``check_health`` with ``fix``) for as long as it runs."""
+    global _repairs
+    _repairs += 1
+    try:
+        yield
+    finally:
+        _repairs -= 1
+
+
+def repair_busy() -> bool:
+    """Whether a repair is running in this process, or waiting for its turn to.
+
+    While one is, ``GET /api/v1/state`` says so, the repair route starts no other,
+    and the local service does not count as idle, whoever asked for the repair and
+    whether or not they are still there.
+    """
+    return _repairs > 0
+
+
 @contextlib.asynccontextmanager
 async def repairing():
     """Hold the sweep off while a repair fills missing vectors in this process.
@@ -429,13 +455,11 @@ async def repairing():
     repair in another process (the checkup command) is not seen here; the
     compare-and-swap still keeps either side from writing over the other.
     """
-    global _repairs
-    _repairs += 1
     try:
-        async with _lock_for_this_loop():
-            yield
+        with repair_running():
+            async with _lock_for_this_loop():
+                yield
     finally:
-        _repairs -= 1
         if _parked_for == _REPAIR:
             _schedule_resume(0.0)
 
@@ -806,7 +830,8 @@ async def state() -> dict:
     ``backfill.state`` is ``disabled`` without an embedding client or a queue,
     ``running`` while a run is filling, ``queued`` while a run is waiting on the
     queue or for a repair in this process, ``paused_backend`` while the backend is
-    away, and ``idle`` otherwise. ``repair_busy`` is whether such a repair is running.
+    away, and ``idle`` otherwise. ``repair_busy`` is whether a repair is running in this
+    process, one that fills vectors or any other (:func:`repair_busy`).
     """
     kinds = _target_kinds()
     async with connection() as db:
@@ -831,7 +856,7 @@ async def state() -> dict:
         else None
     )
     return {
-        "repair_busy": _repairs > 0,
+        "repair_busy": repair_busy(),
         "backfill": {
             "state": reported,
             "scope": progress.scope,
