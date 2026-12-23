@@ -279,4 +279,4 @@ def test_the_file_is_documented_under_the_name_that_is_read():
     for page in ("configuration.md", "tools.md"):
         assert f"`{MARKER}`" in (ROOT / "docs" / page).read_text(encoding="utf-8"), page
     described = {t.name: t for t in server.registry._tools}["check_update"].description
-    assert "managed" in described
+    assert "checkout / managed / unknown)" in described and "Managed installs default to that." in described
