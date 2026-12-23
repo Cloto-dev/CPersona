@@ -114,17 +114,19 @@ class Places:
         """Whether ``path`` is a share's, which starts with the name of a computer."""
         return self.platform == "win32" and path.replace("/", "\\").startswith("\\\\")
 
-    def beyond(self, path: str) -> tuple[str, str] | None:
+    def beyond(self, path: str, allowed: str | None = None) -> tuple[str, str] | None:
         """Where ``path`` leads into a folder this command does not go into: that
         folder, and the rest of the path. None when it leads into none.
 
         To look at anything in such a folder could make the system ask the person for
         permission, or wait for another computer. So links are followed one part of the
         path at a time, up to that folder and not into it: the rest is as written.
+        ``allowed`` is such a folder that is gone into all the same.
         """
         if self.is_network(path):
             share, rest = ntpath.splitdrive(path)
-            return (share, rest.lstrip("/\\")) if share else (path, "")
+            share, rest = (share, rest.lstrip("/\\")) if share else (path, "")
+            return (share, rest) if share != allowed else None
         if self.platform != "darwin":
             return None
         home = os.path.realpath(self.home)
@@ -144,8 +146,9 @@ class Places:
                 found = os.path.dirname(found) if part == os.pardir else found
                 continue
             here = os.path.join(found, part)
-            if here.casefold() in guarded:
-                return guarded[here.casefold()], os.sep.join(left[::-1])
+            folder = guarded.get(here.casefold())
+            if folder is not None and folder != allowed:
+                return folder, os.sep.join(left[::-1])
             try:
                 target = os.readlink(here)
             except (OSError, ValueError):  # no link, not there, or no name a file can have
@@ -892,8 +895,8 @@ class _Reader:
         """Whether ``path``, a file of a ``folder`` that may be opened, is read too: a
         link can lead out of it. Run in a folder the system asks about, the command
         reads that folder's own files."""
-        beyond, own = self.places.beyond(path), self.places.beyond(folder)
-        if beyond is None or own is not None and own[0] == beyond[0]:
+        own = self.places.beyond(folder)
+        if self.places.beyond(path, allowed=own[0] if own is not None else None) is None:
             return True
         self.skipped.add(os.path.normpath(folder))
         return False

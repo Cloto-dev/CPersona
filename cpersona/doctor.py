@@ -92,8 +92,13 @@ def _join(words: Iterable[str]) -> str:
     return " and ".join([", ".join(words[:-1]), words[-1]]) if len(words) > 1 else "".join(words)
 
 
+def _form(number: int, one: str, more: str) -> str:
+    """The wording for one, or for ``more`` than one."""
+    return one if number == 1 else more
+
+
 def _count(number: int, one: str) -> str:
-    return f"{number} {one}" if number == 1 else f"{number} {one}s"
+    return f"{number} {_form(number, one, one + 's')}"
 
 
 def _utc(value: object) -> str | None:
@@ -162,11 +167,19 @@ class _Examination:
             told.append(name)
         return told
 
-    def who(self, entries: list) -> str:
-        return _join(self.names(entries))
+    def who(self, entries: list, one: str = "", more: str = "") -> str:
+        """The entries by the apps they are in, and the verb for that many: "Codex
+        starts", "Codex and Cursor start"."""
+        return f"{_join(self.names(entries))} {_form(len(entries), one, more)}".rstrip()
 
-    def releases(self, entries: list) -> str:
-        return "CPersona " + _join(dict.fromkeys(entry.version for entry in entries))
+    def entry_in(self, entries: list) -> str:
+        """The entries by the apps they are in: "entry in Codex", "entries in Codex and Cursor"."""
+        return f"{_form(len(entries), 'entry', 'entries')} in {self.who(entries)}"
+
+    def releases(self, entries: list, one: str, more: str) -> str:
+        """The releases the entries name, and what is said of that many."""
+        versions = dict.fromkeys(entry.version for entry in entries)
+        return f"CPersona {_join(versions)} {_form(len(versions), one, more)}"
 
     def path(self, store: dict) -> str:
         return store["path"] or f"the store with key {store['key']}"
@@ -290,7 +303,7 @@ class _Examination:
                 if entry.settings_told and not self.is_old(entry) and not service._older(version, entry.version or self.version):
                     refused[self.ids[id(entry)]] = service.refused_settings(record["key"], entry.env)
         return row | {
-            "there": row["raw"] is not None and self.there(row["raw"]),
+            "there": self.there(row["raw"]) if row["raw"] is not None else None,
             "held": service.is_held(key),
             "state": state,
             "version": version,
@@ -307,7 +320,11 @@ class _Examination:
     def problem(self, code: str, says: str, next_step: str, entries: Iterable = (), store: str | None = None, settings: Iterable[str] = ()) -> None:
         made, _ = self.by_maker(entries)
         if made:
-            next_step += f" The entry in {self.who(made)} was made by CPersona+: leave it as it is here, it is changed in that app only."
+            next_step += f" The {self.entry_in(made)} " + _form(
+                len(made),
+                "was made by CPersona+: leave it as it is here, it is changed in that app only.",
+                "were made by CPersona+: leave them as they are here, they are changed in that app only.",
+            )
         self.problems.append(
             {
                 "code": code,
@@ -330,9 +347,10 @@ class _Examination:
         """``names`` with their verb; a name that is not shown is still counted."""
         names = list(names)
         shown = ai_apps.shown_settings(names)
-        if len(shown) < len(names):
-            shown.append(_count(len(names) - len(shown), "setting") + " whose name is not shown")
-        return f"{_join(shown)} {'differs' if len(names) == 1 else 'differ'}"
+        hidden = len(names) - len(shown)
+        if hidden:
+            shown.append(f"{_count(hidden, 'setting')} whose {_form(hidden, 'name is', 'names are')} not shown")
+        return f"{_join(shown)} {_form(len(names), 'differs', 'differ')}"
 
     def find(self) -> list[dict]:
         for row in self.found.apps:
@@ -353,8 +371,8 @@ class _Examination:
         self._connection_problems()
         for row in self.found.apps:
             self._app_problems(row)
-        order = list(CODES)
-        return sorted(self.problems, key=lambda p: (p["level"] != PROBLEM, order.index(p["code"])))
+        order = list(CODES)  # the problems first, then the notices
+        return sorted(self.problems, key=lambda p: order.index(p["code"]))
 
     def _store_problems(self, store: dict) -> None:
         service, key, path, users = self.service, store["key"], self.path(store), store["users"]
@@ -365,18 +383,19 @@ class _Examination:
         refused = [entry for entry in users if self.ids[id(entry)] in store["refused"]]
         if differing:
             now = f" The one running now refuses {self.who(refused)}." if refused else ""
-            answers = "both" if len(told) == 2 else "them all"
+            all_of, the, them_all = ("both", "both", "both") if len(told) == 2 else ("them all", "the", "all of them")
             made, others = self.by_maker(told)
-            ask = f"Ask the user which value is meant, then give {'both' if len(told) == 2 else 'the'} entries the same one, or leave it out of {'both' if len(told) == 2 else 'all of them'}"
+            ask = f"Ask the user which value is meant, then give {the} entries the same one, or leave it out of {them_all}"
             if made and others:
+                those = f"{_form(len(made), 'the one', 'those')} in {self.who(made)}"
                 ask = (
-                    f"Propose to change the entry in {self.who(others)} to match the one in {self.who(made)}: a setting that is not "
-                    f"among the names of the one in {self.who(made)} is left out"
+                    f"Propose to change the {self.entry_in(others)} to match {those}: a setting that is not among the names of {those} "
+                    "is left out"
                 )
             self.problem(
                 "store_settings_differ",
                 f"{self.who(told)} open the same store with different settings: {self.differ(differing)}. One CPersona "
-                f"service answers {answers}, and it refuses the app whose settings are not its own.{now}",
+                f"service answers {all_of}, and it refuses the app whose settings are not its own.{now}",
                 f"{ask}. When it is changed, restart the apps and run {stop} once. "
                 "The values are not shown here.",
                 told,
@@ -385,14 +404,14 @@ class _Examination:
             )
         elif refused:
             names = sorted({name for names in store["refused"].values() for name in names})
-            many = len(refused) > 1
+            number = len(refused)
             self.problem(
                 "service_settings_differ",
-                f"The CPersona service running for {path} was started with other settings than {self.who(refused)} "
-                f"{'give' if many else 'gives'} now: {self.differ(names)}. As {'their entries are' if many else 'its entry is'} "
-                f"written, it refuses {'them' if many else 'it'}.",
-                f"If {'the entries hold' if many else 'the entry holds'} what the user wants, restart the "
-                f"{'apps' if many else 'app'} and run {stop} once: the next use starts it with the settings written there. If it "
+                f"The CPersona service running for {path} was started with other settings than {self.who(refused, 'gives', 'give')} "
+                f"now: {self.differ(names)}. As {_form(number, 'its entry is', 'their entries are')} written, it refuses "
+                f"{_form(number, 'it', 'them')}.",
+                f"If {_form(number, 'the entry holds', 'the entries hold')} what the user wants, restart the "
+                f"{_form(number, 'app', 'apps')} and run {stop} once: the next use starts it with the settings written there. If it "
                 "comes back, something else opens this store with other settings, such as an app this command does not know.",
                 refused,
                 key,
@@ -402,26 +421,27 @@ class _Examination:
         unaware = [entry for entry in users if ai_apps.is_up_to(entry, service.LAST_WITHOUT_HOLD)]
         stopped = [entry for entry in store["near"] if entry not in unaware]
         if store["held"] and (stopped or unaware):
-            many = len(stopped) > 1
             says = f"CPersona is stopped for {path}: the user stopped it, and it stays stopped until they start it."
             next_step = "Tell the user."
             if stopped:
-                says += f" {self.who(stopped)} {'get' if many else 'gets'} an error instead of {'their' if many else 'its'} memory"
+                says += f" {self.who(stopped, 'gets', 'get')} an error instead of {_form(len(stopped), 'its', 'their')} memory"
                 unnamed = [entry for entry in stopped if entry.version is None]
                 if unnamed:
                     says += (
-                        f", unless the release {self.who(unnamed)} {'start' if len(unnamed) > 1 else 'starts'}, which the entry does "
+                        f", unless the release {self.who(unnamed, 'starts, which the entry does', 'start, which the entries do')} "
                         f"not name, is {service.LAST_WITHOUT_HOLD} or earlier: such a one opens the store and writes it all the same"
                     )
                 says += "."
             if unaware:
-                says += (
-                    f" This does not stop {self.who(unaware)}: {self.releases(unaware)} does not know that a store is kept stopped, "
-                    "and opens and writes it all the same."
+                does = self.releases(
+                    unaware,
+                    "does not know that a store is kept stopped, and opens and writes it all the same",
+                    "do not know that a store is kept stopped, and open and write it all the same",
                 )
+                says += f" This does not stop {self.who(unaware)}: {does}."
                 next_step += f" If the store was stopped to copy or repair its file, have them close {self.who(unaware)} first."
             next_step += f" Only if they ask for it, run `{self.run} service start {key}`"
-            next_step += f", then reconnect CPersona in the {'apps' if many else 'app'}." if stopped else "."
+            next_step += f", then reconnect CPersona in the {_form(len(stopped), 'app', 'apps')}." if stopped else "."
             self.problem("store_held", says, next_step, [e for e in users if e in stopped or e in unaware], key)
         old = [entry for entry in users if self.is_old(entry)]
         later = [entry for entry in users if entry not in old]
@@ -432,16 +452,16 @@ class _Examination:
             if named or store["state"] == "running":
                 beside = "the CPersona service that runs for it"
                 if named:
-                    beside = f"the newer CPersona that {self.who(named)} {'use' if len(named) > 1 else 'uses'}"
+                    beside = f"the newer CPersona that {self.who(named, 'uses', 'use')}"
                 says += f" It writes {path} beside {beside}, or is refused by it."
-                next_step = f"Propose to the user to update the entry in {app} to the version the others use, then restart {app}."
+                next_step = f"Propose to the user to update the entry in {app} to {'the version the others use' if named else 'the version of that service'}, then restart {app}."
             else:
                 says += (
-                    f" {self.who(later)} {'open' if len(later) > 1 else 'opens'} {path} too, and the release started there is not "
+                    f" {self.who(later, 'opens', 'open')} {path} too, and the release started there is not "
                     "named: if it is a later one, both write the store at once."
                 )
                 next_step = (
-                    f"Find out which release {self.who(later)} {'start' if len(later) > 1 else 'starts'} (the check_update tool says "
+                    f"Find out which release {self.who(later, 'starts', 'start')} (the check_update tool says "
                     "it there, as `running`), then propose to the user to name one release in every entry of the store and to "
                     "restart the apps."
                 )
@@ -464,10 +484,10 @@ class _Examination:
                 users,
                 key,
             )
-        if users and store["raw"] is not None and store["there"] is False:
+        if users and store["there"] is False:
             self.problem(
                 "store_not_there",
-                f"{path}, which {self.who(users)} {'name' if len(users) > 1 else 'names'}, is not there yet. CPersona makes a new, "
+                f"{store['path'] or f'The store with key {key}'}, which {self.who(users, 'names', 'name')}, is not there yet. CPersona makes a new, "
                 "empty store at the first use.",
                 "After a new installation this is expected. Otherwise ask the user whether the path is right, and compare it with "
                 "the stores listed above.",
@@ -543,21 +563,20 @@ class _Examination:
         state = self.model["state"]
         affected = own if state != "ready" else lacking
         if affected:
-            many = len(affected) > 1
             why = [f"the model is {state}"] if state != "ready" else []
             last = ai_apps.LAST_WITHOUT_OWN_EMBEDDING
             unnamed = [entry for entry in affected if entry.version is None and entry.started_by != "cpersona_plus"]
             older, steps = "", []
             if unnamed:
-                older = f" The release {self.who(unnamed)} {'start' if len(unnamed) > 1 else 'starts'} is not named: up to {last} it has no such service."
+                older = f" The release {self.who(unnamed, 'starts', 'start')} is not named: up to {last} it has no such service."
                 steps.append(
-                    f"Make sure first that {self.who(unnamed)} {'start' if len(unnamed) > 1 else 'starts'} a release after {last}: the "
+                    f"Make sure first that {self.who(unnamed, 'starts', 'start')} a release after {last}: the "
                     "check_update tool says it there, as `running`. If not, propose to name a later one in every entry of the store."
                 )
             if state != "ready":
                 steps.append(f"Ask the user to agree to the download (about 0.6 GB), then run `{self.run} embedding install --yes`.")
             if lacking:
-                why.append(f"the entry in {self.who(lacking)} does not bring the cembedding package")
+                why.append(f"the {self.entry_in(lacking)} {_form(len(lacking), 'does', 'do')} not bring the cembedding package")
                 keys = {self.keys[id(entry)] for entry in lacking}
                 stops = [f"`{self.run} service stop {store['service_key']}`" for store in self.stores if store["key"] in keys]
                 steps.append(
@@ -566,28 +585,28 @@ class _Examination:
                 )
             self.problem(
                 "embedding_not_set_up",
-                f"{self.who(affected)} {'leave' if many else 'leaves'} search by meaning to CPersona's own embedding service, "
+                f"{self.who(affected, 'leaves', 'leave')} search by meaning to CPersona's own embedding service, "
                 f"which is not ready: {_join(why)}. Search is by words only.{older}",
                 " ".join(steps),
                 affected,
             )
         without = [entry for entry in self.local if self.embeddings[id(entry)] == "no_own_service"]
         if without:
-            many = len(without) > 1
+            has_none = self.releases(without, "has no embedding service of its own", "have no embedding service of their own")
+            uses = self.releases(without, "does not use it", "do not use it")
             self.problem(
                 "embedding_not_set_up",
-                f"{self.who(without)} {'name' if many else 'names'} no embedding server, and {self.releases(without)} has no embedding "
-                "service of its own. Search is by words only.",
+                f"{self.who(without, 'names', 'name')} no embedding server, and {has_none}. Search is by words only.",
                 f"Ask the user which they want: a release after {ai_apps.LAST_WITHOUT_OWN_EMBEDDING}, whose CPersona runs a server "
                 "itself, or an embedding server of their own, named with CPERSONA_EMBEDDING_MODE and its address. Every entry of the "
-                "same store has to get the same change. Do not fetch the embedding model before that: this release does not use it.",
+                f"same store has to get the same change. Do not fetch the embedding model before that: {uses}.",
                 without,
             )
         off = [entry for entry in self.local if self.embeddings[id(entry)] == "off"]
         if off:
             self.problem(
                 "embedding_off",
-                f"{self.who(off)} {'have' if len(off) > 1 else 'has'} search by meaning turned off. CPersona then finds a memory "
+                f"{self.who(off, 'has', 'have')} search by meaning turned off. CPersona then finds a memory "
                 "only by the words it has in common with the question.",
                 "This is a supported choice. Tell the user what it costs and offer to turn it on; change nothing if they meant it.",
                 off,
@@ -604,13 +623,13 @@ class _Examination:
             )
         elif not self.used and not self.unsure and all(row.settings != ai_apps.UNREADABLE for row in apps):
             off = [entry for entry in self.entries if entry.sure and not entry.on]
-            turned_off = f" {self.who(off)} {'have entries that are' if len(off) > 1 else 'has an entry that is'} turned off." if off else ""
+            turned_off = f" {self.who(off, 'has an entry that is', 'have entries that are')} turned off." if off else ""
             self.problem(
                 "no_entry",
                 f"No AI app found here has CPersona connected in its settings. Found: {_join(row.app.name for row in apps)}.{turned_off}",
                 "Ask the user first whether they use CPersona as a connector of their account or on another computer: this command "
                 "cannot see that. "
-                + ("Ask too whether the entry that is turned off should be turned on again. " if off else "")
+                + (f"Ask too whether {_form(len(off), 'the entry that is', 'the entries that are')} turned off should be turned on again. " if off else "")
                 + "If not, go on with the installation and ask which apps to connect. If stores are listed above, ask whether one "
                 "of them is the memory to use, and do not start a new one unasked.",
             )
@@ -624,7 +643,7 @@ class _Examination:
             if passing:
                 parts.append(_count(len(passing), "store") + " kept in memory only")
             if links:
-                parts.append(f"connections to {addresses} remote addresses" if addresses > 1 else "1 connection to a remote server")
+                parts.append(_form(addresses, "1 connection to a remote server", f"connections to {addresses} remote addresses"))
             seen = "" if stores or passing else " Two addresses can still lead to one server, which this command cannot see."
             self.problem(
                 "memories_apart",
@@ -709,13 +728,13 @@ class _Examination:
     def cannot_see(self) -> list[dict]:
         others = sum(row.other_remote_servers for row in self.found.apps)
         named = (
-            f" Also, {_count(others, 'server')} reached by address {'has another name' if others == 1 else 'have other names'}, "
-            f"and {'it' if others == 1 else 'any of them'} could be a CPersona."
+            f" Also, {_count(others, 'server')} reached by address {_form(others, 'has another name', 'have other names')}, "
+            f"and {_form(others, 'it', 'any of them')} could be a CPersona."
             if others
             else ""
         )
         looked, skipped = self.found.folders_looked_in, self.found.folders_skipped
-        unseen = sum(store["there"] is None for store in self.stores)
+        unseen = sum(store["raw"] is not None and store["there"] is None for store in self.stores)
         which = "for which the system could have asked for permission or gone to another computer"
         kept = f" Nor did it look at the files of {_count(unseen, 'store')} {which}." if unseen else ""
         passed = f", and skipped {skipped} {which}" if skipped else ""
@@ -876,15 +895,17 @@ def as_text(answer: dict) -> str:
             lines.append(f"    also starts the servers in the settings of: {', '.join(_APP_NAMES[other] for other in app['also_starts'])}")
         others = app["other_remote_servers"]
         if others:
-            verb, any_of = ("is", "it") if others == 1 else ("are", "any of them")
-            lines.append(f"    {_count(others, 'other server')} here {verb} reached by address under another name; {any_of} could be a CPersona.")
+            here = f"{_count(others, 'other server')} here {_form(others, 'is', 'are')} reached by address under another name"
+            lines.append(f"    {here}; {_form(others, 'it', 'any of them')} could be a CPersona.")
     if answer["apps_not_found"]:
         lines.append(f"  Not found: {', '.join(_APP_NAMES[app] for app in answer['apps_not_found'])}")
     lines += ["", "Stores"]
     there = {True: "", False: ", not there", None: ", not looked for: the system could have asked for permission"}
     for store in answer["stores"]:
-        service = store["service"]
-        lines.append(f"  {store['path'] or 'a store whose path is not known'} (key {store['key']}){there[store['there']]}")
+        service, where = store["service"], store["path"]
+        # Without a path, "there" is None also when the path is not known.
+        seen = "" if where is None and store["there"] is None else there[store["there"]]
+        lines.append(f"  {where or 'a store whose path is not known or not shown'} (key {store['key']}){seen}")
         told = _STATES[service["state"]] + (f", version {service['version']}" if service["version"] else "")
         told += "; kept stopped by the user" if store["held"] else ""
         told += f"; refuses {used_by(service['refuses'])}" if service["refuses"] else ""

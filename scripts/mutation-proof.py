@@ -21808,7 +21808,7 @@ MUTATIONS += [
         tests=("tests/test_doctor.py",),
         target="doctor: a project's file that leads out of its folder",
         file="cpersona/ai_apps.py",
-        find='        if beyond is None or own is not None and own[0] == beyond[0]:\n',
+        find='        if self.places.beyond(path, allowed=own[0] if own is not None else None) is None:\n',
         replace='        if True:\n',
         breaks='a settings file that is a link into Documents is opened',
         expect="test_a_link_into_a_folder_the_system_would_ask_about_is_not_followed",
@@ -22012,6 +22012,16 @@ MUTATIONS += [
         replace='        servers[NAME] = {}\n',
         breaks="the entry's old command and settings are gone, and nobody has seen them",
         expect="test_a_change_is_undone_without_the_old_values_being_seen",
+    ),
+    Mutation(
+        id="M2505",
+        tests=("tests/test_doctor.py",),
+        target='doctor: run in a folder the system asks about',
+        file="cpersona/ai_apps.py",
+        find='            if folder is not None and folder != allowed:\n',
+        replace='            if folder is not None and allowed is None:\n',
+        breaks='a link in Documents into Desktop is followed, and the system asks about Desktop',
+        expect="test_run_in_such_a_folder_a_link_into_another_is_not_followed",
     ),
 ]
 

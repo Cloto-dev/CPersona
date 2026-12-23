@@ -12,7 +12,9 @@ import socket
 import struct
 import threading
 import time
+import types
 
+import httpcore
 import httpx
 import pytest
 
@@ -234,6 +236,15 @@ def test_a_port_that_never_answers_the_question_is_not_sent_the_token(servers):
     with pytest.raises(httpx.ConnectTimeout):
         _get(silent.port, timeout=0.3)
     assert TOKEN.encode() not in b"".join(silent.connections)
+
+
+def test_each_step_of_a_proof_is_given_what_is_left_of_the_limit(monkeypatch):
+    monkeypatch.setattr(service_proof, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
+    assert service_proof._deadline(3.0) == 103.0 and service_proof._left(103.0) == 3.0
+    for past in (100.0, 99.5, 90.0):
+        with pytest.raises(httpcore.ReadTimeout):
+            service_proof._left(past)
+    assert service_proof._deadline(None) is None and service_proof._left(None) is None
 
 
 @pytest.mark.parametrize("client", ["one question", "a request", "the relay"])
