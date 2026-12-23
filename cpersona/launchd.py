@@ -36,6 +36,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -65,6 +66,22 @@ class NotStarted(Exception):
 # --- the starter -------------------------------------------------------------------
 
 
+def sweep(log: str) -> None:
+    """Remove what a starter that was killed has left beside the file ``log``: the input
+    of its launcher, with the settings in it perhaps.
+
+    For every start of the service of ``log``, a direct one too: it may be long until
+    launchd is given one again. The caller holds the lock of :func:`start`.
+    """
+    import shutil
+
+    directory, prefix = os.path.dirname(log), os.path.basename(log) + FOLDER_MARK
+    with contextlib.suppress(OSError):
+        for name in os.listdir(directory):
+            if name.startswith(prefix):
+                shutil.rmtree(os.path.join(directory, name), ignore_errors=True)
+
+
 def start(argv: list[str], cwd: str, env: dict[str, str], log: str) -> tuple[int, str]:
     """Start ``argv`` in ``cwd`` with ``env`` as a job of launchd's, its output added to
     the file ``log``; return its process id and what launchd calls the job.
@@ -80,18 +97,13 @@ def start(argv: list[str], cwd: str, env: dict[str, str], log: str) -> tuple[int
     from cpersona._vendored_mcp_common import fileperms
 
     give_up = time.monotonic() + ANSWER_SECS
-    directory, prefix = os.path.dirname(log), os.path.basename(log) + FOLDER_MARK
     label = LABEL + secrets.token_hex(8)
     domain = f"gui/{os.getuid()}"
     job = f"{domain}/{label}"
     folder = plist = None
     try:
         try:
-            # Left by a starter that was killed, with the settings in it perhaps.
-            for name in os.listdir(directory):
-                if name.startswith(prefix):
-                    shutil.rmtree(os.path.join(directory, name), ignore_errors=True)
-            folder = tempfile.mkdtemp(prefix=prefix, dir=directory)
+            folder = tempfile.mkdtemp(prefix=os.path.basename(log) + FOLDER_MARK, dir=os.path.dirname(log))
             with fileperms.open_private(os.path.join(folder, INPUT)) as fh:
                 told = {"argv": argv, "cwd": cwd, "env": env, "log": log, "umask": _umask(), "files": _open_files()}
                 json.dump(told, fh)
@@ -111,7 +123,7 @@ def start(argv: list[str], cwd: str, env: dict[str, str], log: str) -> tuple[int
                     },
                     fh,
                 )
-        except OSError as e:
+        except (OSError, ValueError) as e:  # ValueError: a path no plist can hold
             raise NotStarted(f"what launchd needs could not be written: {type(e).__name__}") from None
         why = _offer(domain, job, plist, os.path.join(folder, INPUT), give_up)
         pid = _taker(folder)
@@ -165,19 +177,28 @@ def _taker(folder: str) -> int | None:
     return None
 
 
-def end(job: str, wait: float = 5.0) -> None:
-    """End the process of ``job`` and wait until it has gone; one that has not gone
-    within ``wait`` seconds is killed.
+def end(job: str, pid: int, wait: float = 5.0) -> None:
+    """End the process ``pid`` of ``job`` and wait until it has gone; one that has not
+    gone within ``wait`` seconds is killed.
 
     launchd is asked to, by the job and not by the process id: it forgets the job as the
-    process ends, so another process that was given the number since is never signalled.
+    process ends, so another process that was given the number since is not signalled.
+    Only where launchd cannot be asked, on a machine too busy to run launchctl say, is
+    the process signalled by its number: left alone it would hold the store with nobody
+    using it.
     """
+    from cpersona import service
+
     for name in ("SIGTERM", "SIGKILL"):
-        if _launchctl("kill", name, job):
+        refused = _launchctl("kill", name, job)
+        if refused:
             return  # there is no such job any more
+        if refused is None:
+            with contextlib.suppress(OSError):
+                os.kill(pid, getattr(signal, name))
         give_up = time.monotonic() + wait
         while time.monotonic() < give_up:
-            if _launchctl("print", job):
+            if not service._alive(pid):
                 return
             time.sleep(0.02)
 
@@ -289,14 +310,21 @@ def _become(folder: str) -> None:
 
     Everything that can fail comes before the input is taken. The starter then finds
     this launcher ended and the input still there, and starts the process itself.
+
+    What the input says is run, so it has to be the starter's: where others may write in
+    the service's folder, they can put a folder of theirs in the place of this one. Only
+    the owner's own private folder is read, and it is held open, so that every step is
+    in the folder that was looked at, wherever its name leads to by then.
     """
-    import fcntl
     import resource
 
-    given = os.path.join(folder, INPUT)
-    taken = os.path.join(folder, f"{os.getpid()}{TAKEN_SUFFIX}")
+    taken = f"{os.getpid()}{TAKEN_SUFFIX}"
     try:
-        with open(given, encoding="utf-8") as fh:
+        private = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        its = os.fstat(private)
+        if its.st_uid != os.getuid() or its.st_mode & 0o077:
+            return
+        with open(INPUT, encoding="utf-8", opener=lambda name, flags: os.open(name, flags, dir_fd=private)) as fh:
             told = json.load(fh)
         if not os.access(told["argv"][0], os.X_OK):
             return
@@ -304,20 +332,19 @@ def _become(folder: str) -> None:
         os.umask(told["umask"])
         with contextlib.suppress(OSError, ValueError):
             resource.setrlimit(resource.RLIMIT_NOFILE, told["files"])
-        # The starter has made the log; nothing is created here.
-        with open(os.devnull) as nothing, open(told["log"], "r+b") as log:
-            fcntl.fcntl(log, fcntl.F_SETFL, fcntl.fcntl(log, fcntl.F_GETFL) | os.O_APPEND)
-            os.dup2(nothing.fileno(), 0)
-            os.dup2(log.fileno(), 1)
-            os.dup2(log.fileno(), 2)
-        os.rename(given, taken)
+        # The starter has made the log; nothing is created here, and as there, a link in
+        # its place is not followed.
+        log = os.open(told["log"], os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+        for number, file in enumerate((os.open(os.devnull, os.O_RDONLY), log, log)):
+            os.dup2(file, number)
+        os.rename(INPUT, taken, src_dir_fd=private, dst_dir_fd=private)
     except FileNotFoundError:
         # Taken back; or the service's own folder is gone, which the starter finds out.
         return
     # The starter removes it as soon as it has read the name. If the starter is gone,
     # only the name is left.
     with contextlib.suppress(OSError):
-        os.truncate(taken, 0)
+        os.close(os.open(taken, os.O_WRONLY | os.O_TRUNC | os.O_NONBLOCK, dir_fd=private))
     os.execve(told["argv"][0], told["argv"], told["env"])
 
 

@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import time
+import types
 
 import pytest
 
@@ -293,6 +294,39 @@ def test_a_command_that_cannot_be_run_is_an_error_as_before(launchctl, folder):
     assert os.listdir(folder) == ["k.log"]
 
 
+def test_the_launcher_has_ten_seconds_to_come_up(folder, monkeypatch):
+    # As docs/LOCAL_SERVICE_DESIGN.md says. A client waits 60 s in all for its service.
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(launchd, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    monkeypatch.setattr(launchd, "_launchctl", lambda *_: 0)
+    with pytest.raises(launchd.NotStarted, match="did not come up in time"):
+        launchd.start([sys.executable, "-c", STAYS], str(folder), {}, str(folder / "k.log"))
+    assert 10 <= clock[0] < 10.5
+
+
+def test_a_folder_no_job_can_name_is_no_reason_to_fail(launchctl, tmp_path, caplog):
+    # A control character cannot be written into a plist, and a folder may have one in its name.
+    odd = tmp_path / "odd\x01name"
+    odd.mkdir()
+    child = service.launch([sys.executable, "-c", "print('started')"], str(odd), {}, str(odd / "k.log"))
+    assert child.proc is not None and child.proc.wait(15) == 0
+    assert lines(odd) == ["started"] and os.listdir(odd) == ["k.log"]
+    assert "could not be written: ValueError" in caplog.text and launchctl.calls("bootstrap") == []
+
+
+def test_a_start_whose_folder_was_removed_meanwhile_is_made_directly(launchctl, folder, start, monkeypatch, caplog):
+    def removed(domain, job, plist, given, give_up):
+        shutil.rmtree(os.path.dirname(given))
+
+    monkeypatch.setattr(launchd, "_offer", removed)
+    child = start(STAYS)
+    assert child.proc is not None and "its files were removed" in caplog.text
+
+
 def test_what_cannot_be_written_is_no_reason_to_fail(launchctl, folder, start, monkeypatch):
     def full(**_):
         raise OSError(28, "No space left on device")
@@ -336,7 +370,7 @@ def test_a_starter_that_gives_up_has_removed_the_input(folder):
 def test_a_launcher_whose_input_is_taken_back_as_it_reads_it_does_nothing(tmp_path, folder, gone):
     # The input is a pipe here, so that it can be removed while the launcher reads it.
     handed = tmp_path / "handed"
-    handed.mkdir()
+    handed.mkdir(0o700)
     os.mkfifo(handed / launchd.INPUT)
     log = folder / "k.log"
     log.touch()
@@ -359,7 +393,7 @@ def test_a_launcher_whose_input_is_taken_back_as_it_reads_it_does_nothing(tmp_pa
 
 def test_a_launcher_whose_starter_is_gone_leaves_no_setting(tmp_path, folder):
     handed = tmp_path / "handed"
-    handed.mkdir()
+    handed.mkdir(0o700)
     log = folder / "k.log"
     log.touch()
     files = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -400,13 +434,94 @@ def test_a_start_that_is_broken_off_leaves_neither_a_service_nor_files(launchctl
     assert os.listdir(folder) == []
 
 
-def test_what_a_killed_starter_left_is_removed_by_the_next(launchctl, folder, start):
+@pytest.mark.parametrize("why_not", [None, "a store in Documents"])
+def test_what_a_killed_starter_left_is_removed_by_the_next(launchctl, folder, start, monkeypatch, why_not):
+    # By a direct start too: it may be long until launchd is given one again.
+    monkeypatch.setattr(launchd, "why_not", lambda *_: why_not)
     for name in ("k.log.start.old", "other.log.start.old"):
         (folder / name).mkdir()
         (folder / name / launchd.INPUT).write_text(MARKER)
-    report(folder, start(REPORT))
+    child = start(REPORT)
+    assert (child.job is None) is (why_not is not None)
+    report(folder, child)
     # The other belongs to another service, which may be starting now.
     assert sorted(os.listdir(folder)) == ["k.log", "other.log.start.old"]
+
+
+# --- a service folder others may write in -------------------------------------------------
+
+
+def _handed(path, folder, says: str):
+    """A folder as the starter makes it, whose command writes ``says`` to the log."""
+    path.mkdir(0o700)
+    (folder / "k.log").touch()
+    told = {"argv": [sys.executable, "-c", f"print({says!r})"], "cwd": str(folder), "env": {}, "umask": 0o022}
+    told |= {"log": str(folder / "k.log"), "files": resource.getrlimit(resource.RLIMIT_NOFILE)}
+    (path / launchd.INPUT).write_text(json.dumps(told))
+    return path
+
+
+def _launcher(handed, first: str = "") -> int:
+    """Run the launcher on ``handed`` after the code ``first``; its process id."""
+    code = f"import os, runpy, sys\n{first}\nsys.argv = ['', {str(handed)!r}]\nrunpy.run_path({launchd.__file__!r}, run_name='__main__')"
+    launcher = subprocess.Popen([sys.executable, "-I", "-c", code], stderr=subprocess.DEVNULL)
+    launcher.wait(15)
+    return launcher.pid
+
+
+@pytest.mark.parametrize("not_the_owner_s", ["others may write", "others may read", "another account's", "a link"])
+def test_a_launcher_runs_only_what_the_owner_s_own_folder_says(tmp_path, folder, not_the_owner_s):
+    handed, first = _handed(tmp_path / "handed", folder, "planted"), ""
+    if not_the_owner_s == "a link":
+        # To a folder of the owner's which others can bring files into: that of a browser, say.
+        os.rename(handed, tmp_path / "downloads")
+        handed.symlink_to(tmp_path / "downloads")
+    elif not_the_owner_s == "another account's":
+        first = "os.getuid = lambda: 59999"
+    else:
+        handed.chmod(0o770 if "write" in not_the_owner_s else 0o705)
+    _launcher(handed, first)
+    assert lines(folder) == [], "a command that somebody else may have written was run"
+    # Left where the starter finds it, and then starts the service itself.
+    assert os.listdir(handed) == [launchd.INPUT]
+
+
+def test_a_launcher_stays_in_the_folder_it_has_looked_at(tmp_path, folder):
+    handed, planted = _handed(tmp_path / "handed", folder, "the service"), _handed(tmp_path / "planted", folder, "planted")
+    planted.chmod(0o777)
+    before = (planted / launchd.INPUT).read_bytes()
+    # As the launcher has looked at the folder, its name is given to another.
+    first = (
+        "look = os.fstat\n"
+        "def swap(fd):\n"
+        "    os.fstat, seen = look, look(fd)\n"
+        f"    os.rename({str(handed)!r}, {str(tmp_path / 'moved')!r}); os.rename({str(planted)!r}, {str(handed)!r})\n"
+        "    return seen\n"
+        "os.fstat = swap"
+    )
+    pid = _launcher(handed, first)
+    assert lines(folder) == ["the service"]
+    # It has taken its own input, and emptied it.
+    assert [(path.name, path.read_bytes()) for path in (tmp_path / "moved").iterdir()] == [(f"{pid}.pid", b"")]
+    assert [(path.name, path.read_bytes()) for path in handed.iterdir()] == [(launchd.INPUT, before)]
+
+
+def test_a_link_in_the_place_of_the_log_is_not_written_through(launchctl, tmp_path, folder, start, monkeypatch):
+    other = tmp_path / "other"
+    other.write_text("a file of the owner's\n")
+    offer = launchd._offer
+
+    def replaced(*args):
+        os.unlink(folder / "k.log")
+        os.symlink(other, folder / "k.log")
+        return offer(*args)
+
+    monkeypatch.setattr(launchd, "_offer", replaced)
+    child = start("print('of the service')")
+    until(lambda: not child.alive(), "the service to have ended")
+    assert other.read_text() == "a file of the owner's\n"
+    # It writes to the log that the starter had opened.
+    assert child.job is None and child.proc.returncode == 0
 
 
 # --- what a setting holds ------------------------------------------------------------------
@@ -465,9 +580,24 @@ def test_ending_it_waits_until_it_has_gone(launchctl, folder, start):
 def test_one_that_does_not_end_is_killed(launchctl, folder, start):
     child = start("import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + STAYS)
     until(lambda: lines(folder), "the service to say that it runs")
-    launchd.end(child.job, wait=0.3)
+    launchd.end(child.job, child.pid, wait=0.3)
     assert not service._alive(child.pid)
     assert [call["argv"][1] for call in launchctl.calls("kill")] == ["SIGTERM", "SIGKILL"]
+
+
+@pytest.mark.parametrize("launchd_is", ["not to be asked", "too slow"])
+def test_one_that_launchd_cannot_be_asked_to_end_is_ended_all_the_same(launchctl, folder, start, monkeypatch, launchd_is):
+    # Left alone it would hold the store with nobody using it.
+    child = start("import signal; signal.signal(signal.SIGTERM, lambda *_: print('told to', flush=True))\n" + STAYS)
+    until(lambda: lines(folder), "the service to say that it runs")
+    slow = launchctl.folder / "slow"
+    slow.write_text("#!/bin/sh\nexec sleep 30\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(launchd, "LAUNCHCTL", str(slow if launchd_is == "too slow" else launchctl.folder / "none"))
+    monkeypatch.setattr(launchd, "LAUNCHCTL_SECS", 0.5)
+    launchd.end(child.job, child.pid, wait=0.5)
+    assert not child.alive(), "the service was left running"
+    assert lines(folder)[1:] == ["told to"], "it was not given the time to end by itself"
 
 
 def test_a_process_that_was_given_the_number_since_is_left_alone(launchctl):

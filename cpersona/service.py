@@ -948,7 +948,7 @@ class _Child:
         elif self.job is not None:
             from cpersona import launchd
 
-            launchd.end(self.job)
+            launchd.end(self.job, self.pid)
         elif _alive(self.pid):
             with contextlib.suppress(OSError):
                 os.kill(self.pid, signal.SIGTERM)  # TerminateProcess on Windows
@@ -1047,6 +1047,7 @@ def _through_launchd(argv: list[str], cwd: str, env: dict[str, str], log: str) -
     has to be started directly: nothing here keeps a client from its service."""
     from cpersona import launchd  # not loaded by a relay that starts nothing
 
+    launchd.sweep(log)
     why, level = launchd.why_not(cwd, env, log), logging.INFO
     if why is None:
         try:

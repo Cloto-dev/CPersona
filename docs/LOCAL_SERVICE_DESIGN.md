@@ -738,7 +738,9 @@ the design was fixed.
     - What a job is given can be read with `launchctl print`, and some settings are
       secrets. So the job is a small launcher that reads the command and the
       environment from an owner-only file in the service directory, which is removed at
-      once, and becomes the service.
+      once, and becomes the service. It reads the file only in a folder that is the
+      owner's and closed to others: where others may write in the service directory, they
+      could put a command of theirs in its place.
     - It is started directly, in a new session, where launchd cannot start it: nobody is
       logged in on the screen (over ssh), a sandbox does not allow it, or the launcher
       does not come up within 10 seconds. The launcher takes the file by renaming it and
@@ -782,7 +784,7 @@ the design was fixed.
 | `<key>.lock` | held while a relay finds or starts the service |
 | `<key>.alive` | held by the service for as long as it runs; whether it is held is how a relay tells that a service runs |
 | `<key>.log` | the service's output; started afresh when it passes 5 MB at a start |
-| `<key>.log.start.*` | macOS, for the moment of a start: the folder with what launchd's launcher is given. One left by a client that was killed is removed at the next start |
+| `<key>.log.start.*` | macOS, for the moment of a start: the folder with what launchd's launcher is given. One left by a client that was killed is removed at the next start of the service, a direct one too |
 | `<key>.hold` | there while the user keeps the store stopped (`cpersona service hold`); the store's path and when it was held, for the list. Not `.json`, which every version lists as a record |
 
 The key is a hash of the store's path as the file is spelled. A service also holds
