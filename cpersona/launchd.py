@@ -324,43 +324,48 @@ def _become(folder: str) -> None:
     """Become the process that :func:`start` wrote down in ``folder``; return when the
     starter has taken it back.
 
-    Everything that can fail comes before the input is taken. The starter then finds
+    What can fail is done, or asked, before the input is taken. The starter then finds
     this launcher ended and the input still there, and starts the process itself.
 
     What the input says is run, so it has to be the starter's: where others may write in
-    the service's folder, they can put a folder of theirs in the place of this one. Only
-    the owner's own private folder is read, and it is held open, so that every step is
-    in the folder that was looked at, wherever its name leads to by then.
+    the service's folder, they can put a folder of theirs, or a link, in the place of
+    this one. Only the owner's own private folder is read, and it is worked in until the
+    input is taken, so that every step is in the folder that was looked at, wherever its
+    name leads to by then.
     """
+    import fcntl
     import resource
 
     taken = f"{os.getpid()}{TAKEN_SUFFIX}"
     try:
-        private = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        its = os.fstat(private)
-        if its.st_uid != os.getuid() or its.st_mode & 0o077:
+        os.chdir(folder)
+        its = os.stat(os.curdir)
+        if not os.path.samestat(its, os.lstat(folder)) or its.st_uid != os.getuid() or its.st_mode & 0o077:
             return
-        with open(INPUT, encoding="utf-8", opener=lambda name, flags: os.open(name, flags, dir_fd=private)) as fh:
+        with open(INPUT, encoding="utf-8") as fh:
             told = json.load(fh)
-        if not os.access(told["argv"][0], os.X_OK):
+        if not (os.access(told["argv"][0], os.X_OK) and os.access(told["cwd"], os.X_OK)):
             return
-        os.chdir(told["cwd"])
         os.umask(told["umask"])
         with contextlib.suppress(OSError, ValueError):
             resource.setrlimit(resource.RLIMIT_NOFILE, told["files"])
-        # The starter has made the log; nothing is created here, and as there, a link in
-        # its place is not followed.
-        log = os.open(told["log"], os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
-        for number, file in enumerate((os.open(os.devnull, os.O_RDONLY), log, log)):
-            os.dup2(file, number)
-        os.rename(INPUT, taken, src_dir_fd=private, dst_dir_fd=private)
+        # The starter has made the log; nothing is created here.
+        with open(os.devnull) as nothing, open(told["log"], "r+b") as log:
+            if not os.path.samestat(os.fstat(log.fileno()), os.lstat(told["log"])):
+                return  # a link in its place, which the starter would not follow either
+            fcntl.fcntl(log, fcntl.F_SETFL, fcntl.fcntl(log, fcntl.F_GETFL) | os.O_APPEND)
+            os.dup2(nothing.fileno(), 0)
+            os.dup2(log.fileno(), 1)
+            os.dup2(log.fileno(), 2)
+        os.rename(INPUT, taken)
     except FileNotFoundError:
         # Taken back; or the service's own folder is gone, which the starter finds out.
         return
     # The starter removes it as soon as it has read the name. If the starter is gone,
     # only the name is left.
     with contextlib.suppress(OSError):
-        os.close(os.open(taken, os.O_WRONLY | os.O_TRUNC | os.O_NONBLOCK, dir_fd=private))
+        os.truncate(taken, 0)
+    os.chdir(told["cwd"])
     os.execve(told["argv"][0], told["argv"], told["env"])
 
 

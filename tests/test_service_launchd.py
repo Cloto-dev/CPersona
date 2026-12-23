@@ -295,6 +295,13 @@ def test_a_command_that_cannot_be_run_is_an_error_as_before(launchctl, folder):
     assert os.listdir(folder) == ["k.log"]
 
 
+def test_a_folder_that_cannot_be_entered_is_an_error_as_before(launchctl, folder):
+    # Noticed before the launcher takes over: a service that ends at once says nothing.
+    with pytest.raises(FileNotFoundError, match="nowhere"):
+        service.launch([sys.executable, "-c", STAYS], str(folder / "nowhere"), {}, str(folder / "k.log"))
+    assert os.listdir(folder) == ["k.log"] and lines(folder) == []
+
+
 def test_the_launcher_has_ten_seconds_to_come_up(folder, monkeypatch):
     # As docs/LOCAL_SERVICE_DESIGN.md says. A client waits 60 s in all for its service.
     clock = [0.0]
@@ -493,12 +500,12 @@ def test_a_launcher_stays_in_the_folder_it_has_looked_at(tmp_path, folder):
     before = (planted / launchd.INPUT).read_bytes()
     # As the launcher has looked at the folder, its name is given to another.
     first = (
-        "look = os.fstat\n"
-        "def swap(fd):\n"
-        "    os.fstat, seen = look, look(fd)\n"
+        "me = os.getuid()\n"
+        "def swap():\n"
+        "    os.getuid = lambda: me\n"
         f"    os.rename({str(handed)!r}, {str(tmp_path / 'moved')!r}); os.rename({str(planted)!r}, {str(handed)!r})\n"
-        "    return seen\n"
-        "os.fstat = swap"
+        "    return me\n"
+        "os.getuid = swap"
     )
     pid = _launcher(handed, first)
     assert lines(folder) == ["the service"]
