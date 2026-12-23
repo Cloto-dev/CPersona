@@ -188,6 +188,12 @@ any less withdrawn.
 `CPERSONA_UPDATE_CHECK=false` disables the feature entirely, including the one
 outbound request ([what it sends](architecture.md#transports)).
 
+An install that another program manages (it holds a `cpersona-managed-by`
+[file](configuration.md#core-settings)) is off in the same way while that
+setting is unset. With any setting, its `install` has the method `managed`, an
+empty `command` and a `note` naming the program to update, and `apply=true`
+starts nothing.
+
 ## Session controls
 
 | Tool | What it does |

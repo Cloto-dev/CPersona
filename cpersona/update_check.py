@@ -598,7 +598,10 @@ async def run_startup_check() -> dict:
     a real outage for a cosmetic notice.
     """
     if not config.UPDATE_CHECK_ENABLED:
-        logger.debug("update check: disabled by CPERSONA_UPDATE_CHECK")
+        if config.UPDATE_CHECK_LEFT_TO_MANAGER:
+            logger.debug("update check: %s", disabled_reason())
+        else:
+            logger.debug("update check: disabled by CPERSONA_UPDATE_CHECK")
         return _verdict_dict(STATE_DISABLED, __version__, None, None, None)
     cached = _read_cache(__version__)
     if cached is not None:
@@ -609,6 +612,16 @@ async def run_startup_check() -> dict:
 # ---------------------------------------------------------------------------
 # Readers (no I/O of any kind)
 # ---------------------------------------------------------------------------
+
+
+def disabled_reason() -> str:
+    """Why the check is off: the setting, or the program that manages this install."""
+    by = (
+        f"this install is managed by {config.MANAGED_BY}"
+        if config.UPDATE_CHECK_LEFT_TO_MANAGER
+        else "CPERSONA_UPDATE_CHECK=false"
+    )
+    return f"update checking is disabled ({by})"
 
 
 def current() -> dict:
@@ -797,7 +810,9 @@ def describe(verdict: dict, install: dict) -> str:
         else ""
     )
     action = install["command"] or install["note"]
-    return f"{head}{tail}{read} Updating is never automatic: {action}. The server must be restarted afterwards."
+    # A managed install may well be updated automatically, by the program that manages it.
+    lead = "To update" if install["method"] == METHOD_MANAGED else "Updating is never automatic"
+    return f"{head}{tail}{read} {lead}: {action}. The server must be restarted afterwards."
 
 
 def release_notes_url(version: object) -> str | None:
@@ -825,6 +840,7 @@ _SAFE_VERSION = re.compile(r"^[0-9A-Za-z.+!-]+$")
 METHOD_UVX = "uvx"
 METHOD_PIP = "pip"
 METHOD_CHECKOUT = "checkout"
+METHOD_MANAGED = "managed"
 METHOD_UNKNOWN = "unknown"
 
 # uv unpacks each cached environment under `<cache>/archive-v0/<hash>`, so a
@@ -970,8 +986,23 @@ def detect_install(available: str | None = None) -> dict:
     site-packages directory (uv builds a real environment), so asking "am I in
     site-packages" first would classify every uvx process as pip and hand its
     operator a `pip install --upgrade` that succeeds, changes a cached
-    environment, and is discarded on the next launch.
+    environment, and is discarded on the next launch. An install another program
+    manages (``config.MANAGED_BY``) comes before both: however that program built
+    the environment, a command run by hand would leave it different from the one
+    the program keeps.
     """
+    if config.MANAGED_BY:
+        return {
+            "method": METHOD_MANAGED,
+            "command": "",
+            "argv_steps": [],
+            "note": (
+                f"update CPersona through {config.MANAGED_BY}, which manages this install; no command "
+                "is offered, because one run by hand would change the environment that program keeps"
+            ),
+            "restart_required": True,
+        }
+
     package_dir = _package_dir()
     version_ok = isinstance(available, str) and bool(_SAFE_VERSION.match(available))
     spec = f"{PROJECT_NAME}=={available}" if version_ok else PROJECT_NAME
@@ -1061,7 +1092,9 @@ async def apply() -> dict:
     """Run the detected update command. Never called except by an explicit
     ``check_update(apply=true)``.
 
-    Refused outright unless the operator set ``CPERSONA_UPDATE_CHECK=apply``
+    Refused in an install another program manages, whatever the setting: that
+    program is the one that updates it. Refused outright elsewhere unless the
+    operator set ``CPERSONA_UPDATE_CHECK=apply``
     (``config.UPDATE_APPLY_ALLOWED``): the call can come from anyone who
     reaches the tool, and the install changes what every one of them runs.
 
@@ -1111,6 +1144,9 @@ async def apply() -> dict:
     nothing more": the step already running completes, the next never starts.
     """
     global _apply_task
+    if config.MANAGED_BY:
+        install = _public_install(detect_install())
+        return {"applied": False, "reason": install["note"], "install": install}
     if not config.UPDATE_APPLY_ALLOWED:
         # Before the single-flight claim and before any probe: nothing is
         # started, not even the question git answers about the checkout.

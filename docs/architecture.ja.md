@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/architecture.md@blob:1e7ad7ea3d5bccad7480d3929898e188362e84bc -->
+<!-- i18n-source: docs/architecture.md@blob:1b9b06c0df70e4db8fb2ed9642cf8bd8ec633e19 -->
 
 # アーキテクチャ { #architecture }
 
@@ -164,4 +164,4 @@ stdio では、**待ち受けポート**はローカルサービスのポート�
 
 このデプロイに関する情報は一切送信しません。識別子も、コーパスも、設定も送信されません。リクエストは任意の `pip install` が行うものと同じであり、User-Agent は httpx の既定値です。保存するのは、判定結果と取得時刻を保持するデータベース横の小さな JSON ファイル (`update-check.json`) だけであり、その後の 24 時間以内に再起動してもリクエストは一切発生しません。
 
-`CPERSONA_UPDATE_CHECK=false` を設定すると、この仕組み全体がオフになり、取得もファイル作成も通知も行われません。明示的な [`check_update(apply=true)`](tools.md#server-version) を呼び出さずに何かがインストールされることは一切なく、その呼び出しでもインストールが行われるのは `CPERSONA_UPDATE_CHECK=apply` を指定して起動されたサーバー上だけです。
+`CPERSONA_UPDATE_CHECK=false` を設定すると、この仕組み全体がオフになり、取得もファイル作成も通知も行われません。明示的な [`check_update(apply=true)`](tools.md#server-version) を呼び出さずに何かがインストールされることは一切なく、その呼び出しでもインストールが行われるのは `CPERSONA_UPDATE_CHECK=apply` を指定して起動されたサーバー上だけです。別のプログラムが管理するインストールでは、この設定が指定されていない限りそのようなリクエストは行われません ([どのようにマークされるか](configuration.md#core-settings))。
