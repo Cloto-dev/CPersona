@@ -103,6 +103,12 @@ be used as a name still counts. It is a file and not a setting because the
 clients of one store must run with the same settings: a variable only your
 program sets would shut the person's other clients out.
 
+The clients of a store share [one server](local-service.md), and these answers
+describe the environment that server was started from, not the client's own. When
+an install without the file started it, the app's client sees that install's
+update check and command; when the app started it, the person's other clients are
+told to update through the app.
+
 ## Reconstruction count
 
 Declare `count` on each `reconstruct` call. It limits **assembled recall items**,
