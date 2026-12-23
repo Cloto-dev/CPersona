@@ -101,4 +101,5 @@ with its assumptions and the observation that would refute it. Not behaviour.
 - [Sponsorship](https://cloto-dev.github.io/CPersona/sponsorship/): what sponsoring does and does not buy, where it goes, and the ways to help that cost nothing
 - [Repository](https://github.com/Cloto-dev/cpersona): source, README quick start, issues
 - [PyPI](https://pypi.org/project/cpersona/): pip / uvx installation
-- [Bundled agent skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory): teaches an MCP agent the store / recall / archive workflow and the CLAUDE.md policy block
+- [Bundled agent skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory): teaches an MCP agent the store / recall / archive workflow
+- [Bundled setup skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup): walks an MCP agent through connecting CPersona to AI apps, repairing it, moving memories in from another system and writing the CLAUDE.md policy block

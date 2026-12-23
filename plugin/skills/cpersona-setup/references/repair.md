@@ -1,0 +1,128 @@
+# Repairing CPersona
+
+Read this when `cpersona doctor` lists a problem, when CPersona's tools are
+missing or refused, when agents do not share memories, or when recall finds less
+than it used to. `RUN` stands for `uvx --from "cpersona>2.7.0b1" cpersona`, as in
+`SKILL.md`.
+
+**Repairs are proposals.** Starting a process, editing an MCP client config, or
+changing an environment variable follows the approval rules you already operate
+under: show the exact change, ask, then verify. Nothing decays while you wait —
+the memories are intact, and with a degraded search writes keep succeeding.
+
+## What `doctor` found
+
+Each problem in `problems` says what it means and, in `next`, the step to take.
+Follow `next`, one problem at a time, the ones of level `problem` first; a `notice`
+can be what the user wants. Run its commands through `RUN`. What `next` leaves to
+you:
+
+| Code | Also keep in mind |
+| --- | --- |
+| `store_settings_differ`, `service_settings_differ` | The names that differ are shown, the values are not. Ask the user which value is meant. Change every entry of the store in one go, then restart and stop the service once ([install.md](install.md#changing-an-entry)) |
+| `store_path_not_fixed` | The app has been saving to another store than the user thinks, and that store can hold memories by now. After the path is written out, offer to bring them over ([moving-memories.md](moving-memories.md#from-another-cpersona-store)); never delete it |
+| `store_held` | The user stopped CPersona themselves. Do not start it unless they ask |
+| `memories_apart` | Can be on purpose. If not, agree on the memory to keep before an entry changes: see below |
+| `entry_not_understood` | Not known to be CPersona. Ask what it is, and change nothing in it |
+| `old_version_shares_store` | Update that app's entry to the release the others start; do not take the others back |
+| `embedding_not_set_up`, `embedding_url_without_mode`, `embedding_mode_unsupported`, `embedding_off` | Search by meaning: see [When recall is degraded](#when-recall-is-degraded) |
+| `no_entry`, `no_app_found` | Nothing to repair. Ask about a connector or another computer first, then [install.md](install.md) |
+
+An entry that CPersona+ made is changed in that app, whatever the problem is.
+
+## My agents do not share memories
+
+One of these four differs between them. Look at them in this order:
+
+1. **The place.** `doctor` shows it: the entries lead to different `stores`, or one
+   is remote and the other is not. Ask which memory is to be the one, say what the
+   other holds, change the entries, and offer to bring the other's memories over
+   first ([moving-memories.md](moving-memories.md#from-another-cpersona-store)).
+2. **The settings.** Same store, but one app is refused: `service.refuses` in
+   `doctor`, or an error that the service "is running with other settings". Give
+   both entries the same settings.
+3. **The `agent_id`.** Same store, nothing refused, and still one agent does not
+   find what the other saved: a record is returned only to the id it was stored
+   under. `doctor` cannot see this. `list_memories` with an empty `agent_id` shows
+   each row's id. Agree on one id, write it where each app gets it (the plugin's
+   option, `CPERSONA_AGENT_ID`, the policy block), and propose `merge_memories` to
+   bring the other id's records under it: first with `dry_run=true`, to show the
+   counts, and after the go-ahead with `mode="copy"`, which leaves the other id's
+   records where they are.
+4. **The `project_id`.** A record saved under a project is not returned to a
+   recall in another one. That is by design; ask whether it was meant.
+
+## CPersona's tools are missing or refused
+
+- **The tools are not in the list**: the app has no entry, the entry is off, or
+  CPersona did not start. `doctor` tells the first two. For the third, restart the
+  app and let the user read the error it shows for that server.
+- **An error says CPersona "is stopped for" a store**: the user stopped it with
+  `cpersona service hold` (`store_held` above).
+- **An error says the service "is running with other settings"**: see 2 above. The
+  error names the settings that differ.
+- **A tool such as `recall` "does not exist"**: the store shows the short tool list,
+  and the tool is an operation of `read_ops`, `write_ops` or `destructive_ops`
+  under the same name. Nothing is broken.
+- **`permission_denied`** from a remote server: its owner has to add a grant.
+
+More entries, each from what the user sees, are in
+[Troubleshooting](https://cloto-dev.github.io/CPersona/2.7/troubleshooting/).
+
+## When recall is degraded
+
+Vector search is the one retrieval layer that lives outside the database, so it
+is the one that can fail. CPersona reports that rather than quietly serving
+less: a degraded `recall` response carries
+`advisory = {degraded, severity, reason, evidence, runbook, advisory_scope}`.
+**Surface it to the user** instead of serving keyword-only recall in silence,
+and follow its `runbook`.
+
+Two conditions produce it, and they are different conversations:
+
+- **`severity: "hint"`** — no embedding backend is configured (`mode=none`).
+  A **supported** configuration, whether chosen deliberately or never set up,
+  and **not recommended for normal operation**: recall then matches on shared
+  words, so a memory phrased differently from the question can be missed, and
+  so can older ones. Say what it costs and offer to connect a backend. Do not
+  present it as a fault — nothing is broken.
+- **`severity: "fault"`** — a backend *is* configured and stopped answering
+  (the process died, the port moved, the model was never downloaded on this
+  host, the database was copied to a machine without the server). Raised after
+  two consecutive failures, so it is not a blip. `evidence` names the mode, the
+  endpoint and the failure and carries no credential — quote it to the user.
+
+Signals for when you are looking rather than being told: `store` responses
+carry `embedded`, and `check_health(agent_id, fix=true)` reports
+`embedding_backend_unreachable` with that same evidence. `check_health(fix=false)`
+does not judge liveness — it may still contact the backend (a probe embed, its
+identity, token counts) but reads none of it as liveness — and says so
+(`embedding_backend_not_probed`) — a quiet
+`fix=false` run is not evidence that the backend is up. A `fix=true` run reports
+the same finding when its probe was answered from the client's five-minute embed
+cache, because that call never reached the endpoint either; `reason` tells the two
+apart. An *unconfigured* backend is deliberately not a health finding; the
+advisory owns that state.
+`CPERSONA_DEGRADED_ADVISORY=false` silences the report, not the degradation.
+
+**Full walkthrough — diagnose, explain, propose, repair, verify:**
+[embedding-backend-repair.md](embedding-backend-repair.md).
+It carries both setup paths (the reference backend and any conforming server),
+the causes of a fault in the order worth checking, the verification sequence,
+and the backfill for rows written while the backend was down.
+
+## Other symptoms
+
+- **Vector search disabled** — the embedding server is not reachable. Confirm it
+  is running at the configured URL and that the mode is `http`. With neither
+  configured, CPersona starts its local embedding service itself, and the
+  `advisory` says why it cannot, from the second recall on at the latest; do not
+  start one by hand.
+- **Nothing recalls after moving machines** — the database moved and the
+  embedding server did not, or the embedding model/dimension changed. CPersona
+  recalibrates on a dimension change; otherwise run `calibrate_threshold`.
+- **Everything seems gone** — first see which store the app opens (`doctor`): an
+  app with another path, or none, opens a different, empty one. Nothing was
+  deleted. Give the entry the path of the old store.
+
+When it is repaired, go through "Check" in `SKILL.md`.
