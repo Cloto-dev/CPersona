@@ -664,7 +664,7 @@ and the backfill for rows written while the backend was down.
 
 ## Key facts
 
-- Schema v21 (auto-migrating) · ~54,016 LOC Python across focused modules · MIT.
+- Schema v21 (auto-migrating) · ~56,545 LOC Python across focused modules · MIT.
 - Zero LLM dependency at the storage layer → deterministic, no API cost.
 - Single SQLite file → the user owns their memory; back it up with the
   owner-only `.backup` recipe under Operating knowledge (WAL-safe — a plain

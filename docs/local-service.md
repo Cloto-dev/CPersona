@@ -61,6 +61,11 @@ cpersona service hold STORE    # stop it and keep it stopped
 cpersona service start STORE   # start it again; a key from the list works too
 ```
 
+`cpersona service list` asks each service what it is, which counts as use.
+[`cpersona doctor`](cli.md#looking-at-the-connections) does not: it says which AI
+apps use each store and whether its service runs, and a service it looked at
+stops when it would have.
+
 A service also stops by itself when nothing has used it for
 `CPERSONA_SERVICE_IDLE_MINUTES` (30 by default). A connected client counts as
 use: each relay tells its service at least every five minutes that it is still

@@ -256,6 +256,7 @@ way, and is then not started again beside the new service.
 | --- | --- | --- |
 | `cpersona service list` / `stop [KEY]` | Lists or stops the local services on this machine | 2.7.0a1 |
 | `cpersona service hold` / `start [STORE or KEY]` | Stops a store's service and keeps it stopped, or starts it again; `stop` also takes a store's path. 2.7.0b1 does not know the hold, so an AI app still on it starts a held store's service; update every client first, and restart the AI apps that were open during the update | after 2.7.0b1 |
+| `cpersona doctor` | Says how CPersona is connected on this computer and what is wrong, without showing a token or a setting value | after 2.7.0b1 |
 | `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service, or with `--remote` to a server | 2.7.0a2 |
 | `cpersona hook <event>` | Runs the agent plugin's hook with the package's own Python, for a host with no other Python | 2.7.0a2 |
 | `cpersona dashboard --remote` | Opens the dashboard of the remote server the stdio proxy reaches (`CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`), without an agent | 2.7.0a2 |

@@ -3,7 +3,10 @@
 > **Applies to: CPersona {{ version_line }}.**
 
 Each entry starts from what you see, says why it happens and what to do, and
-links to the page with the details.
+links to the page with the details. If you do not know where to start, run
+[`cpersona doctor`](cli.md#looking-at-the-connections): it says which AI apps on
+this computer are connected to CPersona and what is wrong with their entries, and
+shows no token, address or setting value.
 
 ## The first start stops with `no such tokenizer: trigram`
 
