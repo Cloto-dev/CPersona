@@ -21,6 +21,7 @@ import uvicorn
 
 from cpersona import (
     acl,
+    block_index,
     checks,
     config,
     database,
@@ -433,6 +434,20 @@ async def test_an_index_file_that_was_not_built_is_a_failed_repair(monkeypatch):
         built = await _ask(app, {"checks": ["coarse_index"]})
         assert built.status_code == 200, built.text
         assert _by_check(built.json())["coarse_index"]["rebuilt"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_repair_that_ran_is_not_a_failure_whatever_it_found(monkeypatch):
+    monkeypatch.setattr(config, "BLOCK_INDEX_ENABLED", False)
+    async with _store():
+        await _insert("", locked=1)
+        await block_index.start_logging()
+        ran = await _ask(_local(), {"checks": ["empty_content", "block_index"]})
+        assert ran.status_code == 200, ran.text
+        assert (ran.json()["ok"], "error" in ran.json()) == (True, False)
+        found = _by_check(ran.json())
+        assert found["empty_content"]["repairable"] == 0, "a locked record is not a repair's to delete"
+        assert (found["block_index"]["type"], found["block_index"]["fixed"]) == ("block_log_without_index", True)
 
 
 @pytest.mark.asyncio
