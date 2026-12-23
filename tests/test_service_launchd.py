@@ -372,6 +372,21 @@ def test_a_launcher_whose_starter_is_gone_leaves_no_setting(tmp_path, folder):
     assert [(path.name, path.read_bytes()) for path in handed.iterdir()] == [(f"{launcher.pid}.pid", b"")]
 
 
+def test_a_launcher_that_cannot_empty_its_input_goes_on(tmp_path, folder):
+    # The starter may have removed it already. A pipe, which cannot be emptied, stands
+    # for that: the launcher has taken it, so nobody else starts the service.
+    os.mkfifo(tmp_path / launchd.INPUT)
+    log = folder / "k.log"
+    log.touch()
+    files = resource.getrlimit(resource.RLIMIT_NOFILE)
+    launcher = subprocess.Popen([sys.executable, "-I", "-S", launchd.__file__, str(tmp_path)])
+    with open(tmp_path / launchd.INPUT, "w") as fh:
+        argv = [sys.executable, "-c", "print('started')"]
+        json.dump({"argv": argv, "cwd": str(folder), "env": {}, "log": str(log), "umask": 0o022, "files": files}, fh)
+    assert launcher.wait(15) == 0
+    assert lines(folder) == ["started"]
+
+
 def test_a_start_that_is_broken_off_leaves_neither_a_service_nor_files(launchctl, folder, monkeypatch):
     def broken_off(domain, job, plist, *_):
         assert launchd._launchctl("bootstrap", domain, plist) == 0
