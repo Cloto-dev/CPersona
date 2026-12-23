@@ -146,6 +146,12 @@ def test_a_relay_waits_for_the_start_lock_twice_as_long_as_a_start_may_take(monk
     with service._locked("k", patient=False):
         pass
     assert asked[1:] == [(path, service.PROBE_TIMEOUT_SECS)] == [(path, 2.0)]
+    # Keeping a store stopped waits its full time for the locks of earlier versions too:
+    # the user asked for it once, and nothing asks again.
+    asked.clear()
+    with service._legacy_locked("/a/store"):
+        pass
+    assert [t for _, t in asked] == [service.START_TIMEOUT_SECS * 2] * len(service.legacy_keys("/a/store")) != []
 
 
 def test_the_owned_paths_of_a_store_whose_path_sorts_after_memory_are_listed(monkeypatch, tmp_path):
