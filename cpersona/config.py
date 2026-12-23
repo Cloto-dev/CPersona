@@ -2,6 +2,8 @@
 
 import logging
 import os
+import sys
+import unicodedata
 
 logger = logging.getLogger(__name__)
 
@@ -960,6 +962,49 @@ DEGRADED_ADVISORY_ENABLED = _parse_bool("CPERSONA_DEGRADED_ADVISORY", True)
 
 TASK_QUEUE_ENABLED = _parse_bool("CPERSONA_TASK_QUEUE_ENABLED", True)
 
+# An install that another program manages: a desktop app that keeps CPersona in an
+# environment of its own, built from a lock file, says so with this file at the root
+# of that environment (sys.prefix). The first line is the program's name for people.
+#
+# A file in the environment and not a CPERSONA_ setting, because every such setting
+# belongs to the store: clients of one store whose settings differ are refused, so a
+# setting only the app has would lock out the person's other clients.
+MANAGED_BY_FILE = "cpersona-managed-by"
+# What stands in for a name that cannot be shown.
+MANAGED_BY_UNNAMED = "the program that installed it"
+_MANAGED_BY_READ_BYTES = 1024
+_MANAGED_BY_NAME_CHARS = 80
+
+
+def _read_managed_by(path: str) -> str:
+    """The name of the program that manages this install, '' when none does.
+
+    The file being there is the whole statement: whatever cannot be read as a name
+    (no permission, a directory, another encoding, an empty or endless line) costs the
+    name and not the statement, since taking such an install for an unmanaged one
+    would offer the command that breaks it. A name too long to show is not cut.
+    """
+    if not os.path.lexists(path):
+        return ""
+    line = ""
+    try:
+        # Only a regular file is opened: opening a named pipe waits for its writer.
+        if os.path.isfile(path):
+            with open(path, "rb") as handle:
+                line = handle.read(_MANAGED_BY_READ_BYTES).split(b"\n", 1)[0].decode("utf-8-sig")
+    except (OSError, ValueError):
+        pass
+    # A line also ends at every other separator a terminal or a log would break at.
+    line = (line.splitlines() or [""])[0]
+    shown = "".join(char for char in line if char.isspace() or unicodedata.category(char)[0] != "C")
+    name = " ".join(shown.split())
+    return name if 0 < len(name) <= _MANAGED_BY_NAME_CHARS else MANAGED_BY_UNNAMED
+
+
+# Read once, as the settings are: the program that writes it does so before it starts
+# the server, and one process then gives one answer on every surface.
+MANAGED_BY = _read_managed_by(os.path.join(sys.prefix, MANAGED_BY_FILE))
+
 # New-release detection (cpersona/update_check.py). On by default: a memory
 # server is installed once and then left alone, so the process answering
 # today's recall can be several releases behind — or running a release its
@@ -988,6 +1033,12 @@ TASK_QUEUE_ENABLED = _parse_bool("CPERSONA_TASK_QUEUE_ENABLED", True)
 # answer. Under `true` the tool still names the command, for a person to run.
 UPDATE_APPLY_ALLOWED = _env_word("CPERSONA_UPDATE_CHECK") == "apply"
 UPDATE_CHECK_ENABLED = UPDATE_APPLY_ALLOWED or _parse_bool("CPERSONA_UPDATE_CHECK", True, unreadable=False)
+# In a managed install the default is off: the program that manages it decides which
+# release runs, so the request would ask for something nobody there can act on. A value
+# that is set keeps its meaning, so an operator can still ask for the check.
+UPDATE_CHECK_LEFT_TO_MANAGER = bool(MANAGED_BY) and not os.environ.get("CPERSONA_UPDATE_CHECK")
+if UPDATE_CHECK_LEFT_TO_MANAGER:
+    UPDATE_CHECK_ENABLED = False
 # How long a fetched verdict stays usable. A release is not news twice a day,
 # and the sidecar makes a restart loop cost one request rather than one per
 # start.

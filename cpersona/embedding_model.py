@@ -186,6 +186,18 @@ _ADD_PACKAGE = (
 )
 
 
+def _add_package() -> str:
+    # Imported here: a process that only relays reads none of the server's settings.
+    from cpersona import config
+
+    if config.MANAGED_BY:
+        return (
+            f"This install is managed by {config.MANAGED_BY}: the package has to come with it, because one "
+            "added by hand would change the environment that program keeps"
+        )
+    return _ADD_PACKAGE
+
+
 def package_missing() -> str | None:
     """Why this environment cannot run the model as a local service, or None.
 
@@ -193,9 +205,9 @@ def package_missing() -> str | None:
     version that has the service. Asked without importing the service.
     """
     if importlib.util.find_spec("cembedding") is None:
-        return f"the cembedding package is not installed beside cpersona. {_ADD_PACKAGE}"
+        return f"the cembedding package is not installed beside cpersona. {_add_package()}"
     if importlib.util.find_spec("cembedding.service") is None:
-        return f"the installed cembedding package has no local service, which a newer version has. {_ADD_PACKAGE}"
+        return f"the installed cembedding package has no local service, which a newer version has. {_add_package()}"
     return None
 
 

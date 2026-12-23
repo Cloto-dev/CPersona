@@ -2857,8 +2857,8 @@ registry.auto_tool(
 registry.auto_tool(
     "check_update",
     "Report whether a newer release of this server exists, and — only if you ask — "
-    "install it. The check itself runs ONCE per process start, in a background task "
-    "that nothing waits on, and its verdict is cached for 24h "
+    "install it. The check runs ONCE per process start, in a background task, "
+    "and its verdict is cached for 24h "
     "(CPERSONA_UPDATE_CHECK_INTERVAL_SECONDS) in a file beside the database; a bare "
     "call here reads that verdict and reaches neither the network nor the disk. "
     "`state` is one of: ok (running the newest release) / newer (a newer final "
@@ -2867,8 +2867,9 @@ registry.auto_tool(
     "text) / unlisted (this version is not on the index at all — a development "
     "checkout; not a defect) / unknown (no check has completed, e.g. no network) / "
     "disabled. `install` names how this process was installed (uvx / pip / checkout / "
-    "unknown) and the exact command that would update it. "
-    "refresh=true performs the fetch now (3s budget) and updates the cache. "
+    "managed / unknown) and the command that updates it; for managed, `note` names the "
+    "program that does. "
+    "refresh=true fetches now (3s budget) and updates the cache. "
     "apply=true runs that command as an argv list (never a shell), returning "
     "exit_code and the last 40 lines of output, and ONLY on a server started with "
     "CPERSONA_UPDATE_CHECK=apply: on any other it starts nothing and answers "
@@ -2879,12 +2880,12 @@ registry.auto_tool(
     "before anything runs, and answers with the `git fetch --tags && git checkout "
     "<tag>` form to use instead. One apply runs at a time. "
     "Updating is NEVER automatic and never a side effect of any other call. "
-    "A RESTART IS ALWAYS REQUIRED afterwards: this process keeps serving the old "
-    "code until it is replaced. "
+    "A RESTART IS ALWAYS REQUIRED afterwards: this process serves the old "
+    "code until replaced. "
     "Unaffected by pause_persistence: an install writes no memory row. "
     "Set CPERSONA_UPDATE_CHECK=false to disable the feature entirely: no fetch, no "
     "cache, no notice on recall or check_health, and this tool answers "
-    "state=disabled.",
+    "state=disabled. Managed installs default to that.",
     {
         "type": "object",
         "properties": {
@@ -5904,9 +5905,9 @@ async def main():
             calibration_task = _schedule_startup_calibration()
 
         # One outbound GET per process start, on a task nothing awaits (see
-        # _schedule_startup_update_check). CPERSONA_UPDATE_CHECK=false makes
-        # run_startup_check a no-op rather than skipping the schedule here, so
-        # there is one place that decides what "disabled" means.
+        # _schedule_startup_update_check). CPERSONA_UPDATE_CHECK=false, or an install
+        # another program manages, makes run_startup_check a no-op rather than skipping
+        # the schedule here, so there is one place that decides what "disabled" means.
         update_task = _schedule_startup_update_check()
 
         if TASK_QUEUE_ENABLED:

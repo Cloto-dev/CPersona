@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/tools.md@blob:4c6987fb160e9fddbd92744647deb2a73e6e063f -->
+<!-- i18n-source: docs/tools.md@blob:0f07afaa085126888b767c177b1e86b08830e51c -->
 
 # ツール一覧 { #tools }
 
@@ -116,6 +116,8 @@
 取得に失敗した `refresh=true` は、すでに判明している判定結果を維持します (`checked_at` は変化しません)。オフラインであっても、取り下げ済みリリースが取り下げ済みであることに変わりはありません。
 
 `CPERSONA_UPDATE_CHECK=false` を設定すると、1 回のアウトバウンドリクエスト ([送信内容](architecture.md#transports)) を含め、この機能全体が無効になります。
+
+別のプログラムが管理しているインストール (`cpersona-managed-by` [ファイル](configuration.md#core-settings) を持ちます) は、この設定が未設定の間は同様に無効になります。どの設定であっても、`install` の方法は `managed` になり、`command` は空で、`note` には更新するプログラムの名前が記載され、`apply=true` を指定しても何も起動しません。
 
 ## セッション制御 { #session-controls }
 
