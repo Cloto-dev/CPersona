@@ -255,6 +255,18 @@ def test_the_copy_is_owner_only_and_a_linked_file_stays_a_link(tmp_path):
     assert stat.S_IMODE(copy.stat().st_mode) == 0o600
 
 
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="needs bash and POSIX file modes")
+def test_the_copy_made_before_an_apps_own_command_is_owner_only(tmp_path):
+    file = tmp_path / "config.toml"
+    file.write_text(CANARY, encoding="utf-8")
+    file.chmod(0o644)
+    command = _fence(_read(INSTALL), "bash", "before-cpersona-$(date").replace("FILE", str(file))
+    run = subprocess.run(["bash", "-c", "umask 022; " + command], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    (copy,) = [p for p in tmp_path.iterdir() if p != file]
+    assert copy.read_text(encoding="utf-8") == CANARY and stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+
 def test_a_new_entry_and_a_new_file_are_made_only_when_asked_for(tmp_path):
     file = tmp_path / "mcp.json"
     refused = _change(tmp_path, file)
@@ -311,4 +323,7 @@ def test_someone_who_only_moves_memories_goes_straight_there():
 def test_the_upgrade_notes_say_how_to_remove_the_old_skill():
     assert not (SKILLS / "cpersona-onboarding" / "SKILL.md").exists()
     text = _read(ROOT / "docs" / "upgrading-to-2.7.md")
-    assert _fence(text, "sh", "cpersona-onboarding").startswith("rm -r ~/.claude/skills/cpersona-onboarding ")
+    removal = _fence(text, "sh", "cpersona-onboarding")
+    # The copy commands write over a folder and take nothing out of it, so the former
+    # setup pages of cpersona-memory go only when its old copy does.
+    assert "rm -r ~/.claude/skills/cpersona-onboarding ~/.claude/skills/cpersona-memory\n" in removal

@@ -254,13 +254,15 @@ way, and is then not started again beside the new service.
 CPersona to your AI apps, repairs it and brings memories in; it takes the place of
 `cpersona-onboarding`, which is gone, and of the setup and repair parts of
 `cpersona-memory`, which keeps the day-to-day use. With the plugin, an update is
-all it takes. If you copied the skills by hand, copy them again
-([how](getting-started.md#let-the-agent-do-it-claude-code)) and remove the old one,
-which would otherwise answer the same requests as the new one. The folder holds
-only the skill's own pages, no memories:
+all it takes. If you copied the skills by hand, remove both old copies, then copy
+the new ones ([how](getting-started.md#let-the-agent-do-it-claude-code)). A
+`cpersona-onboarding` left behind would answer the same requests as
+`cpersona-setup`, and a copy over an old `cpersona-memory` would keep its former
+setup pages. The two folders hold the skills' own pages and no memories:
 
 ```sh
-rm -r ~/.claude/skills/cpersona-onboarding    # in Codex: ~/.codex/skills/cpersona-onboarding
+# in Codex: ~/.codex/skills in place of ~/.claude/skills
+rm -r ~/.claude/skills/cpersona-onboarding ~/.claude/skills/cpersona-memory
 ```
 
 The policy block in your always-loaded file moves to v7, whose first and last lines

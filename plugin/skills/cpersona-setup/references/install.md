@@ -219,13 +219,19 @@ there already:
   repeat, a token included, is gone.
 
 So use them for a new entry, and for an old one only when `doctor` lists no setting
-whose value you do not have.
+whose value you do not have. They keep no copy of the settings file, so make one
+first (`settings_file` in `doctor`'s answer names it):
+
+```bash
+(umask 077; cp "FILE" "FILE.before-cpersona-$(date +%Y%m%d-%H%M%S)")
+```
 
 **For one setting of an entry, or an app without a command** (Claude Desktop,
 Cursor, VS Code), run this after the user agreed to the change. It keeps a copy
 only the user can read, changes the one entry, leaves the rest of the file as it
-was, and prints names only. Close the app first where it writes the file itself
-(Claude Code, Claude Desktop). Fill in the first five lines:
+was, and prints names only. An app that is open can write its file at the same
+moment, so close it first; when it is the one you run in, give the user the script
+to run once it is closed. Fill in the first six lines:
 
 ```python
 FILE = "/absolute/path/of/the/settings/file.json"

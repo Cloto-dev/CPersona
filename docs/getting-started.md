@@ -131,8 +131,8 @@ git clone --depth 1 https://github.com/Cloto-dev/cpersona.git "$d/cpersona" &&
   mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-setup" ~/.claude/skills/
 ```
 
-If you copied the skills from an earlier version, also remove the
-`cpersona-onboarding` folder beside them
+If you copied the skills from an earlier version, first remove those copies,
+`cpersona-memory` and `cpersona-onboarding`
 ([why](upgrading-to-2.7.md#behaviour-that-changed)).
 
 The manual steps below are for every other client, and for anyone who prefers
