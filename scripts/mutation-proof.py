@@ -20956,6 +20956,36 @@ MUTATIONS += [
         breaks="the embedding service's message gives an install command that changes the environment the managing program keeps",
         expect='test_managed_install.py::test_a_missing_package_is_not_to_be_installed_by_hand_there',
     ),
+    Mutation(
+        id="M2373",
+        tests=("tests/test_managed_install.py",),
+        target='managed install — a package that is too old is not to be upgraded by hand',
+        file='cpersona/embedding_model.py',
+        find='which a newer version has. {_add_package()}"',
+        replace='which a newer version has. {_ADD_PACKAGE}"',
+        breaks="an app's user is told to upgrade a package in the environment the managing program keeps",
+        expect='test_managed_install.py::test_a_missing_package_is_not_to_be_installed_by_hand_there',
+    ),
+    Mutation(
+        id="M2374",
+        tests=("tests/test_managed_install.py",),
+        target='managed install — the file is heeded in an environment of the uv cache',
+        file='cpersona/update_check.py',
+        find='    if config.MANAGED_BY:\n        return {\n',
+        replace='    if config.MANAGED_BY and not _launched_by_uvx(sys.prefix):\n        return {\n',
+        breaks='a program that keeps CPersona in the uv cache has its users offered a uvx command',
+        expect='test_managed_install.py::test_the_file_is_heeded_in_an_environment_uvx_would_have_built',
+    ),
+    Mutation(
+        id="M2375",
+        tests=("tests/test_managed_install.py",),
+        target='managed install — every caller is told which program updates it',
+        file='cpersona/update_check.py',
+        find='if install["method"] not in (METHOD_PIP, METHOD_CHECKOUT):',
+        replace='if install["method"] not in (METHOD_PIP, METHOD_CHECKOUT, METHOD_MANAGED):',
+        breaks="a caller with read on one agent is sent to a command that does not exist, not to the program",
+        expect='test_managed_install.py::test_a_caller_of_one_agent_is_told_which_program_updates_it',
+    ),
 ]
 
 

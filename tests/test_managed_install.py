@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from cpersona import config, embedding_model, server, update_check
+from cpersona import acl, config, embedding_model, server, update_check
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MARKER = "cpersona-managed-by"
@@ -178,6 +178,39 @@ def test_there_is_nothing_to_run_in_a_managed_install(monkeypatch):
     assert install["restart_required"] is True
 
 
+def test_the_file_is_heeded_in_an_environment_uvx_would_have_built(monkeypatch):
+    # A program may keep CPersona in an environment of uv's cache: the relaunch uvx
+    # would be offered there is not that program's way to update it.
+    monkeypatch.setattr(update_check.sys, "prefix", "/home/u/.cache/uv/archive-v0/abcdef")
+    monkeypatch.setattr(config, "MANAGED_BY", "")
+    assert update_check.detect_install(NEWER)["method"] == "uvx"
+    monkeypatch.setattr(config, "MANAGED_BY", "Acme Notes")
+    install = update_check.detect_install(NEWER)
+    assert (install["method"], install["command"]) == ("managed", "")
+    assert "through Acme Notes" in install["note"] and "uvx" not in install["note"]
+
+
+def test_a_caller_of_one_agent_is_told_which_program_updates_it(monkeypatch):
+    """What is kept from such a caller is a command with the host's paths, and a
+    managed install has none: its note names the program to every caller."""
+    verdict = {"state": "newer", "running": RUNNING, "kind": "newer", "available": NEWER, "reason": None}
+    monkeypatch.setattr(config, "MANAGED_BY", "Acme Notes")
+    monkeypatch.setattr(config, "UPDATE_CHECK_ENABLED", True)
+    monkeypatch.setattr(update_check, "_verdict", verdict)
+    monkeypatch.setattr(update_check, "_told_sessions", {})
+    acl.activate(acl.AclConfig(grants_by_client={"one": {"a": acl.PERM_READ}}, token_entries=(("token", "one"),)))
+    token = acl.set_principal(acl.Principal("one"))
+    try:
+        assert not acl.caller_holds_every_agent(acl.PERM_READ)
+        message = update_check.notice("s1", True)["message"]
+        [issue] = update_check.health_issues(False)
+    finally:
+        acl.reset_principal(token)
+        acl.activate(None)
+    for said in (message, issue["detail"], issue["hint"]):
+        assert "update CPersona through Acme Notes" in said and "host" not in said
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("left_to_manager", "said"),
@@ -290,12 +323,19 @@ def test_only_the_start_of_an_endless_file_is_read(tmp_path, monkeypatch):
     assert len(asked) == 1 and 0 < asked[0] <= 4096
 
 
-def test_a_missing_package_is_not_to_be_installed_by_hand_there(monkeypatch):
-    monkeypatch.setattr(embedding_model.importlib.util, "find_spec", lambda name: None)
+@pytest.mark.parametrize(
+    ("missing", "said_first"),
+    [
+        ("cembedding", "the cembedding package is not installed beside cpersona. "),
+        ("cembedding.service", "the installed cembedding package has no local service, which a newer version has. "),
+    ],
+)
+def test_a_missing_package_is_not_to_be_installed_by_hand_there(monkeypatch, missing, said_first):
+    monkeypatch.setattr(embedding_model.importlib.util, "find_spec", lambda name: None if name == missing else object())
     monkeypatch.setattr(config, "MANAGED_BY", "Acme Notes")
     said = embedding_model.package_missing()
     monkeypatch.undo()
-    assert said.startswith("the cembedding package is not installed beside cpersona. ")
+    assert said.startswith(said_first)
     assert "managed by Acme Notes" in said
     assert "pip install" not in said and "uvx" not in said
 
