@@ -752,9 +752,9 @@ the design was fixed.
       Documents, Downloads, iCloud Drive) or on another volume, or the settings name an
       embedding server that may be on the local network: one on another computer, unless its
       address is on the internet for certain (`api.openai.com`, which mode `api` uses by
-      itself, or a public IP address). No name is looked up for this. A proxy on another computer does not count: only
-      the check for a newer release needs it, and starting directly for that would end the
-      service with the app for everyone behind a proxy.
+      itself, or a public IP address). No name is looked up for this. A proxy on another
+      computer does not count: only the check for a newer release needs it, and starting
+      directly for that would end the service with the app for everyone behind a proxy.
     - The path of an `export_memories` or `import_memories` call is not known at the start.
       In such a folder macOS may ask again, in the name of a Python, or refuse, and the
       tool's error then says so.
