@@ -238,10 +238,12 @@ corpus that still has holes in it.
 
 ## 6. Backfill what was written while it was down
 
-`check_health(agent_id, fix=true)` re-embeds rows whose embedding is NULL —
-exactly the rows that came back `embedded: false`. One run re-embeds up to 500
-of them, so on a long outage run it until the finding count reaches zero rather
-than assuming a single pass caught everything.
+The rows that came back `embedded: false` have a NULL embedding. A running
+server fills them by itself once the backend answers again, in the background.
+`check_health(agent_id, fix=true)` fills them at once, up to
+`CPERSONA_REEMBED_ROW_CAP` (5,000) rows per table per run, and its finding's
+`remaining` says how many are still without one; the server fills the rest, or
+run it again until `remaining` is 0.
 
 ---
 

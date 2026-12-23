@@ -77,6 +77,7 @@ from cpersona import (
     update_check,
     utils,
     vector,
+    vector_backfill,
     vector_index,
 )
 from cpersona._vendored_mcp_common import fileperms
@@ -142,15 +143,24 @@ async def _contents(db, agent=AGENT) -> dict[int, str]:
     return dict(rows)
 
 
-async def _queued(db, queue) -> set[tuple[str, str, int, str]]:
-    """(task type, agent, row id, session) for every build left in the queue."""
+async def _queued(db, queue) -> set[tuple[str, str, int | None, str]]:
+    """(task type, agent, row id, session) for every task left in the queue.
+
+    A build names its record by id; the fill of missing vectors is one sweep over
+    the store, which names none (``_VECTOR_SWEEP``).
+    """
     import json
 
     rows = await db.execute_fetchall("SELECT id, task_type, agent_id, payload FROM pending_memory_tasks")
     return {
-        (task_type, agent, json.loads(payload)["id"], queue._session_for(task_id))
+        (task_type, agent, json.loads(payload).get("id"), queue._session_for(task_id))
         for task_id, task_type, agent, payload in rows
     }
+
+
+#: The sweep a fix run queues when it leaves a row without a vector: keyless, and
+#: owned by no agent.
+_VECTOR_SWEEP = (vector_backfill.TASK_TYPE, "", None, session.TRANSPORT_KEY)
 
 
 # ==========================================================================
@@ -228,9 +238,12 @@ async def test_bug782_a_rewritten_row_gets_its_builds_queued(
 
     assert "error" not in result, result
     assert (await _contents(db))[row] == LONG, "the repair did not rewrite the row"
+    # The row is left without a vector (it was written without one, and a rewrite
+    # clears the vector of the old text), so the fill of missing vectors is queued too.
     assert await _queued(db, queue) == {
         (blocks.TASK_TYPE, AGENT, row, "session-782"),
         (nodes.TASK_TYPE, AGENT, row, "session-782"),
+        _VECTOR_SWEEP,
     }
 
 
@@ -249,7 +262,8 @@ async def test_bug782_a_report_only_run_and_a_deleted_row_queue_nothing(file_db,
         agent_id=AGENT, fix=True, checks=["memory_annotation"], session_key="session-782"
     )
     assert list(await _contents(db)) == [kept], "the colliding row was not deleted"
-    assert await _queued(db, queue) == set(), f"a build was queued for the deleted row {doomed}"
+    # The row kept was written without a vector, so the fill is queued for it; no build is.
+    assert await _queued(db, queue) == {_VECTOR_SWEEP}, f"a build was queued for the deleted row {doomed}"
 
 
 # ==========================================================================

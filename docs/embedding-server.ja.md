@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/embedding-server.md@blob:7d26af63a7b0e7457a8c5aac61c19ebd29676d9d -->
+<!-- i18n-source: docs/embedding-server.md@blob:bbf32f6ab1d6409fceffdf41163b7667733f959e -->
 
 # 埋め込みサーバー { #embedding-server }
 
@@ -78,7 +78,7 @@ CPersona はストアごとに接続先のモデルに対して recall のしき
 jina-v5-nano のベクトル (768 次元) と bge-m3 のベクトル (1024 次元) は比較できません。自動的に切り替わることはありません。ストアは URL に指定されたサーバーを使い続けます。ストアを移行する手順は次のとおりです:
 
 1. 上記の手順で bge-m3 サーバーを起動し、`CPERSONA_EMBEDDING_URL` にその URL を指定して、CPersona を再起動します。
-2. `check_health(fix=true)` を実行します。`embedding_dimension_mismatch` が報告され、768 次元のベクトルを消去したうえで、1 回の実行につき 1 テーブルあたり最大 `CPERSONA_REEMBED_ROW_CAP` (5,000) 行まで bge-m3 で再埋め込みされます。埋め込みのない行が報告されなくなるまで再度実行してください。
+2. `check_health(fix=true)` を実行します。`embedding_dimension_mismatch` が報告され、768 次元のベクトルを消去したうえで、1 回の実行につき 1 テーブルあたり最大 `CPERSONA_REEMBED_ROW_CAP` (5,000) 行まで bge-m3 で再埋め込みされます。検出結果の `remaining` はまだベクトルのない行数を示します。稼働中のサーバーは上限付きの実行を 1 回ずつ行い、残りの行のベクトルをバックグラウンドで補完します。checkup コマンドから実行する場合やタスクキューが無効の場合は、`remaining` が 0 になるまで再度実行してください。
 3. `calibrate_threshold` を実行します。
 
 行が再埋め込みされるまで、recall はキーワード検索のみでその行に到達します。

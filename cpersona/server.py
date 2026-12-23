@@ -74,6 +74,7 @@ from cpersona import session
 from cpersona import tasks
 from cpersona import tool_surface
 from cpersona import vector
+from cpersona import vector_backfill
 from cpersona import vector_index
 from cpersona.admin_handlers import (
     DIRECTORY_LEVELS,
@@ -5868,6 +5869,12 @@ async def main():
         if TASK_QUEUE_ENABLED:
             tasks._task_queue = tasks.MemoryTaskQueue()
             await tasks._task_queue.start()
+            # Records stored without a vector (the backend was not up yet, or the
+            # store was filled while embedding was off) are filled in the
+            # background, a bounded run at a time. A read of the queue, a count on
+            # the partial indexes of rows without a vector, and one queued task at
+            # most: nothing is queued when every record has its vector.
+            await vector_backfill.queue_vector_backfill("startup")
             # docs/BLOCK_REACH_DESIGN.md §7: turning block construction on starts
             # a bounded backfill of the existing corpus. Two statements and a
             # no-op unless the deployment opted in, so it is awaited here rather
@@ -5925,6 +5932,11 @@ async def main():
                 await tasks._task_queue.stop()
         finally:
             tasks._task_queue = None
+            # A vector fill waiting in memory is let go once the queue has stopped,
+            # so a run that parked while the queue finished it leaves no parked
+            # sweep for the next start to find (a run's queue row stays for it).
+            # It cancels a timer and raises nothing.
+            vector_backfill.stop()
             try:
                 await close_db()
             finally:

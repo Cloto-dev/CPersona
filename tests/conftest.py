@@ -984,13 +984,14 @@ def _roll_back_a_transaction_left_on_the_writer() -> bool:
 
 def _reset_server_caches() -> None:
     """Put the caches the server changes as it works back to a fresh process's."""
-    from cpersona import health, session, tool_surface, update_check, vector
+    from cpersona import health, session, tool_surface, update_check, vector, vector_backfill
 
     health._reset()
     session.reset_pauses_for_tests()
     vector.reset_calibration_for_tests()
     update_check._reset()
     tool_surface._reset()
+    vector_backfill._reset()
 
 
 @pytest.fixture(autouse=True)

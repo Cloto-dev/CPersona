@@ -219,7 +219,7 @@ class MemoryTaskQueue:
         # for _task_queue. Both are resolved here, once (bug-488 -- blocks was imported
         # inside each of its branches). `nodes` stays a parameter so a caller can hand
         # in the module it patched.
-        from cpersona import block_index, blocks
+        from cpersona import block_index, blocks, vector_backfill
 
         if nodes is None:
             from cpersona import nodes
@@ -227,6 +227,10 @@ class MemoryTaskQueue:
         # The block index file is derived work as well: its retries wait behind
         # other work like the builds above (bug-463).
         derived.add(block_index.TASK_TYPE)
+        # So is the fill of missing record vectors: it writes a vector beside a
+        # record that already exists, so a pause has nothing to drop, and its
+        # retries wait behind other work like the builds.
+        derived.add(vector_backfill.TASK_TYPE)
         try:
             while self._running:
                 task = await self._fetch_next()
@@ -351,6 +355,19 @@ class MemoryTaskQueue:
                         outcome = await block_index.build_task(payload)
                         logger.info("MemoryTaskQueue: task %d: %s", task_id, outcome)
                         await self._delete_task(task_id)
+                    elif task_type == vector_backfill.TASK_TYPE:
+                        # The fill of missing record vectors. Bounded like the block
+                        # sweep, and it queues its own continuation the same way. A
+                        # run that stops for an absent backend or for a repair returns
+                        # normally and keeps its cursor in memory instead, so its row
+                        # is deleted here rather than retried and discarded.
+                        outcome = await vector_backfill.backfill(payload)
+                        logger.info("MemoryTaskQueue: task %d: %s", task_id, outcome)
+                        await self._delete_task(task_id)
+                        # A caller that found this row while the run was ending asked
+                        # it for one more round and queued nothing; with the row gone,
+                        # that sweep is queued now.
+                        await vector_backfill.after_run()
                     else:
                         logger.error("MemoryTaskQueue: unknown task type %s, discarding", task_type)
                         await self._delete_task(task_id)
@@ -362,6 +379,12 @@ class MemoryTaskQueue:
                     if retries + 1 >= TASK_MAX_RETRIES:
                         logger.error("MemoryTaskQueue: task %d exceeded max retries, discarding", task_id)
                         await self._delete_task(task_id)
+                        if task_type == vector_backfill.TASK_TYPE:
+                            # A caller that found the row while the sweep was being
+                            # retried asked it for one more round, as above. One new
+                            # sweep per such request: a sweep that keeps failing with
+                            # nobody asking is not queued again.
+                            await vector_backfill.after_run()
                     elif task_type in derived and await self._other_work_waits(task_id, derived):
                         # bug-463: a derived build retried in place held every task behind
                         # it -- profile updates and episode archives included -- for the

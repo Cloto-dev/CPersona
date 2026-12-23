@@ -145,8 +145,10 @@ To move one:
    restart CPersona.
 2. Run `check_health(fix=true)`. It reports `embedding_dimension_mismatch`,
    clears the 768-dimension vectors, and re-embeds those rows with bge-m3, up to
-   `CPERSONA_REEMBED_ROW_CAP` (5,000) rows per table per run. Run it again until
-   it reports no row without an embedding.
+   `CPERSONA_REEMBED_ROW_CAP` (5,000) rows per table per run. The finding's
+   `remaining` is how many rows are still without a vector. A running server
+   fills those in the background, a bounded run at a time; from the checkup
+   command, or with the task queue off, run it again until `remaining` is 0.
 3. Run `calibrate_threshold`.
 
 Until a row is re-embedded, recall reaches it by keyword search only.

@@ -1187,6 +1187,21 @@ async def check_embedding_model(db, agent_id: str, fix: bool) -> list[dict]:
     ]
 
 
+async def null_embedding_count(db, table: str, agent_id: str) -> int:
+    """Rows of ``table`` (memories or episodes) without a vector, in the agent's scope.
+
+    What a NULL-embedding repair reports as ``remaining`` once it has run: counted
+    again rather than derived as ``count - re_embedded`` (the bug-139 rule), because a
+    row the repair could not write, one another writer cleared meanwhile, and one past
+    the per-run cap all stay NULL, and only a fresh count says so whichever it is.
+    """
+    iso = isolation_where(agent_id=agent_id or None)
+    rows = await db.execute_fetchall(
+        f"SELECT COUNT(*) FROM {table} WHERE embedding IS NULL{iso.and_clause}", iso.params
+    )
+    return rows[0][0]
+
+
 async def check_null_embedding(db, agent_id: str, fix: bool, embedding_cache=None) -> list[dict]:
     iso = isolation_where(agent_id=agent_id or None)
     null_count = (
@@ -1225,6 +1240,9 @@ async def check_null_embedding(db, agent_id: str, fix: bool, embedding_cache=Non
         issue["re_embedded"] = await _reembed_null_rows(
             db, "memories", "content", iso, embedding_cache
         )
+        # More than one run's cap, or rows the repair could not write: the count a
+        # caller needs to tell a repair that converged from one that has more to do.
+        issue["remaining"] = await null_embedding_count(db, "memories", agent_id)
     return [issue]
 
 
@@ -1256,6 +1274,7 @@ async def check_null_episode_embedding(db, agent_id: str, fix: bool, embedding_c
         issue["re_embedded"] = await _reembed_null_rows(
             db, "episodes", "summary", iso, embedding_cache
         )
+        issue["remaining"] = await null_embedding_count(db, "episodes", agent_id)
     return [issue]
 
 

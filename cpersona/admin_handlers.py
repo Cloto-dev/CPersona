@@ -39,6 +39,7 @@ from cpersona import recall_log
 from cpersona import session
 from cpersona import tasks
 from cpersona import vector
+from cpersona import vector_backfill
 from cpersona import vector_index
 from cpersona.session import resolve_session_key
 from cpersona.config import (
@@ -930,6 +931,12 @@ async def do_update_memory(
             action="update",
             namespace=f"cpersona:{row[1]}",
         )
+
+    if vector._embedding_client and local_blobs_stored(VECTOR_SEARCH_MODE, STORE_BLOB) and embedding_blob is None:
+        # The edit cleared the old vector and the backend gave no new one. The
+        # background fill writes it; the record may lie behind a sweep's cursor, which
+        # is why a sweep that already exists goes round once more.
+        await vector_backfill.queue_vector_backfill("store_fallback")
 
     # `truncated` is additive and mirrors do_store's success shape (absent unless the
     # cap actually bit), so a caller that edits a too-long body learns the row it now
@@ -5026,6 +5033,10 @@ async def do_import_memories(
     # _ImportTally.queue_remote.
     for aid, items in tally.remote_items.items():
         await vector.remote_index_upsert(aid, items)
+    if not dry_run and (tally.imported_memories or tally.imported_episodes):
+        # A file exported without its embeddings restores rows without vectors; the
+        # background fill writes them. Queued only if some imported row has none.
+        await vector_backfill.queue_vector_backfill("import")
 
     result: dict = {
         "ok": True,
@@ -5622,6 +5633,10 @@ async def do_merge_memories(
     # The copies are new rows with no blocks or nodes of their own (and a move's
     # delete trigger has dropped the source's); queue them as store would.
     await _queue_derived_builds(target_agent_id, tally.remote_items, key)
+    if not dry_run and (tally.merged_memories or tally.merged_episodes):
+        # A copied row keeps the source's vector, so one that had none still has
+        # none; the background fill writes it. Queued only if some row has none.
+        await vector_backfill.queue_vector_backfill("merge")
     move_result = None
     if move_counts is not None:
         # bug-218/bug-222: the agent-level teardown (its calibration, its remote
