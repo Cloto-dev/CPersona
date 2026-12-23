@@ -41,7 +41,8 @@ import sys
 import tomllib
 import unicodedata
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from urllib.parse import urlsplit
 
 #: The largest settings file read. Claude Code's grows with every project it is used in.
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -49,6 +50,19 @@ MAX_FILE_BYTES = 64 * 1024 * 1024
 #: The end of the command CPersona+ writes into the apps' settings: the ``cpersona``
 #: of the environment that app keeps in its own data folder.
 CPERSONA_PLUS_COMMAND = "dev.cloto.cpersona-plus/bin/cpersona"
+
+
+#: The folders in the home folder for which macOS asks the person first, or which are
+#: kept on another computer.
+_ASKED_ABOUT = (
+    ("Desktop",),
+    ("Documents",),
+    ("Downloads",),
+    ("Library", "CloudStorage"),
+    ("Library", "Mobile Documents"),
+    ("Library", "Containers"),
+    ("Library", "Group Containers"),
+)
 
 
 @dataclass(frozen=True)
@@ -100,19 +114,54 @@ class Places:
         """Whether ``path`` is a share's, which starts with the name of a computer."""
         return self.platform == "win32" and path.replace("/", "\\").startswith("\\\\")
 
-    def asks_first(self, folder: str) -> bool:
-        """Whether opening a file in ``folder`` could make the system ask the person,
-        or wait for another computer: a command that only looks does not go there."""
-        if self.is_network(folder):
-            return True
+    def beyond(self, path: str) -> tuple[str, str] | None:
+        """Where ``path`` leads into a folder this command does not go into: that
+        folder, and the rest of the path. None when it leads into none.
+
+        To look at anything in such a folder could make the system ask the person for
+        permission, or wait for another computer. So links are followed one part of the
+        path at a time, up to that folder and not into it: the rest is as written.
+        """
+        if self.is_network(path):
+            share, rest = ntpath.splitdrive(path)
+            return (share, rest.lstrip("/\\")) if share else (path, "")
         if self.platform != "darwin":
-            return False
-        real = os.path.realpath(folder).casefold()
-        library = os.path.join(self.home, "Library")
-        guarded = [os.path.join(self.home, name) for name in ("Desktop", "Documents", "Downloads")]
-        guarded += [os.path.join(library, name) for name in ("CloudStorage", "Mobile Documents", "Containers", "Group Containers")]
-        guarded = [os.path.realpath(path).casefold() for path in guarded] + ["/volumes"]
-        return any(real == path or real.startswith(path + os.sep) for path in guarded)
+            return None
+        home = os.path.realpath(self.home)
+        guarded = {os.path.join(os.sep, "volumes"): os.path.join(os.sep, "Volumes")}
+        for name in _ASKED_ABOUT:
+            for base in (self.home, home):
+                guarded[os.path.join(base, *name).casefold()] = os.path.join(home, *name)
+
+        def parts(text: str) -> list[str]:
+            return text.replace(os.altsep or os.sep, os.sep).split(os.sep)[::-1]
+
+        drive, rest = os.path.splitdrive(os.path.normpath(os.path.join(self.cwd or self.home, path)))
+        found, left, links = drive + os.sep, parts(rest), 0
+        while left:
+            part = left.pop()
+            if part in ("", os.curdir, os.pardir):
+                found = os.path.dirname(found) if part == os.pardir else found
+                continue
+            here = os.path.join(found, part)
+            if here.casefold() in guarded:
+                return guarded[here.casefold()], os.sep.join(left[::-1])
+            try:
+                target = os.readlink(here)
+            except (OSError, ValueError):  # no link, not there, or no name a file can have
+                found = here
+                continue
+            links += 1
+            if links > 40:  # they lead to one another
+                return None
+            drive, rest = os.path.splitdrive(target)
+            found = drive + os.sep if rest.startswith(os.sep) else found
+            left += parts(rest)
+        return None
+
+    def asks_first(self, folder: str) -> bool:
+        """Whether ``folder`` is one a command that only looks does not go into."""
+        return self.beyond(folder) is not None
 
 
 # --- what may be shown -------------------------------------------------------------
@@ -193,7 +242,8 @@ def read_file(path: str, kind: str) -> tuple[str, dict]:
             data = tomllib.loads(text)
         else:
             try:
-                data = json.loads(text)
+                # An app can leave an empty file where it has no servers.
+                data = json.loads(text) if text.strip() else {}
             except ValueError:
                 if kind != "jsonc":
                     raise
@@ -360,12 +410,9 @@ def _python(words: list[str]) -> Run:
 
 
 def _is_cpersona_plus(command: str) -> bool:
-    """Whether ``command``, as written or with links followed, is the one CPersona+
-    keeps. That app writes and removes its entries itself."""
-    for path in (command, os.path.realpath(command)):
-        if re.sub(r"\.exe$", "", path.replace("\\", "/").casefold()).endswith("/" + CPERSONA_PLUS_COMMAND):
-            return True
-    return False
+    """Whether ``command`` is the one CPersona+ keeps. That app writes and removes its
+    entries itself."""
+    return re.sub(r"\.exe$", "", command.replace("\\", "/").casefold()).endswith("/" + CPERSONA_PLUS_COMMAND)
 
 
 def read_command(words: list[str]) -> Run:
@@ -425,6 +472,7 @@ class Entry:
 
     app: str
     name: str
+    file: str  # the settings file it is in
     scope: str  # user, local or project
     folder: str | None
     on: bool
@@ -435,6 +483,7 @@ class Entry:
     version: str | None
     brings_model_package: bool | None
     env: dict[str, str] = field(repr=False)
+    url: str | None = field(repr=False)
     #: Names of its settings, those whose value could not be read as text included.
     names: list[str]
     #: Whether every setting's value is known, so that it may be compared.
@@ -449,7 +498,14 @@ _PLAIN_HEADERS = frozenset({"accept", "content-type", "user-agent", "mcp-protoco
 
 
 def _in_url(url: str) -> bool:
-    return "?" in url or "@" in url.split("//", 1)[-1].split("/", 1)[0]
+    """Whether ``url`` carries what lets its bearer in: a user, a query, a value
+    put in from elsewhere, or a part of its path that could be a key. A path cannot say
+    which it is, so one with an unbroken run longer than a plain word, or of letters and
+    digits mixed, counts."""
+    host, _, path = url.split("//", 1)[-1].partition("/")
+    runs = re.findall(r"[^\W_]+", path)
+    keys = (run for run in runs if len(run) >= 12 or len(run) >= 6 and re.search(r"\d", run) and re.search(r"[^\W\d]", run))
+    return "?" in url or "@" in host or "${" in path or any(keys)
 
 
 def _carries_credentials(server: dict, url: str) -> bool:
@@ -509,13 +565,16 @@ def _settings(server: dict, env_file: bool, places: Places) -> tuple[dict[str, s
     return env, sorted(mine), all_told, more
 
 
-def _entry(app: str, name: str, server: dict, scope: str, folder: str | None, on: bool, places: Places) -> Entry | None:
+def _entry(app: str, name: str, server: dict, file: str, scope: str, folder: str | None, on: bool, places: Places) -> Entry | None:
     """The CPersona entry ``server`` is, or None when it is another server."""
     called = name.strip().casefold() == "cpersona"
     url = _address(server)
     words = _words(server)
     # Cut, so that a line of runners running runners ends: no real one is as long.
     run = Run(UNCLEAR) if url is not None else read_command(words[:64])
+    if run.started_by == "command" and places.is_absolute(words[0]) and places.beyond(words[0]) is None:
+        if _is_cpersona_plus(os.path.realpath(words[0])):  # reached through a link
+            run = replace(run, started_by="cpersona_plus")
     connection = {SERVER: "local", RELAY: "relay"}.get(run.what, "unknown")
     if connection != "unknown":
         recognised_by, sure = "command", True
@@ -538,6 +597,7 @@ def _entry(app: str, name: str, server: dict, scope: str, folder: str | None, on
     return Entry(
         app=app,
         name=name,
+        file=file,
         scope=scope,
         folder=folder,
         on=on and server.get("enabled") is not False and server.get("disabled") is not True,
@@ -548,6 +608,7 @@ def _entry(app: str, name: str, server: dict, scope: str, folder: str | None, on
         version=shown_version(run.version),
         brings_model_package=run.brings_model_package if run.started_by == "uvx" else None,
         env=env,
+        url=env.get("CPERSONA_REMOTE_URL") if connection == "relay" else url,
         names=names,
         settings_told=told,
         more_settings=more,
@@ -574,6 +635,31 @@ def store_kind(entry: Entry, places: Places) -> str:
     return "absolute" if places.is_absolute(value) else "relative"
 
 
+def address(entry: Entry) -> str | None:
+    """The server a remote connection leads to, in one spelling, to compare it by and
+    never to show; None when the address is not known here."""
+    try:
+        url = urlsplit((entry.url or "").strip())
+        port = url.port or {"http": 80, "https": 443}.get(url.scheme)
+    except ValueError:
+        return None
+    if not url.hostname or "${" in (entry.url or ""):
+        return None
+    return f"{url.hostname}:{port}{url.path.rstrip('/')}"
+
+
+#: The last release without an embedding service of its own: one that names no server
+#: searches by words only.
+LAST_WITHOUT_OWN_EMBEDDING = "2.7.0b1"
+
+
+def is_up_to(entry: Entry, version: str) -> bool:
+    """Whether ``entry`` names a release, and it is ``version`` or an earlier one."""
+    from cpersona import service
+
+    return entry.version is not None and not service._older(version, entry.version)
+
+
 def embedding(entry: Entry) -> str:
     """Which embedding a local entry asks for, in this module's own words, read in the
     order cpersona/config.py reads the settings: the CPERSONA_ name before the
@@ -593,7 +679,9 @@ def embedding(entry: Entry) -> str:
     if any(entry.env.get(name) for name in names["url"]):
         return "url_without_mode"
     # Asks a server of the person's own to search, which leaves the own service out.
-    return "not_told" if entry.env.get("CPERSONA_VECTOR_SEARCH_MODE") == "remote" else "own_service"
+    if entry.env.get("CPERSONA_VECTOR_SEARCH_MODE") == "remote":
+        return "not_told"
+    return "no_own_service" if is_up_to(entry, LAST_WITHOUT_OWN_EMBEDDING) else "own_service"
 
 
 # --- the apps ----------------------------------------------------------------------
@@ -622,6 +710,28 @@ def _claude_settings(places: Places) -> str:
     return os.path.join(places.moved("CLAUDE_CONFIG_DIR") or os.path.join(places.home, ".claude"), "settings.json")
 
 
+def _claude_package(places: Places) -> str:
+    """The folder Windows gives Claude Desktop when it is installed as a package (MSIX)."""
+    local = places.environ.get("LOCALAPPDATA") or os.path.join(places.home, "AppData", "Local")
+    return os.path.join(local, "Packages", "Claude_pzs8sxrjxfjjc")
+
+
+def _claude_desktop_file(places: Places) -> str:
+    name = "claude_desktop_config.json"
+    if places.platform == "win32":
+        # What a packaged app writes to APPDATA is kept in its own folder, and the app
+        # reads the file there before one of the same name in APPDATA.
+        own = os.path.join(_claude_package(places), "LocalCache", "Roaming", "Claude", name)
+        if os.path.isfile(own):
+            return own
+    return os.path.join(places.config(), "Claude", name)
+
+
+def _claude_desktop_folders(places: Places) -> tuple[str, ...]:
+    package = (_claude_package(places),) if places.platform == "win32" else ()
+    return (os.path.join(places.config(), "Claude"), *package)
+
+
 def _codex_folder(places: Places) -> str:
     return places.moved("CODEX_HOME") or os.path.join(places.home, ".codex")
 
@@ -648,10 +758,10 @@ APPS = (
         "Claude Desktop",
         "json",
         "mcpServers",
-        lambda places: os.path.join(places.config(), "Claude", "claude_desktop_config.json"),
+        _claude_desktop_file,
         (),
         (),
-        lambda places: (os.path.join(places.config(), "Claude"),),
+        _claude_desktop_folders,
         ("Claude.app",),
     ),
     App(
@@ -755,11 +865,13 @@ class _Reader:
         self.looked_in: set[str] = set()
         self.skipped: set[str] = set()
 
-    def servers(self, found: Found, servers: object, scope: str, folder: str | None, off: set[str] = frozenset()) -> None:
+    def servers(
+        self, found: Found, servers: object, scope: str, folder: str | None, off: set[str] = frozenset(), file: str | None = None
+    ) -> None:
         for name, server in _table(servers).items():
             if not isinstance(server, dict):
                 continue
-            entry = _entry(found.app.id, name, server, scope, folder, name not in off, self.places)
+            entry = _entry(found.app.id, name, server, file or found.file, scope, folder, name not in off, self.places)
             if entry is not None:
                 found.entries.append(entry)
             elif _address(server) is not None or any(_program(word).startswith("mcp-remote") for word in _words(server)):
@@ -776,6 +888,16 @@ class _Reader:
         self.looked_in.add(os.path.normpath(folder))
         return True
 
+    def may_read(self, path: str, folder: str) -> bool:
+        """Whether ``path``, a file of a ``folder`` that may be opened, is read too: a
+        link can lead out of it. Run in a folder the system asks about, the command
+        reads that folder's own files."""
+        beyond, own = self.places.beyond(path), self.places.beyond(folder)
+        if beyond is None or own is not None and own[0] == beyond[0]:
+            return True
+        self.skipped.add(os.path.normpath(folder))
+        return False
+
     def project(self, found: Found, folder: str, off: set[str] = frozenset()) -> None:
         """The entries of ``found``'s settings file in ``folder``. One that cannot be
         read is passed over: it says nothing about the app elsewhere."""
@@ -784,9 +906,11 @@ class _Reader:
         path = os.path.join(folder, *found.app.project_file)
         if os.path.normpath(path) == os.path.normpath(found.file):  # run in the home folder
             return
+        if not self.may_read(path, folder):
+            return
         state, data = read_file(path, found.app.kind)
         if state == READ:
-            self.servers(found, data.get(found.app.key), "project", folder, off)
+            self.servers(found, data.get(found.app.key), "project", folder, off, path)
 
     def claude_code(self, found: Found, data: dict) -> None:
         """Claude Code's own folder settings, the files of the projects it lists, and
@@ -806,12 +930,14 @@ class _Reader:
             off = off | turned_off | _names(row.get("disabledMcpjsonServers"))
             if self.may_open(folder):
                 for name in ("settings.json", "settings.local.json"):
-                    here = read_file(os.path.join(folder, ".claude", name), "json")[1]
+                    path = os.path.join(folder, ".claude", name)
+                    here = read_file(path, "json")[1] if self.may_read(path, folder) else {}
                     off = off | _names(here.get("disabledMcpjsonServers"))
                 self.project(found, folder, off)
         found.plugin = {"state": "unknown", "from": []} if state == UNREADABLE else _plugin(_table(settings.get("enabledPlugins")))
 
     def app(self, app: App) -> Found | None:
+        # The app's own file is read wherever it leads: it is what this looks for.
         path = app.file(self.places)
         state, data = read_file(path, app.kind)
         if state == NONE and not _installed(app, self.places):
@@ -845,6 +971,6 @@ def look(places: Places) -> Look:
     return Look(
         [row for _, row in found if row is not None],
         [app for app, row in found if row is None],
-        len(reader.looked_in),
+        len(reader.looked_in - reader.skipped),
         len(reader.skipped),
     )

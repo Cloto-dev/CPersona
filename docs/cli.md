@@ -29,8 +29,9 @@ files hold the tokens of every server you use, and an agent that opens one
 brings them into its conversation. The answer holds no token, header, address or
 host name, in its error messages either. Of an entry's settings it gives the names,
 and no value but the path of the store. A remote connection is
-told only as remote, and whether it carries credentials as yes or no. A name or
-a path that could be something else is told as not shown.
+told only as remote, and whether it carries credentials as yes or no: yes also when
+a part of its address could be a key, as an address cannot say which it is. A name
+or a path that could be something else is told as not shown.
 
 It changes, starts and stops nothing. A running service is asked only to prove
 itself, which does not count as use, so it still stops when it has been idle.
@@ -38,9 +39,13 @@ itself, which does not count as use, so it still stops when it has been idle.
 It knows Claude Code, Codex, Claude Desktop, Cursor, VS Code, Antigravity and
 Grok Build. It reads each app's own settings file and the one in the current
 folder, and for Claude Code also those of the projects that app lists. On macOS
-it passes over project folders the system would ask your permission for, such as
-those under Documents, and says how many. To have such a project read, run the
-command in its folder. It cannot see everything, connectors added in an account
+it does not go into folders the system would ask your permission for, such as
+Documents, or onto other volumes, and on Windows not onto network shares. It passes
+over projects there, or whose file is a link to such a place, and says how many; an
+app's own settings file is read wherever it leads. To
+have such a project read, run the command in its folder. A store kept there is listed
+by its path, with its service, and the answer says that it did not look for the file
+(`"there": null`). It cannot see everything, connectors added in an account
 for example, and the answer ends with what it could not see.
 
 The `cpersona-setup` skill of the [agent

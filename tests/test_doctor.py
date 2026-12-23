@@ -14,6 +14,7 @@ What has to hold:
 Every test looks at a home folder of its own.
 """
 
+import builtins
 import dataclasses
 import json
 import logging
@@ -254,9 +255,14 @@ def test_an_entry_that_is_not_sure_is_told_and_nothing_is_said_about_its_store(b
     told = box.entry("cursor")
     assert (told["recognised_by"], told["sure"], told["connection"]) == (recognised_by, False, "unknown")
     assert told["store"] is None and told["embedding"] is None and told["carries_credentials"] is None
-    # Neither connected (so there is no entry) nor compared.
-    assert codes == ["no_entry", "entry_not_understood"]
+    # Not compared; and as it may be CPersona, nothing says that there is none.
+    assert codes == ["entry_not_understood"]
     assert "may not be CPersona" in box.text
+    assert "ask before anything is installed" in box.found("entry_not_understood")["next"]
+    # With one that is sure, only its own app is left alone.
+    box.servers("codex", {"cpersona": box.uvx()})
+    assert box.codes() == ["entry_not_understood"]
+    assert "ask before anything is installed" not in box.found("entry_not_understood")["next"]
 
 
 def test_a_server_reached_by_address_is_cpersona_by_its_name_only_and_others_are_counted(box):
@@ -316,6 +322,13 @@ def test_an_entry_that_is_off_is_listed_and_raises_nothing(box, app, off):
         ({"url": "https://me:pw@a.example/mcp"}, True),
         ({"url": "https://a.example/mcp?key=1"}, True),
         ({"url": "https://a.example/@me/mcp"}, False),
+        # A part of the path that could be a key: letters alone, letters and digits, an id.
+        ({"url": "https://a.example/s/CANARYpathtoken/mcp"}, True),
+        ({"url": "https://a.example/s/4f2a9c/mcp"}, True),
+        ({"url": "https://a.example/${KEY}/mcp"}, True),
+        ({"url": "https://a.example/550e8400-e29b-41d4-a716-446655440000"}, True),
+        ({"url": "https://a.example/api/v1/my-memory/mcp"}, False),
+        ({"url": "https://a-long-name-of-a-host-1a2b3c.example/mcp"}, False),
     ],
 )
 def test_a_remote_connection_says_only_whether_it_carries_credentials(box, more, carries):
@@ -572,12 +585,21 @@ CLAUDE = ".claude.json"
 
 @pytest.mark.parametrize(
     "content",
-    ["", "{", "[]", "5", "null", '"text"', "\x00\x01", '{"mcpServers": []}', '{"mcpServers": "x"}', '{"a": ' + "[" * 200_000, '{"a": ' + "9" * 5000 + "}"],
+    ["{", "[]", "5", "null", '"text"', "\x00\x01", '{"mcpServers": []}', '{"mcpServers": "x"}', '{"a": ' + "[" * 200_000, '{"a": ' + "9" * 5000 + "}"],
     ids=lambda content: content[:20],
 )
 def test_a_file_that_is_no_settings_file_is_unreadable(box, content):
     box.write(CLAUDE, content)
     assert box.codes() == ["settings_unreadable"]
+
+
+@pytest.mark.parametrize("content", ["", " \n\t\r\n", "\ufeff"])
+@pytest.mark.parametrize("app", [app.id for app in ai_apps.APPS])
+def test_an_empty_settings_file_has_no_entry(box, app, content):
+    # Antigravity leaves one where it has no servers.
+    box.write(box.file(app), content)
+    assert box.codes() == ["no_entry"]
+    assert box.app(app)["settings"] == "read"
 
 
 def test_a_file_that_cannot_be_opened_or_is_too_large_is_unreadable(box, monkeypatch):
@@ -638,7 +660,7 @@ def test_a_value_of_any_type_gives_an_answer(box, value):
 @pytest.mark.parametrize("word", ["uvx", "cmd"])
 def test_a_line_of_runners_running_runners_ends(box, word):
     box.servers("cursor", {"cpersona": {"command": word, "args": [word] * 5000}})
-    assert box.codes() == ["no_entry", "entry_not_understood"]
+    assert box.codes() == ["entry_not_understood"]
 
 
 @pytest.mark.parametrize("settings", [None, "x", ["CPERSONA_X"], 5])
@@ -700,6 +722,31 @@ def test_an_app_without_settings_is_found_by_its_folder_or_its_command(box, tmp_
     told = box.answer(environ={"PATH": str(programs)}, applications=(str(apps),))
     assert {row["id"]: row["settings"] for row in told["apps"]} == dict.fromkeys(("claude-code", "claude-desktop", "cursor"), "none")
     assert box.codes(environ={"PATH": str(programs)}) == ["no_entry"]
+
+
+def test_claude_desktop_from_a_windows_package_is_read_in_the_packages_folder(box):
+    package = "AppData/Local/Packages/Claude_pzs8sxrjxfjjc"
+    (box.home / package).mkdir(parents=True)
+    assert box.codes(platform="win32") == ["no_entry"]  # installed, with no settings yet
+    # The app reads its own copy before the one another installation left.
+    box.write("AppData/Roaming/Claude/claude_desktop_config.json", {"mcpServers": {"old": {"command": "cpersona"}}})
+    box.answer(platform="win32")
+    assert box.entry("claude-desktop")["name"] == "old"
+    box.write(f"{package}/LocalCache/Roaming/Claude/claude_desktop_config.json", {"mcpServers": {"cpersona": {"command": "cpersona"}}})
+    box.answer(platform="win32")
+    assert box.entry("claude-desktop")["name"] == "cpersona"
+    box.answer(platform="win32", environ={"PATH": "", "LOCALAPPDATA": str(box.home / "else")})
+    assert box.entry("claude-desktop")["name"] == "old"
+    assert box.codes(platform="linux") == ["no_app_found"]
+
+
+def test_an_entry_says_which_file_it_is_in(box):
+    (box.home / "other").mkdir()
+    box.write("other/.mcp.json", {"mcpServers": {"shared": box.uvx()}})
+    box.servers("claude-code", {"mine": box.uvx()}, projects={str(box.home / "other"): {"mcpServers": {"here": box.uvx()}}})
+    box.answer()
+    told = {row["scope"]: (row["name"], row["settings_file"]) for row in box.app("claude-code")["entries"]}
+    assert told == {"user": ("mine", "~/.claude.json"), "local": ("here", "~/.claude.json"), "project": ("shared", "~/other/.mcp.json")}
 
 
 def test_claude_code_entries_of_a_folder_and_of_a_project_are_told_with_their_folder(box):
@@ -771,6 +818,117 @@ def test_on_macos_folders_the_system_would_ask_about_are_only_counted(box, monke
     assert box.answer(platform="linux")["folders"] == {"looked_in": 3, "skipped": 0}
     box.answer(platform="darwin", cwd=str(box.home / folder))
     assert box.entry()["scope"] == "project"
+
+
+@pytest.fixture
+def touched(monkeypatch):
+    """Every path a file or folder was opened, listed or asked about by."""
+    seen = []
+
+    def watch(owner, name):
+        real = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda path=".", *a, **k: (seen.append(str(path)), real(path, *a, **k))[1])
+
+    for name in ("listdir", "scandir", "stat", "lstat", "readlink", "open"):
+        watch(os, name)
+    for name in ("isfile", "isdir", "exists", "realpath", "samefile"):
+        watch(os.path, name)
+    watch(builtins, "open")
+    return seen
+
+
+@pytest.mark.parametrize("folder", ["Documents/notes", "Desktop", "/Volumes/Backup"])
+def test_a_store_in_a_folder_the_system_would_ask_about_is_told_without_a_look(box, listener, touched, folder):
+    db = f"{folder}/m.db" if folder.startswith("/") else str(box.home / folder / "m.db")
+    server = box.uvx(db=db)
+    record(box, listener().port, env=server["env"])
+    key = service.service_key(db)
+    if not folder.startswith("/"):
+        box.write(f"{folder}/m.db", "")
+    box.servers("cursor", {"cpersona": server})
+    box.servers("codex", {"cpersona": server | {"env": server["env"] | {"CPERSONA_RECALL_MODE": "rsf"}}})
+    box.write(".cpersona/stores.json", {"stores": [{"path": db, "last_used": "2026-12-01T00:00:00+00:00"}]})
+    touched.clear()
+    assert box.codes(platform="darwin") == ["store_settings_differ"]
+    asked_about = str(box.home / "Documents") if folder == "Documents/notes" else os.path.dirname(db)
+    assert touched and [path for path in touched if path.startswith(asked_about)] == []
+    # What can be told without a look is: the service, whom it refuses, and that it was noted.
+    (store,) = box.told["stores"]
+    assert store["key"] == key and store["there"] is None and store["noted"] is True
+    assert store["service"] == {"state": "running", "version": "2.7.0b1", "refuses": ["codex:user:cpersona"]}
+    assert "not looked for: the system could have asked for permission" in box.text
+    assert "Nor did it look at the files of 1 store for which the system could have asked" in box.text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege there")
+def test_a_link_into_a_folder_the_system_would_ask_about_is_not_followed(box, touched):
+    documents = box.home / "Documents"
+    box.write("Documents/mcp.json", {"mcpServers": {"cpersona": box.uvx()}})
+    box.write("Documents/p/.mcp.json", {"mcpServers": {"cpersona": box.uvx()}})
+    for name in ("proj", "own", "hops"):
+        (box.home / name).mkdir()
+    os.symlink(documents / "mcp.json", box.home / "proj" / ".mcp.json")
+    os.symlink("../Documents/p", box.home / "own" / "p")
+    os.symlink("../own/p", box.home / "hops" / "p")  # a link to a link
+    os.symlink("loop", box.home / "loop")
+    folders = [box.home / "proj", box.home / "own" / "p", box.home / "hops" / "p"]
+    box.servers("claude-code", {}, projects={str(folder): {} for folder in [*folders, box.home / "loop"]})
+    touched.clear()
+    told = box.answer(platform="darwin")
+    assert told["folders"] == {"looked_in": 1, "skipped": 3} and told["apps"][0]["entries"] == []
+    assert [path for path in touched if path.startswith((str(documents), str(box.home / "proj" / ".mcp.json")))] == [
+        str(box.home / "proj" / ".mcp.json")  # what it links to, and not the file
+    ]
+    # Run in that folder, it reads the folder's own file, and still no other place's.
+    box.answer(platform="darwin", cwd=str(documents / "p"))
+    assert box.entry()["folder"] == "~/Documents/p"
+    box.answer(platform="darwin", cwd=str(box.home / "proj"))
+    assert box.app("claude-code")["entries"] == []
+    assert box.answer(platform="linux")["folders"] == {"looked_in": 4, "skipped": 0}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege there")
+def test_nothing_an_entry_names_in_such_a_folder_is_looked_at(box, touched):
+    documents = box.home / "Documents"
+    server = box.uvx(CPERSONA_SERVICE_DIR=str(documents / "services")) | {"command": str(documents / "bin" / "cpersona"), "args": []}
+    (documents / "bin").mkdir(parents=True)
+    os.symlink(f"/x/{ai_apps.CPERSONA_PLUS_COMMAND}", documents / "bin" / "cpersona")
+    box.write("Documents/settings.json", {"disabledMcpjsonServers": ["cpersona"]})
+    box.write("proj/.mcp.json", {"mcpServers": {"cpersona": server}})
+    (box.home / "proj" / ".claude").mkdir()
+    os.symlink(documents / "settings.json", box.home / "proj" / ".claude" / "settings.json")
+    box.servers("claude-code", {}, projects={str(box.home / "proj"): {}})
+    touched.clear()
+    told = box.answer(platform="darwin")
+    assert [path for path in touched if path.startswith(str(documents))] == []
+    assert box.entry()["started_by"] == "command" and box.entry()["on"] is True
+    assert told["stores"][0]["service"]["state"] == "unknown"  # its files are in a folder not looked in
+    assert told["folders"] == {"looked_in": 1, "skipped": 1}  # what was turned off there is not known
+    box.answer(platform="linux")
+    assert box.entry()["on"] is False and box.entry()["started_by"] == "cpersona_plus"
+
+
+def test_two_spellings_of_a_store_that_is_not_looked_at_are_one(box, listener):
+    # The service spells its key as the folder lists it, which is not looked at here.
+    listed, typed = (str(box.home / "Documents" / name / "m.db") for name in ("Notes", "notes"))
+    key = record(box, listener().port, env=box.uvx(db=listed)["env"])
+    two(box, box.uvx(db=typed), box.uvx(db=str(box.home / "documents" / "NOTES" / "m.db")))
+    assert box.codes(platform="darwin") == []
+    assert [(row["key"], row["service"]["state"]) for row in box.told["stores"]] == [(key, "running")]
+    assert box.told["stores"][0]["used_by"] == ["claude-code:user:cpersona", "codex:user:cpersona"]
+
+
+def test_a_store_on_another_computer_is_not_asked_for(box, touched, listener):
+    share, noted = "//host/share/m.db", "\\\\host\\other\\b.db"
+    box.servers("cursor", {"files": words("uvx files")})
+    running = {"key": "0" * 16, "store": share, "port": listener().port, "pid": 1, "token": "t", "proof": 1, "version": "2.7.0b1"}
+    fileperms.makedirs_private(service.service_dir())
+    service._write_info("0" * 16, running)
+    box.write(".cpersona/stores.json", {"stores": [{"path": noted}]})
+    box.answer(platform="win32")
+    assert [path for path in touched if path.replace("\\", "/").startswith("//host")] == []
+    assert {(row["key"], row["path"], row["there"]) for row in box.told["stores"]} >= {("0" * 16, None, None)}
+    assert len(box.told["stores"]) == 2 and "host" not in box.text + json.dumps(box.told)
 
 
 def test_a_folder_on_another_computer_is_not_opened(box, monkeypatch):
@@ -956,10 +1114,52 @@ def test_a_store_with_two_records_is_told_by_the_service_that_runs(box, listener
     assert f"service stop {current}`" in box.found("service_settings_differ")["next"]
 
 
-def test_store_held(box):
+@pytest.mark.parametrize("spec", ["cpersona==2.6.19", "cpersona@2.7.0a1"])
+def test_no_service_answers_or_refuses_a_release_from_before_it(box, listener, spec):
+    # Each of these writes the store itself, whatever its settings.
+    two(box, box.uvx(spec), box.uvx(spec, CPERSONA_RECALL_MODE="rsf"))
+    assert box.codes() == []
+    # With a service of a later release, that is the problem, and not a refusal.
+    record(box, listener().port)
+    assert box.codes() == ["old_version_shares_store"] * 2
+    assert box.told["stores"][0]["service"]["refuses"] == []
+    two(box, box.uvx("cpersona@2.7.0a2"), box.uvx("cpersona@2.7.0a2", CPERSONA_RECALL_MODE="rsf"))
+    assert box.codes() == ["store_settings_differ"]
+
+
+def hold(box):
     key = service.service_key(box.db)
     fileperms.makedirs_private(service.service_dir())
     resident.write_record(service.hold_path(key), {"key": key, "store": box.db, "held_at": 1.0})
+    return key
+
+
+def test_a_release_that_does_not_know_the_hold_is_not_told_as_stopped(box):
+    hold(box)
+    for spec in ("cpersona==2.6.19", "cpersona@2.7.0b1"):
+        box.servers("cursor", {"cpersona": box.uvx(spec)})
+        assert box.codes() == ["store_held"]
+        found = box.found("store_held")
+        assert "This does not stop Cursor: CPersona 2." in found["says"] and "opens and writes it all the same" in found["says"]
+        assert "gets an error" not in found["says"] and "have them close Cursor first" in found["next"]
+        assert found["entries"] == ["cursor:user:cpersona"]
+    # One that names a release that knows it, and one that names none.
+    box.servers("cursor", {"cpersona": box.uvx("cpersona==2.7.0")})
+    box.answer()
+    assert box.found("store_held")["says"].endswith("Cursor gets an error instead of its memory.")
+    assert "close" not in box.found("store_held")["next"]
+    box.servers("cursor", {"cpersona": box.uvx()})
+    box.answer()
+    assert "gets an error instead of its memory, unless the release Cursor starts" in box.found("store_held")["says"]
+    box.servers("cursor", {})
+    two(box, box.uvx("cpersona==2.7.0"), box.uvx("cpersona@2.7.0b1"))
+    box.answer()
+    assert "Claude Code gets an error" in box.found("store_held")["says"] and "does not stop Codex" in box.found("store_held")["says"]
+    assert box.found("store_held")["entries"] == ["claude-code:user:cpersona", "codex:user:cpersona"]
+
+
+def test_store_held(box):
+    key = hold(box)
     # A store no entry opens is listed as held, and is no problem for an app.
     box.servers("cursor", {"cpersona": box.uvx(db=str(box.home / "other.db"))})
     open(box.home / "other.db", "w").close()
@@ -977,6 +1177,12 @@ def test_old_version_shares_store(box, listener):
     for first, second in (("cpersona@2.7.0a2", "cpersona@2.7.0b1"), ("cpersona@2.6.0", "cpersona@2.6.0")):
         two(box, box.uvx(first), box.uvx(second))
         assert box.codes() == []
+    # An entry that names no release may start the same one, so it is not called newer.
+    two(box, box.uvx("cpersona==2.6.19"), box.uvx())
+    assert box.codes() == ["old_version_shares_store"]
+    found = box.found("old_version_shares_store")
+    assert "Codex opens ~/m.db too, and the release started there is not named" in found["says"]
+    assert "newer" not in found["says"] and "the version the others use" not in found["next"] and "check_update" in found["next"]
     two(box, box.uvx("cpersona@2.6.0"), box.uvx("cpersona@2.6.0"))
     record(box, listener().port)
     assert box.codes() == ["old_version_shares_store"] * 2
@@ -990,6 +1196,19 @@ def test_service_record_unusable(box, listener):
     os.chmod(service._info_path(key), 0o644)
     assert box.codes() == ["service_record_unusable"]
     assert box.told["stores"][0]["service"] == {"state": "unknown", "version": None, "refuses": []}
+
+
+def test_services_that_do_not_answer_are_asked_at_the_same_time(box, monkeypatch):
+    import socket
+    import time
+
+    monkeypatch.setattr(service, "QUIET_PROOF_SECS", 0.5)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        for name in "abcdef":
+            record(box, silent.getsockname()[1], env=box.uvx(db=str(box.home / name))["env"])
+        began = time.monotonic()
+        assert [row["state"] for row in service.known_services(count_as_use=False)] == ["not_answering"] * 6
+        assert time.monotonic() - began < 2
 
 
 def test_service_not_answering(box, monkeypatch):
@@ -1057,6 +1276,72 @@ def test_embedding_not_set_up(box):
     found = box.found("embedding_not_set_up")
     assert len(found["entries"]) == 2 and "the model is absent." in found["says"]
     assert "embedding install --yes`" in found["next"] and "changed in that app only" in found["next"]
+    # Only Codex may start a release without that service: CPersona+ brings its own.
+    assert "The release Codex starts is not named: up to 2.7.0b1 it has no such service." in found["says"]
+    assert found["next"].startswith("Make sure first that Codex starts a release after 2.7.0b1")
+
+
+def test_a_release_without_an_embedding_service_of_its_own_is_not_told_to_fetch_the_model(box):
+    own = {"EMBEDDING_MODE": None, "EMBEDDING_HTTP_URL": None}
+    for spec, version in (("cpersona==2.6.19", "2.6.19"), ("cpersona@2.7.0b1", "2.7.0b1")):
+        box.servers("cursor", {"cpersona": box.uvx(spec, **own)})
+        assert box.codes() == ["embedding_not_set_up"]  # though the model is there
+        found = box.found("embedding_not_set_up")
+        assert f"CPersona {version} has no embedding service of its own" in found["says"]
+        assert "a release after 2.7.0b1" in found["next"] and "embedding install" not in found["next"] and "--with" not in found["next"]
+        assert box.entry("cursor")["embedding"] == "no_own_service"
+        box.servers("cursor", {"cpersona": box.uvx(spec)})  # with a server of the user's own
+        assert box.codes() == []
+    box.servers("cursor", {"cpersona": box.uvx("cpersona==2.7.0", **own)})
+    box.answer()
+    found = box.found("embedding_not_set_up")
+    assert "is not named" not in found["says"] and found["next"].startswith("Put `--with")
+
+
+def test_the_next_step_stops_only_the_service_of_the_store_concerned(box):
+    own = {"EMBEDDING_MODE": None, "EMBEDDING_HTTP_URL": None}
+    other = str(box.home / "b.db")
+    open(other, "w").close()
+    two(box, box.uvx("cpersona==2.7.0", **own), box.uvx(db=other))
+    box.answer()
+    found = box.found("embedding_not_set_up")
+    assert f"service stop {service.service_key(box.db)}` once" in found["next"] and service.service_key(other) not in found["next"]
+    two(box, box.uvx("cpersona==2.7.0", **own), box.uvx("cpersona==2.7.0", db=other, **own))
+    box.answer()
+    found = box.found("embedding_not_set_up")
+    assert all(f"service stop {service.service_key(db)}`" in found["next"] for db in (box.db, other))
+    # The store of an entry without a whole path is not known, nor which service to stop.
+    box.servers("codex", {})
+    box.servers("claude-code", {"cpersona": box.uvx("cpersona==2.7.0", db="m.db", **own)})
+    box.answer()
+    assert "service stop" not in box.found("embedding_not_set_up")["next"]
+
+
+def test_an_entry_of_cpersona_plus_is_left_to_that_app_in_every_next_step(box):
+    plus = {"command": PLUS, "env": {"CPERSONA_DB_PATH": box.db}}
+    leave = "The entry in Claude Code was made by CPersona+: leave it as it is here, it is changed in that app only."
+    two(box, plus, box.uvx())
+    box.answer()
+    found = box.found("store_settings_differ")
+    assert found["next"].startswith("Propose to change the entry in Codex to match the one in Claude Code") and found["next"].endswith(leave)
+    assert "both entries" not in found["next"]
+    for env, code in (({}, "store_path_not_fixed"), ({"CPERSONA_DB_PATH": box.db, "EMBEDDING_HTTP_URL": "x"}, "embedding_url_without_mode")):
+        two(box, plus | {"env": env}, words("uvx files"))
+        box.answer()
+        assert box.found(code)["next"].endswith(leave)
+    two(box, box.uvx(), box.uvx(CPERSONA_RECALL_MODE="rsf"))
+    box.answer()
+    assert "CPersona+" not in box.found("store_settings_differ")["next"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege there")
+def test_an_entry_of_cpersona_plus_is_known_through_a_link(box):
+    command = box.write(f"data/{ai_apps.CPERSONA_PLUS_COMMAND}", "")
+    (box.home / "bin").mkdir()
+    os.symlink(command, box.home / "bin" / "cpersona")
+    box.servers("cursor", {"cpersona": {"command": str(box.home / "bin" / "cpersona")}})
+    box.answer()
+    assert box.entry("cursor")["started_by"] == "cpersona_plus"
 
 
 def test_no_entry_and_no_app_found(box):
@@ -1078,9 +1363,29 @@ def test_memories_apart(box):
     open(box.home / "b.db", "w").close()
     two(box, box.uvx(), box.uvx(db=str(box.home / "b.db")))
     assert box.codes() == ["memories_apart"] and "2 stores on this computer are" in box.found("memories_apart")["says"]
-    two(box, remote, remote)  # one server or two cannot be told
+    two(box, remote, {"url": "https://A.example:443/"})  # one address, spelled in two ways
     assert box.codes() == []
+    two(box, remote, {"url": "https://a.example/other"})
+    assert box.codes() == ["memories_apart"]
+    found = box.found("memories_apart")
+    assert "connections to 2 remote addresses are in use" in found["says"] and "can still lead to one server" in found["says"]
+    assert "example" not in box.text + json.dumps(box.told)
+    # One that comes from the app's environment is not known to be another.
+    relay = words("python -m cpersona.proxy_stdio", env={"CPERSONA_REMOTE_URL": "${URL}"})
+    two(box, remote, relay)
+    assert box.codes() == []
+    two(box, remote, relay | {"env": {"CPERSONA_REMOTE_URL": "https://b.example"}})
+    assert box.codes() == ["memories_apart"]
+    two(box, box.uvx(), relay)
+    assert box.codes() == ["memories_apart"]
+    # A store in memory is each app's own, and ends with it.
     two(box, box.uvx(), box.uvx(db=":memory:"))
+    assert box.codes() == ["memories_apart"]
+    assert "1 store on this computer and 1 store kept in memory only are in use" in box.found("memories_apart")["says"]
+    assert box.found("memories_apart")["entries"] == ["claude-code:user:cpersona", "codex:user:cpersona"]
+    two(box, box.uvx(db=":memory:"), box.uvx(db=":memory:"))
+    assert box.codes() == ["memories_apart"]
+    box.servers("codex", {})
     assert box.codes() == []
 
 
@@ -1122,6 +1427,10 @@ def test_plugin_without_entry_and_twice(box):
     box.write(".claude/settings.json", {"enabledPlugins": {"cpersona@cpersona": True}})
     assert box.codes() == ["plugin_without_entry"]
     assert box.app("codex")["plugin"] == {"state": "off", "from": ["cpersona"]}
+    # An entry that may be CPersona gives the plugin its tools, if it is.
+    box.servers("claude-code", {"cpersona": words("/home/me/start-memory.sh")})
+    assert box.codes() == ["entry_not_understood"]
+    box.servers("claude-code", {})
     box.write(".claude/settings.json", "{")
     assert box.codes() == [] and box.app("claude-code")["plugin"]["state"] == "unknown"
 
@@ -1148,7 +1457,7 @@ def test_the_shape_of_the_answer(box):
     assert set(told["cpersona"]) == {"version", "started_by", "managed_by"}
     assert set(told["apps"][0]) == {"id", "name", "settings", "settings_file", "entries", "other_remote_servers", "also_starts", "plugin"}
     assert set(box.entry("cursor")) == {
-        "id", "name", "scope", "folder", "on", "recognised_by", "sure", "connection", "started_by", "version", "store",
+        "id", "name", "settings_file", "scope", "folder", "on", "recognised_by", "sure", "connection", "started_by", "version", "store",
         "settings", "settings_told", "embedding", "carries_credentials",
     }  # fmt: skip
     assert set(told["stores"][0]) == {"key", "path", "there", "noted", "last_used", "held", "service", "used_by"}
