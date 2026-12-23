@@ -159,14 +159,16 @@ def open_lock(path: str) -> int:
 
 
 # The advisory lock a descriptor from ``open_lock`` is held with: an exclusive lock,
-# waited for. Shared by the alias ledger and the calibration sidecar, the two files
-# several server processes rewrite whole, and by the local service (service.py).
+# waited for: on macOS and Linux for as long as another holds it, on Windows for ten
+# seconds. For files several server processes rewrite whole, such as the alias ledger
+# and the calibration sidecar, where it is held for milliseconds.
 #
 # ``try_lock_file`` takes the same lock without waiting: True when the descriptor
 # now holds it, False when another descriptor holds it; any other failure raises.
-# For a lock that stands for a process being alive rather than for a short
-# section: whoever finds it held knows the holder is still running, and the
-# system drops it when the holder ends, however it ends.
+# For a lock that may be held for long, by a caller that sets its own limit on the
+# wait (``resident.start_lock``), and for one that stands for a process being alive:
+# whoever finds it held knows the holder is still running, and the system drops it
+# when the holder ends, however it ends.
 if os.name == "nt":
     import msvcrt
 
