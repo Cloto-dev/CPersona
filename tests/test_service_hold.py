@@ -850,6 +850,21 @@ def test_a_service_directory_that_cannot_be_used_is_reported_not_raised(held_env
     assert no_spawn == []
 
 
+@pytest.mark.parametrize("command", ["list", "stop"])
+def test_a_store_another_client_is_starting_for_too_long_is_reported_not_raised(held_env, monkeypatch, capsys, command):
+    # The record of a version that cannot prove itself is asked about under its start
+    # lock, which another client holds here for longer than the wait for it.
+    key = _key(held_env)
+    fileperms.makedirs_private(service.service_dir())
+    service._write_info(key, {"key": key, "port": 1, "pid": os.getpid(), "token": "t"})
+    with service._locked(key):
+        monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.1)
+        code, out, err = _command(command, capsys=capsys)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"cpersona service {command} could not use the service directory {service.service_dir()}: ")
+    assert f"{key}.lock was still locked by another process after 0.2 seconds" in err
+
+
 def test_a_hold_whose_store_is_not_known_is_lifted_by_its_key(held_env, no_spawn, capsys):
     # So the user is never locked out of a store by a hold that cannot be read.
     key = _hold_file(held_env, "")

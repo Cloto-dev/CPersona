@@ -2,14 +2,15 @@
 record and lock helpers on the paths only Windows takes, the values the local
 service gives them, and the proof question as any server reads it.
 
-On macOS and Linux taking the start lock waits inside the system call and never
-fails, and a record is never refused its replacement, so the retry loops below are
-driven with a clock and a refusal the test controls.
+On macOS and Linux a record is never refused its replacement, and the start lock is
+waited for longer than a test may take, so the retry loops below are driven with a
+clock and a refusal the test controls.
 """
 
 import asyncio
 import contextlib
 import os
+import threading
 import types
 
 import pytest
@@ -31,37 +32,39 @@ class _Clock:
 
 
 def _use_clock(monkeypatch, *values):
-    monkeypatch.setattr(resident, "time", types.SimpleNamespace(monotonic=_Clock(*values), sleep=lambda s: None))
+    slept = []
+    monkeypatch.setattr(resident, "time", types.SimpleNamespace(monotonic=_Clock(*values), sleep=slept.append))
+    return slept
 
 
 def test_a_refused_start_lock_is_tried_again_until_its_deadline_and_not_after(monkeypatch, tmp_path):
-    # Windows gives up on a lock after ten seconds; a client waiting behind a first
-    # start that takes longer tries again until its own deadline (100 + 5 here).
+    # A client waiting behind another one's first start tries again until its own
+    # deadline (100 + 5 here).
     attempts, released = [], []
 
     def refused(fd):
         attempts.append(fd)
-        raise OSError(36, "refused")
+        return False
 
-    monkeypatch.setattr(fileperms, "lock_file", refused)
+    monkeypatch.setattr(fileperms, "try_lock_file", refused)
     monkeypatch.setattr(fileperms, "unlock_file", released.append)
     # Read once for the deadline, then once after each refusal: 101 and the
     # deadline itself are still in time, 105.5 is past it.
-    _use_clock(monkeypatch, 100.0, 101.0, 105.0, 105.5)
-    with pytest.raises(OSError, match="refused"), resident.start_lock(str(tmp_path / "k.lock"), 5.0):
+    slept = _use_clock(monkeypatch, 100.0, 101.0, 105.0, 105.5)
+    # An OSError, as every caller of the lock expects of one it could not have.
+    refusal = "k.lock was still locked by another process after 5 seconds"
+    with pytest.raises(OSError, match=refusal), resident.start_lock(str(tmp_path / "k.lock"), 5.0):
         pytest.fail("the lock was held although every attempt was refused")
     assert len(attempts) == 3 and not released
+    # A pause between two attempts: long enough not to keep a processor busy, and
+    # short enough that a lock let go of is taken at once.
+    assert slept == [0.05, 0.05]
 
 
 def test_the_start_lock_is_held_once_a_refusal_ends(monkeypatch, tmp_path):
-    outcomes, released = [OSError(36, "refused"), None], []
+    outcomes, released = [False, True], []
 
-    def lock(fd):
-        outcome = outcomes.pop(0)
-        if outcome is not None:
-            raise outcome
-
-    monkeypatch.setattr(fileperms, "lock_file", lock)
+    monkeypatch.setattr(fileperms, "try_lock_file", lambda fd: outcomes.pop(0))
     monkeypatch.setattr(fileperms, "unlock_file", released.append)
     _use_clock(monkeypatch, 100.0, 101.0)
     held = False
@@ -69,6 +72,27 @@ def test_the_start_lock_is_held_once_a_refusal_ends(monkeypatch, tmp_path):
         held = True
         assert not released
     assert held and not outcomes and len(released) == 1
+
+
+def test_the_wait_for_a_start_lock_that_is_never_let_go_ends(tmp_path):
+    # With the lock itself, not a stand-in: a wait inside the system call has no
+    # limit on macOS and Linux, whatever limit the caller gives.
+    path, ended = str(tmp_path / "k.lock"), []
+
+    def wait():
+        try:
+            with resident.start_lock(path, 0.2):
+                ended.append("held")
+        except OSError as e:
+            ended.append(type(e))
+
+    with resident.start_lock(path, 5.0):
+        waiting = threading.Thread(target=wait, daemon=True)
+        waiting.start()
+        waiting.join(5)
+        assert ended == [TimeoutError], "the wait went on past its limit while another held the lock"
+    with resident.start_lock(path, 0.2):  # the one that gave up left it free
+        pass
 
 
 def test_a_refused_record_is_replaced_for_one_second_by_default_and_not_longer(monkeypatch):
