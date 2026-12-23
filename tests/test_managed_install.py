@@ -170,6 +170,31 @@ def test_the_file_is_no_setting_of_the_store(tmp_path):
     assert managed["settings"] == plain["settings"] and managed["digest"] == plain["digest"]
 
 
+def test_there_is_nothing_to_run_in_a_managed_install(monkeypatch):
+    # An install apply() cannot update has no steps, whatever release is on offer.
+    monkeypatch.setattr(config, "MANAGED_BY", "Acme Notes")
+    install = update_check.detect_install(NEWER)
+    assert (install["method"], install["command"], install["argv_steps"]) == ("managed", "", [])
+    assert install["restart_required"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("left_to_manager", "said"),
+    [
+        (True, "update check: update checking is disabled (this install is managed by Acme Notes)"),
+        (False, "update check: disabled by CPERSONA_UPDATE_CHECK"),
+    ],
+)
+async def test_the_log_says_what_turned_the_check_off(monkeypatch, caplog, left_to_manager, said):
+    monkeypatch.setattr(config, "MANAGED_BY", "Acme Notes")
+    monkeypatch.setattr(config, "UPDATE_CHECK_ENABLED", False)
+    monkeypatch.setattr(config, "UPDATE_CHECK_LEFT_TO_MANAGER", left_to_manager)
+    with caplog.at_level("DEBUG", logger=update_check.logger.name):
+        await update_check.run_startup_check()
+    assert [r.getMessage() for r in caplog.records if r.name == update_check.logger.name] == [said]
+
+
 UNNAMED = "the program that installed it"
 
 
@@ -184,6 +209,7 @@ UNNAMED = "the program that installed it"
         (b"Acme\rNotes", "Acme"),
         ("Acme\u2028Notes".encode(), "Acme"),
         (b"Acme\n\xff\xfe", "Acme"),
+        (b"X", "X"),
         (b"x" * 80 + b"\n", "x" * 80),
         (b"x" * 81 + b"\n", UNNAMED),
         (b"x" * 5000, UNNAMED),
