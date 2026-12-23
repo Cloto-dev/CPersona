@@ -194,9 +194,10 @@ relay sets. It differs from a deployment of the HTTP transport in what it lets i
   which only the owner can read. The token is new for every service started.
 - No CORS, no OAuth discovery, and no catch-all route: `/mcp/`,
   `/api/v1/instance`, `/api/v1/stop`, `/api/v1/proof`, the
-  [read API](#the-read-api), the [write route](#the-write-route), and the
-  dashboard's `/api/v1/dashboard/link` and `/dashboard/` are all there is, and
-  any other path is 404.
+  [read API](#the-read-api), the [write route](#the-write-route), the
+  [repair route](#the-repair-route), and the dashboard's
+  `/api/v1/dashboard/link` and `/dashboard/` are all there is, and any other path
+  is 404.
 - With an ACL file, every request is the reserved `local` principal, as the
   stdio process was ([ACL design §5.4](ACL_DESIGN.md)).
 - It serves the person on its own machine, so it behaves as the stdio server did
@@ -306,7 +307,8 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   `failed`, `not_set_up` and a URL without a mode, with the home directory written `~`
   where the local embedding service is what failed. `backfill` is
   the fill of missing vectors (its `state`, `done`, `total`, `remaining`, `failed` and
-  `last_error`), and `repair_busy` whether a repair is filling them instead.
+  `last_error`), and `repair_busy` whether a repair is running in the answering
+  process: `check_health` with `fix`, over MCP or the [repair route](#the-repair-route).
 - **The labels in `state`**: each label in `by_model` (memories and episodes) and
   in `derived` (blocks and nodes) is judged against the model embedding now:
   `current`, `legacy` (another label still accepted: the one this deployment
@@ -546,6 +548,68 @@ which would otherwise make one tool call for each. The first is
 - **What holds it**: `tests/test_api_v1_batch.py` sends the route to both
   servers as the server builds each.
 
+## The repair route
+
+The local service lets a program on the same machine, such as the desktop app, run
+a repair: `POST /api/v1/repair`. An HTTP server does not have the route (`404`
+where it serves the read API): a repair can discard records, and a caller on
+another machine has the tool, which a host asks the person about.
+
+```json
+{"checks": ["null_embedding", "null_episode_embedding"],
+ "dry_run": false, "continue_backfill": true}
+```
+
+- **It is a tool call**: `check_health` with `fix`, over every agent, through the
+  handler the service holds for that tool, behind the same checks as every other
+  route. The access table (`403`) and a paused session (`repairs_skipped`) hold as
+  they do for the tool, and so does everything a repair leaves alone.
+- **A repair names its checks.** Some repairs shorten or delete records
+  (`check_health`'s description lists them), so a body without `checks`, or with an
+  empty list, repairs nothing and is refused (`400`), where the tool would run every
+  repair. An unknown check, one that only reports, and a key the route does not
+  take are refused too.
+- **`dry_run` writes nothing.** It answers what the checks find, with how many of
+  the rows a repair could fix (`repairable`). Without `checks` it looks at every
+  check that has a repair. A check that could not look is a `check_crashed` finding,
+  as it is for the tool.
+- **The answer** is the tool's, with `ok`, `dry_run` and `backfill_queued`. It comes
+  when the repair has ended, which can take many minutes.
+- **A repair that fails is `502`**, with `ok` false and an `error` that names the
+  checks whose repair failed. The findings in the same answer say why: the check raised
+  (`check_crashed`), or what it tried did not take (`fixed` false, or `rebuilt` false for
+  the coarse index). A row a repair may not touch, and rows it has yet to reach, are
+  findings of a repair that ran (`200`).
+- **Vectors**: for the two checks above, `re_embedded` is how many rows got a vector
+  and `remaining` how many still have none: one run embeds at most
+  `CPERSONA_REEMBED_ROW_CAP` rows of each kind. A check that raised has neither number;
+  `backfill.remaining` in `GET /api/v1/state` has the count. The
+  [background fill](architecture.md#background-task-queue) goes on with the rest, and
+  `backfill_queued` says whether it is on. With `continue_backfill` false the repair does
+  not queue it; a fill that was already on goes on.
+- **One at a time**: while a repair runs, one asked for over MCP included, or a dry
+  run of this route, another request is `429`. `vectors` in `GET /api/v1/state` says
+  that a repair is running (`repair_busy`) and how many vectors are missing
+  (`backfill.remaining`). A repair writes the vectors it computed together, so that
+  number moves when it has them all, not one by one.
+
+What a repair that fails or is cut short leaves:
+
+| What happens | The repair | What tells of it |
+|---|---|---|
+| The caller goes away | runs to its end; the service does not count as idle before that | `repair_busy` until it ends, and a line in the service's log |
+| The service is asked to stop | runs to its end and is answered; other requests get `503` meanwhile | the answer |
+| The service reaches its idle period | the service goes on until the repair has ended | `repair_busy` |
+| The embedding backend fails on the way | writes the vectors it got | `remaining`; the background fill waits for the backend |
+| The repair of one check fails | undoes what that check wrote if it raised; the other checks are repaired | `502` with the findings, and a line in the log |
+| The run raises outside its checks (the store cannot be read, for one) | keeps the steps it had committed and undoes the one it was in; with `continue_backfill` the background fill makes the vectors those had cleared | `502` without findings, and a line in the log |
+| The process ends at once (a crash, a kill) | keeps the steps it had committed and undoes the one it was in | the next service counts what is missing from the store, and fills it |
+
+A repair commits in steps, each whole or not at all: the repairs of rows, then the
+vectors those had cleared, then the coarse index file. So the store is never left
+in the middle of one, and `backfill.remaining` and a dry run count what is left from
+the store itself.
+
 ## The store's tool list
 
 Which tools `tools/list` shows is decided, in order, by the client's own
@@ -613,7 +677,8 @@ the header.
 
 - **Idle stop**: the service stops when nothing has used it for
   `CPERSONA_SERVICE_IDLE_MINUTES` (30 by default; `0` keeps it running). A
-  request in progress is use, and so is a connected client: each relay tells the
+  request in progress is use, and so is a repair until it ends, whoever asked for it,
+  and a connected client: each relay tells the
   service it is still there every five minutes, so a client that is open but quiet
   does not lose the service, and with it a pause it set.
 - **Explicit stop**: `cpersona service stop [STORE or KEY]`; `cpersona service list`

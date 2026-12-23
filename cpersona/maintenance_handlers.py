@@ -123,13 +123,32 @@ async def do_check_health(
     A fix run that fills missing vectors holds the background fill of vectors off
     for as long as it runs (``vector_backfill.repairing``): it embeds the rows it is
     about to fill before it takes the write lock, and the fill would otherwise embed
-    the same rows beside it.
+    the same rows beside it. Any fix run counts as a repair while it runs
+    (``vector_backfill.repair_running``), and whether it answers or raises, the fill goes
+    on with what it left without a vector (:func:`_fill_the_rest`).
     """
+    if not fix:
+        return await _check_health(agent_id, fix, checks, session_key)
     selected = checks or checks_registry.HEALTH_CHECK_NAMES
-    if fix and any(check in selected for check, _ in _NULL_EMBEDDING_TABLES):
-        async with vector_backfill.repairing():
+    with vector_backfill.repair_running():
+        try:
+            if any(check in selected for check, _ in _NULL_EMBEDDING_TABLES):
+                async with vector_backfill.repairing():
+                    return await _check_health(agent_id, fix, checks, session_key)
             return await _check_health(agent_id, fix, checks, session_key)
-    return await _check_health(agent_id, fix, checks, session_key)
+        except Exception:
+            # The step that raised was undone; one before it, committed, may have cleared
+            # vectors. A paused session's run repaired nothing, so it owes no fill.
+            if not session.is_paused_for(resolve_session_key(session_key)[0]):
+                await _fill_the_rest()
+            raise
+
+
+async def _fill_the_rest() -> None:
+    """Leave what a repair left without a vector to the background fill, unless the
+    repair's caller said not to."""
+    if vector_backfill.REPAIR_CONTINUES.get():
+        await vector_backfill.queue_vector_backfill("repair")
 
 
 async def _check_health(agent_id: str, fix: bool, checks: list | None, session_key: str) -> dict:
@@ -495,7 +514,7 @@ async def _check_health(agent_id: str, fix: bool, checks: list | None, session_k
         # stale-queue repair deleted, are the background fill's to finish. Queued only
         # if some row has none; a sweep that exists goes round once more instead.
         # After the stats, which describe the store as the repair left it.
-        await vector_backfill.queue_vector_backfill("repair")
+        await _fill_the_rest()
 
     result = {
         "total_memories": total,
@@ -516,6 +535,64 @@ async def _check_health(agent_id: str, fix: bool, checks: list | None, session_k
             "for a connection that may read every agent; this connection's grants name fewer"
         )
     return result
+
+
+_REPAIR_KEYS = frozenset({"checks", "dry_run", "continue_backfill"})
+
+
+def read_repair(payload) -> tuple[dict | None, str]:
+    """The body of a repair request (``POST /api/v1/repair``) with its defaults filled
+    in, or None and what is wrong with it.
+
+    A repair names its checks. ``check_health`` with ``fix`` and no ``checks`` runs every
+    repair there is, some of which shorten or delete records, so a body that left
+    ``checks`` out, or sent an empty list, would lose data that nobody named. A dry run
+    writes nothing, so without ``checks`` it looks at every check that has a repair.
+    """
+    if not isinstance(payload, dict):
+        return None, "the request body must be a JSON object"
+    strangers = sorted(set(payload) - _REPAIR_KEYS)
+    if strangers:
+        return None, f"the request does not take {', '.join(strangers)}"
+    request = {"checks": None, "dry_run": False, "continue_backfill": True, **payload}
+    for key in ("dry_run", "continue_backfill"):
+        if not isinstance(request[key], bool):
+            return None, f"{key} must be true or false"
+    if request["checks"] is None:
+        if not request["dry_run"]:
+            return None, (
+                "checks must name what to repair, because some repairs shorten or delete records "
+                "(a dry run without checks says what each would repair)"
+            )
+        request["checks"] = [name for name in checks_registry.HEALTH_CHECK_NAMES if checks_registry.is_fix_capable(name)]
+    if not isinstance(request["checks"], list) or not request["checks"]:
+        return None, "checks must be a list of at least one check"
+    for name in request["checks"]:
+        if name not in checks_registry.HEALTH_CHECK_NAMES:
+            return None, f"there is no check {name!r}"
+        if not checks_registry.is_fix_capable(name):
+            return None, f"{name} only reports, and has no repair"
+    return request, ""
+
+
+def failed_repairs(result: dict) -> list[str]:
+    """The checks whose repair failed, from the answer of ``check_health``.
+
+    The run goes on past a repair that fails, and reports it among its findings: a
+    check that raised, whose own writes were undone, as ``check_crashed``; one whose
+    attempt did not take, as a finding with ``fixed`` false, or ``rebuilt`` false for a
+    file it builds. Rows a repair may not touch, or has yet to reach, are findings of a
+    repair that ran. A run that repaired nothing (without ``fix``, or in a paused
+    session) has none that failed, whatever its checks met.
+    """
+    if not result.get("fixed"):
+        return []
+    failed = [
+        issue["check"]
+        for issue in result["issues"]
+        if issue["type"] == "check_crashed" or issue.get("fixed") is False or issue.get("rebuilt") is False
+    ]
+    return list(dict.fromkeys(failed))
 
 
 async def do_deep_check(
