@@ -708,6 +708,51 @@ async def test_a_repair_that_raises_says_so_and_what_it_committed_is_counted_fro
         assert (await _ask(app, {"checks": ["null_embedding"]})).status_code == 200
 
 
+@pytest.mark.asyncio
+async def test_vectors_cleared_before_a_run_raised_are_left_to_the_background_fill(monkeypatch):
+    async def fails(*_):
+        raise OSError("disk full")
+
+    async with _store() as store:
+        ids = await _seed("mem", _texts(3))
+        _install(monkeypatch)
+        app = _local()
+        body = {"checks": ["embedding_dimension"]}
+
+        async def another_width():
+            async with database.transaction() as db:
+                await db.execute("UPDATE memories SET embedding = X'0000803f'")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(maintenance_handlers, "_after_repairs_commit", fails)
+            await another_width()
+            assert (await _ask(app, {**body, "continue_backfill": False})).status_code == 502
+            assert [await _vector("memories", i) for i in ids] == [None] * 3, "the step before was undone"
+            assert await store.sweeps() == []
+            await another_width()
+            assert (await _ask(app, body)).status_code == 502
+            assert store.queued_by == ["repair"]
+        assert (await _vectors(app))["backfill"]["state"] == "queued"
+        await store.drain()
+        assert all([await _vector("memories", i) for i in ids])
+
+
+@pytest.mark.asyncio
+async def test_a_paused_connections_run_that_raises_queues_no_fill(monkeypatch):
+    async def fails(*_):
+        raise OSError("disk full")
+
+    async with _store() as store:
+        await _seed("mem", _texts(1))
+        _install(monkeypatch)
+        monkeypatch.setattr(checks, "axis_distribution", fails)
+        app = _local()
+        assert (await _ask(app, {"checks": ["embedding_dimension"]}, more=_pause())).status_code == 502
+        assert await store.sweeps() == [], "a paused connection had the store written to"
+        assert (await _ask(app, {"checks": ["embedding_dimension"]})).status_code == 502
+        assert store.queued_by == ["repair"]
+
+
 # ---- The rules of the tool hold
 
 

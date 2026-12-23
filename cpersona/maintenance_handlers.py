@@ -124,16 +124,31 @@ async def do_check_health(
     for as long as it runs (``vector_backfill.repairing``): it embeds the rows it is
     about to fill before it takes the write lock, and the fill would otherwise embed
     the same rows beside it. Any fix run counts as a repair while it runs
-    (``vector_backfill.repair_running``).
+    (``vector_backfill.repair_running``), and whether it answers or raises, the fill goes
+    on with what it left without a vector (:func:`_fill_the_rest`).
     """
     if not fix:
         return await _check_health(agent_id, fix, checks, session_key)
     selected = checks or checks_registry.HEALTH_CHECK_NAMES
     with vector_backfill.repair_running():
-        if any(check in selected for check, _ in _NULL_EMBEDDING_TABLES):
-            async with vector_backfill.repairing():
-                return await _check_health(agent_id, fix, checks, session_key)
-        return await _check_health(agent_id, fix, checks, session_key)
+        try:
+            if any(check in selected for check, _ in _NULL_EMBEDDING_TABLES):
+                async with vector_backfill.repairing():
+                    return await _check_health(agent_id, fix, checks, session_key)
+            return await _check_health(agent_id, fix, checks, session_key)
+        except Exception:
+            # The step that raised was undone; one before it, committed, may have cleared
+            # vectors. A paused session's run repaired nothing, so it owes no fill.
+            if not session.is_paused_for(resolve_session_key(session_key)[0]):
+                await _fill_the_rest()
+            raise
+
+
+async def _fill_the_rest() -> None:
+    """Leave what a repair left without a vector to the background fill, unless the
+    repair's caller said not to."""
+    if vector_backfill.REPAIR_CONTINUES.get():
+        await vector_backfill.queue_vector_backfill("repair")
 
 
 async def _check_health(agent_id: str, fix: bool, checks: list | None, session_key: str) -> dict:
@@ -493,13 +508,13 @@ async def _check_health(agent_id: str, fix: bool, checks: list | None, session_k
         issues.append(issue)
         severity_summary[issue["severity"]] += 1
 
-    if fix and vector_backfill.REPAIR_CONTINUES.get():
+    if fix:
         # What a repair left without a vector -- past the per-run cap, cleared by a
         # repair of a vector's width, or behind a sweep's cursor -- and a sweep the
         # stale-queue repair deleted, are the background fill's to finish. Queued only
         # if some row has none; a sweep that exists goes round once more instead.
         # After the stats, which describe the store as the repair left it.
-        await vector_backfill.queue_vector_backfill("repair")
+        await _fill_the_rest()
 
     result = {
         "total_memories": total,

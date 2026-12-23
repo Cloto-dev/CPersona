@@ -602,7 +602,7 @@ What a repair that fails or is cut short leaves:
 | The service reaches its idle period | the service goes on until the repair has ended | `repair_busy` |
 | The embedding backend fails on the way | writes the vectors it got | `remaining`; the background fill waits for the backend |
 | The repair of one check fails | undoes what that check wrote if it raised; the other checks are repaired | `502` with the findings, and a line in the log |
-| The run raises outside its checks (the store cannot be read, for one) | keeps the steps it had committed and undoes the one it was in | `502` without findings, and a line in the log |
+| The run raises outside its checks (the store cannot be read, for one) | keeps the steps it had committed and undoes the one it was in; with `continue_backfill` the background fill makes the vectors those had cleared | `502` without findings, and a line in the log |
 | The process ends at once (a crash, a kill) | keeps the steps it had committed and undoes the one it was in | the next service counts what is missing from the store, and fills it |
 
 A repair commits in steps, each whole or not at all: the repairs of rows, then the
