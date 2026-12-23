@@ -14,7 +14,7 @@ arguments and the environment alone.
   deletes it.
 - ``cpersona doctor`` says how CPersona is connected on this computer: the AI apps'
   entries, their stores and services, and what is wrong with them. It only reads,
-  and shows no token, address or setting value (cpersona/doctor.py).
+  and shows no token or address (cpersona/doctor.py).
 - ``cpersona hook session-start|prompt|compact`` runs the agent plugin's hook for
   that event with this package's Python, for a host that has no other Python to
   run the plugin's script with.

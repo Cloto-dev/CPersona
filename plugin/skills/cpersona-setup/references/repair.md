@@ -14,17 +14,18 @@ the memories are intact, and with a degraded search writes keep succeeding.
 
 Each problem in `problems` says what it means and, in `next`, the step to take.
 Follow `next`, one problem at a time, the ones of level `problem` first; a `notice`
-can be what the user wants. Run its commands through `RUN`. What `next` leaves to
-you:
+can be what the user wants. Run its commands as they stand: they start the release
+that answered. What `next` leaves to you:
 
 | Code | Also keep in mind |
 | --- | --- |
 | `store_settings_differ`, `service_settings_differ` | The names that differ are shown, the values are not. Ask the user which value is meant. Change every entry of the store in one go, then restart and stop the service once ([install.md](install.md#changing-an-entry)) |
-| `store_path_not_fixed` | The app has been saving to another store than the user thinks, and that store can hold memories by now. After the path is written out, offer to bring them over ([moving-memories.md](moving-memories.md#from-another-cpersona-store)); never delete it |
+| `store_path_not_fixed` | The app has been saving to another store than the user thinks, and that store can hold memories by now. It is most likely one in `stores` that no entry uses (`used_by` is empty). After the path is written out, offer to bring them over ([moving-memories.md](moving-memories.md#from-another-cpersona-store)); never delete it |
 | `store_held` | The user stopped CPersona themselves. Do not start it unless they ask |
 | `memories_apart` | Can be on purpose. If not, agree on the memory to keep before an entry changes: see below |
 | `entry_not_understood` | Not known to be CPersona. Ask what it is, and change nothing in it |
-| `old_version_shares_store` | Update that app's entry to the release the others start; do not take the others back |
+| `old_version_shares_store` | Update that app's entry to the release the others start; do not take the others back. `doctor` reports only an entry that names its release. One whose `version` is `null` starts the newest stable one or whatever is installed, which can be older than 2.7: call `check_update` in that app, whose `running` is the version |
+| `service_record_unusable` | The guide it speaks of: [Files](https://cloto-dev.github.io/CPersona/2.7/local-service/#files) |
 | `embedding_not_set_up`, `embedding_url_without_mode`, `embedding_mode_unsupported`, `embedding_off` | Search by meaning: see [When recall is degraded](#when-recall-is-degraded) |
 | `no_entry`, `no_app_found` | Nothing to repair. Ask about a connector or another computer first, then [install.md](install.md) |
 
@@ -54,9 +55,9 @@ One of these four differs between them. Look at them in this order:
 
 ## CPersona's tools are missing or refused
 
-- **The tools are not in the list**: the app has no entry, the entry is off, or
-  CPersona did not start. `doctor` tells the first two. For the third, restart the
-  app and let the user read the error it shows for that server.
+- **The tools are not in the list**: the app has no entry, the entry is off
+  (`"on": false`), or CPersona did not start. `doctor` tells the first two. For the
+  third, restart the app and let the user read the error it shows for that server.
 - **An error says CPersona "is stopped for" a store**: the user stopped it with
   `cpersona service hold` (`store_held` above).
 - **An error says the service "is running with other settings"**: see 2 above. The

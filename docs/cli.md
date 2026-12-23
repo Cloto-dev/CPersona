@@ -26,8 +26,9 @@ the page that describes the command in full.
 
 `cpersona doctor` reads the settings files of the AI apps in your place. Those
 files hold the tokens of every server you use, and an agent that opens one
-brings them into its conversation. The answer holds no token, header, address,
-host name or setting value, in its error messages either. A remote connection is
+brings them into its conversation. The answer holds no token, header, address or
+host name, in its error messages either. Of an entry's settings it gives the names,
+and no value but the path of the store. A remote connection is
 told only as remote, and whether it carries credentials as yes or no. A name or
 a path that could be something else is told as not shown.
 
@@ -41,6 +42,10 @@ it passes over project folders the system would ask your permission for, such as
 those under Documents, and says how many. To have such a project read, run the
 command in its folder. It cannot see everything, connectors added in an account
 for example, and the answer ends with what it could not see.
+
+The `cpersona-setup` skill of the [agent
+plugin](getting-started.md#let-the-agent-do-it-claude-code) starts with this command,
+then asks you what you want and proposes each change.
 
 `--json` prints the same answer as one JSON object. `format` in it is 1; keys
 may be added to that format, but none is renamed.

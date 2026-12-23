@@ -1056,7 +1056,7 @@ def test_embedding_not_set_up(box):
     assert box.codes() == ["embedding_not_set_up"]
     found = box.found("embedding_not_set_up")
     assert len(found["entries"]) == 2 and "the model is absent." in found["says"]
-    assert "embedding install`" in found["next"] and "changed in that app only" in found["next"]
+    assert "embedding install --yes`" in found["next"] and "changed in that app only" in found["next"]
 
 
 def test_no_entry_and_no_app_found(box):

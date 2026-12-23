@@ -22,10 +22,11 @@ import shutil
 import stat
 import subprocess
 import sys
-from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
+
+from cpersona import __version__, ai_apps, doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS = ROOT / "plugin" / "skills"
@@ -99,18 +100,13 @@ def test_the_memory_skill_hands_setup_and_repair_over():
 
 #: `uvx [--with X] cpersona WORD`: the newest stable release, with a word it may not know.
 _UNPINNED = re.compile(r"uvx (?:--with \S+ )?cpersona (?!\.\.\.|…)[a-z]+")
-#: The two sentences that name one in order to warn of it.
-_WARNINGS = ("such as `uvx cpersona service stop KEY`",)
 
 
 def test_no_command_in_the_setup_skill_runs_an_unpinned_cpersona_with_a_word():
     named = []
     for page in sorted(SETUP.rglob("*.md")):
-        text = _flat(page)
-        for warning in _WARNINGS:
-            text = text.replace(warning, "")
         # The release is named by the specifier, which leaves the unpinned form unmatched.
-        named += [f"{page.name}: {m}" for m in _UNPINNED.findall(text)]
+        named += [f"{page.name}: {m}" for m in _UNPINNED.findall(_flat(page))]
     assert named == []
 
 
@@ -122,13 +118,104 @@ def test_doctor_is_run_from_a_release_after_the_last_one_without_it():
     assert "1 means it found a problem; it is not a failed command" in _flat(SETUP / "SKILL.md")
 
 
-@pytest.mark.skipif(find_spec("cpersona.doctor") is None, reason="this tree has no doctor command yet")
+# ---- what the skill says of doctor's answer is what doctor answers
+
+
 def test_the_problem_codes_the_skill_names_are_doctors():
-    source = _read(ROOT / "cpersona" / "doctor.py")
     table = _read(REPAIR).split("## What `doctor` found", 1)[1].split("\n## ", 1)[0]
     codes = {code for row in table.splitlines() if row.startswith("| `") for code in re.findall(r"`([a-z_]+)`", row.split("|")[1])}
     assert len(codes) >= 10, codes
-    assert {code for code in codes if f'"{code}"' not in source} == set()
+    ways = _read(SETUP / "SKILL.md").split("## 2. Choose the way", 1)[1].split("\n## ", 1)[0]
+    codes |= {code for named in re.findall(r"\(`([a-z_`, ]+)`\)", ways) for code in named.split("`, `")} - {"advisory"}
+    assert {"no_entry", "no_app_found"} <= codes
+    assert codes - set(doctor.CODES) == set()
+
+
+def _looked(home: Path, cwd: Path | None = None) -> dict:
+    return doctor.examine(ai_apps.Places(str(home), "linux", str(cwd or home), {}))
+
+
+@pytest.fixture
+def answer(tmp_path, monkeypatch):
+    """What doctor answers about a computer with one entry of each kind the skill names."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path / ".cpersona" / "services"))
+    monkeypatch.setenv("CPERSONA_DASHBOARD_STORES_PATH", str(tmp_path / ".cpersona" / "stores.json"))
+
+    def server(name: str, command: str, *args: str) -> dict:
+        return {"command": command, "args": list(args), "env": {"CPERSONA_DB_PATH": str(tmp_path / name), "OTHER": CANARY}}
+
+    files = {
+        ".claude.json": {
+            "cpersona": server("m.db", "uvx", "cpersona==2.7.0"),
+            "off": server("off.db", "uvx", "cpersona") | {"disabled": True},
+            "maybe": {"command": "docker", "args": ["run", "cpersona"]},
+            "team": {"url": f"https://{CANARY}.example.com/mcp"},
+        },
+        ".cursor/mcp.json": {
+            "cpersona": {"url": f"https://{CANARY}.example.com/mcp"},
+            "plus": server("m.db", str(tmp_path / ai_apps.CPERSONA_PLUS_COMMAND)),
+            "relay": {"command": "python", "args": ["-m", "cpersona.proxy_stdio"], "env": {"CPERSONA_REMOTE_URL": "https://x/mcp"}},
+        },
+    }
+    for name, servers in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    (tmp_path / ".grok").mkdir()
+    told = _looked(tmp_path)
+    assert CANARY not in json.dumps(told)
+    return told
+
+
+def test_the_skill_reads_doctors_answer_as_it_is(answer):
+    apps = {app["id"]: app for app in answer["apps"]}
+    entries = {f"{app}:{entry['name']}": entry for app in apps for entry in apps[app]["entries"]}
+    look = _flat(SETUP / "SKILL.md").split("## 1. Look", 1)[1].split("### When `doctor` cannot run", 1)[0]
+    assert "`connection` is `local`, `relay` (to a remote one) or `remote`" in look
+    told = {name: entry["connection"] for name, entry in entries.items() if entry["sure"]}
+    assert set(told.values()) == {"local", "relay", "remote"} and told["cursor:relay"] == "relay"
+    assert "`\"on\": false` is an entry that is turned off" in look
+    assert [name for name, entry in entries.items() if not entry["on"]] == ["claude-code:off"]
+    assert "One with `\"sure\": false`, whose `connection` is `unknown`" in look
+    assert {name: entry["connection"] for name, entry in entries.items() if not entry["sure"]} == {"claude-code:maybe": "unknown"}
+    assert entries["cursor:plus"]["started_by"] == "cpersona_plus"
+    assert "An app with other apps in `also_starts`" in look
+    assert apps["grok"]["also_starts"] == ["claude-code", "cursor"] and apps["cursor"]["also_starts"] == []
+    assert "`other_remote_servers`" in _flat(SETUP / "SKILL.md") and apps["claude-code"]["other_remote_servers"] == 1
+    assert "(`used_by`, empty when no entry found here does)" in look
+    used = {store["path"]: store["used_by"] for store in answer["stores"]}
+    assert used == {"~/m.db": ["claude-code:user:cpersona", "cursor:user:plus"], "~/off.db": []}
+    assert "`service.refuses`" in _flat(REPAIR) and answer["stores"][0]["service"]["refuses"] == []
+    levels = {problem["level"] for problem in answer["problems"]}
+    assert "`level`" in _flat(REPAIR).replace("level `problem`", "`level`") and levels == {"problem", "notice"}
+    assert all({"code", "says", "next"} <= set(problem) for problem in answer["problems"])
+    assert {"connectors", "other_computers"} <= {row["code"] for row in answer["cannot_see"]}
+
+
+def test_the_skill_says_what_doctor_leaves_out(answer):
+    # The home folder is written ~, which neither an entry nor a quoted path expands.
+    assert "**`doctor` writes the home folder as `~`.** Write it out" in _flat(SETUP / "SKILL.md")
+    claude = answer["apps"][0]
+    assert claude["settings_file"] == "~/.claude.json"
+    # Only CPersona's settings are named, so an entry is not written anew from the names.
+    assert "and not whatever else it holds" in _flat(INSTALL)
+    assert claude["entries"][0]["settings"] == ["CPERSONA_DB_PATH"]
+    # The version to write into an entry is this command's own, not the entry's.
+    assert "X being `cpersona.version` in `doctor`'s answer" in _flat(INSTALL)
+    assert answer["cpersona"]["version"] == __version__
+    assert [entry["version"] for entry in claude["entries"]] == ["2.7.0", None, None]
+    assert "`null` means that it names none" in _flat(INSTALL)
+
+
+def test_the_commands_doctor_names_run_as_they_stand(answer, tmp_path, monkeypatch):
+    assert "starts the release that answered: run it as it stands" in _flat(SETUP / "SKILL.md")
+    assert "Run its commands as they stand: they start the release that answered" in _flat(REPAIR)
+    monkeypatch.setattr("cpersona.update_check.detect_install", lambda *a: {"method": "uvx"})
+    (row,) = [p for p in _looked(tmp_path)["problems"] if p["code"] == "embedding_not_set_up"]
+    # An agent has no terminal to answer at, so the command carries the user's agreement.
+    assert f"`uvx cpersona@{answer['cpersona']['version']} embedding install --yes`" in row["next"]
+    assert "`RUN embedding install --yes`" in _flat(INSTALL)
 
 
 # ---- the commands for a computer without doctor print names only
@@ -273,11 +360,24 @@ def test_a_new_entry_and_a_new_file_are_made_only_when_asked_for(tmp_path):
     assert refused.returncode != 0 and "nothing was changed" in refused.stderr
     assert _written(tmp_path) == []
 
+    # A store's path as doctor writes it would open another, empty store.
+    refused = _change(tmp_path, file, SET="{'CPERSONA_DB_PATH': '~/m.db'}", START="{'command': 'uvx'}")
+    assert refused.returncode != 0 and "without ~: nothing was changed" in refused.stderr
+    assert _written(tmp_path) == []
+
     start = "{'command': 'uvx', 'args': ['cpersona']}"
     assert _change(tmp_path, file, SERVERS="'servers'", START=start).returncode == 0
     assert json.loads(file.read_text(encoding="utf-8")) == {
         "servers": {"cpersona": {"command": "uvx", "args": ["cpersona"], "env": {"CPERSONA_DB_PATH": "/absolute/path/cpersona.db"}}}
     }
+
+
+def test_a_settings_file_may_be_named_as_doctor_writes_it(tmp_path):
+    file = tmp_path / "mcp.json"
+    file.write_text(json.dumps(_settings()), encoding="utf-8")
+    run = _change(tmp_path, file, FILE="'~/mcp.json'")
+    assert run.returncode == 0, run.stderr
+    assert json.loads(file.read_text(encoding="utf-8"))["mcpServers"]["cpersona"]["env"]["CPERSONA_DB_PATH"] == "/absolute/path/cpersona.db"
 
 
 def test_a_file_that_is_not_plain_json_is_left_alone(tmp_path):

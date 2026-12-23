@@ -43,7 +43,8 @@ USAGE = """\
 usage: cpersona doctor [--json]
 
 Says how CPersona is connected on this computer. It only reads: nothing is changed,
-started or stopped, and no token, address or setting value is shown.
+started or stopped, and no token or address is shown. Of an entry's settings it shows
+the names, and where the store is.
 
   --json    print the answer as one JSON object (format 1)
   --help    this text
@@ -464,7 +465,7 @@ class _Examination:
             why = [f"the model is {state}"] if state != "ready" else []
             steps = []
             if state != "ready":
-                steps.append(f"Ask the user to agree to the download (about 0.6 GB), then run `{self.run} embedding install`.")
+                steps.append(f"Ask the user to agree to the download (about 0.6 GB), then run `{self.run} embedding install --yes`.")
             if lacking:
                 why.append(f"the entry in {self.who(lacking)} does not bring the cembedding package")
                 steps.append(
@@ -797,7 +798,7 @@ def as_text(answer: dict) -> str:
             lines += [f"  [{row['code']}] {row['says']}", f"    Next: {row['next']}"]
     lines += ["", "What this cannot see"]
     lines += [f"  - {row['says']}" for row in answer["cannot_see"]]
-    lines += ["", "Nothing was changed, started or stopped. No token, address or setting value is shown."]
+    lines += ["", "Nothing was changed, started or stopped. No token or address is shown, and no setting's value but the path of a store."]
     return "\n".join(lines)
 
 

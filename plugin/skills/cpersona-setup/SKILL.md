@@ -56,8 +56,8 @@ Someone who only wants to move memories, in a session where CPersona's tools
 answer (a `reconstruct` came back), has a confirmed connection: go straight to
 [moving-memories.md](references/moving-memories.md).
 
-Everyone else, run this first. It only reads, and prints no token, address or
-setting value:
+Everyone else, run this first. It only reads, and prints no token and no address;
+of an entry's settings it prints the names, and where the store is:
 
 ```bash
 uvx --from "cpersona>2.7.0b1" cpersona doctor --json
@@ -68,8 +68,9 @@ uvx --from "cpersona>2.7.0b1" cpersona doctor --json
 - **Always name the version.** `uvx cpersona` alone starts the newest stable
   release, and a release up to 2.7.0b1 has no `doctor`: it ignores the word,
   starts a memory server, and leaves a new, empty store in the current folder.
-- Below, `RUN` stands for `uvx --from "cpersona>2.7.0b1" cpersona`. Use it too
-  when `doctor` names a command to run, such as `uvx cpersona service stop KEY`.
+- Below, `RUN` stands for `uvx --from "cpersona>2.7.0b1" cpersona`. A command that
+  `doctor` itself names, such as `uvx cpersona@X service stop KEY`, starts the
+  release that answered: run it as it stands.
 - Run it in a project's folder to have that project's own settings read as well.
 
 Then read, in this order:
@@ -77,12 +78,18 @@ Then read, in this order:
 - `problems`: each has a code, what it means (`says`) and the step to take
   (`next`), the serious ones first;
 - `apps` and their `entries`: how each AI app reaches CPersona. `connection` is
-  `local`, `relay` or `remote`. An entry with `"sure": false` may not be CPersona
-  at all: ask the user what it is, and leave it alone;
+  `local`, `relay` (to a remote one) or `remote`; `"on": false` is an entry that is
+  turned off. One with `"sure": false`, whose `connection` is `unknown`, may not be
+  CPersona at all: ask the user what it is, and leave it alone. An app with other
+  apps in `also_starts` starts their servers too, so it needs no entry of its own
+  where one of them has CPersona;
 - `stores`: the memories on this computer, whether each file is there, and which
-  entries use it;
+  entries use it (`used_by`, empty when no entry found here does);
 - `cannot_see`: what `doctor` could not look at. Account connectors and other
   computers are always in it, so "nothing found" is not "not in use".
+
+**`doctor` writes the home folder as `~`.** Write it out wherever you use one of its
+paths: CPersona does not expand `~` in an entry, nor does a shell inside quotes.
 
 Tell the user what you found in a few plain sentences: which apps are connected,
 where the memories are kept, and what is wrong.
@@ -167,8 +174,8 @@ Show, before anything runs:
 3. **Give every entry of one store the same settings.** One CPersona service
    answers all of them, and it refuses an app whose settings differ.
 4. **Restart** the apps whose entries changed. When a store that was in use got
-   other settings, run `RUN service stop KEY` once, with the key `doctor` shows
-   for it: the running service keeps the settings it was started with.
+   other settings, run `RUN service stop KEY` once, with the store's `key` from
+   `doctor`: the running service keeps the settings it was started with.
 
 If a step fails, undo that entry before you try another way. Undo the entry
 rather than putting the whole copy back: the app has written to its file since.

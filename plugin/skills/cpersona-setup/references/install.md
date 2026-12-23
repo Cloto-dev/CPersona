@@ -30,10 +30,11 @@ From source (development): `git clone https://github.com/Cloto-dev/cpersona.git`
 the newest stable release. The service that several apps share came with 2.7, and
 the embedding service CPersona runs itself and `cpersona doctor` came after
 2.7.0b1. Where the newest stable release is older, either name a later one in the
-entry (`cpersona==X` in place of `cpersona`, X being the `version` that `doctor`
-gives), which the user has to agree to while it is a pre-release, or use the stable
-one with an embedding server the user runs. Use the same release in every entry of
-one store.
+entry (`cpersona==X` in place of `cpersona`, X being `cpersona.version` in
+`doctor`'s answer), which the user has to agree to while it is a pre-release, or use
+the stable one with an embedding server the user runs. Use the same release in every
+entry of one store. An entry's own `version` in the answer is the one it names; `null`
+means that it names none.
 
 ## 2. Install the embedding server
 
@@ -104,8 +105,9 @@ your own home directory). Write it out in full: `~` and `$HOME` are not
 expanded, because the client starts the server without a shell, and the
 server would create a literal `~` directory under whatever directory the
 client was started in. **Where a store is already in use, its path is the one to
-write** (`stores` in `doctor`'s answer): another path starts a second, empty
-memory. Where a new one is made, keep it out of folders a cloud service syncs.
+write** (`path` in `stores` of `doctor`'s answer, its `~` written out): another path
+starts a second, empty memory. Where a new one is made, keep it out of folders a
+cloud service syncs.
 
 **Claude Code**, where CPersona runs the embedding server:
 
@@ -203,9 +205,10 @@ What to keep in mind while connecting to one:
   ([moving-memories.md](moving-memories.md#from-another-cpersona-store)), or keep
   both knowingly. Do not add a remote entry beside a local one in the same app
   without that: the agent then sees each tool twice and saves to either.
-- **`doctor` cannot see behind it.** Whether it answers, its version and its search
-  by meaning are told by `check_health` in the app that is connected to it, and it
-  is updated and repaired where it runs.
+- **`doctor` cannot see behind it.** Whether it answers, and whether its search by
+  meaning works, is told by a second `recall` in the app that is connected to it (an
+  `advisory` says what is wrong), and its version by `check_update` there (`running`).
+  It is updated and repaired where it runs.
 
 ## Changing an entry
 
@@ -218,9 +221,11 @@ there already:
 - `codex mcp add` replaces the whole entry without asking. A setting you do not
   repeat, a token included, is gone.
 
-So use them for a new entry, and for an old one only when `doctor` lists no setting
-whose value you do not have. They keep no copy of the settings file, so make one
-first (`settings_file` in `doctor`'s answer names it):
+So use them for a new entry. For an old one use the script below, unless the user
+tells you everything that is in it: `doctor` names the `CPERSONA_*` and `EMBEDDING_*`
+settings of an entry, and not whatever else it holds. The two commands keep no copy
+of the settings file, so make one first (`settings_file` in `doctor`'s answer names
+it; write its `~` out, as the quotes keep it from being expanded):
 
 ```bash
 (umask 077; cp "FILE" "FILE.before-cpersona-$(date +%Y%m%d-%H%M%S)")
@@ -243,7 +248,9 @@ START = None  # {"command": "uvx", "args": [...]} for a new entry or another way
 
 import json, os, time
 
-path = os.path.realpath(FILE)
+if SET.get("CPERSONA_DB_PATH", "").startswith("~"):
+    raise SystemExit("Write the store's whole path, without ~: nothing was changed.")
+path = os.path.realpath(os.path.expanduser(FILE))
 raw = open(path, "rb").read() if os.path.exists(path) else b"{}"
 try:
     data = json.loads(raw.decode("utf-8-sig"))
