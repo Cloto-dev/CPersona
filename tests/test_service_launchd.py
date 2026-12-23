@@ -324,10 +324,11 @@ def test_a_launcher_that_took_over_at_the_last_moment_is_the_service(launchctl, 
 def test_a_starter_that_gives_up_has_removed_the_input(folder):
     # Not only seen that it is there: a launcher that comes up just then would go on too.
     (folder / launchd.INPUT).touch()
-    (folder / "4242.pid").touch()  # one that has come up, and not taken it yet
     assert launchd._taker(str(folder)) is None
-    assert not (folder / launchd.INPUT).exists()
-    # Gone, and not by this starter: the launcher that left its number has it.
+    assert os.listdir(folder) == []
+    # Gone, and nobody has it: the folder was emptied by someone else.
+    assert launchd._taker(str(folder)) is None
+    (folder / "4242.pid").touch()
     assert launchd._taker(str(folder)) == 4242
 
 
@@ -353,7 +354,22 @@ def test_a_launcher_whose_input_is_taken_back_as_it_reads_it_does_nothing(tmp_pa
         launcher.kill()
         launcher.wait()
     assert lines(folder) == [], "the launcher went on without its input"
-    assert not handed.exists(), "the launcher left its files"
+    assert not handed.exists() or os.listdir(handed) == [], "the launcher left its files"
+
+
+def test_a_launcher_whose_starter_is_gone_leaves_no_setting(tmp_path, folder):
+    handed = tmp_path / "handed"
+    handed.mkdir()
+    log = folder / "k.log"
+    log.touch()
+    files = resource.getrlimit(resource.RLIMIT_NOFILE)
+    told = {"argv": [sys.executable, "-c", "import os; print(os.environ['CPERSONA_A'])"], "env": {"CPERSONA_A": MARKER}}
+    told |= {"cwd": str(folder), "log": str(log), "umask": 0o022, "files": files}
+    (handed / launchd.INPUT).write_text(json.dumps(told))
+    launcher = subprocess.Popen([sys.executable, "-I", "-S", launchd.__file__, str(handed)])
+    assert launcher.wait(15) == 0
+    assert lines(folder) == [MARKER], "it did not become the service"
+    assert [(path.name, path.read_bytes()) for path in handed.iterdir()] == [(f"{launcher.pid}.pid", b"")]
 
 
 def test_a_start_that_is_broken_off_leaves_neither_a_service_nor_files(launchctl, folder, monkeypatch):

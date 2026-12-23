@@ -737,12 +737,12 @@ the design was fixed.
   `~/Library/LaunchAgents`, and nothing starts at login.
     - What a job is given can be read with `launchctl print`, and some settings are
       secrets. So the job is a small launcher that reads the command and the
-      environment from an owner-only file in the service directory, removes the file,
-      and becomes the service.
+      environment from an owner-only file in the service directory, which is removed at
+      once, and becomes the service.
     - It is started directly, in a new session, where launchd cannot start it: nobody is
       logged in on the screen (over ssh), a sandbox does not allow it, or the launcher
-      does not come up within 10 seconds. The launcher and the client that waits for it
-      can each remove the file, only one of them succeeds, and that one goes on, so
+      does not come up within 10 seconds. The launcher takes the file by renaming it and
+      a client that gives up removes it; only one of the two can, and that one goes on, so
       two services never come of it.
     - It is also started directly where it may need a permission the person gave to the
       app, because a job of launchd's does not have it: a path in the settings, the

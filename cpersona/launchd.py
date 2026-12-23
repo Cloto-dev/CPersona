@@ -22,10 +22,10 @@ environment and the rest from a file (:data:`INPUT`), and becomes the service wi
 Which of the two goes on
 ------------------------
 The starter gives up on a launcher that does not come up in time, and starts the service
-itself. Two services must not come of it, so whichever of the two removes the input goes
-on, and the system lets only one remove it: a launcher that comes up later finds nothing
-and ends. The launcher leaves its process id in the name of an empty file before it
-removes the input, so a starter that finds the input gone knows who has it.
+itself. Two services must not come of it, so whichever of the two takes the input goes
+on, and the system lets only one: the launcher renames it to its own process id, which
+also tells the starter who has it, and a starter that gives up removes it. A launcher
+that comes up later finds nothing and ends.
 
 Only the standard library is imported at the top: the launcher runs without the package
 on its path.
@@ -287,9 +287,10 @@ def _become(folder: str) -> None:
     """Become the process that :func:`start` wrote down in ``folder``; return when the
     starter has taken it back.
 
-    Everything that can fail comes before the input is removed. The starter then finds
+    Everything that can fail comes before the input is taken. The starter then finds
     this launcher ended and the input still there, and starts the process itself.
     """
+    import fcntl
     import resource
 
     given = os.path.join(folder, INPUT)
@@ -303,21 +304,20 @@ def _become(folder: str) -> None:
         os.umask(told["umask"])
         with contextlib.suppress(OSError, ValueError):
             resource.setrlimit(resource.RLIMIT_NOFILE, told["files"])
-        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-        log = os.open(told["log"], os.O_WRONLY | os.O_APPEND)
-        os.dup2(log, 1)
-        os.dup2(log, 2)
-        os.close(os.open(taken, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        os.unlink(given)
+        # The starter has made the log; nothing is created here.
+        with open(os.devnull) as nothing, open(told["log"], "r+b") as log:
+            fcntl.fcntl(log, fcntl.F_SETFL, fcntl.fcntl(log, fcntl.F_GETFL) | os.O_APPEND)
+            os.dup2(nothing.fileno(), 0)
+            os.dup2(log.fileno(), 1)
+            os.dup2(log.fileno(), 2)
+        os.rename(given, taken)
     except FileNotFoundError:
-        # Taken back, and the folder may be gone with it; or the service's own folder is,
-        # which the starter then finds out itself. What was made here is removed here, for
-        # a starter that had already listed what it removes.
-        with contextlib.suppress(OSError):
-            os.unlink(taken)
-        with contextlib.suppress(OSError):
-            os.rmdir(folder)
+        # Taken back; or the service's own folder is gone, which the starter finds out.
         return
+    # The starter removes it as soon as it has read the name. If the starter is gone,
+    # only the name is left.
+    with contextlib.suppress(OSError):
+        os.truncate(taken, 0)
     os.execve(told["argv"][0], told["argv"], told["env"])
 
 
