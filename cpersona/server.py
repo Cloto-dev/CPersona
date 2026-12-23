@@ -122,6 +122,7 @@ from cpersona.maintenance_handlers import (
     do_check_update,
     do_deep_check,
     do_get_session_findings,
+    read_repair,
 )
 from cpersona.memory_handlers import (
     _key_field_too_long,
@@ -3878,6 +3879,53 @@ async def _batch_writes(payload) -> tuple[int, dict]:
     return status, answer
 
 
+#: The repair route's run: a repair or a dry run of one, one at a time.
+_repairing = dashboard_api.OneRun()
+
+
+async def _repair_route(payload) -> tuple[int, dict]:
+    """The versioned API's repair route (``POST /api/v1/repair``, the local service only)."""
+    request, wrong = read_repair(payload)
+    if request is None:
+        return 400, error_response(f"{wrong}; nothing was run")
+    if _repairing.busy() or vector_backfill.repair_busy():
+        # A repair that a client asked for with the tool counts too: it holds what this one needs.
+        return 429, error_response("A repair or a dry run of one is running; ask again when it has finished.")
+    return await _repairing.run(_repair(**request))
+
+
+async def _repair(checks: list[str], dry_run: bool, continue_backfill: bool) -> tuple[int, dict]:
+    """One run of the repair route: ``check_health`` by its own handler, so its caller's
+    grants, a paused session and every rule of a repair hold as for a call of the tool.
+
+    check_health commits a repair in steps (the repairs of rows together, then the
+    vectors those cleared, then a file it builds), each whole or not at all. The run
+    is not its caller's request, so a caller that goes away ends neither it nor its count
+    in ``vectors.repair_busy``; a service asked to stop finishes the requests it is
+    running first, this one among them. So a run ends in one of two ways, and the log
+    has a line for either: check_health answers, with what an embedding backend that failed on
+    the way left without a vector in ``remaining``; or it raises, and the steps it had
+    committed stay. After a process that ended at once (a crash, a kill) they stay too.
+    In every case ``vectors.backfill.remaining`` in the state, and a dry run, count what is
+    left from the store.
+    """
+    vector_backfill.REPAIR_CONTINUES.set(continue_backfill)  # for this run's own context
+    named = f"{'dry run of ' if dry_run else ''}{', '.join(checks)}"
+    try:
+        result = await _tool_call("check_health", {"checks": checks, "fix": not dry_run})
+        if result.get("ok") is False:
+            logger.info("repair route: %s was refused: %s", named, result.get("error"))
+            return 403, result
+        filling = (await vector_backfill.state())["backfill"]["state"]
+    except Exception as e:  # noqa: BLE001 - answered, and logged for a caller that has gone
+        logger.warning("repair route: %s did not finish: %r", named, e)
+        # The exception's text may name the store's path; only its owner is told it.
+        said = f": {e}" if acl.active_config() is None else "."
+        return 502, error_response(f"The repair did not finish{said}")
+    logger.info("repair route: %s: status %s, %d findings", named, result["status"], len(result["issues"]))
+    return 200, {"ok": True, "dry_run": dry_run, **result, "backfill_queued": filling not in ("idle", "disabled")}
+
+
 _OP_PROPERTY = {"type": "string", "description": "The operation to run, by name."}
 _ARGS_PROPERTY = {"type": "object", "description": "The operation's own arguments."}
 
@@ -5259,6 +5307,8 @@ def _build_local_service_app(
         # Only here. An HTTP server mounts the same app without it, so a write
         # route on a public address waits for the review of how callers sign in.
         writes=_batch_writes,
+        # Not on an HTTP server at all: a repair can discard records, and a remote caller has the tool.
+        repair=_repair_route,
         recall=_ranked_recall,
         vectors=_vectors,
     )

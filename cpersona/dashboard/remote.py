@@ -405,7 +405,7 @@ def make_app(
     if door is not None:
         signing_in = None
     name = api.store_name(db_path)  # bug-861: cut at either separator
-    checking = api.OneCheck()  # bug-1032: one health check at a time
+    checking = api.OneRun()  # bug-1032: one health check at a time
     static = web.static_files(installable=door is None)
 
     async def app(scope, receive, send):
@@ -511,7 +511,7 @@ def make_app(
             if checking.busy():
                 return await as_json(send, 429, {"error": "A health check is running; ask again when it has finished."}, renew)
             try:
-                out = await checking.run(health)
+                out = await checking.run(api.checked(health))
             except Exception as e:  # noqa: BLE001 - reported to the page, not raised
                 # bug-1032: the text may name the store's path; it goes to the server's log.
                 logger.warning("the dashboard's health check did not finish: %s", e)

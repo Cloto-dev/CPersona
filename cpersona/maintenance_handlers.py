@@ -522,6 +522,44 @@ async def _check_health(agent_id: str, fix: bool, checks: list | None, session_k
     return result
 
 
+_REPAIR_KEYS = frozenset({"checks", "dry_run", "continue_backfill"})
+
+
+def read_repair(payload) -> tuple[dict | None, str]:
+    """The body of a repair request (``POST /api/v1/repair``) with its defaults filled
+    in, or None and what is wrong with it.
+
+    A repair names its checks. ``check_health`` with ``fix`` and no ``checks`` runs every
+    repair there is, some of which shorten or delete records, so a body that left
+    ``checks`` out, or sent an empty list, would lose data that nobody named. A dry run
+    writes nothing, so without ``checks`` it looks at every check that has a repair.
+    """
+    if not isinstance(payload, dict):
+        return None, "the request body must be a JSON object"
+    strangers = sorted(set(payload) - _REPAIR_KEYS)
+    if strangers:
+        return None, f"the request does not take {', '.join(strangers)}"
+    request = {"checks": None, "dry_run": False, "continue_backfill": True, **payload}
+    for key in ("dry_run", "continue_backfill"):
+        if not isinstance(request[key], bool):
+            return None, f"{key} must be true or false"
+    if request["checks"] is None:
+        if not request["dry_run"]:
+            return None, (
+                "checks must name what to repair, because some repairs shorten or delete records "
+                "(a dry run without checks says what each would repair)"
+            )
+        request["checks"] = [name for name in checks_registry.HEALTH_CHECK_NAMES if checks_registry.is_fix_capable(name)]
+    if not isinstance(request["checks"], list) or not request["checks"]:
+        return None, "checks must be a list of at least one check"
+    for name in request["checks"]:
+        if name not in checks_registry.HEALTH_CHECK_NAMES:
+            return None, f"there is no check {name!r}"
+        if not checks_registry.is_fix_capable(name):
+            return None, f"{name} only reports, and has no repair"
+    return request, ""
+
+
 async def do_deep_check(
     agent_id: str, fix: bool = False, checks: list | None = None, session_key: str = ""
 ) -> dict:
