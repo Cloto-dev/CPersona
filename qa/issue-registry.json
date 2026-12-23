@@ -16411,6 +16411,22 @@
       "note": "Four runs, each on an unrelated change. Three have a report written 90 seconds into the hang, which names the close() and a reader whose thread had ended by then; whether it had ended when the close() was asked, the logs do not say. Slowing the startup calibration's read by 4 to 300 ms reproduced the hang in every run, with the worker still running the read when the close() was asked.",
       "fix_note": "The two shutdown tests' stand-ins for close_db() close the store too, while their loop runs. The helper stops the reader's worker and waits for the thread, which is over whether or not the worker can answer. test_dropping_a_reader_a_closed_loop_left_returns requires it to return for each reader, with a worker that has ended and with one still running a call.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1084",
+      "summary": "(MEDIUM) On macOS the local service and the local embedding service ended with the app whose client had started them. Quitting a desktop app from the Dock ended both a few seconds later, while other clients used them. macOS keeps the processes an app starts in the app's coalition whatever their session, and ends what is left of the coalition once the app has quit.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-24T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/service.py",
+      "pattern": "child = _through_launchd\\(argv, cwd, env, log\\) if MACOS else None",
+      "expected": "present",
+      "status": "fixed",
+      "category": "macos-process-start",
+      "fix_sketch": "Let launchd start the service, as a job that lasts as long as the process and has a coalition of its own.",
+      "note": "Measured on macOS 27.0.1 from the unified log and the coalition ids of the running processes. The next request starts the service again, so no record is lost, but a request that was running fails, and what the service held in memory is gone: a client's no-persist pause ends without the person asking for it. Linux and Windows are not affected.",
+      "fix_note": "service.launch() hands the process to launchd through a launcher (cpersona/launchd.py) and starts it directly where launchd cannot, or where the service may need a permission the person gave to the app; such a service still ends with the app. Reverting the fix fails tests/test_service_launchd.py::test_launchd_gives_the_service_a_coalition_of_its_own on macOS and tests/test_service_launchd.py::test_launchd_is_given_a_job_that_lasts_as_long_as_the_process everywhere.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }

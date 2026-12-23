@@ -186,6 +186,10 @@ HEARTBEAT_SECS = 300.0
 #: A log larger than this is started afresh when a service starts.
 LOG_MAX_BYTES = 5 * 1024 * 1024
 
+#: Whether the service is started through launchd, as the apps of macOS take what they
+#: started with them (cpersona/launchd.py).
+MACOS = sys.platform == "darwin"
+
 # Windows: start the service detached, in a group of its own and outside the job
 # the client runs in (cpersona/detach.py, which also covers a job that does not let
 # a process leave). Breaking away from the job alone was not enough: a client that
@@ -916,6 +920,8 @@ class _Child:
     # POSIX: the process itself. Windows starts it through a launcher that exits
     # at once, so there is only the number.
     proc: subprocess.Popen | None = None
+    # macOS: the job of launchd's that the process is, unless it was started directly.
+    job: str | None = None
 
     def alive(self) -> bool:
         if self.proc is not None:
@@ -923,6 +929,7 @@ class _Child:
             # zombie until it is reaped, and os.kill(pid, 0) succeeds on a zombie,
             # so a service that failed to start looked alive until the deadline.
             return self.proc.poll() is None
+        # A process that launchd started is reaped by launchd, so it is no zombie.
         return _alive(self.pid)
 
     def end(self) -> None:
@@ -938,6 +945,10 @@ class _Child:
                     self.proc.kill()
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     self.proc.wait(5)
+        elif self.job is not None:
+            from cpersona import launchd
+
+            launchd.end(self.job)
         elif _alive(self.pid):
             with contextlib.suppress(OSError):
                 os.kill(self.pid, signal.SIGTERM)  # TerminateProcess on Windows
@@ -964,13 +975,17 @@ def launch(argv: list[str], cwd: str, env: dict[str, str], log: str) -> _Child:
     client, its output added to the file ``log`` (an absolute path).
 
     For a process that outlives the one that starts it: this store's service, and the
-    local embedding service (cpersona/embedding_service.py)."""
+    local embedding service (cpersona/embedding_service.py). On macOS it is handed to
+    launchd (:func:`_through_launchd`), and started from here where it cannot be."""
     with contextlib.suppress(OSError):
         if os.path.getsize(log) > LOG_MAX_BYTES:
             os.remove(log)
     out = fileperms.open_private(log, "a", encoding="utf-8")
     try:
         if os.name != "nt":
+            child = _through_launchd(argv, cwd, env, log) if MACOS else None
+            if child is not None:
+                return child
             proc = subprocess.Popen(
                 argv,
                 cwd=cwd,
@@ -1025,6 +1040,27 @@ def launch(argv: list[str], cwd: str, env: dict[str, str], log: str) -> _Child:
             raise ServiceError(f"the service launcher failed: {done.stderr.strip()[-300:]}") from None
     finally:
         out.close()
+
+
+def _through_launchd(argv: list[str], cwd: str, env: dict[str, str], log: str) -> _Child | None:
+    """:func:`launch` by way of launchd, or None, with why in the log, when the process
+    has to be started directly: nothing here keeps a client from its service."""
+    from cpersona import launchd  # not loaded by a relay that starts nothing
+
+    why, level = launchd.why_not(cwd, env, log), logging.INFO
+    if why is None:
+        try:
+            pid, job = launchd.start(argv, cwd, env, log)
+            return _Child(pid, job=job)
+        except launchd.NotStarted as e:
+            why, level = str(e), logging.WARNING
+    logger.log(
+        level,
+        "starting the service directly and not through launchd (%s); if this was started by an app, macOS ends the "
+        "service a few seconds after the person quits that app, and the next use starts it again",
+        why,
+    )
+    return None
 
 
 def _alive(pid: int) -> bool:

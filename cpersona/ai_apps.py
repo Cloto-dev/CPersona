@@ -663,14 +663,17 @@ def is_up_to(entry: Entry, version: str) -> bool:
     return entry.version is not None and not service._older(version, entry.version)
 
 
+#: The settings that name an embedding server, for the modes `http` and `api`.
+EMBEDDING_URLS = ("CPERSONA_EMBEDDING_URL", "EMBEDDING_HTTP_URL", "CPERSONA_EMBEDDING_API_URL", "EMBEDDING_API_URL")
+
+
 def embedding(entry: Entry) -> str:
     """Which embedding a local entry asks for, in this module's own words, read in the
     order cpersona/config.py reads the settings: the CPERSONA_ name before the
     EMBEDDING_ one, and an empty value as unset."""
     from cpersona import config
 
-    names = {"mode": ("CPERSONA_EMBEDDING_MODE", "EMBEDDING_MODE")}
-    names["url"] = ("CPERSONA_EMBEDDING_URL", "EMBEDDING_HTTP_URL", "CPERSONA_EMBEDDING_API_URL", "EMBEDDING_API_URL")
+    names = {"mode": ("CPERSONA_EMBEDDING_MODE", "EMBEDDING_MODE"), "url": EMBEDDING_URLS}
     mode = next((entry.env[name] for name in names["mode"] if entry.env.get(name)), "")
     unread = entry.more_settings or any(name in entry.names and name not in entry.env for name in (*names["mode"], *names["url"]))
     if "${" in mode or (not mode and unread):

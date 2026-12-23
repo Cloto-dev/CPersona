@@ -20,7 +20,16 @@ and the rules it keeps, are in the [design record](LOCAL_SERVICE_DESIGN.md).
    it over loopback HTTP. If none runs, it starts one in the background and then
    relays.
 3. The service keeps running when the client that started it exits, so closing
-   one editor does not stop the memory of another.
+   one editor does not stop the memory of another. On macOS this needs launchd to
+   start it (from 2.7.0b2): macOS ends what an app started when you quit the app.
+
+On a Mac, CPersona starts the service without launchd in some cases: nobody is logged in
+on the screen; the store, a file named in the settings or CPersona itself is in a folder
+macOS asks you about (Desktop, Documents, Downloads, iCloud Drive) or on another
+volume; or the settings name an embedding server on another computer. The permissions
+you gave the app would not count for a service that launchd starts. Such a service ends
+a few seconds after you quit the app that started it, and the next request of any client
+starts it again. The client's log says when a service was started this way, and why.
 
 A client whose store is not named by a path gets a service of its own instead,
 started for that client alone (from 2.7.0b1; until then such a client was served
