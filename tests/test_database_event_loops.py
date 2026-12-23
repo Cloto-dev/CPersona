@@ -224,6 +224,17 @@ def test_a_writer_a_closed_loop_abandoned_is_not_committed_by_the_next(tmp_path,
         asyncio.run(database.close_db())
 
 
+def _end_its_worker(conn) -> None:
+    """End ``conn``'s worker the way a closed loop does: a call whose answer cannot be
+    delivered (as tests/test_2618a2_bug923.py does for the readers)."""
+    loop = asyncio.new_event_loop()
+    future = loop.create_future()
+    loop.close()
+    conn._tx.put_nowait((future, lambda: 1))
+    conn._thread.join(timeout=5)
+    assert not conn._thread.is_alive(), "the worker did not end; the test cannot stand for the defect"
+
+
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the worker ends on purpose
 def test_a_write_connection_whose_worker_ended_is_an_error_not_a_hang(tmp_path, monkeypatch):
     async def open_on_its_own_file():
@@ -233,14 +244,7 @@ def test_a_write_connection_whose_worker_ended_is_an_error_not_a_hang(tmp_path, 
 
     db = asyncio.run(open_on_its_own_file())
     try:
-        # End the worker the way a closed loop does: a call whose answer cannot
-        # be delivered (as tests/test_2618a2_bug923.py does for the readers).
-        loop = asyncio.new_event_loop()
-        future = loop.create_future()
-        loop.close()
-        db._tx.put_nowait((future, lambda: 1))
-        db._thread.join(timeout=5)
-        assert not db._thread.is_alive(), "the worker did not end; the test cannot stand for the defect"
+        _end_its_worker(db)
 
         for _ in range(2):  # and again: the dead writer is kept, never replaced by a second one
             with pytest.raises(RuntimeError, match="write connection stopped answering"):
@@ -349,33 +353,58 @@ _READERS = {
 }
 
 
+async def _drop_the_reader(getter: str) -> None:
+    cached, owner = _READERS[getter]
+    conn = getattr(database, cached)
+    # A reader an earlier test left behind may have lost its worker with that test's
+    # loop, and its close() would then wait for ever.
+    if conn is not None and conn is not database._db and database._serving(conn):
+        await conn.close()
+    setattr(database, cached, None)
+    setattr(database, owner, None)
+
+
 @pytest.mark.parametrize("getter", sorted(_READERS))
 def test_opening_a_reader_on_one_loop_after_another_works(getter):
     get = getattr(database, getter)
-    cached, owner = _READERS[getter]
 
     async def two_openers():
         return await asyncio.gather(get(), get())
 
-    async def drop_the_reader():
-        conn = getattr(database, cached)
-        if conn is not None and conn is not database._db:
-            await conn.close()
-        setattr(database, cached, None)
-        setattr(database, owner, None)
-
-    asyncio.run(drop_the_reader())
+    asyncio.run(_drop_the_reader(getter))
     first = asyncio.run(two_openers())  # the second opener waits on the read lock
     if first[0] is database._db:
         pytest.skip("an in-memory database reads on the write connection")
-    asyncio.run(drop_the_reader())
+    asyncio.run(_drop_the_reader(getter))
     try:
         # Without the read paths following the loop, this raised "is bound to a
         # different event loop" on the second opener's wait.
         second = asyncio.run(two_openers())
         assert second[0] is second[1]
     finally:
-        asyncio.run(drop_the_reader())
+        asyncio.run(_drop_the_reader(getter))
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the worker ends on purpose
+@pytest.mark.parametrize("getter", sorted(_READERS))
+def test_dropping_a_reader_whose_worker_ended_returns(getter):
+    cached, owner = _READERS[getter]
+    asyncio.run(_drop_the_reader(getter))
+    reader = asyncio.run(getattr(database, getter)())
+    if reader is database._db:
+        pytest.skip("an in-memory database reads on the write connection")
+    _end_its_worker(reader)
+    # On a thread, and not under wait_for(): a close() that is cancelled waits for its
+    # worker a second time, so the time limit would hang with it.
+    dropping = threading.Thread(target=lambda: asyncio.run(_drop_the_reader(getter)), daemon=True)
+    dropping.start()
+    dropping.join(timeout=5)
+    try:
+        assert not dropping.is_alive(), "closing a reader whose worker has ended did not return"
+        assert getattr(database, cached) is None and getattr(database, owner) is None
+    finally:
+        setattr(database, cached, None)
+        setattr(database, owner, None)
 
 
 def test_opening_the_write_connection_on_one_loop_after_another_works(tmp_path, monkeypatch):
