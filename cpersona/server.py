@@ -122,6 +122,7 @@ from cpersona.maintenance_handlers import (
     do_check_update,
     do_deep_check,
     do_get_session_findings,
+    failed_repairs,
     read_repair,
 )
 from cpersona.memory_handlers import (
@@ -3902,12 +3903,15 @@ async def _repair(checks: list[str], dry_run: bool, continue_backfill: bool) -> 
     vectors those cleared, then a file it builds), each whole or not at all. The run
     is not its caller's request, so a caller that goes away ends neither it nor its count
     in ``vectors.repair_busy``; a service asked to stop finishes the requests it is
-    running first, this one among them. So a run ends in one of two ways, and the log
-    has a line for either: check_health answers, with what an embedding backend that failed on
-    the way left without a vector in ``remaining``; or it raises, and the steps it had
-    committed stay. After a process that ended at once (a crash, a kill) they stay too.
-    In every case ``vectors.backfill.remaining`` in the state, and a dry run, count what is
-    left from the store.
+    running first, this one among them. So a run ends in one of three ways, and the log
+    has a line for each. Every repair ran: what an embedding backend that failed on the
+    way left without a vector is in ``remaining``. Some repair failed
+    (``failed_repairs``): what the others wrote is committed, and the answer is a
+    failure that names it beside the findings. Or check_health raised outside its checks:
+    the steps it had committed stay, and there are no findings to give. They stay too after
+    a process that ended at once (a crash, a kill). In every case
+    ``vectors.backfill.remaining`` in the state, and a dry run, count what is left from the
+    store.
     """
     vector_backfill.REPAIR_CONTINUES.set(continue_backfill)  # for this run's own context
     named = f"{'dry run of ' if dry_run else ''}{', '.join(checks)}"
@@ -3922,8 +3926,13 @@ async def _repair(checks: list[str], dry_run: bool, continue_backfill: bool) -> 
         # The exception's text may name the store's path; only its owner is told it.
         said = f": {e}" if acl.active_config() is None else "."
         return 502, error_response(f"The repair did not finish{said}")
+    answer = {"ok": True, "dry_run": dry_run, **result, "backfill_queued": filling not in ("idle", "disabled")}
+    failed = ", ".join(failed_repairs(result))
+    if failed:
+        logger.warning("repair route: %s: the repair of %s failed", named, failed)
+        return 502, {**answer, **error_response(f"The repair of {failed} failed.")}
     logger.info("repair route: %s: status %s, %d findings", named, result["status"], len(result["issues"]))
-    return 200, {"ok": True, "dry_run": dry_run, **result, "backfill_queued": filling not in ("idle", "disabled")}
+    return 200, answer
 
 
 _OP_PROPERTY = {"type": "string", "description": "The operation to run, by name."}

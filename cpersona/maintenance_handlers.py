@@ -560,6 +560,26 @@ def read_repair(payload) -> tuple[dict | None, str]:
     return request, ""
 
 
+def failed_repairs(result: dict) -> list[str]:
+    """The checks whose repair failed, from the answer of ``check_health``.
+
+    The run goes on past a repair that fails, and reports it among its findings: a
+    check that raised, whose own writes were undone, as ``check_crashed``; one whose
+    attempt did not take, as a finding with ``fixed`` false, or ``rebuilt`` false for a
+    file it builds. Rows a repair may not touch, or has yet to reach, are findings of a
+    repair that ran. A run that repaired nothing (without ``fix``, or in a paused
+    session) has none that failed, whatever its checks met.
+    """
+    if not result.get("fixed"):
+        return []
+    failed = [
+        issue["check"]
+        for issue in result["issues"]
+        if issue["type"] == "check_crashed" or issue.get("fixed") is False or issue.get("rebuilt") is False
+    ]
+    return list(dict.fromkeys(failed))
+
+
 async def do_deep_check(
     agent_id: str, fix: bool = False, checks: list | None = None, session_key: str = ""
 ) -> dict:

@@ -571,11 +571,19 @@ another machine has the tool, which a host asks the person about.
   take are refused too.
 - **`dry_run` writes nothing.** It answers what the checks find, with how many of
   the rows a repair could fix (`repairable`). Without `checks` it looks at every
-  check that has a repair.
+  check that has a repair. A check that could not look is a `check_crashed` finding,
+  as it is for the tool.
 - **The answer** is the tool's, with `ok`, `dry_run` and `backfill_queued`. It comes
-  when the repair has ended, which can take many minutes. For the two checks above,
-  `re_embedded` is how many rows got a vector and `remaining` how many still have none:
-  one run embeds at most `CPERSONA_REEMBED_ROW_CAP` rows of each kind. The
+  when the repair has ended, which can take many minutes.
+- **A repair that fails is `502`**, with `ok` false and an `error` that names the
+  checks whose repair failed. The findings in the same answer say why: the check raised
+  (`check_crashed`), or what it tried did not take (`fixed` false, or `rebuilt` false for
+  the coarse index). A row a repair may not touch, and rows it has yet to reach, are
+  findings of a repair that ran (`200`).
+- **Vectors**: for the two checks above, `re_embedded` is how many rows got a vector
+  and `remaining` how many still have none: one run embeds at most
+  `CPERSONA_REEMBED_ROW_CAP` rows of each kind. A check that raised has neither number;
+  `backfill.remaining` in `GET /api/v1/state` has the count. The
   [background fill](architecture.md#background-task-queue) goes on with the rest, and
   `backfill_queued` says whether it is on. With `continue_backfill` false the repair does
   not queue it; a fill that was already on goes on.
@@ -585,7 +593,7 @@ another machine has the tool, which a host asks the person about.
   (`backfill.remaining`). A repair writes the vectors it computed together, so that
   number moves when it has them all, not one by one.
 
-What a repair cut short leaves:
+What a repair that fails or is cut short leaves:
 
 | What happens | The repair | What tells of it |
 |---|---|---|
@@ -593,8 +601,9 @@ What a repair cut short leaves:
 | The service is asked to stop | runs to its end and is answered; other requests get `503` meanwhile | the answer |
 | The service reaches its idle period | the service goes on until the repair has ended | `repair_busy` |
 | The embedding backend fails on the way | writes the vectors it got | `remaining`; the background fill waits for the backend |
-| The repair raises | keeps the steps it had committed and undoes the one it was in | `502`, and a line in the log |
-| The process ends at once (a crash, a kill) | the same | the next service counts what is missing from the store, and fills it |
+| The repair of one check fails | undoes what that check wrote if it raised; the other checks are repaired | `502` with the findings, and a line in the log |
+| The run raises outside its checks (the store cannot be read, for one) | keeps the steps it had committed and undoes the one it was in | `502` without findings, and a line in the log |
+| The process ends at once (a crash, a kill) | keeps the steps it had committed and undoes the one it was in | the next service counts what is missing from the store, and fills it |
 
 A repair commits in steps, each whole or not at all: the repairs of rows, then the
 vectors those had cleared, then the coarse index file. So the store is never left

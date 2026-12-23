@@ -20829,8 +20829,8 @@ MUTATIONS += [
 ]
 
 # The repair route of the versioned API (cpersona/server.py, cpersona/maintenance_handlers.py):
-# who has it, what its body may ask for, one repair at a time, and what is left when a
-# repair is cut short.
+# who has it, what its body may ask for, one repair at a time, and what is told and left
+# when a repair fails or is cut short.
 MUTATIONS += [
     Mutation(
         id="M2380",
@@ -21071,6 +21071,106 @@ MUTATIONS += [
         replace="            raw = await _body(receive, 1 << 30)\n            if raw is None:\n",
         breaks="a request holds as much memory as its sender sends",
         expect="test_api_v1_repair.py::test_a_body_past_the_servers_budget_is_not_read",
+    ),
+    Mutation(
+        id="M2404",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — a repair whose check raised is a failed one",
+        file="cpersona/maintenance_handlers.py",
+        find='        if issue["type"] == "check_crashed" or issue.get("fixed") is False or issue.get("rebuilt") is False\n',
+        replace='        if issue.get("fixed") is False or issue.get("rebuilt") is False\n',
+        breaks="a person is told that a repair is done which the database refused",
+        expect="test_api_v1_repair.py::test_a_repair_whose_check_raises_is_a_failure_that_names_it_and_keeps_the_others",
+    ),
+    Mutation(
+        id="M2405",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — a repair that did not take is a failed one",
+        file="cpersona/maintenance_handlers.py",
+        find='        if issue["type"] == "check_crashed" or issue.get("fixed") is False or issue.get("rebuilt") is False\n',
+        replace='        if issue["type"] == "check_crashed" or issue.get("rebuilt") is False\n',
+        breaks="a store still without its unique index is answered as repaired",
+        expect="test_api_v1_repair.py::test_a_repair_that_did_not_take_is_a_failure_though_its_check_ran",
+    ),
+    Mutation(
+        id="M2406",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — a file that was not built is a failed repair",
+        file="cpersona/maintenance_handlers.py",
+        find='        if issue["type"] == "check_crashed" or issue.get("fixed") is False or issue.get("rebuilt") is False\n',
+        replace='        if issue["type"] == "check_crashed" or issue.get("fixed") is False\n',
+        breaks="a store whose coarse index was not built is answered as repaired",
+        expect="test_api_v1_repair.py::test_an_index_file_that_was_not_built_is_a_failed_repair",
+    ),
+    Mutation(
+        id="M2407",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — a run that repairs nothing has no failed repair",
+        file="cpersona/maintenance_handlers.py",
+        find='    if not result.get("fixed"):\n        return []\n',
+        replace="",
+        breaks="a dry run in which one check could not look is answered as a repair that failed",
+        expect="test_api_v1_repair.py::test_a_run_that_repairs_nothing_has_no_repair_that_failed",
+    ),
+    Mutation(
+        id="M2408",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — a failed repair is not answered as one that ran",
+        file="cpersona/server.py",
+        find='        return 502, {**answer, **error_response(f"The repair of {failed} failed.")}\n',
+        replace='        return 200, {**answer, **error_response(f"The repair of {failed} failed.")}\n',
+        breaks="a client that reads the status takes a failed repair for one that is done",
+        expect="test_api_v1_repair.py::test_a_repair_whose_check_raises_is_a_failure_that_names_it_and_keeps_the_others",
+    ),
+    Mutation(
+        id="M2409",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — a failed repair is in the log as one",
+        file="cpersona/server.py",
+        find='        logger.warning("repair route: %s: the repair of %s failed", named, failed)\n',
+        replace="",
+        breaks="the log does not say that a repair failed whose caller had gone",
+        expect="test_api_v1_repair.py::test_a_repair_whose_check_raises_is_a_failure_that_names_it_and_keeps_the_others",
+    ),
+    Mutation(
+        id="M2412",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — backfill_queued is false without an embedding client",
+        file="cpersona/server.py",
+        find='filling not in ("idle", "disabled")}\n',
+        replace='filling not in ("idle",)}\n',
+        breaks="a client waits for a background fill that cannot run",
+        expect="test_api_v1_repair.py::test_without_an_embedding_client_a_repair_fills_nothing_and_no_fill_is_said_to_be_on",
+    ),
+    Mutation(
+        id="M2413",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — a fill that waits for the backend is on",
+        file="cpersona/server.py",
+        find='filling not in ("idle", "disabled")}\n',
+        replace='filling not in ("idle", "disabled", "paused_backend")}\n',
+        breaks="a client is told that nothing will fill the vectors the backend was away for",
+        expect="test_api_v1_repair.py::test_a_backend_that_fails_on_the_way_leaves_the_rest_to_the_background_fill",
+    ),
+    Mutation(
+        id="M2414",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — dry_run is what the caller asked for",
+        file="cpersona/server.py",
+        find='"dry_run": dry_run, **result',
+        replace='"dry_run": not result.get("fixed", False), **result',
+        breaks="a repair a paused connection asked for is answered as a dry run it did not ask for",
+        expect="test_api_v1_repair.py::test_a_paused_connection_repairs_nothing_and_queues_nothing",
+    ),
+    Mutation(
+        id="M2415",
+        tests=("tests/test_api_v1_repair.py",),
+        target="repair route — a refused repair is in the log",
+        file="cpersona/server.py",
+        find='            logger.info("repair route: %s was refused: %s", named, result.get("error"))\n',
+        replace="",
+        breaks="nothing says that a caller was refused a repair",
+        expect="test_api_v1_repair.py::test_a_caller_repairs_what_its_grants_let_the_tool_repair",
     ),
 ]
 

@@ -4,8 +4,8 @@ The repair itself is ``check_health`` with ``fix``, whose own tests pin what eac
 writes. Under test here is what the route adds: who has it, that a body it does not take
 runs nothing, that nothing is repaired that the body did not name, that it is the
 tool's own handler that runs, that one repair runs at a time and the state says so, and
-what is left when a repair is cut short: by its caller, by a service that stops, or by
-an embedding backend that fails on the way.
+what is told and left when a repair fails or is cut short: by its own check, by its
+caller, by a service that stops, or by an embedding backend that fails on the way.
 """
 
 import asyncio
@@ -19,7 +19,18 @@ import httpx
 import pytest
 import uvicorn
 
-from cpersona import acl, checks, config, database, maintenance_handlers, server, service, session, vector_backfill
+from cpersona import (
+    acl,
+    checks,
+    config,
+    database,
+    maintenance_handlers,
+    server,
+    service,
+    session,
+    vector,
+    vector_backfill,
+)
 from cpersona._vendored_mcp_common import listen
 from tests.test_vector_backfill import _install, _quick, _seed, _settle, _Store, _texts, _vector  # noqa: F401 - _quick is a fixture
 
@@ -108,6 +119,30 @@ def _written() -> str:
 
 def _by_check(answer: dict) -> dict:
     return {issue["check"]: issue for issue in answer["issues"]}
+
+
+def _logged(caplog) -> list[tuple[str, str]]:
+    """The level and the text of each line the route wrote to the log."""
+    lines = [(r.levelname, r.getMessage()) for r in caplog.records if r.getMessage().startswith("repair route: ")]
+    return [(level, text.removeprefix("repair route: ")) for level, text in lines]
+
+
+async def _insert(content: str, **columns):
+    """A record written past the store's own rules, as an older release may have left it."""
+    row = {"agent_id": "a", "content": content, "timestamp": "2026-10-01T00:00:00+00:00", **columns}
+    async with database.transaction() as db:
+        await db.execute(
+            f"INSERT INTO memories ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+        )
+
+
+def _pause() -> dict:
+    """Pause one connection's session, and return the header its requests carry."""
+    token = session.CONNECTION.set("0123abcd0123abcd")
+    key, declared = session.resolve_session_key("")
+    session.CONNECTION.reset(token)
+    session.pause_for(key, declared, 60)
+    return {service.CONNECTION_HEADER: "0123abcd0123abcd"}
 
 
 # ---- Who has the route, and what it takes
@@ -252,6 +287,22 @@ async def test_a_repair_told_not_to_continue_queues_no_fill_and_stops_none(monke
 
 
 @pytest.mark.asyncio
+async def test_without_an_embedding_client_a_repair_fills_nothing_and_no_fill_is_said_to_be_on():
+    async with _store() as store:
+        (row,) = await _seed("mem", _texts(1))
+        app = _local()
+        assert vector._embedding_client is None
+        answer = await _ask(app, {"checks": ["null_embedding"]})
+        assert answer.status_code == 200, answer.text
+        finding = _by_check(answer.json())["null_embedding"]
+        assert (finding["count"], finding["repairable"]) == (1, 0)
+        assert "re_embedded" not in finding and "remaining" not in finding, "nothing was tried"
+        assert answer.json()["backfill_queued"] is False, "a client would wait for a fill that cannot run"
+        assert (await _vectors(app))["backfill"]["state"] == "disabled"
+        assert await _vector("memories", row) is None and await store.sweeps() == []
+
+
+@pytest.mark.asyncio
 async def test_a_repair_touches_nothing_the_body_did_not_name(monkeypatch):
     monkeypatch.setattr(checks, "MAX_CONTENT_LENGTH", 50)
     async with _store():
@@ -301,6 +352,101 @@ async def test_a_dry_run_says_what_would_be_repaired_and_writes_nothing(monkeypa
         assert client.sent(texts) == []
         assert await store.sweeps() == []
         assert _written() == before
+
+
+# ---- A repair that fails
+
+
+async def _no_record_can_be_deleted():
+    async with database.transaction() as db:
+        await db.execute("CREATE TRIGGER no_delete BEFORE DELETE ON memories BEGIN SELECT RAISE(ABORT, 'refused'); END")
+
+
+@pytest.mark.asyncio
+async def test_a_repair_whose_check_raises_is_a_failure_that_names_it_and_keeps_the_others(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=server.logger.name)
+    async with _store():
+        (row,) = await _seed("mem", _texts(1))
+        await _insert("")
+        await _no_record_can_be_deleted()
+        _install(monkeypatch)
+        app = _local()
+        failed = await _ask(app, {"checks": ["null_embedding", "empty_content"]})
+        assert failed.status_code == 502, failed.text
+        answer = failed.json()
+        assert (answer["ok"], answer["error"]) == (False, "The repair of empty_content failed.")
+        # The findings are there to say why, with what the other repair did.
+        assert (answer["dry_run"], answer["fixed"], answer["checks_run"]) == (False, True, ["null_embedding", "empty_content"])
+        found = _by_check(answer)
+        assert (found["empty_content"]["type"], found["empty_content"]["detail"]) == ("check_crashed", "refused")
+        assert found["null_embedding"]["re_embedded"] >= 1
+        assert await _vector("memories", row) is not None, "the repair beside the failed one was undone"
+        # Looked at, the check does not fail: its delete is what does.
+        assert (await _ask(app, {"checks": ["empty_content"], "dry_run": True})).json()["ok"] is True
+        db = await database.get_db()
+        await db.execute("DROP TRIGGER no_delete")
+        await db.commit()
+        again = await _ask(app, {"checks": ["empty_content"]})
+        assert (again.status_code, again.json()["ok"], "error" in again.json()) == (200, True, False)
+    assert _logged(caplog) == [
+        ("WARNING", "null_embedding, empty_content: the repair of empty_content failed"),
+        ("INFO", "dry run of empty_content: status degraded, 1 findings"),
+        ("INFO", "empty_content: status healthy, 1 findings"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_repair_that_did_not_take_is_a_failure_though_its_check_ran():
+    async with _store():
+        async with database.transaction() as db:
+            await db.execute("DROP INDEX idx_memories_dedup_msg_id")
+        # Two locked records with one msg_id: neither may be changed, so the index cannot be made.
+        for text in ("one", "two"):
+            await _insert(text, msg_id="same", locked=1)
+        app = _local()
+        failed = await _ask(app, {"checks": ["schema_objects", "dedup_msg_id_index"]})
+        assert failed.status_code == 502, failed.text
+        # Each check that failed, in the order they ran.
+        assert failed.json()["error"] == "The repair of dedup_msg_id_index, schema_objects failed."
+        finding = _by_check(failed.json())["dedup_msg_id_index"]
+        assert finding["fixed"] is False and "UNIQUE" in finding["fix_error"]
+
+
+@pytest.mark.asyncio
+async def test_an_index_file_that_was_not_built_is_a_failed_repair(monkeypatch):
+    monkeypatch.setattr(vector, "MAX_MEMORIES", 1)
+    monkeypatch.setattr(vector, "VECTOR_REACH", 0)
+    monkeypatch.setattr(config, "FAR_SEATS_ENABLED", True)
+    async with _store():
+        for n in range(3):
+            await _insert(f"record {n}", embedding=b"\x00\x00\x80\x3f" * 8)
+        app = _local()
+        async with database.transaction() as db:
+            (made,) = await db.execute_fetchall("SELECT sql FROM sqlite_master WHERE name = 'memories_vector_log_ad'")
+            await db.execute("DROP TRIGGER memories_vector_log_ad")  # a build without the change log declines
+        failed = await _ask(app, {"checks": ["coarse_index"]})
+        assert failed.status_code == 502, failed.text
+        assert failed.json()["error"] == "The repair of coarse_index failed."
+        assert _by_check(failed.json())["coarse_index"]["rebuilt"] is False
+        async with database.transaction() as db:
+            await db.execute(made[0])
+        built = await _ask(app, {"checks": ["coarse_index"]})
+        assert built.status_code == 200, built.text
+        assert _by_check(built.json())["coarse_index"]["rebuilt"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paused", [False, True])
+async def test_a_run_that_repairs_nothing_has_no_repair_that_failed(monkeypatch, paused):
+    monkeypatch.setattr(checks, "MAX_CONTENT_LENGTH", 0)  # the check raises before it reads
+    async with _store():
+        app = _local()
+        body = {"checks": ["oversized_content"]}
+        assert (await _ask(app, body)).status_code == 502
+        looked = await _ask(app, body, more=_pause()) if paused else await _ask(app, {**body, "dry_run": True})
+        assert looked.status_code == 200, looked.text
+        assert (looked.json()["ok"], looked.json()["fixed"]) == (True, False)
+        assert _by_check(looked.json())["oversized_content"]["type"] == "check_crashed"
 
 
 # ---- One at a time, whoever asked
@@ -416,9 +562,7 @@ async def test_a_repair_goes_on_when_its_caller_goes_and_keeps_the_service(monke
         assert stopped == [1]
         assert all([await _vector("memories", i) for i in ids])
         await _until(lambda: not server._repairing.busy())
-    assert [r.getMessage() for r in caplog.records if "repair route" in r.getMessage()] == [
-        "repair route: null_embedding: status healthy, 1 findings"
-    ]
+    assert _logged(caplog) == [("INFO", "null_embedding: status healthy, 1 findings")]
 
 
 @contextlib.asynccontextmanager
@@ -520,6 +664,11 @@ async def test_a_backend_that_fails_on_the_way_leaves_the_rest_to_the_background
         await store.drain()
         state = (await _vectors(app))["backfill"]
         assert (state["state"], state["remaining"]) == ("paused_backend", 3)
+        # Repaired while the fill waits for the backend: it writes nothing, and the fill is still on.
+        again = (await _ask(app, {"checks": ["null_embedding"]})).json()
+        finding = _by_check(again)["null_embedding"]
+        assert (again["ok"], finding["re_embedded"], finding["remaining"], again["backfill_queued"]) == (True, 0, 3, True)
+        assert (await _vectors(app))["backfill"]["state"] == "paused_backend"
         client.down, client.takes_down = False, lambda _sent: False
         vector_backfill.wake_after_recovery()
         await _settle()
@@ -563,7 +712,8 @@ async def test_a_repair_that_raises_says_so_and_what_it_committed_is_counted_fro
 
 
 @pytest.mark.asyncio
-async def test_a_caller_repairs_what_its_grants_let_the_tool_repair(monkeypatch):
+async def test_a_caller_repairs_what_its_grants_let_the_tool_repair(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=server.logger.name)
     async with _store() as store:
         (row,) = await _seed("mem", _texts(1))
         _install(monkeypatch)
@@ -576,6 +726,7 @@ async def test_a_caller_repairs_what_its_grants_let_the_tool_repair(monkeypatch)
             assert refused.status_code == 403, grants
             assert (refused.json()["ok"], refused.json()["error"]) == (False, "permission_denied")
             assert "backfill_queued" not in refused.json()
+            assert _logged(caplog)[-1] == ("INFO", "null_embedding was refused: permission_denied")
             looked = await _ask(app, {**body, "dry_run": True})
             assert looked.status_code == (200 if grants == {"*": acl.PERM_READ} else 403), grants
         assert await _vector("memories", row) is None and await store.sweeps() == []
@@ -590,13 +741,9 @@ async def test_a_paused_connection_repairs_nothing_and_queues_nothing(monkeypatc
         (row,) = await _seed("mem", _texts(1))
         _install(monkeypatch)
         app = _local()
-        paused = {service.CONNECTION_HEADER: "0123abcd0123abcd"}
-        token = session.CONNECTION.set("0123abcd0123abcd")
-        key, declared = session.resolve_session_key("")
-        session.CONNECTION.reset(token)
-        session.pause_for(key, declared, 60)
-        answer = await _ask(app, {"checks": ["null_embedding"]}, more=paused)
+        answer = await _ask(app, {"checks": ["null_embedding"]}, more=_pause())
         assert answer.status_code == 200
+        assert answer.json()["dry_run"] is False, "the caller did not ask for a dry run"
         assert (answer.json()["fixed"], answer.json()["repairs_skipped"], answer.json()["backfill_queued"]) == (False, True, False)
         assert await _vector("memories", row) is None and await store.sweeps() == []
         # Another connection of the same service is not paused.
