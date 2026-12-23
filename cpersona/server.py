@@ -956,7 +956,9 @@ def server_instructions(operator_summary: str | None) -> str:
 
 
 registry = ToolRegistry(
-    "cloto-mcp-cpersona", instructions=server_instructions(operating_context.instructions_text())
+    "cloto-mcp-cpersona",
+    instructions=server_instructions(operating_context.instructions_text()),
+    version=__version__,
 )
 
 
