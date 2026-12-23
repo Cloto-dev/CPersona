@@ -703,10 +703,22 @@ def _asked(home, env=None, cwd="/tmp", log="/tmp/k.log") -> str | None:
         ("EMBEDDING_ANYTHING", "{home}/Desktop"),
         ("ONNX_MODEL_DIR", "{home}/Downloads/model"),
         ("CPERSONA_ACL_FILE", "{home}/link/acl.json"),
+        # The remedy docs/local-service.md gives for exports to such a folder.
+        ("CPERSONA_EXPORT_DIR", "{home}/Documents/backups"),
+        # The second name each folder has on macOS.
+        ("CPERSONA_DB_PATH", "/System/Volumes/Data{home}/Documents/a.db"),
+        ("CPERSONA_DB_PATH", "/System/Volumes/Data/Volumes/disk/a.db"),
+        # No settings of its own, but Python and its HTTP client read them.
+        ("PYTHONPATH", "{home}/data:{home}/Documents/lib"),
+        ("SSL_CERT_FILE", "{home}/Documents/ca.pem"),
+        ("SSL_CERT_DIR", "{home}/Documents/certificates"),
+        # The folder is none of them, and the model in it is a link into one.
+        ("ONNX_MODEL_DIR", "{home}/data"),
     ],
 )
 def test_a_setting_in_a_folder_macos_asks_about_keeps_the_service_with_the_app(account, name, value):
     (account / "link").symlink_to(account / "Documents")
+    (account / "data" / "model.onnx").symlink_to("/Volumes/disk/model.onnx")
     why = _asked(account, {"CPERSONA_EXPORT_DIR": "{home}/data", name: value})
     assert why == f"what {name} names is in a folder macOS asks the person about, or on another volume"
 
@@ -716,6 +728,8 @@ def test_a_service_that_needs_no_answer_goes_to_launchd(account):
         "CPERSONA_DB_PATH": "{home}/data/a.db",
         "CPERSONA_MAX_MEMORIES": "10",
         "ONNX_MODEL_DIR": "{home}/.cembedding/models",
+        "PYTHONPATH": "{home}/data/lib",
+        "SSL_CERT_FILE": "/etc/ssl/cert.pem",
         # Not a setting: a shell leaves it, and the service does not go there.
         "OLDPWD": "{home}/Documents",
     }
@@ -746,6 +760,29 @@ def test_where_the_program_lies_counts_too(tmp_path, monkeypatch, part):
     assert _asked(tmp_path).startswith(said)
 
 
+def test_the_embedding_service_s_package_counts_too(tmp_path, monkeypatch):
+    _account_at(tmp_path, monkeypatch)
+    for (module, name), (elsewhere, _, _) in PROGRAM.items():
+        monkeypatch.setattr(module, name, elsewhere)
+    package = tmp_path / "Documents" / "checkout" / "cembedding"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    monkeypatch.delitem(sys.modules, "cembedding", raising=False)
+    monkeypatch.syspath_prepend(str(package.parent))
+    assert _asked(tmp_path).startswith("the cembedding package is")
+
+
+def test_nothing_in_a_folder_macos_asks_about_is_looked_at(account, tmp_path, monkeypatch):
+    # Asked with a HOME before the account's own in the alphabet, and one after it.
+    looked_at, readlink = [], os.readlink
+    monkeypatch.setattr(os, "readlink", lambda path, **how: (looked_at.append(str(path)), readlink(path, **how))[1])
+    for home in ("a", "z"):
+        monkeypatch.setenv("HOME", str(tmp_path / home))
+        assert _asked(account, {"CPERSONA_EXPORT_DIR": "{home}/Documents/backups/new"}) is not None
+    assert str(account) in looked_at
+    assert [path for path in looked_at if path.startswith(str(account / "Documents"))] == []
+
+
 def test_another_home_does_not_hide_the_folders_of_the_account(account, tmp_path, monkeypatch):
     # macOS guards the account's folders, whatever HOME the client was given.
     other = tmp_path / "elsewhere"
@@ -761,6 +798,9 @@ def test_another_home_does_not_hide_the_folders_of_the_account(account, tmp_path
         ({"EMBEDDING_HTTP_URL": "http://localhost:8401/embed"}, False),
         ({"CPERSONA_EMBEDDING_URL": "http://[::1]:8401/embed"}, False),
         ({"CPERSONA_EMBEDDING_MODE": "none"}, False),
+        # A proxy elsewhere: only the look for a newer release goes there, and going
+        # without it is less than losing the service with each app that is quit.
+        ({"HTTPS_PROXY": "http://192.0.2.10:3128", "CPERSONA_EMBEDDING_URL": "http://127.0.0.1:8401/embed"}, False),
         ({"CPERSONA_EMBEDDING_MODE": "http", "CPERSONA_EMBEDDING_URL": ""}, False),
         ({"CPERSONA_EMBEDDING_MODE": "api", "CPERSONA_EMBEDDING_API_URL": "http://127.0.0.1:1234/v1/embeddings"}, False),
         # Addresses and names kept for examples: none is anyone's.
@@ -852,6 +892,7 @@ def real(tmp_path, monkeypatch):
     monkeypatch.setattr(launchd, "__file__", str(copy))
     monkeypatch.setattr(sys, "executable", os.path.realpath(sys._base_executable))
     monkeypatch.setattr(sys, "prefix", sys.base_prefix)
+    monkeypatch.setitem(sys.modules, "cembedding", None)  # not found, where this checkout has it
     monkeypatch.setattr(service, "MACOS", True)
     why = launchd.why_not(str(tmp_path), {}, str(tmp_path / "k.log"))
     if why is not None:

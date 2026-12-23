@@ -75,6 +75,9 @@ class Places:
     environ: Mapping[str, str] = field(repr=False)
     #: Where macOS keeps apps, whose folders say that an app is installed.
     applications: tuple[str, ...] = ()
+    #: The home folder of the account, where HOME may name another: macOS asks about the
+    #: folders in this one too.
+    account: str | None = None
 
     @classmethod
     def here(cls) -> Places:
@@ -129,11 +132,14 @@ class Places:
             return (share, rest) if share != allowed else None
         if self.platform != "darwin":
             return None
-        home = os.path.realpath(self.home)
         guarded = {os.path.join(os.sep, "volumes"): os.path.join(os.sep, "Volumes")}
-        for name in _ASKED_ABOUT:
-            for base in (self.home, home):
-                guarded[os.path.join(base, *name).casefold()] = os.path.join(home, *name)
+        for spelled in filter(None, (self.account, self.home)):
+            home = os.path.realpath(spelled)
+            for name in _ASKED_ABOUT:
+                for base in (spelled, home):
+                    guarded[os.path.join(base, *name).casefold()] = os.path.join(home, *name)
+        # Each of them has a second name, below the volume that macOS keeps them on.
+        guarded |= {"/system/volumes/data" + folder: known for folder, known in guarded.items()}
 
         def parts(text: str) -> list[str]:
             return text.replace(os.altsep or os.sep, os.sep).split(os.sep)[::-1]

@@ -750,7 +750,12 @@ the design was fixed.
       app, because a job of launchd's does not have it: a path in the settings, the
       service directory or the program itself is in a folder macOS asks about (Desktop,
       Documents, Downloads, iCloud Drive) or on another volume, or the settings name an
-      embedding server on another computer.
+      embedding server on another computer. A proxy on another computer does not count: only
+      the check for a newer release needs it, and starting directly for that would end the
+      service with the app for everyone behind a proxy.
+    - The path of an `export_memories` or `import_memories` call is not known at the start.
+      In such a folder macOS may ask again, in the name of a Python, or refuse, and the
+      tool's error then says so.
     - A service started directly still ends with the app, and the next use starts it
       again. The client's log says why it was started so, naming the setting and not its
       value.

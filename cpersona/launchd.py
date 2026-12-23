@@ -238,6 +238,10 @@ def _open_files() -> tuple[int, int]:
 
 # --- when it may not be launchd's --------------------------------------------------
 
+#: The variables beside the settings that name what the service reads; each may name
+#: more than one path.
+ALSO_READ = ("PYTHONPATH", "SSL_CERT_DIR", "SSL_CERT_FILE")
+
 
 def why_not(cwd: str, env: dict[str, str], log: str) -> str | None:
     """Why a service with these settings is to be started directly, or None.
@@ -251,20 +255,22 @@ def why_not(cwd: str, env: dict[str, str], log: str) -> str | None:
     import dataclasses
     import pwd
 
-    from cpersona import ai_apps, service
+    from cpersona import ai_apps, embedding_model, service
 
-    here = dataclasses.replace(ai_apps.Places.here(), platform="darwin")
-    homes = {here.home}
+    places = dataclasses.replace(ai_apps.Places.here(), platform="darwin")
     with contextlib.suppress(KeyError):
         # Whatever HOME says, macOS guards the folders of the account's own.
-        homes.add(pwd.getpwuid(os.getuid()).pw_dir)
-    places = [dataclasses.replace(here, home=home) for home in sorted(homes)]
+        places = dataclasses.replace(places, account=pwd.getpwuid(os.getuid()).pw_dir)
     # ONNX_: where the embedding service finds its model (cpersona/embedding_service.py).
     prefixes = (*service.SETTING_PREFIXES, "ONNX_")
-    paths = {f"what {name} names": os.path.expanduser(env[name]) for name in sorted(env) if name.startswith(prefixes)}
-    paths |= {"its folder": cwd, "its log": log, **_program()}
-    for what, path in paths.items():
-        if os.path.isabs(path) and any(place.asks_first(path) for place in places):
+    named = [(name, env[name]) for name in sorted(env) if name.startswith(prefixes)]
+    if env.get("ONNX_MODEL_DIR"):  # its files may be links to where there is more room
+        named += [("ONNX_MODEL_DIR", os.path.join(env["ONNX_MODEL_DIR"], file.name)) for file in embedding_model.FILES]
+    # No settings of CPersona's, but Python and its HTTP client read what they name.
+    named += [(name, path) for name in ALSO_READ for path in env.get(name, "").split(os.pathsep)]
+    paths = [(f"what {name} names", os.path.expanduser(path)) for name, path in named]
+    for what, path in [*paths, ("its folder", cwd), ("its log", log), *_program().items()]:
+        if os.path.isabs(path) and places.asks_first(path):
             return f"{what} is in a folder macOS asks the person about, or on another volume"
     if _asks_elsewhere(env, ai_apps.EMBEDDING_URLS):
         return "the embedding server in its settings is not on this computer, and macOS asks about the local network"
@@ -272,18 +278,28 @@ def why_not(cwd: str, env: dict[str, str], log: str) -> str | None:
 
 
 def _program() -> dict[str, str]:
-    """Where what the service runs lies: the interpreter, its libraries and this package."""
+    """Where what the service runs lies: the interpreter, its libraries, this package and
+    the embedding service's, which may be a checkout elsewhere."""
+    import importlib.util
+
+    embedding = importlib.util.find_spec("cembedding")
     return {
         "its Python": sys.executable or "",
         "its Python's environment": sys.prefix,
         "its Python's installation": sys.base_prefix,
         "the cpersona package": os.path.dirname(os.path.abspath(__file__)),
+        "the cembedding package": embedding.origin or "" if embedding else "",
     }
 
 
 def _asks_elsewhere(env: dict[str, str], names: tuple[str, ...]) -> bool:
     """Whether the settings name an embedding server on another computer, or one whose
-    address cannot be read; ``names`` are the settings that hold one."""
+    address cannot be read; ``names`` are the settings that hold one.
+
+    A proxy on another computer does not count. With an embedding server on this one,
+    only the look for a newer release goes through it, and to go without that is less
+    than to lose the service with every app that is quit.
+    """
     mode = env.get("CPERSONA_EMBEDDING_MODE") or env.get("EMBEDDING_MODE")
     if mode == "api" and not any(env.get(name) for name in names if name.endswith("_API_URL")):
         return True  # the default is a provider's (config.EMBEDDING_API_URL)
