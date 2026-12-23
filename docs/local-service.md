@@ -31,6 +31,12 @@ you gave the app would not count for a service that launchd starts. Such a servi
 a few seconds after you quit the app that started it, and the next request of any client
 starts it again. The client's log says when a service was started this way, and why.
 
+The path you give `export_memories` or `import_memories` is not known when the service
+starts. If it is in one of those folders, macOS may ask you again, naming Python and not
+the app, or refuse. Use a file in another folder, or set `CPERSONA_EXPORT_DIR` to the
+folder in every client of the store and stop the service: the app then starts it directly,
+and the permission you gave the app counts.
+
 A client whose store is not named by a path gets a service of its own instead,
 started for that client alone (from 2.7.0b1; until then such a client was served
 in its own process). `:memory:` is private to its client and ends with it, and a

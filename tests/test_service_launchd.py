@@ -8,6 +8,7 @@ as launchd does (in ``/``, with launchd's own variables and its low limit on ope
 files), so they run on Linux too. The ones at the end use the real launchd.
 """
 
+import errno
 import json
 import logging
 import os
@@ -22,7 +23,7 @@ import types
 
 import pytest
 
-from cpersona import ai_apps, embedding_service, launchd, service
+from cpersona import admin_handlers, ai_apps, config, embedding_service, launchd, service
 from tests.test_local_service import _STAND_IN
 
 if os.name == "nt":
@@ -799,6 +800,27 @@ def test_why_it_stays_with_the_app_is_said_without_the_value(account, launchctl,
     # Nothing is wrong: this is how such a service is meant to be started.
     assert said.levelno == logging.INFO
     assert "what CPERSONA_DB_PATH names is in a folder" in said.getMessage() and MARKER not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform, code, said", [("darwin", errno.EPERM, True), ("darwin", errno.EACCES, False), ("linux", errno.EPERM, False)])
+async def test_a_file_macos_refuses_to_a_tool_is_an_error_that_says_why(tmp_path, monkeypatch, platform, code, said):
+    # The path comes with a call, when the service has long been started.
+    def refused(*_, **__):
+        raise PermissionError(code, os.strerror(code))
+
+    path = tmp_path / "backup.jsonl"
+    path.touch()
+    monkeypatch.setattr(config, "EXPORT_DIR", "")
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(admin_handlers.tempfile, "mkstemp", refused)
+    monkeypatch.setattr(admin_handlers, "open", refused, raising=False)
+    exported = await admin_handlers.do_export_memories("agent.launchd", str(path))
+    imported = await admin_handlers.do_import_memories(str(path), dry_run=True)
+    for answer, what in ((exported, "write"), (imported, "read")):
+        assert answer["ok"] is False
+        assert answer["error"].startswith(f"could not {what} {path}: [Errno {code}] {os.strerror(code)}")
+        assert ("set CPERSONA_EXPORT_DIR to this one" in answer["error"]) is said
 
 
 # --- the real launchd --------------------------------------------------------------------------
