@@ -224,13 +224,18 @@ def test_a_writer_a_closed_loop_abandoned_is_not_committed_by_the_next(tmp_path,
         asyncio.run(database.close_db())
 
 
-def _end_its_worker(conn) -> None:
-    """End ``conn``'s worker the way a closed loop does: a call whose answer cannot be
-    delivered (as tests/test_2618a2_bug923.py does for the readers)."""
+def _ask_for_a_closed_loop(conn, call) -> None:
+    """Have ``conn``'s worker run ``call`` for a loop that has closed: it cannot deliver
+    the answer, and ends (as tests/test_2618a2_bug923.py does for the readers)."""
     loop = asyncio.new_event_loop()
     future = loop.create_future()
     loop.close()
-    conn._tx.put_nowait((future, lambda: 1))
+    conn._tx.put_nowait((future, call))
+
+
+def _end_its_worker(conn) -> None:
+    """End ``conn``'s worker the way a closed loop does."""
+    _ask_for_a_closed_loop(conn, lambda: 1)
     conn._thread.join(timeout=5)
     assert not conn._thread.is_alive(), "the worker did not end; the test cannot stand for the defect"
 
@@ -312,6 +317,11 @@ async def _drive_main_with_a_queue_that_fails_to_stop(monkeypatch, client):
     closed = []
 
     async def spy_close_db():
+        # Closed all the same, on the loop that used it: main() has just abandoned the
+        # startup calibration, whose read may still be running on a reader. Left cached
+        # past this loop's end, that reader's worker ends when it answers, and the next
+        # test to call the reader waits for ever.
+        await database.close_db()
         closed.append(True)
 
     monkeypatch.setattr(server, "_run_http_server", stop_instead_of_serving)
@@ -356,10 +366,13 @@ _READERS = {
 async def _drop_the_reader(getter: str) -> None:
     cached, owner = _READERS[getter]
     conn = getattr(database, cached)
-    # A reader an earlier test left behind may have lost its worker with that test's
-    # loop, and its close() would then wait for ever.
-    if conn is not None and conn is not database._db and database._serving(conn):
-        await conn.close()
+    if conn is not None and conn is not database._db:
+        # Not close(), which waits for the worker's answer. The worker of a reader an
+        # earlier test left behind may have ended with that test's loop, or be running
+        # a call for it and about to end; its thread is over in either case.
+        conn.stop()
+        conn._thread.join(timeout=5)
+        assert not conn._thread.is_alive(), "the reader's worker did not end"
     setattr(database, cached, None)
     setattr(database, owner, None)
 
@@ -386,21 +399,28 @@ def test_opening_a_reader_on_one_loop_after_another_works(getter):
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the worker ends on purpose
+@pytest.mark.parametrize("worker", ["ended", "running a call"])
 @pytest.mark.parametrize("getter", sorted(_READERS))
-def test_dropping_a_reader_whose_worker_ended_returns(getter):
+def test_dropping_a_reader_a_closed_loop_left_returns(getter, worker):
     cached, owner = _READERS[getter]
     asyncio.run(_drop_the_reader(getter))
     reader = asyncio.run(getattr(database, getter)())
     if reader is database._db:
         pytest.skip("an in-memory database reads on the write connection")
-    _end_its_worker(reader)
+    if worker == "ended":
+        _end_its_worker(reader)
+    else:
+        # Alive when the drop begins, and ended by the answer it cannot deliver.
+        answering = threading.Event()
+        _ask_for_a_closed_loop(reader, lambda: answering.wait(5))
+        threading.Timer(0.2, answering.set).start()
     # On a thread, and not under wait_for(): a close() that is cancelled waits for its
     # worker a second time, so the time limit would hang with it.
     dropping = threading.Thread(target=lambda: asyncio.run(_drop_the_reader(getter)), daemon=True)
     dropping.start()
     dropping.join(timeout=5)
     try:
-        assert not dropping.is_alive(), "closing a reader whose worker has ended did not return"
+        assert not dropping.is_alive(), "dropping a reader a closed loop left did not return"
         assert getattr(database, cached) is None and getattr(database, owner) is None
     finally:
         setattr(database, cached, None)
@@ -436,6 +456,7 @@ async def test_shutdown_closes_the_client_even_when_closing_the_database_fails(m
         pass
 
     async def failing_close_db():
+        await database.close_db()  # as in the stand-in it replaces
         raise OSError("the database would not close")
 
     monkeypatch.setattr(tasks.MemoryTaskQueue, "stop", plain_stop)
