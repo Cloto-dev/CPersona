@@ -708,8 +708,8 @@ def real(tmp_path, monkeypatch):
 
 def test_launchd_gives_the_service_a_coalition_of_its_own(real, folder, start, monkeypatch):
     through = start(STAYS)
-    assert through.job is not None and _launchd_knows(through.job)
     assert _coalition(through.pid) != _coalition(os.getpid()), "the service ends with the app that started it"
+    assert through.job is not None and _launchd_knows(through.job)
     monkeypatch.setattr(service, "MACOS", False)
     # What the test tells apart: a session of its own leaves it in the coalition.
     directly = start(STAYS)
