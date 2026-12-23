@@ -5304,11 +5304,11 @@ def _build_local_service_app(
         _dashboard_health,
         local=True,
         beside={"instance": ("GET", "HEAD"), "stop": ("POST",), "proof": ("POST",), "dashboard/link": ("POST",)},
+        # Not on an HTTP server at all: a repair can discard records, and a remote caller has the tool.
+        repair=_repair_route,
         # Only here. An HTTP server mounts the same app without it, so a write
         # route on a public address waits for the review of how callers sign in.
         writes=_batch_writes,
-        # Not on an HTTP server at all: a repair can discard records, and a remote caller has the tool.
-        repair=_repair_route,
         recall=_ranked_recall,
         vectors=_vectors,
     )
