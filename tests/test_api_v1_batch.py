@@ -738,4 +738,5 @@ async def test_a_body_past_the_servers_budget_is_refused_whatever_the_budgets_mo
         assert (await _send(app, fits)).status_code == 200, name
         response = await _send(app, _request({"op": "add", "content": "y" * 400}))
         assert response.status_code == 413, name
+        assert response.json()["error"] == "The request is longer than 400 bytes; send fewer operations at a time."
     assert [row["content"] for row in await _rows(db)] == [f"{name} " + "x" * 100 for name in ("local", "remote")]

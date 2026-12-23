@@ -21,12 +21,17 @@ its grants as its tools are.
 The read routes answer GET and HEAD only. A path that names no route answers 404
 here and never falls through to the MCP endpoint mounted beside it.
 
-Two routes write: ``batch``, and on the local service ``tool-surface``. ``batch``
-takes several adds, edits and deletes in one POST, each run by the tool a client
-would have called (``cpersona/batch.py``), so under the access check that call
-would meet. An HTTP server has it wherever it has this app, behind its bearer
-check as its MCP endpoint is: a caller with the credentials to write through the
-tools writes nothing here they could not.
+Three routes write: ``batch``, and on the local service ``repair`` and
+``tool-surface``. ``batch`` takes several adds, edits and deletes in one POST, each
+run by the tool a client would have called (``cpersona/batch.py``), so under the
+access check that call would meet. An HTTP server has it wherever it has this app,
+behind its bearer check as its MCP endpoint is: a caller with the credentials to
+write through the tools writes nothing here they could not.
+
+``repair`` runs ``check_health`` with ``fix`` for the checks a POST names, or without
+it for a dry run, through the tool's own handler as ``batch`` does. Only the local
+service has it: a repair can discard records, and a caller on another machine has the
+tool, which a host asks the person about.
 
 ``tool-surface`` answers which tool list a client that connects next is shown and
 what decided it (cpersona/tool_surface.py). On the local service its owner also
@@ -46,8 +51,9 @@ from cpersona.dashboard.scope import Scope
 
 PREFIX = "/api/v1"
 
-#: The route that writes, where a server gives this app the means to.
+#: The routes that write records, where a server gives this app the means to.
 BATCH = "batch"
+REPAIR = "repair"
 
 #: The tool list a client is shown; where the local service's owner sets the store's own.
 TOOL_SURFACE = "tool-surface"
@@ -103,25 +109,31 @@ def caller_viewer() -> tuple[Scope | None, str]:
     return Scope(grants), ""
 
 
-class OneCheck:
-    """One store health check at a time, for one app.
+class OneRun:
+    """One run of a long job at a time: a store's health check, or its repair.
 
-    Each check runs the whole of check_health and holds a worker thread while it
-    waits, so callers sending many at once would take the threads every other read
-    needs. The check is held here rather than by the request, so one whose caller
-    went away still counts until it has finished.
+    A health check runs the whole of check_health and holds a worker thread while
+    it waits, so callers sending many at once would take the threads every other
+    read needs; a repair writes. The run is held here rather than by the request, so
+    one whose caller went away goes on, and counts until it has finished.
     """
 
     def __init__(self):
-        self.now = None  # the running check's future, once one has run
+        self.now = None  # the current run's future, once one has run
 
     def busy(self) -> bool:
         return self.now is not None and not self.now.done()
 
-    async def run(self, health: Callable[[asyncio.AbstractEventLoop], Callable[[], dict]]) -> dict:
-        self.now = asyncio.ensure_future(asyncio.to_thread(health(asyncio.get_running_loop())))
-        # Shielded: a caller that goes away cancels its wait, not the check.
+    async def run(self, job: Awaitable):
+        self.now = asyncio.ensure_future(job)
+        # Shielded: a caller that goes away cancels its wait, not the run.
         return await asyncio.shield(self.now)
+
+
+def checked(health: Callable[[asyncio.AbstractEventLoop], Callable[[], dict]]) -> Awaitable[dict]:
+    """The store's health report as a job: made in a worker thread, as the report waits
+    on this loop."""
+    return asyncio.to_thread(health(asyncio.get_running_loop()))
 
 
 def store_name(db_path: str) -> str:
@@ -160,6 +172,7 @@ def make_app(
     local: bool = False,
     beside: dict[str, tuple[str, ...]] | None = None,
     writes: Callable[[object], Awaitable[tuple[int, dict]]] | None = None,
+    repair: Callable[[object], Awaitable[tuple[int, dict]]] | None = None,
     recall: ranked.Recall | None = None,
     vectors: Callable[[], Awaitable[dict]] | None = None,
 ):
@@ -187,7 +200,8 @@ def make_app(
     ``writes`` answers the ``batch`` route: it is given the request's JSON and
     returns the status and the answer. Without it this app has no such route. What
     a caller may write is decided by the tools ``writes`` runs, each under the
-    same access check as a call to that tool, so ``viewer`` is not asked.
+    same access check as a call to that tool, so ``viewer`` is not asked. ``repair``
+    answers the ``repair`` route in the same way.
 
     ``recall`` runs one agent's recall for a search ranked as recall ranks it
     (``search`` with ``sort=relevance``, cpersona/dashboard/ranked.py); the recall
@@ -201,8 +215,9 @@ def make_app(
     describes the whole store.
     """
     name = store_name(db_path)
-    checking = OneCheck()
+    checking = OneRun()
     turns = ranked.Turns()
+    posts = {BATCH: writes, REPAIR: repair}
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
@@ -232,7 +247,7 @@ def make_app(
             if scope.get("method") in beside[route]:
                 return await as_json(404, {"ok": False, "error": "not found"})
             return await as_json(405, {"ok": False, "error": "Method not allowed."}, beside[route])
-        if route == BATCH and writes is not None:
+        if posts.get(route) is not None:
             if scope.get("method") != "POST":
                 return await as_json(405, {"ok": False, "error": "Method not allowed."}, ("POST",))
             # The server's own budget for a request body, whatever its mode: this
@@ -243,15 +258,15 @@ def make_app(
                     413,
                     {
                         "ok": False,
-                        "error": f"The request is longer than {config.HTTP_MAX_BODY_BYTES} bytes; "
-                        "send fewer operations at a time.",
+                        "error": f"The request is longer than {config.HTTP_MAX_BODY_BYTES} bytes"
+                        + ("; send fewer operations at a time." if route == BATCH else "."),
                     },
                 )
             try:
                 payload = json.loads(raw)
             except (ValueError, RecursionError):
                 return await as_json(400, {"ok": False, "error": "The request body is not JSON; nothing was run."})
-            return await as_json(*await writes(payload))
+            return await as_json(*await posts[route](payload))
         if route == TOOL_SURFACE:
             # Set where the write route is the owner's: the local service's.
             sets = local and writes is not None
@@ -308,7 +323,7 @@ def make_app(
             if checking.busy():
                 return await as_json(429, {"ok": False, "error": "A health check is running; ask again when it has finished."})
             try:
-                out = await checking.run(health)
+                out = await checking.run(checked(health))
             except Exception as e:  # noqa: BLE001 - reported to the caller, not raised
                 # The exception's text may name the store's path; only the owner's is told it.
                 said = f": {e}" if local and reach.grants is None else "."
