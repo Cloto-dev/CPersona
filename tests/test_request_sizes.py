@@ -52,6 +52,8 @@ class _Backend:
         ([4, 6, 1], [[4, 6], [1]]),  # ten characters fit, eleven do not
         ([3, 25, 3, 3], [[3], [25], [3, 3]]),  # longer than a run may be: alone
         ([25, 25], [[25], [25]]),
+        ([1, 1, 1, 4, 6], [[1, 1, 1], [4, 6]]),  # a later run holds as much as the first
+        ([1, 1, 1, 4, 7], [[1, 1, 1], [4], [7]]),  # and no more
         ([0, 0, 10], [[0, 0, 10]]),
     ],
 )
