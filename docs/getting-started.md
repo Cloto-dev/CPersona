@@ -38,18 +38,23 @@ For doing the setup yourself:
 ## Install the agent plugin (Claude Code and Codex) { #let-the-agent-do-it-claude-code }
 
 This repository is also a plugin marketplace, for Claude Code and for Codex. Its
-one plugin, `cpersona`, carries the
-[Agent Skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory),
-which walks the agent through the installation and then teaches it *when* to
-store, recall, and archive, and three hooks that remind it at the moments it
-tends not to (below). It also carries a second skill,
-[cpersona-onboarding](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-onboarding),
-for when you already keep memories somewhere else — a chat assistant's memory,
-a `MEMORY.md`, an Obsidian vault, another memory server: say *"Bring my memories
-into CPersona."* and it finds them, shows a plan, and moves or indexes them
-without touching the originals. The plugin does not include the server: you
-connect that in step 3 as usual, so the tool names are the same however you
-install.
+one plugin, `cpersona`, carries two agent skills, and three hooks that remind the
+agent at the moments it tends not to use its memory (below):
+
+- [cpersona-setup](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup)
+  looks at how CPersona is connected on your computer, asks what you want, shows
+  each change and makes it once you agree. It is for the installation, for another
+  AI app that shall share the memory, for a remote CPersona, and for repairing one
+  that stopped working. It also brings in memories you keep somewhere else — a chat
+  assistant's memory, a `MEMORY.md`, an Obsidian vault, another memory server: say
+  *"Bring my memories into CPersona."* and it finds them, shows a plan, and moves
+  or indexes them without touching the originals.
+- [cpersona-memory](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory)
+  teaches the agent *when* to store, recall, and archive once CPersona is
+  connected.
+
+The plugin does not include the server: you connect that in step 3 as usual, so
+the tool names are the same however you install.
 
 Claude Code (2.1.275 or later):
 
@@ -102,11 +107,13 @@ agent runs in.
 If you already prompt CPersona from hooks you registered yourself (for example a
 copy of the earlier `examples/claude-code-hooks/prompt_hook.py`), from a plugin of
 your own, or from a copy of the skill, the plugin does not replace them. Both run:
-the agent reads each note twice and sees the skill twice (in Claude Code the
-plugin's copy is named `cpersona:cpersona-memory`). Keep one. To move to the
+the agent reads each note twice and sees the skills twice (in Claude Code the
+plugin's copies are named `cpersona:cpersona-memory` and `cpersona:cpersona-setup`).
+Keep one. To move to the
 plugin, remove your hook's entry from `.claude/settings.json` or your Codex hooks
-file, and delete the copied skill folder (`~/.claude/skills/cpersona-memory` or
-`~/.codex/skills/cpersona-memory`). To keep yours, turn the matching plugin hooks
+file, and delete the copied skill folders (`cpersona-memory`, `cpersona-setup` and,
+from an earlier version, `cpersona-onboarding`, in `~/.claude/skills` or
+`~/.codex/skills`). To keep yours, turn the matching plugin hooks
 off with `CPERSONA_HOOKS_DISABLE`. Hooks and settings that name the tools
 (`mcp__cpersona__*`) keep working either way: the plugin does not bundle the
 server, so the tool names do not change.
@@ -116,13 +123,17 @@ for copying by hand:
 
 ```bash
 # Installed from PyPI? The skills ship inside the wheel — no clone needed:
-python -c "import cpersona,pathlib,shutil; d=pathlib.Path(cpersona.__file__).parent/'skills'; [shutil.copytree(d/n, pathlib.Path.home()/'.claude/skills'/n, dirs_exist_ok=True) for n in ('cpersona-memory','cpersona-onboarding')]"
+python -c "import cpersona,pathlib,shutil; d=pathlib.Path(cpersona.__file__).parent/'skills'; [shutil.copytree(d/n, pathlib.Path.home()/'.claude/skills'/n, dirs_exist_ok=True) for n in ('cpersona-memory','cpersona-setup')]"
 
 # Running via uvx (isolated environment), or not installed yet:
 d=$(mktemp -d)  # a new folder only you can use, not a fixed name in /tmp
 git clone --depth 1 https://github.com/Cloto-dev/cpersona.git "$d/cpersona" &&
-  mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-onboarding" ~/.claude/skills/
+  mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-setup" ~/.claude/skills/
 ```
+
+If you copied the skills from an earlier version, also remove the
+`cpersona-onboarding` folder beside them
+([why](upgrading-to-2.7.md#behaviour-that-changed)).
 
 The manual steps below are for every other client, and for anyone who prefers
 to configure things by hand. Step 5 is the part the skill would otherwise do: it
@@ -481,9 +492,9 @@ Paste the block below into that file. Replace `<AGENT_ID>` with one stable
 identifier the agent will use on every call (`"claude-code"`, `"codex"`, …).
 
 Keep the markers. A later version of the block uses them to find and replace
-this one instead of stacking a second copy. On Claude Code the `cpersona-
-memory` skill does the paste for you, with your approval; everywhere else you
-paste it by hand.
+this one instead of stacking a second copy. On Claude Code and Codex the
+`cpersona-setup` skill does the paste for you, with your approval; everywhere else
+you paste it by hand.
 
 The rules the block follows — consent, placement, idempotency, the 40-line
 budget, client neutrality — are the [policy block
@@ -491,7 +502,7 @@ standard](CLAUDE_MD_POLICY_STANDARD.md). The block itself is maintained in the
 skill, and this copy is checked against it in CI.
 
 ```markdown
-<!-- BEGIN cpersona-policy v6 (managed by the cpersona-memory skill; re-run the skill to update) -->
+<!-- BEGIN cpersona-policy v7 (managed by the cpersona-setup skill; re-run the skill to update) -->
 ## CPersona memory policy
 
 Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wait to be asked. A tool
@@ -531,7 +542,7 @@ changes behaviour>` — with the body stored here under the id `memory-index:<sl
 starting `[<slug>]`, so a line tells you what to `recall`. Its size cap fails **silently** when
 exceeded, so consolidate at 80%. Never migrate existing memories into this store without asking.
 
-Details, setup, and troubleshooting: the `cpersona-memory` skill.
+Details: the `cpersona-memory` skill. Setup, repair, moving memories in: the `cpersona-setup` skill.
 <!-- END cpersona-policy -->
 ```
 

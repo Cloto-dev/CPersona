@@ -250,6 +250,23 @@ name the file. A 2.7.0a2 service started under a spelling that is not the file's
 is stopped by the first client of this version that spells the store the same
 way, and is then not started again beside the new service.
 
+**The agent skills are divided anew (after 2.7.0b1).** `cpersona-setup` connects
+CPersona to your AI apps, repairs it and brings memories in; it takes the place of
+`cpersona-onboarding`, which is gone, and of the setup and repair parts of
+`cpersona-memory`, which keeps the day-to-day use. With the plugin, an update is
+all it takes. If you copied the skills by hand, copy them again
+([how](getting-started.md#let-the-agent-do-it-claude-code)) and remove the old one,
+which would otherwise answer the same requests as the new one. The folder holds
+only the skill's own pages, no memories:
+
+```sh
+rm -r ~/.claude/skills/cpersona-onboarding    # in Codex: ~/.codex/skills/cpersona-onboarding
+```
+
+The policy block in your always-loaded file moves to v7, whose first and last lines
+name the new skill. A v6 block keeps working: its rules did not change. To replace
+it, ask the agent to update the CPersona policy block.
+
 ## New commands
 
 | Command | What it does | From |

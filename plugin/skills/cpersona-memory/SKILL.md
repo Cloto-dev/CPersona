@@ -1,24 +1,21 @@
 ---
 name: cpersona-memory
 description: >-
-  Give Claude persistent, searchable memory across sessions using the CPersona
-  MCP server. Use this skill whenever the user wants Claude to remember things
-  between conversations, asks to install or set up CPersona / a memory server,
-  or when CPersona tools are available and the conversation contains decisions,
-  rules, preferences, or a session boundary worth recording, or when a recall
-  comes back degraded or the user says memory search stopped working. Covers
-  install, MCP-client configuration, the embedding server, the day-to-day
-  store / recall / archive workflow, diagnosing and repairing a degraded
-  embedding backend, and persisting the memory policy into the user's
-  always-loaded instructions file (CLAUDE.md, AGENTS.md, …) so the triggers
-  survive without this skill loaded. Bringing memories over from another
-  memory system (ChatGPT, Gemini or Claude memory, MEMORY.md, Obsidian, …) is
-  the cpersona-onboarding skill's job.
+  How to use CPersona's memory well in daily work, once its MCP tools are
+  connected: what to recall, store and archive, and when. Use this skill when
+  CPersona tools are available and the user asks to remember something or what
+  was decided before, or the conversation contains a decision, a rule, a
+  preference, a bug finding or a session boundary worth recording. Also for
+  tuning how strict recall is, for the memory's regular maintenance (health
+  check, calibration, backup), and for looking up a CPersona tool or calling it
+  from the command line. When the tools are not there or stopped working, and for
+  anything about connecting CPersona or bringing memories in, use cpersona-setup
+  instead.
 ---
 
-# CPersona — persistent memory for Claude
+# CPersona — persistent memory for agents
 
-CPersona is an [MCP](https://modelcontextprotocol.io/) server that gives Claude
+CPersona is an [MCP](https://modelcontextprotocol.io/) server that gives an agent
 persistent memory across sessions. It stores memories in a single local SQLite
 file and retrieves them with a 3-layer hybrid search (vector + FTS5 + keyword,
 merged by Reciprocal Rank Fusion). It has **zero LLM dependency** — the server
@@ -32,265 +29,46 @@ is separate: `EMBEDDING_MODE=api` bills per store and per recall against
   other MCP host.
 - Repo: <https://github.com/Cloto-dev/cpersona>
 
-This skill has two jobs: **(1) help the user install and configure CPersona**,
-and **(2) use it correctly** once it is connected.
+This skill is for using it **once it is connected**. The `cpersona-setup` skill
+does everything else: installing, connecting an app, finding out how it is
+connected, repairing it, writing the policy block into the always-loaded file, and
+bringing memories in from another system.
 
 ---
 
 ## When to use this skill
 
-Activate this skill when any of the following is true:
+Activate this skill when CPersona MCP tools (`store`, `reconstruct`,
+`archive_episode`, …) are connected **and** any of the following is true:
 
-- The user asks Claude to **remember** something across sessions, or complains
-  that Claude forgets context between conversations.
-- The user asks to **install / set up / configure** CPersona or "a memory
-  server".
-- CPersona MCP tools (`store`, `recall`, `archive_episode`, …) are connected
-  **and** the current turn contains a decision, a standing rule/preference, a
+- The user asks you to **remember** something across sessions, or asks about
+  something from an earlier one.
+- The current turn contains a decision, a standing rule/preference, a
   bug finding, or a session boundary (start/end).
-- A `recall` response carries an `advisory` field, a `store` response comes back
-  `embedded: false`, or the user reports that memory search has got worse.
+- The user wants recall tuned, the memory checked or backed up, or a tool
+  explained.
 
-If the user is coming from another memory system and wants those memories in
-CPersona, set up here first, then use the `cpersona-onboarding` skill for the
-move.
+Load the `cpersona-setup` skill instead when:
 
-If CPersona tools are **not** connected and the user wants memory, go to
-**Setup**. If they are connected, go to **Usage** — or to **When recall is
-degraded** if a signal in the last bullet is what brought you here.
-
----
-
-## Setup
-
-CPersona is a Python MCP server. Installing it has two parts: the **memory
-server** and an **embedding server** (it powers the vector-search layer).
-Propose both. Running without an embedding backend is a fallback the user
-chooses — CPersona then serves FTS5 + keyword only. Do not leave the
-embedding server out on your own.
-
-**Prerequisites:** Python 3.11+ (Git only for from-source installs). No Python
-on the machine? Install [uv](https://docs.astral.sh/uv/) first — `uvx` and
-`uv tool install` fetch a suitable interpreter on their own, without touching
-the system.
-
-### 1. Install CPersona
-
-The one-command path (needs [uv](https://docs.astral.sh/uv/)):
-
-```bash
-uvx cpersona          # run directly
-# or: pip install cpersona  (then the `cpersona` command is on PATH)
-```
-
-From source (development): `git clone https://github.com/Cloto-dev/cpersona.git`,
-`cd cpersona`, `python -m venv .venv && source .venv/bin/activate`,
-`pip install .`, run with `python -m cpersona`.
-
-### 2. Install the embedding server
-
-CPersona can run the reference server itself, with no setting and no process to
-keep alive. It needs the `cembedding` package, in a release that has the local
-service, installed beside cpersona (`uvx --with "cembedding[onnx]" cpersona` in the
-client's entry, with no `EMBEDDING_*` lines), and the user's agreement to the model:
-`cpersona embedding install` fetches about 0.6 GB, so ask the user before you run it.
-Where CPersona was already in use, change every client's entry, restart the clients and
-run `cpersona service stop` once: a running CPersona service keeps the environment it
-was started from.
-`GET /api/v1/state` and the `advisory` say what is missing. Otherwise the user runs
-a server:
-
-CPersona is embedding-server-agnostic — it talks to any HTTP endpoint that
-implements `POST /embed` → `{ "embeddings": [[float,…],…], "dimensions": int }`.
-The reference server is [CEmbedding](https://github.com/Cloto-dev/CEmbedding)
-(MIT), which runs `bge-m3` on-device (CPU), MIT-licensed and multilingual — the
-model CPersona recommends (the earlier recommendation, `jina-v5-nano`, is licensed
-for non-commercial use only):
-
-```bash
-# one-time model fetch into ./data/models (run both commands from the same directory)
-uvx --from "cembedding[onnx]" cembedding-download-model --model bge-m3
-EMBEDDING_PROVIDER=onnx_bge_m3 uvx --from "cembedding[onnx]" cembedding   # serves http://127.0.0.1:8401/embed
-```
-
-Or install it onto your PATH with `pip install "cembedding[onnx]"`, then run
-`cembedding-download-model --model bge-m3` and
-`EMBEDDING_PROVIDER=onnx_bge_m3 cembedding`. From source: `git clone
-https://github.com/Cloto-dev/CEmbedding.git`, `cd CEmbedding`,
-`pip install ".[onnx]"`, then `cembedding-download-model --model bge-m3`
-and `EMBEDDING_PROVIDER=onnx_bge_m3 python -m cembedding` — the download
-and the provider are not optional here any more than in the recipe above; a
-server started without them serves a different backend than the one just
-downloaded.
-
-**Keep its stdin open.** The reference server runs an MCP session on stdio and
-serves `/embed` from a background task, so its lifetime is bound to stdin.
-Started with stdin closed — `nohup … </dev/null`, a service manager, or your
-own background shell — it binds the port and exits within the same second with
-status 0, leaving CPersona pointed at a URL nothing answers. Hold the pipe:
-`sleep infinity | cembedding` (with the same `EMBEDDING_PROVIDER` as above).
-In an interactive terminal the terminal already does this. `uvx` runs the
-package out of uv's cache; for a server that has to come back after a reboot,
-`uv tool install "cembedding[onnx]"` gives a persistent install with
-`cembedding` on PATH.
-
-> CEmbedding is the reference and recommended backend; any other server
-> satisfying the contract above is equally supported and equally recommended.
->
-> Without an embedding server, set `EMBEDDING_MODE=none`. That configuration is
-> supported as a fallback but is not recommended for normal operation: vector
-> search (the strongest retrieval layer) is disabled and recall falls back to
-> FTS5 + keyword. CPersona v2.4.33+ will *tell* you when it is running degraded
-> (see Troubleshooting) instead of silently serving reduced recall.
-
-### 3. Register with the MCP client
-
-Pick an absolute `CPERSONA_DB_PATH` (e.g. `/home/you/.claude/cpersona.db`, with
-your own home directory). Write it out in full: `~` and `$HOME` are not
-expanded, because the client starts the server without a shell, and the
-server would create a literal `~` directory under whatever directory the
-client was started in.
-
-**Claude Code:**
-
-```bash
-claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"],"env":{"CPERSONA_DB_PATH":"/absolute/path/cpersona.db","EMBEDDING_MODE":"http","EMBEDDING_HTTP_URL":"http://127.0.0.1:8401/embed"}}' -s user
-```
-
-**Every other client** (Claude Desktop, Codex CLI, Cursor, VS Code, any MCP
-host) — the per-client entries live in one place,
-[Getting Started §3](https://cloto-dev.github.io/CPersona/getting-started/#3-register-cpersona-with-your-mcp-client),
-and this skill does not repeat them. The shape is always the same triple:
-command `uvx`, args `["cpersona"]`, and the `env` above; only the file and the
-key names differ.
-
-> **The user chose to run without an embedding server?** Set
-> `EMBEDDING_MODE=none` and drop the URL — recall runs on FTS5 +
-> keyword and reports when degraded.
-> **From source:** use `"command": "python", "args": ["-m", "cpersona"]` with the
-> venv's python. **ClotoCore users:** install from the in-app marketplace
-> ([ClotoHub](https://hub.cloto.dev)) instead.
-
-**Choose the `agent_id` now** — one stable id for this user and client (e.g.
-`"claude-code"`, `"claude-desktop"`), reused on every call from here on. Recall
-is scoped to an exact `agent_id`: a later session that guesses a different one
-gets an empty result, not an error. With the cpersona plugin installed, its
-session-start note already names one: the plugin's `agent_id` option, else
-`CPERSONA_AGENT_ID`, else `default`. Keep that one, or, if the user wants
-another, set it there as well (`/config` in Claude Code, `CPERSONA_AGENT_ID`
-for Codex) so the notes and the policy block below name the same id.
-
-After restarting the client, confirm the `cpersona` server is connected, then
-`store` a fact under that `agent_id` and `recall` it **from a new session** —
-a recall inside the session that stored it proves nothing about persistence.
-
-### 4. Persist the policy into the always-loaded file (recommended)
-
-This skill only loads when a conversation happens to activate it — but the
-memory triggers below must fire in **every** session. The client's always-loaded
-instructions file — `CLAUDE.md` here; `AGENTS.md` on Codex and Cursor; the
-per-client table is
-[Getting Started §5](https://cloto-dev.github.io/CPersona/getting-started/#5-make-the-memory-triggers-fire-in-every-session)
-— is loaded deterministically each session, so the final setup step is to
-persist a small policy block there. Offer this to the user at the end of setup (and whenever
-you notice the triggers are not firing because no policy block exists).
-
-Rules for writing the block (per the
-[policy block standard](https://github.com/Cloto-dev/cpersona/blob/master/docs/CLAUDE_MD_POLICY_STANDARD.md)):
-
-- **Ask first.** Show the exact block and get approval before touching the
-  user's file. Never write it silently.
-- **Default target: the user-level file of the client you are running in**
-  (`~/.claude/CLAUDE.md` on Claude Code; memory is cross-project
-  infrastructure). Offer the project-level file if the user wants memory rules
-  scoped to one project.
-- **Replace, don't duplicate.** If a `BEGIN cpersona-policy` marker already
-  exists in the file, replace everything between the markers (this is also
-  how an older `vN` block gets upgraded — with consent). Never touch content
-  outside the markers.
-- Substitute `<AGENT_ID>` with the stable id chosen above before writing.
-- The block's last rule pairs this store with a client memory file that loads
-  every session. Offer it only if the client HAS one; the shape, the join
-  check that keeps the two in step, and why moving an existing corpus is not
-  a setup step are in
-  [always-loaded-index.md](references/always-loaded-index.md).
-
-The block (keep it verbatim apart from the substitution — it is budgeted at
-40 lines because that file costs context in every session, and every line
-is chosen to change behavior the agent would *not* show by default):
-
-```markdown
-<!-- BEGIN cpersona-policy v6 (managed by the cpersona-memory skill; re-run the skill to update) -->
-## CPersona memory policy
-
-Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wait to be asked. A tool
-your list does not show is an operation of `read_ops`, `write_ops` or `destructive_ops`, same name.
-
-**Session start** → `reconstruct(agent_id, query="<opening-topic keywords>")` before the first
-substantive action; with no topic yet, `query=""` returns the latest memories, newest first.
-`deep=true` when the first pass comes back thin. Skip only for trivial one-shot questions.
-
-**Answering from memory** → `reconstruct(agent_id, query)`, not `recall`: 10 items by default, each
-quoting the rows behind it, at fewer reader tokens per correct answer. Read an item to judge it.
-
-**Decisions, rules, preferences, bug findings** → `store` immediately. Fire on phrases like
-"let's go with X", "from now on always Y", "remember that…", "approved", "that's a bug".
-Lock must-never-lose rules: `lock: true` on the `store` where it offers one, else `lock_memory`.
-After a successful `git commit`, `store` a one-line record: hash, what changed, why.
-
-**Changing an existing rule** → `update_memory`, never delete + store. If the memory is locked:
-`unlock_memory` → `update_memory` → `lock_memory`.
-
-**Session end** — fire on closing phrases ("that's all for today", "wrap it up", "good night") →
-first `store` + lock any unsaved decisions, then `archive_episode(agent_id, history=<the REAL
-turns>, summary=…, keywords=…, resolved=…)`, computing `summary` and `keywords` yourself.
-
-**"Don't save this" / benchmark sessions** → `pause_persistence(ttl_seconds=1800)`;
-`resume_persistence()` (or TTL expiry) restores. Reads still answer, minus the writes inside them.
-
-**Degraded mode** — if a `reconstruct` or `recall` response carries an `advisory` field, surface it
-to the user and follow its runbook. Never quietly serve keyword-only recall.
-
-**Quality** — recall feels off → `set_recall_precision` (strict/balanced/lenient), the one policy
-knob; after large corpus changes `calibrate_threshold(agent_id)`; monthly `check_health(agent_id, fix=true)`.
-
-**If this client keeps a memory file that loads every session** (Claude Code's `MEMORY.md`), use it
-as the deterministic index over this store: one line per memory — `- <slug> — <the sentence that
-changes behaviour>` — with the body stored here under the id `memory-index:<slug>` and content
-starting `[<slug>]`, so a line tells you what to `recall`. Its size cap fails **silently** when
-exceeded, so consolidate at 80%. Never migrate existing memories into this store without asking.
-
-Details, setup, and troubleshooting: the `cpersona-memory` skill.
-<!-- END cpersona-policy -->
-```
-
-### 5. Done means
-
-Setup is finished when all of these hold — report each one to the user rather
-than a general "it works":
-
-- The MCP client lists `cpersona` as connected, and `CPERSONA_DB_PATH` is an
-  absolute path you can name.
-- `check_health` reports no critical issue.
-- A `store` came back `embedded: true` — or the user chose to run without an
-  embedding server after you said what that costs (a memory phrased
-  differently from the question can be missed). Having told them is not
-  enough: without their choice, step 2 is not finished.
-- A **new** session recalled what an earlier session stored.
-- The policy block from step 4 is in the always-loaded file with the chosen
-  `agent_id` — or the user declined it, and knows that without it the next
-  session has no way to learn which `agent_id` to use.
-
-Then ask whether the user keeps memories in another system (a chat
-assistant's memory, a `MEMORY.md`, an Obsidian vault, another memory server).
-If they do, the `cpersona-onboarding` skill brings them over.
+- the CPersona tools are **not** connected and the user wants memory, or they were
+  there and are missing or refused;
+- a `recall` or `reconstruct` response carries an `advisory` field, a `store`
+  response comes back `embedded: false`, or the user reports that memory search has
+  got worse. The `advisory` says that search by meaning is not contributing.
+  **Surface it to the user** first, and never serve keyword-only recall in silence;
+  the memories are intact, and storing keeps working;
+- two agents do not find each other's memories;
+- the triggers below do not fire in a new session because no policy block is in the
+  always-loaded file, or the block there is older than the skill's;
+- the user wants memories from another system in CPersona.
 
 ---
 
 ## Usage
 
 Once connected, follow these triggers **proactively** — do not wait to be asked.
-Use the `agent_id` chosen at setup (step 3) on every call.
+Use the `agent_id` chosen at setup on every call: the policy block or the plugin's
+session-start note names it.
 
 Your tool list is one of two. A store created by a recent server shows six tools
 (`store`, `reconstruct`, `get_contents`, `archive_episode`, `update_memory`,
@@ -599,66 +377,6 @@ call is asked about first. In Claude Code, for example, list
 repairs the store or installs a release. Allow only the exact reading command,
 such as `Bash(cpersona check_health --agent_id my-agent --yes)`.
 
-
----
-
-## When recall is degraded
-
-Vector search is the one retrieval layer that lives outside the database, so it
-is the one that can fail. CPersona reports that rather than quietly serving
-less: a degraded `recall` response carries
-`advisory = {degraded, severity, reason, evidence, runbook, advisory_scope}`.
-**Surface it to the user** instead of serving keyword-only recall in silence,
-and follow its `runbook`.
-
-Two conditions produce it, and they are different conversations:
-
-- **`severity: "hint"`** — no embedding backend is configured (`mode=none`).
-  A **supported** configuration, whether chosen deliberately or never set up,
-  and **not recommended for normal operation**: recall then matches on shared
-  words, so a memory phrased differently from the question can be missed, and
-  so can older ones. Say what it costs and offer to connect a backend. Do not
-  present it as a fault — nothing is broken.
-- **`severity: "fault"`** — a backend *is* configured and stopped answering
-  (the process died, the port moved, the model was never downloaded on this
-  host, the database was copied to a machine without the server). Raised after
-  two consecutive failures, so it is not a blip. `evidence` names the mode, the
-  endpoint and the failure and carries no credential — quote it to the user.
-
-Signals for when you are looking rather than being told: `store` responses
-carry `embedded`, and `check_health(agent_id, fix=true)` reports
-`embedding_backend_unreachable` with that same evidence. `check_health(fix=false)`
-does not judge liveness — it may still contact the backend (a probe embed, its
-identity, token counts) but reads none of it as liveness — and says so
-(`embedding_backend_not_probed`) — a quiet
-`fix=false` run is not evidence that the backend is up. A `fix=true` run reports
-the same finding when its probe was answered from the client's five-minute embed
-cache, because that call never reached the endpoint either; `reason` tells the two
-apart. An *unconfigured* backend is deliberately not a health finding; the
-advisory owns that state.
-`CPERSONA_DEGRADED_ADVISORY=false` silences the report, not the degradation.
-
-**Repairs are proposals.** Starting a process, editing an MCP client config, or
-changing an environment variable follows the approval rules you already operate
-under: show the exact change, ask, then verify. Nothing decays while you wait —
-the memories are intact and writes keep succeeding.
-
-**Full walkthrough — diagnose, explain, propose, repair, verify:**
-[`references/embedding-backend-repair.md`](references/embedding-backend-repair.md).
-It carries both setup paths (the reference backend and any conforming server),
-the causes of a fault in the order worth checking, the verification sequence,
-and the backfill for rows written while the backend was down.
-
-### Other symptoms
-
-- **Vector search disabled** — the embedding server is not reachable. Confirm it
-  is running at the configured URL and that the mode is `http`. With neither
-  configured, CPersona starts its local embedding service itself, and the
-  `advisory` says why it cannot, from the second recall on at the latest; do not
-  start one by hand.
-- **Nothing recalls after moving machines** — the database moved and the
-  embedding server did not, or the embedding model/dimension changed. CPersona
-  recalibrates on a dimension change; otherwise run `calibrate_threshold`.
 
 ---
 

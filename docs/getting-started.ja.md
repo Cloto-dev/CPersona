@@ -25,7 +25,7 @@ Claude Code または Codex に、[ウェブサイト](https://cpersona.cloto.de
 
 ## エージェントプラグインのインストール (Claude Code および Codex) { #let-the-agent-do-it-claude-code }
 
-このリポジトリは、Claude Code および Codex 向けのプラグインマーケットプレイスも兼ねています。このリポジトリにある唯一のプラグイン `cpersona` には、インストール手順をエージェントに案内したうえで *いつ* store、recall、アーカイブすべきかを教える [Agent Skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory) と、エージェントが実行を忘れがちなタイミングで注意を促す 3 つのフック (後述) が含まれています。さらに、チャットアシスタントの記憶、`MEMORY.md`、Obsidian vault、別の記憶サーバーなど、すでに他の場所で記憶を保持している場合のための 2 つ目のスキル [cpersona-onboarding](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-onboarding) も含まれています。*「自分の記憶を CPersona に取り込んでください」* と指示すると、対象を見つけ出して計画を提示し、元のものには触れずに移動または索引化します。プラグインにサーバーは含まれません。サーバーは通常どおり手順 3 で接続するため、どの方法でインストールしてもツール名は同じです。
+このリポジトリは、Claude Code および Codex 向けのプラグインマーケットプレイスも兼ねています。このリポジトリにある唯一のプラグイン `cpersona` には、インストール手順をエージェントに案内したうえで *いつ* store、recall、アーカイブすべきかを教える [Agent Skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory) と、エージェントが実行を忘れがちなタイミングで注意を促す 3 つのフック (後述) が含まれています。さらに、チャットアシスタントの記憶、`MEMORY.md`、Obsidian vault、別の記憶サーバーなど、すでに他の場所で記憶を保持している場合のための 2 つ目のスキル [cpersona-setup](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup) も含まれています。*「自分の記憶を CPersona に取り込んでください」* と指示すると、対象を見つけ出して計画を提示し、元のものには触れずに移動または索引化します。プラグインにサーバーは含まれません。サーバーは通常どおり手順 3 で接続するため、どの方法でインストールしてもツール名は同じです。
 
 Claude Code (2.1.275 以上):
 
@@ -62,12 +62,12 @@ CPersona はレコードを保存時の `agent_id` に対してのみ返すた�
 
 ```bash
 # Installed from PyPI? The skills ship inside the wheel — no clone needed:
-python -c "import cpersona,pathlib,shutil; d=pathlib.Path(cpersona.__file__).parent/'skills'; [shutil.copytree(d/n, pathlib.Path.home()/'.claude/skills'/n, dirs_exist_ok=True) for n in ('cpersona-memory','cpersona-onboarding')]"
+python -c "import cpersona,pathlib,shutil; d=pathlib.Path(cpersona.__file__).parent/'skills'; [shutil.copytree(d/n, pathlib.Path.home()/'.claude/skills'/n, dirs_exist_ok=True) for n in ('cpersona-memory','cpersona-setup')]"
 
 # Running via uvx (isolated environment), or not installed yet:
 d=$(mktemp -d)  # a new folder only you can use, not a fixed name in /tmp
 git clone --depth 1 https://github.com/Cloto-dev/cpersona.git "$d/cpersona" &&
-  mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-onboarding" ~/.claude/skills/
+  mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-setup" ~/.claude/skills/
 ```
 
 以下の手動手順は、その他のすべてのクライアントおよび手動で設定したいユーザー向けです。手順 5 は、スキルを使わない場合にその役割を代替する部分であり、指示しなくても記憶のトリガーが発火するようにします。
@@ -310,12 +310,12 @@ Codex では、サーバーごとにツールを拒否リストで制限する�
 
 以下のブロックをそのファイルに貼り付けてください。`<AGENT_ID>` は、エージェントがすべての呼び出しで使用する 1 つの安定した識別子（`"claude-code"`、`"codex"`、…）に置き換えてください。
 
-マーカーは残してください。ブロックの後続のバージョンでは、2 つ目のコピーを重ねるのではなく、このマーカーを使ってこのブロックを検出し、置き換えます。Claude Code では、`cpersona-memory` スキルがユーザーの承認を得たうえで貼り付けを行います。それ以外の環境では、手動で貼り付けてください。
+マーカーは残してください。ブロックの後続のバージョンでは、2 つ目のコピーを重ねるのではなく、このマーカーを使ってこのブロックを検出し、置き換えます。Claude Code では、`cpersona-setup` スキルがユーザーの承認を得たうえで貼り付けを行います。それ以外の環境では、手動で貼り付けてください。
 
 このブロックが従うルール（同意、配置、べき等性、40 行の予算、クライアント中立性）は、[ポリシーブロック標準](CLAUDE_MD_POLICY_STANDARD.md)です。ブロック自体はスキル内で保守されており、このコピーは CI でそれと照合されます。
 
 ```markdown
-<!-- BEGIN cpersona-policy v6 (managed by the cpersona-memory skill; re-run the skill to update) -->
+<!-- BEGIN cpersona-policy v7 (managed by the cpersona-setup skill; re-run the skill to update) -->
 ## CPersona memory policy
 
 Use the CPersona MCP tools proactively with `agent_id="<AGENT_ID>"` — never wait to be asked. A tool
@@ -355,7 +355,7 @@ changes behaviour>` — with the body stored here under the id `memory-index:<sl
 starting `[<slug>]`, so a line tells you what to `recall`. Its size cap fails **silently** when
 exceeded, so consolidate at 80%. Never migrate existing memories into this store without asking.
 
-Details, setup, and troubleshooting: the `cpersona-memory` skill.
+Details: the `cpersona-memory` skill. Setup, repair, moving memories in: the `cpersona-setup` skill.
 <!-- END cpersona-policy -->
 ```
 
