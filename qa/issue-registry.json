@@ -16331,6 +16331,54 @@
       "note": "Seen in the scheduled run of 2026-12-21. The site was one merge behind and the docs workflow had deployed that day.",
       "fix_note": "waiting_age_hours passes --first-parent. tests/test_2611a2_x16.py::test_a_merged_branch_has_waited_since_its_merge requires a branch merged 3 hours ago to be lagging and one merged 60 hours ago to be stalled, both with an 88-hour-old commit on the branch.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1081",
+      "summary": "(MEDIUM) On macOS and Linux the wait for a local service's start lock had no limit, although each caller gives one. start_lock looked at its deadline only when taking the lock failed, and there the system call waits instead of failing. A client that hangs or is suspended while it holds the lock kept every other client of that store waiting for ever, with no message.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-23T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/_vendored_mcp_common/resident.py",
+      "pattern": "while not fileperms\\.try_lock_file\\(fd\\):",
+      "expected": "present",
+      "status": "fixed",
+      "category": "concurrency",
+      "fix_sketch": "Ask for the lock without waiting, again and again until the deadline, on every system.",
+      "note": "Windows was not affected: its lock call gives up after ten seconds.",
+      "fix_note": "start_lock polls try_lock_file every 0.05 s and raises TimeoutError, an OSError as before, once the deadline has passed. `cpersona service list` now reports it like the other service commands. Reverting the fix fails tests/test_resident.py::test_the_wait_for_a_start_lock_that_is_never_let_go_ends.",
+      "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1082",
+      "summary": "(LOW) The MCP initialize response named the MCP SDK's version as the server's: a 2.7.0b1 server answered serverInfo version 1.30.0, because the tool registry builds the SDK's Server without a version and the SDK then gives its own.",
+      "severity": "LOW",
+      "discovered": "2026-12-23T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/_vendored_mcp_common/mcp_utils.py",
+      "pattern": "Server\\(server_name, version=version, instructions=instructions\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "mcp-contract",
+      "fix_sketch": "Let the registry take the server's version and pass CPersona's.",
+      "note": "Seen by any client that shows or logs serverInfo.",
+      "fix_note": "ToolRegistry takes an optional version. Reverting the fix fails tests/test_operating_context.py::test_initialize_names_the_version_of_the_server_and_not_of_the_sdk.",
+      "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1083",
+      "summary": "(LOW) CI's test job hung now and then in test_opening_a_reader_on_one_loop_after_another_works. The test first closes the reader an earlier test left cached. When that reader's worker thread had ended with the earlier test's event loop, close() waits for an answer nobody gives, and the job ran into its time limit.",
+      "severity": "LOW",
+      "discovered": "2026-12-16T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "tests/test_database_event_loops.py",
+      "pattern": "conn is not database\\._db and database\\._serving\\(conn\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-harness",
+      "fix_sketch": "Close the cached reader only while its worker runs, as the server's own code does.",
+      "note": "Four runs, each on an unrelated change; the test's own report of the event loop's tasks named the close() and a reader whose thread had ended.",
+      "fix_note": "The helper asks database._serving first. test_dropping_a_reader_whose_worker_ended_returns ends each reader's worker and requires the helper to return within 5 seconds.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }
