@@ -16345,7 +16345,7 @@
       "category": "concurrency",
       "fix_sketch": "Ask for the lock without waiting, again and again until the deadline, on every system.",
       "note": "Windows was not affected: its lock call gives up after ten seconds.",
-      "fix_note": "start_lock polls try_lock_file every 0.05 s and raises TimeoutError, an OSError as before, once the deadline has passed. `cpersona service list` now reports it like the other service commands. Reverting the fix fails tests/test_resident.py::test_the_wait_for_a_start_lock_that_is_never_let_go_ends.",
+      "fix_note": "start_lock polls try_lock_file every 0.05 s and raises TimeoutError, an OSError as before, once the deadline has passed. `cpersona service list` now reports it like the other service commands. A relay that asks again with every request waits 2 seconds, and a client that waited in vain is told that other clients held the lock, not that the service directory cannot be used. Reverting the fix fails tests/test_resident.py::test_the_wait_for_a_start_lock_that_is_never_let_go_ends.",
       "fixed_in": "2.7.0b2"
     },
     {
@@ -16366,18 +16366,18 @@
     },
     {
       "id": "bug-1083",
-      "summary": "(LOW) CI's test job hung now and then in test_opening_a_reader_on_one_loop_after_another_works. The test first closes the reader an earlier test left cached. When that reader's worker thread had ended with the earlier test's event loop, close() waits for an answer nobody gives, and the job ran into its time limit.",
+      "summary": "(LOW) CI's test job hung now and then in test_opening_a_reader_on_one_loop_after_another_works. The test first closes the reader an earlier test left cached. A shutdown test whose event loop closed while a read was still running on that reader leaves a worker thread that ends when it cannot deliver the answer. A close() asked of it, before or after it has ended, is never answered, and the time limit on a single test stopped the run.",
       "severity": "LOW",
       "discovered": "2026-12-16T00:00:00Z",
       "version": "2.7.0b1",
       "file": "tests/test_database_event_loops.py",
-      "pattern": "conn is not database\\._db and database\\._serving\\(conn\\)",
+      "pattern": "conn\\.stop\\(\\)",
       "expected": "present",
       "status": "fixed",
       "category": "test-harness",
-      "fix_sketch": "Close the cached reader only while its worker runs, as the server's own code does.",
-      "note": "Four runs, each on an unrelated change; the test's own report of the event loop's tasks named the close() and a reader whose thread had ended.",
-      "fix_note": "The helper asks database._serving first. test_dropping_a_reader_whose_worker_ended_returns ends each reader's worker and requires the helper to return within 5 seconds.",
+      "fix_sketch": "Close the readers on the loop that used them in the shutdown tests, and end a reader an earlier test left without waiting for its worker's answer.",
+      "note": "Four runs, each on an unrelated change. Three have a report written 90 seconds into the hang, which names the close() and a reader whose thread had ended by then; whether it had ended when the close() was asked, the logs do not say. Slowing the startup calibration's read by 4 to 300 ms reproduced the hang in every run, with the worker still running the read when the close() was asked.",
+      "fix_note": "The two shutdown tests' stand-ins for close_db() close the store too, while their loop runs. The helper stops the reader's worker and waits for the thread, which is over whether or not the worker can answer. test_dropping_a_reader_a_closed_loop_left_returns requires it to return for each reader, with a worker that has ended and with one still running a call.",
       "fixed_in": "2.7.0b2"
     }
   ]
