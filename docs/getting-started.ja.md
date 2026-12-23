@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:39b64421000d5da9399a3996697ec9926e66b4e6 -->
+<!-- i18n-source: docs/getting-started.md@blob:4707107ccdc4bbf790f2d9efe5fe76f55d6b0bc6 -->
 
 # はじめに { #getting-started }
 
@@ -25,7 +25,12 @@ Claude Code または Codex に、[ウェブサイト](https://cpersona.cloto.de
 
 ## エージェントプラグインのインストール (Claude Code および Codex) { #let-the-agent-do-it-claude-code }
 
-このリポジトリは、Claude Code および Codex 向けのプラグインマーケットプレイスも兼ねています。このリポジトリにある唯一のプラグイン `cpersona` には、インストール手順をエージェントに案内したうえで *いつ* store、recall、アーカイブすべきかを教える [Agent Skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory) と、エージェントが実行を忘れがちなタイミングで注意を促す 3 つのフック (後述) が含まれています。さらに、チャットアシスタントの記憶、`MEMORY.md`、Obsidian vault、別の記憶サーバーなど、すでに他の場所で記憶を保持している場合のための 2 つ目のスキル [cpersona-setup](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup) も含まれています。*「自分の記憶を CPersona に取り込んでください」* と指示すると、対象を見つけ出して計画を提示し、元のものには触れずに移動または索引化します。プラグインにサーバーは含まれません。サーバーは通常どおり手順 3 で接続するため、どの方法でインストールしてもツール名は同じです。
+このリポジトリは、Claude Code および Codex 向けのプラグインマーケットプレイスも兼ねています。このリポジトリにある唯一のプラグイン `cpersona` には、2 つのエージェントスキルと、エージェントが記憶を使い忘れがちなタイミングで注意を促す 3 つのフック (後述) が含まれています。
+
+- [cpersona-setup](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup) はお使いのコンピュータ上で CPersona がどのように接続されているかを確認し、行いたいことを尋ね、各変更内容を提示したうえで同意を得てから適用します。インストール、記憶を共有する別の AI アプリの設定、リモートの CPersona への接続、および動作しなくなった CPersona の修復に使用します。また、チャットアシスタントの記憶、`MEMORY.md`、Obsidian vault、別の記憶サーバーなど、他の場所に保持している記憶の取り込みも行えます。*「自分の記憶を CPersona に取り込んでください」* と指示すると、対象を見つけ出して計画を提示し、元のものには触れずに移動または索引化します。
+- [cpersona-memory](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory) は CPersona の接続後に、*いつ* store、recall、アーカイブすべきかをエージェントに教えます。
+
+プラグインにサーバーは含まれません。サーバーは通常どおり手順 3 で接続するため、どの方法でインストールしてもツール名は同じです。
 
 Claude Code (2.1.275 以上):
 
@@ -56,7 +61,7 @@ CPersona はレコードを保存時の `agent_id` に対してのみ返すた�
 
 圧縮前のフックはありません。どちらのホストでもエージェントへテキストを提示できないため、進行しながら随時保存することで記憶を最新に保ちます。フックを無効にするには、エージェント実行環境の `CPERSONA_HOOKS_DISABLE` に `session-start`、`prompt`、`compact` のカンマ区切りリスト、または `all` を設定します。
 
-自身で登録したフック (以前の `examples/claude-code-hooks/prompt_hook.py` のコピーなど)、自作プラグイン、またはスキルのコピーからすでに CPersona の利用を促している場合、プラグインはそれらを置き換えません。両方が実行されるため、エージェントは各注記を 2 回読み、スキルを 2 つ認識することになります (Claude Code ではプラグイン側のスキルは `cpersona:cpersona-memory` という名前になります)。どちらか一方のみを残してください。プラグインへ移行する場合は、`.claude/settings.json` または Codex のフックファイルから独自のフックのエントリを削除し、コピーしたスキルフォルダ (`~/.claude/skills/cpersona-memory` または `~/.codex/skills/cpersona-memory`) を削除してください。既存の設定を残す場合は、`CPERSONA_HOOKS_DISABLE` で該当するプラグインフックを無効にしてください。ツール名 (`mcp__cpersona__*`) を指定しているフックや設定はどちらの場合でもそのまま動作します。プラグインにはサーバーが同梱されていないため、ツール名は変わりません。
+自身で登録したフック (以前の `examples/claude-code-hooks/prompt_hook.py` のコピーなど)、自作プラグイン、またはスキルのコピーからすでに CPersona の利用を促している場合、プラグインはそれらを置き換えません。両方が実行されるため、エージェントは各注記を 2 回読み、各スキルも重複して認識することになります (Claude Code ではプラグイン側のスキルは `cpersona:cpersona-memory` と `cpersona:cpersona-setup` という名前になります)。どちらか一方のみを残してください。プラグインへ移行する場合は、`.claude/settings.json` または Codex のフックファイルから独自のフックのエントリを削除し、コピーしたスキルフォルダ (`~/.claude/skills` または `~/.codex/skills` 内の `cpersona-memory`、`cpersona-setup`、および以前のバージョンの `cpersona-onboarding`) を削除してください。既存の設定を残す場合は、`CPERSONA_HOOKS_DISABLE` で該当するプラグインフックを無効にしてください。ツール名 (`mcp__cpersona__*`) を指定しているフックや設定はどちらの場合でもそのまま動作します。プラグインにはサーバーが同梱されていないため、ツール名は変わりません。
 
 他のクライアントや手動コピー向けに、2 つのスキルはフックなしの単体でも提供されています。
 
@@ -69,6 +74,8 @@ d=$(mktemp -d)  # a new folder only you can use, not a fixed name in /tmp
 git clone --depth 1 https://github.com/Cloto-dev/cpersona.git "$d/cpersona" &&
   mkdir -p ~/.claude/skills && cp -r "$d/cpersona/plugin/skills/cpersona-memory" "$d/cpersona/plugin/skills/cpersona-setup" ~/.claude/skills/
 ```
+
+以前のバージョンからスキルをコピーしていた場合は、先にそれらのコピー (`cpersona-memory` および `cpersona-onboarding`) を削除してください ([理由](upgrading-to-2.7.md#behaviour-that-changed))。
 
 以下の手動手順は、その他のすべてのクライアントおよび手動で設定したいユーザー向けです。手順 5 は、スキルを使わない場合にその役割を代替する部分であり、指示しなくても記憶のトリガーが発火するようにします。
 
@@ -310,7 +317,7 @@ Codex では、サーバーごとにツールを拒否リストで制限する�
 
 以下のブロックをそのファイルに貼り付けてください。`<AGENT_ID>` は、エージェントがすべての呼び出しで使用する 1 つの安定した識別子（`"claude-code"`、`"codex"`、…）に置き換えてください。
 
-マーカーは残してください。ブロックの後続のバージョンでは、2 つ目のコピーを重ねるのではなく、このマーカーを使ってこのブロックを検出し、置き換えます。Claude Code では、`cpersona-setup` スキルがユーザーの承認を得たうえで貼り付けを行います。それ以外の環境では、手動で貼り付けてください。
+マーカーは残してください。ブロックの後続のバージョンでは、2 つ目のコピーを重ねるのではなく、このマーカーを使ってこのブロックを検出し、置き換えます。Claude Code および Codex では `cpersona-setup` スキルがユーザーの承認を得たうえで貼り付けを行います。それ以外の環境では、手動で貼り付けてください。
 
 このブロックが従うルール（同意、配置、べき等性、40 行の予算、クライアント中立性）は、[ポリシーブロック標準](CLAUDE_MD_POLICY_STANDARD.md)です。ブロック自体はスキル内で保守されており、このコピーは CI でそれと照合されます。
 

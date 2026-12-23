@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/local-service.md@blob:8692e5821bd75907623f477a6162d73ba980567f -->
+<!-- i18n-source: docs/local-service.md@blob:126f39d592b435ef422d99d24c19a548fa5a3a69 -->
 
 # ローカルサービス { #the-local-service }
 
@@ -36,6 +36,8 @@ cpersona service stop KEY      # ask one service to stop; a store's path works t
 cpersona service hold STORE    # stop it and keep it stopped
 cpersona service start STORE   # start it again; a key from the list works too
 ```
+
+`cpersona service list` は各サービスに自身の情報を問い合わせるため、利用とみなされます。[`cpersona doctor`](cli.md#looking-at-the-connections) はそのような問い合わせを行いません。各ストアをどの AI アプリが使用しているかと、そのサービスが稼働しているかどうかを表示します。確認されたサービスは確認しなかった場合と同じタイミングで停止します。
 
 サービスは、`CPERSONA_SERVICE_IDLE_MINUTES` (既定は 30) の間まったく利用されない場合にも自動で停止します。接続中のクライアントは利用とみなされます。各中継は、少なくとも 5 分ごとに自身のサービスへ、自身がまだ存在していることを通知します。ユーザーが停止するまでサービスを稼働させ続けるには、この変数に `0` を設定します。
 
