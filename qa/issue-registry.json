@@ -16331,6 +16331,22 @@
       "note": "Seen in the scheduled run of 2026-12-21. The site was one merge behind and the docs workflow had deployed that day.",
       "fix_note": "waiting_age_hours passes --first-parent. tests/test_2611a2_x16.py::test_a_merged_branch_has_waited_since_its_merge requires a branch merged 3 hours ago to be lagging and one merged 60 hours ago to be stalled, both with an 88-hour-old commit on the branch.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1085",
+      "summary": "(LOW) Each page of the dashboard's memory list, its search and its episode list sorted whole rows, so the text of every record in the store went through the sort to keep one page of it. On a store of 12,569 memories a page took 45 to 90 ms, and the network view of the desktop app, which reads up to 25 pages, showed nothing for over two seconds, and longer beside other work.",
+      "severity": "LOW",
+      "discovered": "2026-12-24T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/dashboard/store.py",
+      "pattern": "AS chosen FROM",
+      "expected": "present",
+      "status": "fixed",
+      "category": "performance",
+      "fix_sketch": "Choose the ids of the page first, then read only their rows, as the overview does.",
+      "note": "Seen on a copy of a real store: the answers of 17 requests (pages, folders, months, searches, episodes) are the same before and after, and the pages the network view reads take 13 ms each.",
+      "fix_note": "store._page chooses the ids and is used by memories, search and episodes. tests/test_270b2_list_pages.py reads the tables through a view that counts the texts it hands out, and requires a page to read only its own.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }

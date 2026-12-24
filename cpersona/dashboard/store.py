@@ -582,6 +582,23 @@ def tree(conn: sqlite3.Connection, path: list[str]) -> list[dict]:
     ]
 
 
+def _page(
+    conn: sqlite3.Connection, table: str, alias: str, cols: str, clause: str, args: list, order: str, limit, offset
+) -> list[sqlite3.Row]:
+    """One page, at most MAX_LIMIT rows, of the ``table`` rows ``clause`` keeps.
+
+    bug-1085: the page's ids are chosen first, and only their rows are read. Sorting
+    whole rows carries the text of every record through the sort to keep one page."""
+    chosen = f"SELECT {alias}.id AS chosen FROM {table} {alias}{clause} ORDER BY {order} LIMIT ? OFFSET ?"
+    return conn.execute(
+        f"SELECT {cols} FROM {table} {alias} JOIN ({chosen}) ON chosen = {alias}.id ORDER BY {order}",
+        [*args, max(1, min(int(limit), MAX_LIMIT)), max(0, int(offset))],
+    ).fetchall()
+
+
+_MEMORY_COLS = "m.id, m.agent_id, m.project_id, m.channel, m.timestamp, m.content, m.recall_count, m.locked"
+
+
 def memories(
     conn: sqlite3.Connection,
     query: str = "",
@@ -595,23 +612,20 @@ def memories(
     if month:
         where.append("substr(utc_time(m.timestamp), 1, 7) = ?")
         args.append(month)
-    sql = "SELECT m.id, m.agent_id, m.project_id, m.channel, m.timestamp, m.content, m.recall_count, m.locked FROM memories m"
+    clause = ""
     query = query.strip()
     if query and len(query) >= FTS_MIN_CHARS:
-        sql += " JOIN memories_fts f ON f.rowid = m.id"
+        clause = " JOIN memories_fts f ON f.rowid = m.id"
         where.append("memories_fts MATCH ?")
         args.append('"' + query.replace('"', '""') + '"')
     elif query:
         where.append("instr(fold(m.content), fold(?)) > 0")
         args.append(query)
     if where:
-        sql += " WHERE " + " AND ".join(where)
-    total = conn.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
-    limit = max(1, min(int(limit), MAX_LIMIT))
-    rows = conn.execute(
-        sql + " ORDER BY utc_time(m.timestamp) DESC, m.id DESC LIMIT ? OFFSET ?",
-        [*args, limit, max(0, int(offset))],
-    )
+        clause += " WHERE " + " AND ".join(where)
+    total = conn.execute(f"SELECT count(*) FROM memories m{clause}", args).fetchone()[0]
+    newest = "utc_time(m.timestamp) DESC, m.id DESC"
+    rows = _page(conn, "memories", "m", _MEMORY_COLS, clause, args, newest, limit, offset)
     return {"total": total, "rows": [_memory_row(r, query) for r in rows]}
 
 
@@ -772,7 +786,6 @@ def search(
         "old": "utc_time(m.timestamp), m.id",
         "recalled": "m.recall_count DESC, utc_time(m.timestamp) DESC, m.id DESC",
     }[sort]
-    cols = "m.id, m.agent_id, m.project_id, m.channel, m.timestamp, m.content, m.recall_count, m.locked"
     clause = " WHERE " + " AND ".join(where) if where else ""
     fold = (lambda s: s) if case else (lambda s: s.lower())
 
@@ -794,14 +807,12 @@ def search(
                     ids.append(r["id"])
                 total += 1
         page = conn.execute(
-            f"SELECT {cols} FROM memories m WHERE m.id IN ({','.join('?' * len(ids))}) ORDER BY {order}", ids
+            f"SELECT {_MEMORY_COLS} FROM memories m WHERE m.id IN ({','.join('?' * len(ids))}) ORDER BY {order}", ids
         ).fetchall()
     else:
-        # bug-824: counted and paged in SQL, so only the page's text is read.
+        # bug-824: counted and paged in SQL, so only the page's text is kept.
         total = conn.execute(f"SELECT count(*) FROM memories m{clause}", args).fetchone()[0]
-        page = conn.execute(
-            f"SELECT {cols} FROM memories m{clause} ORDER BY {order} LIMIT ? OFFSET ?", [*args, limit, offset]
-        ).fetchall()
+        page = _page(conn, "memories", "m", _MEMORY_COLS, clause, args, order, limit, offset)
     needles = [fold(w) for w in words if w]
 
     def matched(content: str) -> tuple[int, list[str]]:
@@ -856,20 +867,17 @@ def episodes(conn: sqlite3.Connection, query: str = "", limit: int = 50, offset:
     their summaries and keywords."""
     if not _has_table(conn, "episodes"):
         return {"total": 0, "rows": []}
-    join, where, args = _fts_or_substring(query, "episodes_fts", "e", ("summary", "keywords"))
-    sql = (
-        "SELECT e.id, e.agent_id, e.project_id, e.channel, e.summary, e.keywords, e.start_time, "
-        "e.end_time, e.resolved, e.created_at FROM episodes e" + join
+    clause, where, args = _fts_or_substring(query, "episodes_fts", "e", ("summary", "keywords"))
+    cols = (
+        "e.id, e.agent_id, e.project_id, e.channel, e.summary, e.keywords, e.start_time, "
+        "e.end_time, e.resolved, e.created_at"
     )
     if where:
-        sql += " WHERE " + " AND ".join(where)
-    total = conn.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
-    limit = max(1, min(int(limit), MAX_LIMIT))
+        clause += " WHERE " + " AND ".join(where)
+    total = conn.execute(f"SELECT count(*) FROM episodes e{clause}", args).fetchone()[0]
     # When a conversation took place, else when it was stored.
-    rows = conn.execute(
-        sql + " ORDER BY utc_time(coalesce(e.end_time, e.start_time, e.created_at)) DESC, e.id DESC LIMIT ? OFFSET ?",
-        [*args, limit, max(0, int(offset))],
-    )
+    latest = "utc_time(coalesce(e.end_time, e.start_time, e.created_at)) DESC, e.id DESC"
+    rows = _page(conn, "episodes", "e", cols, clause, args, latest, limit, offset)
     return {"total": total, "rows": [_episode_row(r, query) for r in rows]}
 
 
