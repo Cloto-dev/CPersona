@@ -21352,6 +21352,36 @@ MUTATIONS += [
         breaks="nothing says that a caller was refused a repair",
         expect="test_api_v1_repair.py::test_a_caller_repairs_what_its_grants_let_the_tool_repair",
     ),
+    Mutation(
+        id="M2702",
+        tests=("tests/test_270b2_elevated_folder.py",),
+        target="a folder shut to its user — the error says how to get it back",
+        file="cpersona/service.py",
+        find='{e}{_shut_out(e)}"',
+        replace='{e}"',
+        breaks="every start fails with WinError 5 and nothing to do about it",
+        expect="test_270b2_elevated_folder.py::test_bug_1089_a_refused_folder_comes_with_the_command_that_gives_it_back",
+    ),
+    Mutation(
+        id="M2703",
+        tests=("tests/test_270b2_elevated_folder.py",),
+        target="a folder shut to its user — the folder above the services' own is given back too",
+        file="cpersona/service.py",
+        find='        directory = os.path.dirname(directory)\n    command',
+        replace='        pass\n    command',
+        breaks="the services start and the list of stores beside them stays shut",
+        expect="test_270b2_elevated_folder.py::test_bug_1089_a_refused_folder_comes_with_the_command_that_gives_it_back",
+    ),
+    Mutation(
+        id="M2704",
+        tests=("tests/test_270b2_elevated_folder.py",),
+        target="a folder shut to its user — a full disk is not taken for one",
+        file="cpersona/service.py",
+        find='    if not isinstance(e, PermissionError):\n        return ""\n',
+        replace='',
+        breaks="a full disk is answered with a command that changes access lists",
+        expect="test_270b2_elevated_folder.py::test_bug_1089_a_refused_folder_comes_with_the_command_that_gives_it_back",
+    ),
 ]
 
 

@@ -16331,6 +16331,22 @@
       "note": "Seen in the scheduled run of 2026-12-21. The site was one merge behind and the docs workflow had deployed that day.",
       "fix_note": "waiting_age_hours passes --first-parent. tests/test_2611a2_x16.py::test_a_merged_branch_has_waited_since_its_merge requires a branch merged 3 hours ago to be lagging and one merged 60 hours ago to be stalled, both with an 88-hour-old commit on the branch.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1089",
+      "summary": "(MEDIUM) On Windows, a CPersona that once ran as administrator shut its user's other programs out of ~/.cpersona. fileperms.makedirs_private made the folder with os.mkdir and mode 0o700, whose access list on Windows names the system, the administrators and the owner. The owner of what an elevated process makes is the group of administrators, so the same user's ordinary programs, the AI apps among them, could neither read nor write the folder, and every later start failed with WinError 5 without saying why or what to do.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-26T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/_vendored_mcp_common/fileperms.py",
+      "pattern": "for who in \\(\"SY\", \"BA\", sid\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "reliability",
+      "fix_sketch": "Name the user's own account in the access list of each folder that is made, inherited by what is made in it, and give the command that returns a folder an earlier version made.",
+      "note": "Found by starting the server from Cursor on Windows 11 in a home where an earlier trial had run in an elevated session. A folder that already exists is left as it is, as on the other systems.",
+      "fix_note": "_mkdir_private calls CreateDirectoryW with a protected access list of the system, the administrators and the account of the process token; when the account cannot be told it falls back to os.mkdir. A PermissionError on the service folder now ends with the icacls command, with the folder and the account filled in. tests/test_270b2_elevated_folder.py reads the access lists on Windows, where CI runs it.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }
