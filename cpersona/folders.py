@@ -19,9 +19,10 @@ folder. Names may contain ``/``: a path is a list, never a joined string.
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
 
-from cpersona import config
+from cpersona import config, recall_log
 from cpersona._vendored_mcp_common.isolation import coerce_for_write
 from cpersona.associations import canonical_ref, normalize, parse_ref
 from cpersona.database import connection, transaction
@@ -358,6 +359,10 @@ async def _apply(
     return {"ok": False, "reason": "op must be one of " + ", ".join(OPERATIONS)}
 
 
+# What an operation does to a folder, in the words the history counts changes by.
+_CHANGES = {"create": "add", "rename": "update", "move": "update", "delete": "delete"}
+
+
 async def organize(
     agent_id: str, operations, *, project_id: str = "", declared_by: str = "agent"
 ) -> dict:
@@ -375,6 +380,7 @@ async def organize(
         report["dropped"].append({"item": "operations", "reason": "must be a list"})
         return report
     now = _now()
+    ops, refs, filed = Counter(), [], 0
     async with transaction() as db:
         for index, item in enumerate(operations):
             label = f"operations[{index}]"
@@ -393,6 +399,16 @@ async def organize(
             ok = outcome.pop("ok")
             entry = {"item": label, "op": item.get("op"), **outcome}
             (report["applied"] if ok else report["dropped"]).append(entry)
+            if ok and item["op"] in ("file", "unfile"):
+                refs.append(outcome["ref"])
+                filed += item["op"] == "file"
+            elif ok and outcome.get("created") is not False:  # a create of a folder already there
+                ops[_CHANGES[item["op"]]] += 1
+    if refs or ops:
+        recall_log.changed(
+            agent_id, refs, n=len(refs) + ops.total(), project_id=project_id, ops=ops,
+            **({"filed": filed} if filed else {}),
+        )
     return report
 
 
@@ -411,6 +427,7 @@ async def file_stored(agent_id: str, project_id: str, ref: str, path) -> dict:
             db, agent_id, coerce_for_write(project_id), ref, names, "agent", _now()
         )
     if outcome.pop("ok"):
+        recall_log.changed(agent_id, [outcome["ref"]], filed=True)
         return {"filed": True, "folder": outcome["folder"]}
     return {"filed": False, **outcome}
 
@@ -498,6 +515,7 @@ async def carry(
     *,
     agent_id: str | None = None,
     dry_run: bool = False,
+    written: dict[str, Counter] | None = None,
 ) -> dict:
     """Write folders and memberships, with folder ids and record refs remapped.
 
@@ -506,7 +524,8 @@ async def carry(
     created otherwise. A membership whose record the map does not hold, whose folder
     did not come along, or whose record already sits in a folder is not written: a
     carry restores declarations, it does not move a record the target already filed.
-    `dry_run` writes nothing and counts what a real run would carry.
+    `dry_run` writes nothing and counts what a real run would carry. `written` is
+    given the folders each agent got.
     """
     out = {"folders": 0, "members": 0, "dropped": 0}
     by_id = {r.get("id"): r for r in folder_records if isinstance(r.get("id"), int)}
@@ -565,6 +584,8 @@ async def carry(
         )
         new_id[old] = cur.lastrowid
         out["folders"] += 1
+        if written is not None:
+            written[owner]["folders"] += 1
         return cur.lastrowid
 
     for old in by_id:

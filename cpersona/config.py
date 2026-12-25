@@ -834,7 +834,8 @@ DASHBOARD_STORES = _parse_bool("CPERSONA_DASHBOARD_STORES", True)
 # The recall log (recall_log.py): the trace of each real recall and reconstruct, kept
 # beside the store in <db>.recall-log.db, the newest RECALL_LOG_SIZE rows. Off by
 # default: it keeps each query's text, which nothing else stores. A session that
-# paused persistence writes no row.
+# paused persistence writes no row. The same file holds the history of writes, which
+# neither of these two settings reaches.
 RECALL_LOG = _parse_bool("CPERSONA_RECALL_LOG", False)
 RECALL_LOG_SIZE = max(1, _parse_int("CPERSONA_RECALL_LOG_SIZE", 200))
 
