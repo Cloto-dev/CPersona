@@ -289,6 +289,28 @@ def _import_command(args: list[str]) -> int:
         raise
 
 
+def _relay() -> None:
+    """Serve one client over stdio, through its store's local service."""
+    from cpersona import service
+
+    try:
+        service.run_relay()
+    except service.ToldToStop as told:
+        # Not through Python's shutdown, which aborts on the input still open.
+        os._exit(told.code)
+
+
+def _stdio_command(args: list[str]) -> int:
+    """What ``cpersona`` does without a word, for a client that needs one: Cursor
+    cuts a command that has no arguments at each space, so a path with a space
+    in it starts only when something follows."""
+    if args:
+        print(f"cpersona stdio: takes no arguments, not {args[0]!r}", file=sys.stderr)
+        return 2
+    _relay()
+    return 0
+
+
 def _tools_command(args: list[str]) -> int:
     from cpersona import tool_cli
 
@@ -304,6 +326,7 @@ SUBCOMMANDS = {
     "embedding": _embedding_command,
     "hook": _hook_command,
     "import": _import_command,
+    "stdio": _stdio_command,
     "tools": _tools_command,
 }
 HELP_WORDS = ("help", "-h", "--help")
@@ -320,6 +343,8 @@ commands:
   embedding ...          install, check or remove the embedding model
   hook EVENT             run the agent plugin's hook for EVENT
   import ROOT            bring in memories another tool keeps as files
+  stdio                  the MCP server over stdio, for a client whose
+                         configuration needs an argument
   tools                  list the MCP tools; each runs as a command
 
   TOOL [MAIN] [--NAME VALUE ...] [--yes] [--remote]
@@ -343,14 +368,8 @@ def run() -> None:
         from cpersona import tool_cli
 
         sys.exit(tool_cli.call_tool(args))
-    from cpersona import service
-
     if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio":
-        try:
-            service.run_relay()
-        except service.ToldToStop as told:
-            # Not through Python's shutdown, which aborts on the input still open.
-            os._exit(told.code)
+        _relay()
         return
     from cpersona.server import serve
 

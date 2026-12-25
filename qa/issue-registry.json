@@ -16275,7 +16275,7 @@
       "discovered": "2026-12-20T00:00:00Z",
       "version": "2.7.0a2",
       "file": "cpersona/entry.py",
-      "pattern": "^            os\\._exit\\(told\\.code\\)$",
+      "pattern": "^        os\\._exit\\(told\\.code\\)$",
       "expected": "present",
       "status": "fixed",
       "category": "robustness",
