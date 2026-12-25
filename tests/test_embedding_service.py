@@ -1337,6 +1337,23 @@ async def test_a_service_held_as_it_starts_ends_too(home, client, old):
 
 
 @pytest.mark.asyncio
+async def test_a_service_that_ends_for_a_hold_written_as_it_started_has_not_failed(home, client, monkeypatch, caplog):
+    launch = service.launch
+
+    def held_meanwhile(*args):  # after the client has looked for the hold
+        (home.dir / HOLD).write_text("")
+        return launch(*args)
+
+    monkeypatch.setattr(service, "launch", held_meanwhile)
+    client.finder.seek()
+    looks_ended()
+    assert home.log("held") and not _runs(home)
+    os.remove(home.dir / HOLD)
+    assert client.finder.state() == ("idle", None) and client.finder._failures == 0
+    assert "is not available" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_look_that_waited_for_another_client_starts_nothing_once_it_is_held(home, client):
     with resident.start_lock(str(home.dir / "service.lock"), 1.0):
         client.finder.seek()
@@ -1373,7 +1390,7 @@ async def test_the_fill_carries_on_by_itself_soon_after_the_start(home, client, 
     queued = []
 
     async def queue_blocks():
-        queued.append(embedding_service.state()["state"])
+        queued.append(client.finder.state()[0])
 
     monkeypatch.setattr(blocks, "queue_backfill", queue_blocks)
     await _in_use(client)

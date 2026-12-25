@@ -22192,7 +22192,7 @@ MUTATIONS += [
         find='            reason = str(e) if self.refused() is None else None\n',
         replace='            reason = str(e)\n',
         breaks='a service held as it started is reported as one that does not start',
-        expect="test_embedding_service.py::test_a_service_held_as_it_starts_ends_too",
+        expect="test_embedding_service.py::test_a_service_that_ends_for_a_hold_written_as_it_started_has_not_failed",
     ),
     Mutation(
         id="M2612",
