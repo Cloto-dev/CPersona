@@ -277,7 +277,9 @@ def start() -> str | None:
     answers, else why it does not. The hold is lifted in either case."""
     service.remove_hold(_path(service.HOLD_SUFFIX))
     finder = _finder(backoff=(0.0,))
-    return None if finder.find() else finder.state()[1] or "it was stopped again meanwhile"
+    if finder.find() and finder.refused() is None:
+        return None
+    return finder.state()[1] or "it was stopped again meanwhile"
 
 
 class LocalClient(EmbeddingClient):

@@ -1591,6 +1591,19 @@ def test_a_start_with_something_missing_says_what_and_lifts_the_hold(home, capsy
     assert not embedding_service.is_held() and home.log("start") == []
 
 
+def test_a_start_that_is_overtaken_by_a_hold_does_not_say_that_it_runs(home, monkeypatch, capsys):
+    accept = embedding_service._accept
+
+    def held_meanwhile(record):
+        (home.dir / HOLD).write_text("")
+        return accept(record)
+
+    monkeypatch.setattr(embedding_service, "_accept", held_meanwhile)
+    assert embedding_model.main(["start"]) == 1
+    said = capsys.readouterr().err
+    assert "was not started: the user stopped it" in said and "no longer" not in said
+
+
 def test_a_start_that_fails_says_why(home, capsys):
     home.behave(says="cannot start: onnxruntime is not installed")
     assert embedding_model.main(["start"]) == 1
