@@ -13,8 +13,10 @@ kept out of every error string and log line.
 - httpx logs every request at INFO with the full URL, userinfo and query included.
 - The remote /search and /index paths logged the raw HTTPStatusError, whose message
   carries the request URL with its userinfo.
+- The key of the embedding server reaches every route of it, and nothing else.
 """
 
+import asyncio
 import logging
 
 import httpx
@@ -313,3 +315,114 @@ async def test_remote_index_push_failure_warning_carries_no_credential(caplog, f
     lines = [r.getMessage() for r in caplog.records if "Remote index push failed" in r.getMessage()]
     assert lines and "embed.local" in lines[0] and "500" in lines[0], caplog.text
     assert "PASSWORD8" not in caplog.text, lines
+
+
+# ==========================================================================
+# The key of the embedding server (mode http).
+# ==========================================================================
+
+
+class _KeyedServer(_FakeRemoteIndex):
+    """The index service above with the client's own routes, which notes what each
+    request authorised itself with."""
+
+    def __init__(self):
+        super().__init__()
+        self.sent: dict[str, set[str | None]] = {}
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        self.sent.setdefault(request.url.path, set()).add(request.headers.get("Authorization"))
+        if request.url.path == "/embed":
+            return httpx.Response(200, json={"embeddings": [[1.0, 0.0]]})
+        return super().respond(request)
+
+
+async def _keyed_client(server, key: str, url: str = "http://embed.local:8401/embed") -> EmbeddingClient:
+    client = EmbeddingClient(mode="http", http_url=url, api_key=key, transport=httpx.MockTransport(server.respond))
+    await client.initialize()
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key, header", [("KEY1", "Bearer KEY1"), ("", None)])
+async def test_the_key_goes_with_every_request_to_the_configured_server(monkeypatch, key, header):
+    session.reset_pauses_for_tests()
+    for module in (admin, checks, mh, vector):
+        monkeypatch.setattr(module, "VECTOR_SEARCH_MODE", "remote")
+    server = _KeyedServer()
+    client = await _keyed_client(server, key)
+    monkeypatch.setattr(vector, "_embedding_client", client)
+    agent = "u07-keyed"
+    try:
+        await client.capabilities()
+        await client.count_tokens(["x"])
+        stored = await mh.do_store(agent, {"content": "pears for the keyed index"})
+        iso = isolation_where(agent_id=agent)
+        await vector._search_vector_remote(
+            await get_db(), agent, "pears", 3, 0.0,
+            iso_fetch=iso, iso_ep_fetch=iso, src_clause="", src_params=(), src_like="", channel="",
+        )
+        await admin.do_delete_memory(stored["id"], agent)
+        await admin.do_delete_agent_data(agent)
+    finally:
+        await client.close()
+    routes = {"/embed", "/capabilities", "/count_tokens", "/index", "/search", "/remove", "/purge"}
+    assert server.sent == {route: {header} for route in routes}
+
+
+@pytest.mark.asyncio
+async def test_the_key_stands_before_a_name_in_the_url_which_still_works_alone():
+    server = _KeyedServer()
+    for key in ("KEY1", ""):
+        client = await _keyed_client(server, key, "http://svc:pw@embed.local/embed")
+        assert await client.embed(["x"])
+        await client.close()
+    assert server.sent["/embed"] == {"Bearer KEY1", "Basic c3ZjOnB3"}
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_is_a_failure_and_carries_nothing_elsewhere():
+    asked = []
+
+    def elsewhere(request):
+        asked.append(request.url.host)
+        return httpx.Response(307, headers={"Location": "https://other.example/embed"})
+
+    client = EmbeddingClient(
+        mode="http", http_url="http://embed.local/embed", api_key="KEY1", transport=httpx.MockTransport(elsewhere)
+    )
+    await client.initialize()
+    try:
+        _, outcome = await client.embed_with_outcome(["x"])
+        assert await client.capabilities() is None and await client.count_tokens(["x"]) is None
+    finally:
+        await client.close()
+    assert asked == ["embed.local"] * 3
+    assert outcome.attempted and not outcome.ok and "307" in outcome.error
+    assert "KEY1" not in outcome.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "api"])
+@pytest.mark.parametrize("key", ["SECRET9\n", "SECRET9\nX-Other: 1", " SECRET9", "SECRET9\u00e9"])
+async def test_a_key_no_header_can_carry_is_not_quoted(caplog, mode, key):
+    """Against a real socket: the refusal that quotes the header is made as it is written."""
+    received = []
+
+    async def serve(reader, writer):
+        received.append(await reader.read(1000))
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/embed"
+    client = EmbeddingClient(mode=mode, http_url=url, api_url=url, api_key=key, model="m")
+    await client.initialize()
+    try:
+        with caplog.at_level(logging.DEBUG):
+            _, outcome = await client.embed_with_outcome(["x"])
+    finally:
+        await client.close()
+        server.close()
+    assert not outcome.ok and "the configured key has characters" in outcome.error
+    assert "SECRET9" not in outcome.error and "SECRET9" not in caplog.text
+    assert not any(b"SECRET9" in seen for seen in received)

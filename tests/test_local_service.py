@@ -76,6 +76,14 @@ def test_a_mismatch_names_settings_and_never_carries_a_value():
     assert service.differing_settings(a, {"CPERSONA_X": a["CPERSONA_X"]}) == ["EMBEDDING_API_KEY"]
 
 
+def test_a_client_with_the_embedding_servers_key_and_one_without_it_differ(tmp_path):
+    env = {"CPERSONA_DB_PATH": str(tmp_path / "x.db"), "CPERSONA_EMBEDDING_MODE": "http"}
+    keyed = service.settings_digest(service.store_settings({**env, "CPERSONA_EMBEDDING_API_KEY": "secret-key"}), "s")
+    plain = service.settings_digest(service.store_settings(env), "s")
+    assert service.differing_settings(keyed, plain) == ["CPERSONA_EMBEDDING_API_KEY"]
+    assert "secret-key" not in json.dumps(keyed)
+
+
 def test_the_digest_is_keyed_by_the_service_salt():
     settings = {"EMBEDDING_API_KEY": "k"}
     assert service.settings_digest(settings, "a") != service.settings_digest(settings, "b")

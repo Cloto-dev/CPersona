@@ -16364,6 +16364,22 @@
       "note": "In every release that deletes from this file: the trim since 2.6.17, the deletion of an agent's rows since 2.6.18. Reproduced with rows of random length trimmed one at a time: most of the trimmed queries were still in the file, and none with secure_delete on. The file is owner-only.",
       "fix_note": "recall_log._connect and _delete set secure_delete; _to_write and _delete truncate the write-ahead log, which a process reading the file can hold back until the next row is written; _delete runs VACUUM. tests/test_recall_log.py looks for the bytes of the deleted questions in the files after a trim, the deletion of an agent and the clearing of all recalls, with another connection keeping the write-ahead log in place, and after a deletion made as an earlier version made it.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1087",
+      "summary": "(MEDIUM) An embedding server that asks for a token could not be used with CPERSONA_EMBEDDING_MODE=http. The client sent no Authorization header with any request in that mode (/embed, /capabilities, /count_tokens, and /index, /search, /remove and /purge of a remote vector index), although CPERSONA_EMBEDDING_API_KEY was read and handed to it, so a CEmbedding started with CEMBEDDING_AUTH_TOKEN answered 401 to all of them: records were stored without a vector and recall ranked by keyword alone. The reference server's advice to set a token wherever it is reachable from another machine could not be followed.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-25T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/_vendored_mcp_common/embedding_client.py",
+      "pattern": "auth=_BearerAuth\\(self\\._api_key\\) if self\\.mode == \"http\"",
+      "expected": "present",
+      "status": "fixed",
+      "category": "authentication",
+      "fix_sketch": "Give the HTTP client the key, so that every request made through it carries it, and leave out the generic EMBEDDING_API_KEY, which may be a key for an outside provider.",
+      "note": "In every released version that has the http mode. A credential in the URL (a name and password, or a query) was sent, and still is.",
+      "fix_note": "EmbeddingClient.initialize sets the client's auth in mode http, and follows no redirect. config.EMBEDDING_API_KEY reads the generic name in the other modes only. A key that no header can carry is refused by a message without it, in both modes: the HTTP library's own error quoted the header into the log. tests/test_2611a1_u07.py requires the key on all seven routes, none without a key, and one request for a redirect; tests/test_config_parsing.py requires the generic key to be left out.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }

@@ -875,9 +875,28 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     has an owner: ``observe_config()`` raises the hint that reaches the user on the
     surface they actually read, and it downgrades there for this same reason (a standing
     condition, not an outage).
+
+    **A server on another machine reached over plain http** is reported beside whichever
+    of the states above holds, ``warn``: it is a fault of the same configuration, in what
+    the network between the two can read. Unlike an absent backend it is one the operator
+    may not know of, and an ``https`` URL ends it.
     """
     if not vector._embedding_client:
         return []
+
+    in_clear = embedding_service.unencrypted()
+    unencrypted = [
+        {
+            "type": "embedding_backend_unencrypted",
+            "status": "unencrypted",
+            "severity": "warn",
+            "detail": in_clear,
+            "hint": (
+                "put the server behind https (a reverse proxy) or an encrypted tunnel and change the URL, "
+                "unless the network between the two machines is trusted; requests are sent as before either way"
+            ),
+        }
+    ] if in_clear else []
 
     observed = health.observed_state()
     cache = embedding_cache or {}
@@ -907,6 +926,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
         # observation point, so read it rather than re-deriving it here.
         misconfigured = observed.get("fault_kind") == "misconfigured"
         return [
+            *unencrypted,
             {
                 "type": "embedding_backend_misconfigured" if misconfigured else "embedding_backend_unreachable",
                 "status": "misconfigured" if misconfigured else "unreachable",
@@ -936,6 +956,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
         # to "connected", so the check built to remove this silence was answered by it.
         from_cache = embedding_cache is not None
         return [
+            *unencrypted,
             {
                 "type": "embedding_backend_not_probed",
                 "status": "not_probed",
@@ -957,7 +978,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
             }
         ]
 
-    return []
+    return unencrypted
 
 
 async def prefetch_null_embeddings(

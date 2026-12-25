@@ -207,6 +207,35 @@ def install_httpx_log_redaction() -> None:
         httpx_logger.addFilter(_RedactURLFilter())
 
 
+def _bearer(key: str) -> str:
+    """The ``Authorization`` value that carries ``key``.
+
+    A key a header cannot carry (a line break at its end, a character outside ASCII)
+    is refused here, by a message without it: the HTTP library's own refusal quotes
+    the whole header, and that text would go into the log and the reported outcome.
+    """
+    if key and not (key.isascii() and key.isprintable() and key == key.strip()):
+        raise ValueError("the configured key has characters an HTTP header cannot carry")
+    return f"Bearer {key}"
+
+
+class _BearerAuth(httpx.Auth):
+    """The key of a self-hosted server, on every request the client sends.
+
+    On the client and not at each call, because callers send requests of their own
+    through it to the routes beside ``/embed`` (an index service's), and a server that
+    asks for the key asks for it on all of them. As the client's ``auth`` it also
+    stands before a name and password in the URL.
+    """
+
+    def __init__(self, key: str):
+        self._key = key
+
+    def auth_flow(self, request):
+        request.headers["Authorization"] = _bearer(self._key)
+        yield request
+
+
 @dataclass(frozen=True)
 class TokenInfo:
     """Where the backend's embedding window closes on one text.
@@ -374,6 +403,10 @@ class EmbeddingClient:
     """Client for computing vector embeddings via HTTP or OpenAI-compatible API.
 
     Includes a TTL-based LRU cache for single-text queries (recall dedup).
+
+    ``api_key`` goes as a bearer token to whichever server ``mode`` names, the
+    ``http_url`` one included: a caller that resolves it from a key meant for another
+    provider must leave that key out under ``mode="http"``.
     """
 
     def __init__(
@@ -435,7 +468,13 @@ class EmbeddingClient:
         # Nothing from the environment (a proxy, a .netrc) has a say in a connection
         # the transport was made for.
         self._client = httpx.AsyncClient(
-            timeout=self._timeout, transport=self._transport, trust_env=self._transport is None
+            timeout=self._timeout,
+            transport=self._transport,
+            trust_env=self._transport is None,
+            auth=_BearerAuth(self._api_key) if self.mode == "http" and self._api_key else None,
+            # The answer to a redirect is a failed request: the texts and the key go to
+            # the configured server and to none it names.
+            follow_redirects=False,
         )
         logger.info(
             "EmbeddingClient initialized (mode=%s, cache=%d, ttl=%ds, timeout=%ds)",
@@ -880,7 +919,7 @@ class EmbeddingClient:
         response = await self._client.post(
             self._api_url,
             headers={
-                "Authorization": f"Bearer {self._api_key}",
+                "Authorization": _bearer(self._api_key),
                 "Content-Type": "application/json",
             },
             json={"model": self._model, "input": texts},

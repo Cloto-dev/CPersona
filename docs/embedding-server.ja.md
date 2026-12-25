@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/embedding-server.md@blob:2b9c539d3296806d71642bb5da8c112e9ac8d8d0 -->
+<!-- i18n-source: docs/embedding-server.md@blob:b50fc870d133c3e08539fc2f5d4ce135d820ca09 -->
 
 # 埋め込みサーバー { #embedding-server }
 
@@ -75,6 +75,28 @@ CPersona に必要なのは URL のみです。ただし、**リファレンス�
 開いたままの stdin を与えてください。サービスマネージャ配下では、パイプを保持する仕組みを通して実行します: `ExecStart=/bin/sh -c 'sleep infinity | cembedding'`。ターミナル上では、ターミナル自体がすでにこれを行っています。
 
 `EMBEDDING_TRANSPORT=streamable-http` は stdin を読み取らないため、問題なく監視できます。しかし、REST の `/embed` の**代わりに** MCP エンドポイントを提供するため、`/embed` に POST する CPersona の `http` モードでは選択肢になりません。
+
+## 別のコンピューター上のサーバー { #another-machine }
+
+別のコンピューター上で動作する埋め込みサーバーを使用できます。サーバーにトークンを設定し、同じトークンを CPersona のキーに設定します:
+
+```bash
+# On the other machine. A long random token: openssl rand -hex 32
+CEMBEDDING_AUTH_TOKEN=<token> EMBEDDING_PROVIDER=onnx_bge_m3 cembedding
+
+# In CPersona's settings
+CPERSONA_EMBEDDING_MODE=http
+CPERSONA_EMBEDDING_URL=https://embed.example/embed
+CPERSONA_EMBEDDING_API_KEY=<token>
+```
+
+CPersona は、このサーバーへのすべてのリクエストでキーを `Authorization: Bearer <key>` として送信します。`CPERSONA_VECTOR_SEARCH_MODE=remote` のベクトル索引のルートも対象です。リダイレクトには従わないため、URL には最終的な宛先を指定してください。2.7.0b1 までの `http` モードはキーを送信せず、キーを要求するサーバーは `401` を返していました。
+
+- **キーは `CPERSONA_EMBEDDING_API_KEY` に設定します。** 汎用名の `EMBEDDING_API_KEY` は `http` モードでは送信されません。この変数には外部プロバイダのキーが設定されていることが多く、別のサーバーに渡してはならないためです。サーバーが `401` を返す場合は、キーが送信されていないか、キーが異なります。
+- **信頼できるネットワークの外では `https` を使用してください。** 各リクエストには、記憶と検索のテキスト、およびキーが含まれます。証明書を設定したリバースプロキシまたは暗号化されたトンネルをサーバーの前に置き、サーバー自体は `127.0.0.1` で待ち受けたままにします。`localhost` とループバックアドレス以外のホストに `http` で接続する場合も、CPersona はリクエストを送信しますが、起動時に 1 回ログに警告を出力し、`check_health` は `embedding_backend_unencrypted` を報告します。判定に使うのは URL だけです。そのため、このリポジトリの `compose.yaml` のように、同じコンピューター上のコンテナを名前で指定した場合も別のホストとして扱われます。この場合の報告には対応不要です。
+- **信頼できるネットワーク内でプロキシを使用しない場合**は、`EMBEDDING_HTTP_HOST=0.0.0.0` を設定すると、CEmbedding が自身のコンピューターの外からの接続も受け付けます。
+
+`GET /api/v1/state` の `vectors.remote` は、埋め込みの計算が別のコンピューター上で行われるかどうかを示します。利用者自身が実行するサーバーについては、どのコンピューター上にあっても、CPersona は起動、停止、更新を行いません。
 
 ## 使用するモデル { #which-model }
 

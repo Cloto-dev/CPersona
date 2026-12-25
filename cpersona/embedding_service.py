@@ -28,6 +28,7 @@ the mode that client works in.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import sys
 
@@ -287,6 +288,55 @@ def model() -> str | None:
     if client is None:
         return None
     return embedding_model.MODEL if isinstance(client, LocalClient) else generation.trace_model() or None
+
+
+def _server() -> httpx.URL | None:
+    """The URL of the embedding server the configuration names, or None where it names
+    none that can be asked. Read as the client that sends the requests reads it, so
+    that the two cannot take one text for two hosts."""
+    configured = {"http": config.EMBEDDING_URL, "api": config.EMBEDDING_API_URL}.get(config.EMBEDDING_MODE)
+    try:
+        url = httpx.URL(configured or "")
+    except httpx.InvalidURL:
+        return None
+    return url if url.host else None
+
+
+def _elsewhere(url: httpx.URL) -> bool:
+    """Whether ``url`` names a host other than this machine: anything but ``localhost``
+    and a loopback address. Decided from the text, without asking a name server."""
+    if url.host == "localhost":
+        return False
+    try:
+        address = ipaddress.ip_address(url.host)
+    except ValueError:
+        return True
+    # An IPv4 address written as IPv6 is that IPv4 address.
+    return not (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+def remote() -> bool | None:
+    """Whether the embeddings are computed on another machine: False on this one (the
+    local embedding service's included), None where none are computed."""
+    client = _installed()
+    if client is None:
+        return None
+    if isinstance(client, LocalClient):
+        return False
+    url = _server()
+    return None if url is None else _elsewhere(url)
+
+
+def unencrypted() -> str | None:
+    """What a configured server on another machine is sent unencrypted, for a user to
+    read, or None. It names the setting and not the host, since it is told to callers
+    who may read one agent only (``check_health``)."""
+    url = _server()
+    if url is None or url.scheme != "http" or not _elsewhere(url):
+        return None
+    what = "the text of memories and searches" + (" and the embedding key go" if config.EMBEDDING_API_KEY else " goes")
+    setting = "CPERSONA_EMBEDDING_API_URL" if config.EMBEDDING_MODE == "api" else "CPERSONA_EMBEDDING_URL"
+    return f"{what} to an embedding server on another machine without encryption: {setting} is an http URL"
 
 
 def starting() -> bool:

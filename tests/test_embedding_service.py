@@ -1010,6 +1010,7 @@ async def test_the_state_route_tells_a_reader_of_everything_about_the_vectors(ho
     apps, _ = _apps()
     told = (await _get(apps["local"], "/api/v1/state")).json()["vectors"]
     assert (told["mode"], told["state"], told["reason"]) == ("local", "in_use", None)
+    assert told["remote"] is False
     assert told["backfill"]["remaining"] == 1 and told["repair_busy"] is False
     _clients(some={"a": acl.PERM_READ}, every={"*": acl.PERM_READ})
     try:
@@ -1021,6 +1022,11 @@ async def test_the_state_route_tells_a_reader_of_everything_about_the_vectors(ho
         assert (refused.status_code, refused.json()) == (429, {"error": "busy"})
     finally:
         acl.activate(None)
+    # The same route with a server of the user's own on another machine.
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
+    monkeypatch.setattr(config, "EMBEDDING_URL", "https://embed.example/embed")
+    monkeypatch.setattr(vector, "_embedding_client", _Answered(None))
+    assert (await server._vectors())["remote"] is True
 
 
 # ---- The server: at its start, and when the user agrees while it runs
@@ -1094,6 +1100,28 @@ async def test_what_the_server_does_as_it_starts(
     assert did == ["asked who it is"] * asked + ["calibrates"] * calibrates
     assert ("`cpersona embedding install`" in caplog.text) == (not agreed)
     assert (embedding_service.URL_WITHOUT_MODE in caplog.text) == (configured == "a URL")
+    assert "without encryption" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_server_warns_once_of_plain_http_to_another_machine_before_it_sends_anything(monkeypatch, caplog):
+    async def use(client):
+        raise _FarEnough
+
+    monkeypatch.delenv("CPERSONA_ACL_FILE", raising=False)
+    monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("CPERSONA_AUTH_TOKEN", "t")
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
+    monkeypatch.setattr(config, "EMBEDDING_API_KEY", "KEY1")
+    monkeypatch.setattr(server, "_use_embedding_client", use)
+    for url, warned in (("http://embed.example/embed", 1), ("https://embed.example/embed", 0)):
+        monkeypatch.setattr(config, "EMBEDDING_URL", url)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING), pytest.raises(_FarEnough):
+            await asyncio.wait_for(server.main(), 10)
+        lines = [r.getMessage() for r in caplog.records if "without encryption" in r.getMessage()]
+        assert len(lines) == warned
+        assert "KEY1" not in caplog.text
 
 
 @pytest.mark.asyncio
