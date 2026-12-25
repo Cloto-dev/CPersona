@@ -95,6 +95,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import queue
 import secrets
@@ -171,6 +172,8 @@ START_TIMEOUT_SECS = 60.0
 #: How long one look at a recorded service, or one request that it stop, waits for
 #: its answer.
 PROBE_TIMEOUT_SECS = 2.0
+#: How long after a request to stop that got no answer the service is asked again.
+ASK_AGAIN_SECS = 1.0
 #: How long a relay waits for a recorded service that is running but slow to answer
 #: before it gives up, rather than start a second service on the same store.
 BUSY_WAIT_SECS = 30.0
@@ -648,9 +651,13 @@ def _ended(key: str, wait: float) -> bool:
     return True
 
 
-def _ask_to_stop(port: int, token: str, proven: bool = True) -> None:
-    with contextlib.suppress(httpx.HTTPError):
+def _ask_to_stop(port: int, token: str, proven: bool = True) -> bool:
+    """Ask the service on ``port`` to stop; return whether it answered."""
+    try:
         _send("POST", port, "stop", token, proven=proven, timeout=PROBE_TIMEOUT_SECS)
+    except httpx.HTTPError:
+        return False
+    return True
 
 
 def _replace(key: str, store: str, port: int, token: str, version: object, wait: float, proven: bool = True) -> None:
@@ -712,12 +719,16 @@ def _stop_legacy(key: str, store: str, patient: bool) -> None:
 
 
 def _how_to_end(key: str) -> str:
-    """How to end the running service for ``key`` when its record does not lead to it.
+    return how_to_end(alive_path(key))
+
+
+def how_to_end(alive: str) -> str:
+    """How to end the running service that holds the liveness lock ``alive`` when its
+    record does not lead to it.
 
     Not ``cpersona service stop``: that reaches a service through its record, and
     lists none whose record is missing or refused, or does not answer.
     """
-    alive = alive_path(key)
     return (
         f"end the process that has {alive} open (`lsof {alive}` names it on macOS and Linux; "
         "on Windows, search for the file under Associated Handles in Resource Monitor)"
@@ -734,13 +745,8 @@ def _held_but_unreachable(key: str, store: str, why: str) -> ServiceError:
 
 
 def is_held(key: str) -> bool:
-    """Whether the user keeps the service for ``key``'s store stopped (:func:`hold`).
-
-    Asked of the file's presence alone: an empty, damaged or widened file still
-    keeps the store stopped, so a doubt about it never starts a service the user
-    stopped.
-    """
-    return os.path.lexists(hold_path(key))
+    """Whether the user keeps the service for ``key``'s store stopped (:func:`hold`)."""
+    return resident.is_held(hold_path(key))
 
 
 def held_message(store: str, key: str) -> str:
@@ -783,15 +789,20 @@ def store_of(key: str) -> str | None:
     return _hold_info(key).get("store")
 
 
-def _remove_hold(key: str, wait: float = 1.0) -> None:
-    """Remove the hold for ``key``, if there is one. Tried again for up to ``wait``
+def _remove_hold(key: str) -> None:
+    """Remove the hold for ``key``, if there is one."""
+    remove_hold(hold_path(key))
+
+
+def remove_hold(path: str, wait: float = 1.0) -> None:
+    """Remove the hold at ``path``, if there is one. Tried again for up to ``wait``
     seconds while it is refused: on Windows a file another process is reading (the
     service list reads a hold's store) cannot be removed, as :func:`resident.replace_file`
     finds for a record."""
     give_up = time.monotonic() + wait
     while True:
         try:
-            os.remove(hold_path(key))
+            os.remove(path)
             return
         except FileNotFoundError:
             return
@@ -815,32 +826,48 @@ def release(key: str) -> bool:
 def _stop_holder(key: str, store: str, deadline: float) -> bool:
     """Ask the service holding ``key``'s liveness lock to stop, and wait until
     ``deadline`` for it to let go; return whether one was asked. Raises
-    :class:`ServiceError` when it has not let go by then.
+    :class:`ServiceError` when it has not let go by then."""
+    asked, ended = stop_and_wait(lambda: _liveness_held(key), lambda: _load_info(key), deadline)
+    if not ended:
+        why = "was asked to stop and" if asked else "has no record it can be asked through, and"
+        raise ServiceError(
+            f"CPersona for {store} is kept stopped, but the service running for it (it holds "
+            f"{alive_path(key)}) {why} has not stopped within {REPLACE_WAIT_SECS:g} seconds (a service "
+            "finishes the requests it is running first). No client of this version starts it again; if "
+            f"it never stops, {_how_to_end(key)}."
+        )
+    return asked
+
+
+def stop_and_wait(runs, load, deadline: float) -> tuple[bool, bool]:
+    """Ask a service to stop while ``runs()`` says that one holds its liveness lock, and
+    wait until ``deadline`` for it to let go; return whether one was asked, and whether
+    none runs. ``load()`` reads its record. For this store's service, and for the local
+    embedding service (cpersona/embedding_service.py), which is asked at the same route.
 
     A service records itself only once it listens, so one that holds the lock may
     have no record yet; it is asked as soon as it writes one, and again if a record
-    with another token appears. Asked only while the lock is held, so a record a
+    with another token appears. One that answered is not asked again: it finishes the
+    requests it is running first. One that did not may never have had the request (a
+    busy or swapped-out process takes longer than the request waits), so it is asked
+    again every :data:`ASK_AGAIN_SECS`. Asked only while the lock is held, so a record a
     service left behind sends nothing to the port it named.
     """
+    again_at = math.inf
     asked = None
-    while _liveness_held(key):
+    while runs():
         try:
-            info = _load_info(key)
+            info = load()
         except _UnusableRecord:
             info = None
-        if info is not None and info["token"] != asked:
-            _ask_to_stop(info["port"], info["token"], _proves(info))
+        if info is not None and (info["token"] != asked or time.monotonic() >= again_at):
+            answered = _ask_to_stop(info["port"], info["token"], _proves(info))
             asked = info["token"]
+            again_at = time.monotonic() + ASK_AGAIN_SECS if answered is False else math.inf
         if time.monotonic() >= deadline:
-            why = "was asked to stop and" if asked is not None else "has no record it can be asked through, and"
-            raise ServiceError(
-                f"CPersona for {store} is kept stopped, but the service running for it (it holds "
-                f"{alive_path(key)}) {why} has not stopped within {REPLACE_WAIT_SECS:g} seconds (a service "
-                "finishes the requests it is running first). No client of this version starts it again; if "
-                f"it never stops, {_how_to_end(key)}."
-            )
+            return asked is not None, False
         time.sleep(0.05)
-    return asked is not None
+    return asked is not None, True
 
 
 def hold(store: str) -> bool:

@@ -33,6 +33,18 @@ service is starting. A service that does not start, or that ends each time befor
 has embedded anything, is tried again after 30 seconds, then less often, down to every
 5 minutes. Its files, `service.log` among them, are in `~/.cembedding`.
 
+`cpersona embedding hold` stops this service and keeps it stopped, whether or not it was
+running; `cpersona embedding start` lifts that and starts it, and
+`cpersona embedding status` says whether it is kept stopped. None of the three downloads
+a model. Until the start, every store of the user works as without an embedding server:
+a recall ranks by keyword and says that the user stopped the service, and a record is
+stored without its vector. None of this counts as a failure, and nothing tries to start
+the service meanwhile. After the start, the CPersona services that are running add the
+missing vectors by themselves, beginning within seconds of it. The hold is the file
+`~/.cembedding/service.hold`. A client of an earlier version of CPersona does not know it
+and still tries to start the service, which then exits; a `cembedding` that does not know
+the hold either keeps running until `cpersona embedding hold` is run again.
+
 `GET /api/v1/state` says under `vectors` whether vectors are in use, and why not; a
 start that failed is there at once. The `advisory` of a recall is later: as with any
 embedding server, a recall's first failed request is not reported yet, and the second in

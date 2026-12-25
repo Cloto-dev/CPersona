@@ -107,6 +107,10 @@ class MemoryTaskQueue:
         self._event.set()
         return task_id
 
+    def wake(self) -> None:
+        """Look at the queue again, for rows that were passed over (:meth:`_fetch_next`)."""
+        self._event.set()
+
     def _remember_session(self, task_id: int, session_key: str) -> None:
         """Attribute a queued row to the session that enqueued it (bounded)."""
         if session_key == session.TRANSPORT_KEY:
@@ -231,6 +235,9 @@ class MemoryTaskQueue:
         # record that already exists, so a pause has nothing to drop, and its
         # retries wait behind other work like the builds.
         derived.add(vector_backfill.TASK_TYPE)
+        # What needs the embedding service for itself, and looks for a hold before it
+        # asks anything: a hold that cuts one short is no failure of the task.
+        embeds = {nodes.TASK_TYPE, blocks.TASK_TYPE, blocks.BACKFILL_TASK_TYPE}
         try:
             while self._running:
                 task = await self._fetch_next()
@@ -375,6 +382,13 @@ class MemoryTaskQueue:
                     self._forget_session(task_id)
                     logger.info("MemoryTaskQueue: completed %s (task_id=%d)", task_type, task_id)
                 except Exception as e:
+                    if task_type in embeds and vector_backfill.awaits_start():
+                        logger.info(
+                            "MemoryTaskQueue: task %d (%s) waits until the embedding service is started again",
+                            task_id,
+                            task_type,
+                        )
+                        continue
                     logger.error("MemoryTaskQueue: task %d (%s) failed: %s", task_id, task_type, e)
                     if retries + 1 >= TASK_MAX_RETRIES:
                         logger.error("MemoryTaskQueue: task %d exceeded max retries, discarding", task_id)
@@ -418,19 +432,33 @@ class MemoryTaskQueue:
                 )
 
     async def _fetch_next(self) -> tuple | None:
+        """The oldest task to run now; None when there is none.
+
+        A node build is passed over while the user keeps the local embedding service
+        stopped, and stays queued: its row is what remembers, across a restart too, that
+        the record is still to be measured. The start wakes the queue for it
+        (``vector_backfill._after_start``). A block build needs no such row, as a sweep
+        finds what it left out.
+        """
+        from cpersona import nodes, vector_backfill  # as in _drain
+
         # The queue is a global FIFO by design — typed no-filter helper (the
         # structural gate's sanctioned spelling for a deliberate global scan).
         iso_all = isolation_where(agent_id=None)
+        passed_over = ""
         while True:
             async with connection() as db:
                 rows = await db.execute_fetchall(
-                    f"SELECT id, task_type, agent_id, payload, retries FROM pending_memory_tasks{iso_all.where}"
-                    " ORDER BY id ASC LIMIT 1",
-                    iso_all.params,
+                    "SELECT id, task_type, agent_id, payload, retries FROM pending_memory_tasks"
+                    f" WHERE task_type != ?{iso_all.and_clause} ORDER BY id ASC LIMIT 1",
+                    (passed_over, *iso_all.params),
                 )
             if not rows:
                 return None
             task_id, task_type, agent_id, payload_json, retries = rows[0]
+            if task_type == nodes.TASK_TYPE and vector_backfill.awaits_start():
+                passed_over = task_type
+                continue
             try:
                 payload = json.loads(payload_json)
             except (ValueError, TypeError) as e:

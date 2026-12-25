@@ -274,9 +274,9 @@ were not set. 2.6 does not read the choice.
 2.7.0b1).** The store's owner can delete every recall kept, through the local service.
 Up to 2.7.0b1 the text of a query could stay readable in `<db>.recall-log.db` and its
 write-ahead log after `delete_agent_data` had removed the agent's rows, or after the row
-had been trimmed. It is now overwritten. What an earlier version left there goes the
-next time the recalls are deleted or `delete_agent_data` runs on this version; a 2.6
-server that shares the store still leaves the text of the rows it deletes
+had been trimmed. It is now overwritten, and the file is written anew. What an earlier
+version left there goes the next time this version deletes recalls, also when it trims the
+oldest; a 2.6 server that shares the store still leaves the text of the rows it deletes
 ([Recording recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)).
 
 **The `http` embedding mode sends `CPERSONA_EMBEDDING_API_KEY` (after 2.7.0b1).** Until

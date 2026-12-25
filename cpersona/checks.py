@@ -734,6 +734,8 @@ def _remote_vector_arm_armed() -> bool:
 def _null_embedding_severity(null_count: int, total: int, *, blobs_expected: bool = True) -> str:
     if not vector._embedding_client:
         return "info"  # mode=none: NULL is the expected steady state
+    if embedding_service.held():
+        return "info"  # the user stopped the service, and the vectors follow once they start it
     if not blobs_expected:
         # bug-182: remote search with CPERSONA_STORE_BLOB=false never writes a
         # local BLOB for a memory, so every memory row is NULL *by configuration*.
@@ -788,6 +790,11 @@ def _unrepairable_null_hint(*, blobs_expected: bool = True) -> str | None:
             "settings and that the backend is reachable, restart CPersona, then re-run "
             "with fix to backfill. The rows themselves are not locked"
         )
+    if embedding_service.held():
+        return (
+            "Nothing to repair now: the user keeps the local embedding service stopped. Once "
+            "they start it (`cpersona embedding start`) the background fill writes the vectors by itself"
+        )
     return None
 
 
@@ -795,8 +802,9 @@ def _reembeddable(null_count: int, *, blobs_expected: bool = True) -> int:
     """Rows the NULL-embedding repair would write this run (the `repairable`
     contract). Zero when the repair cannot run at all — no embedding client
     (``mode=none``), or a configuration that stores no local BLOB (bug-182) —
-    because in both cases the count is a steady state, not a backlog."""
-    if not vector._embedding_client or not blobs_expected:
+    because in both cases the count is a steady state, not a backlog — nor while the
+    user keeps the local embedding service stopped."""
+    if not vector._embedding_client or not blobs_expected or embedding_service.held():
         return 0
     return min(null_count, REEMBED_ROW_CAP)
 
@@ -849,7 +857,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     ``embedding_cache["expected_dim"]``; a configured client with no dimension back is a
     backend that did not answer. What was missing was a reader.
 
-    Four states, and the distinction that matters is between the first two:
+    Five states, and the distinction that matters is between the first two:
 
     - **unreachable** — ``warn``. Configured and not answering. Reads stay correct, so it
       is not ``critical``; it was invisible, which is why it is here.
@@ -866,6 +874,8 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     - **connected** — no finding, the same way every other check reports "nothing wrong".
       Claimed only for a probe that reached the backend, and then it outranks a fault
       latched earlier: the probe is this run's answer, the latch an older one.
+    - **held** — ``info``. The user keeps the local embedding service stopped, so nothing
+      is wrong and nothing is to be repaired; said because recall ranks by keyword meanwhile.
 
     **No backend configured is not reported here**, and that is a decision rather than an
     omission. It is the one state that was never confusable with "the server is up" —
@@ -883,6 +893,18 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     """
     if not vector._embedding_client:
         return []
+    if embedding_service.held():
+        return [
+            {
+                "type": "embedding_backend_held",
+                "status": "held",
+                "severity": "info",
+                "hint": (
+                    "the user keeps the local embedding service stopped, so recall ranks by keyword only; "
+                    "`cpersona embedding start` starts it"
+                ),
+            }
+        ]
 
     in_clear = embedding_service.unencrypted()
     unencrypted = [
@@ -1007,7 +1029,7 @@ async def prefetch_null_embeddings(
     if not vector._embedding_client:
         return out
     # bug-129: do not re-probe a backend already latched as faulted by recall.
-    if health.is_faulted() and not backend_answered:
+    if (health.is_faulted() and not backend_answered) or embedding_service.held():
         return out
     if caps is None:
         caps = {"memories": REEMBED_ROW_CAP, "episodes": REEMBED_ROW_CAP}
@@ -2853,18 +2875,24 @@ async def check_stale_pending_tasks(db, agent_id: str, fix: bool) -> list[dict]:
     # scope-leak class). An empty agent_id (CLI global sweep) yields no clause and
     # keeps the corpus-wide behavior.
     iso = isolation_where(agent_id=agent_id or None)
+    # Node builds wait in the queue for as long as the user keeps the local embedding
+    # service stopped (MemoryTaskQueue._fetch_next). Deleted, they would leave the long
+    # records of that time without nodes.
+    waiting = nodes.TASK_TYPE if embedding_service.held() else ""
     stale = (
         await db.execute_fetchall(
-            f"SELECT COUNT(*) FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}",
-            iso.params,
+            f"SELECT COUNT(*) FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}"
+            " AND task_type != ?",
+            (*iso.params, waiting),
         )
     )[0][0]
     if stale == 0:
         return []
     if fix:
         await db.execute(
-            f"DELETE FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}",
-            iso.params,
+            f"DELETE FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}"
+            " AND task_type != ?",
+            (*iso.params, waiting),
         )
     # pending_memory_tasks has no `locked` column — these are un-drained queue
     # entries, not authored memories, so the DELETE reaches every row it finds
@@ -4257,6 +4285,19 @@ async def check_missing_nodes(db, agent_id: str, fix: bool, embedding_cache=None
     if "missing" not in scan:
         if not scan["unknown"]:
             return []
+        if embedding_service.held():
+            return [
+                {
+                    "type": "missing_nodes",
+                    "count": None,
+                    "repairable": None,
+                    "hint": (
+                        "the user keeps the local embedding service stopped, so records past its window "
+                        "cannot be found now. Nothing to repair: the nodes of what is stored meanwhile are "
+                        "built by themselves once they start it (`cpersona embedding start`)"
+                    ),
+                }
+            ]
         return [
             {
                 "type": "missing_nodes",
@@ -4298,7 +4339,7 @@ async def _scan_missing_blocks(candidates: list, prepare: bool) -> dict:
     divider asks no model), so a report-only run costs no embedding request.
     """
     prepared, failed = [], 0
-    if prepare:
+    if prepare and not embedding_service.held():
         prepared, failed = await _prepare_first(candidates, blocks.prepare_blocks, BLOCK_REPAIR_RECORD_CAP, "block")
     return {"missing": candidates, "prepared": prepared, "failed": failed}
 
@@ -4346,7 +4387,15 @@ async def check_missing_blocks(db, agent_id: str, fix: bool, embedding_cache=Non
             db, isolation_where(agent_id=agent_id or None)
         )
         scan = await _scan_missing_blocks(candidates, prepare=fix)
-    return await _missing_issue(db, "missing_blocks", scan, fix, blocks.write_blocks, BLOCK_REPAIR_RECORD_CAP)
+    issues = await _missing_issue(db, "missing_blocks", scan, fix, blocks.write_blocks, BLOCK_REPAIR_RECORD_CAP)
+    if embedding_service.held():
+        for issue in issues:
+            issue["repairable"] = 0
+            issue["hint"] = (
+                "Nothing to repair now: the user keeps the local embedding service stopped. Once "
+                "they start it (`cpersona embedding start`) a sweep builds the blocks by itself"
+            )
+    return issues
 
 
 class Check:

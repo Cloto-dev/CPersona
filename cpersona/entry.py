@@ -11,7 +11,8 @@ arguments and the environment alone.
   stopped, and ``start [STORE|KEY]`` lifts the hold and starts them.
 - ``cpersona embedding install|status|remove`` fetches the embedding model a local
   embedding service runs, once the user agrees, says whether it is there, or
-  deletes it.
+  deletes it; ``hold`` stops that service and keeps it stopped, and ``start``
+  lifts the hold and starts it.
 - ``cpersona hook session-start|prompt|compact`` runs the agent plugin's hook for
   that event with this package's Python, for a host that has no other Python to
   run the plugin's script with.
@@ -317,7 +318,8 @@ transport, it relays its client to the store's local service.
 commands:
   dashboard              open the read-only dashboard of a store
   service ...            list, stop, hold or start the local services
-  embedding ...          install, check or remove the embedding model
+  embedding ...          install, check or remove the embedding model; hold or
+                         start the service that runs it
   hook EVENT             run the agent plugin's hook for EVENT
   import ROOT            bring in memories another tool keeps as files
   tools                  list the MCP tools; each runs as a command

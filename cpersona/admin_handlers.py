@@ -33,6 +33,7 @@ from cpersona import associations
 from cpersona import blocks
 from cpersona import folders
 from cpersona import config
+from cpersona import embedding_service
 from cpersona._vendored_mcp_common import fileperms
 from cpersona import generation
 from cpersona import nodes
@@ -4167,6 +4168,8 @@ async def _queue_derived_builds(agent_id: str, items: list[dict], session_key: s
         except Exception as e:  # the report is advisory to the write path
             logger.warning("token report failed after a bulk write, no nodes queued: %s", e)
             past_window = None
+        if past_window is None and embedding_service.held():
+            past_window = records  # as in nodes.runs_past_window: the builds measure them after the start
         for kind, row_id, _text in past_window or ():
             await nodes.queue_build(kind, row_id, agent_id, session_key)
     if blocks.building_enabled():

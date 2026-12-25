@@ -16360,9 +16360,9 @@
       "expected": "present",
       "status": "fixed",
       "category": "data-remanence",
-      "fix_sketch": "Have every connection that deletes rows of this file overwrite them (secure_delete), truncate the write-ahead log after each write, and write the file anew when an agent's rows are deleted, for what an earlier version left in it.",
-      "note": "In every release that deletes from this file: the trim since 2.6.17, the deletion of an agent's rows since 2.6.18. Reproduced with rows of random length trimmed one at a time: most of the trimmed queries were still in the file, and none with secure_delete on. The file is owner-only.",
-      "fix_note": "recall_log._connect and _delete set secure_delete; _to_write and _delete truncate the write-ahead log, which a process reading the file can hold back until the next row is written; _delete runs VACUUM. tests/test_recall_log.py looks for the bytes of the deleted questions in the files after a trim, the deletion of an agent and the clearing of all recalls, with another connection keeping the write-ahead log in place, and after a deletion made as an earlier version made it.",
+      "fix_sketch": "Have every connection that deletes rows of this file overwrite them (secure_delete), truncate the write-ahead log after each write, and write the file anew after recalls are deleted, for the copies SQLite left of them and for what an earlier version left.",
+      "note": "In every release that deletes from this file: the trim since 2.6.17, the deletion of an agent's rows since 2.6.18. Reproduced with rows of random length trimmed one at a time: most of the trimmed queries were still in the file, and with secure_delete on a few were, in copies SQLite left when it moved a row to another page (seen with SQLite 3.53.1, not with 3.55.0). The file is owner-only.",
+      "fix_note": "recall_log._connect and _delete set secure_delete; _to_write and _delete truncate the write-ahead log, which a process reading the file can hold back until the next row is written; both a trim and _delete run VACUUM (_write_anew). tests/test_recall_log.py looks for the bytes of the deleted questions in the files after a trim, the deletion of an agent and the clearing of all recalls, with another connection keeping the write-ahead log in place, after a deletion made as an earlier version made it, and after each of a run of trims that moves rows between pages.",
       "fixed_in": "2.7.0b2"
     },
     {

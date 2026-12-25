@@ -19,6 +19,13 @@ request finds no service to go to. No store and no recall waits for it. Until it
 answers, a record is stored without its vector, which the background fill writes
 later (cpersona/vector_backfill.py), and a recall ranks by keyword.
 
+The user can keep it stopped (:func:`hold`, ``cpersona embedding hold``) until they start
+it again (:func:`start`): ``~/.cembedding/service.hold``, whose presence alone is the
+state, as with the hold of a store's service (cpersona/service.py). While it is there no
+process looks for the service, and nothing that goes without a vector for it counts as a
+failure. The service itself exits when it finds the hold as it starts, for a client of an
+earlier version, which does not know it.
+
 There is one answer to whether vectors are in use, and it is the installed embedding
 client. :func:`local_client` decides whether the client is this service's, for every
 process that builds one (``vector.build_embedding_client``), and :func:`mode` names
@@ -30,11 +37,12 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 
 import httpx
 
 from cpersona import config, embedding_model, generation, service
-from cpersona._vendored_mcp_common import fileperms, resident_client, service_proof
+from cpersona._vendored_mcp_common import fileperms, resident, resident_client, service_proof
 from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient, _sibling_route, elsewhere
 from cpersona._vendored_mcp_common.resident_client import Unavailable
 
@@ -57,8 +65,14 @@ URL_WITHOUT_MODE = (
 #: file for that, once per process.
 IDENTITY_SECS = 60.0
 #: How often a process with nothing configured looks whether the user agreed to the
-#: model meanwhile, so that the agreement needs no restart.
+#: model meanwhile, so that the agreement needs no restart; and how often one with work
+#: left over looks whether the user started the service again.
 AGREEMENT_CHECK_SECS = 5.0
+#: Why the service is not used while the user keeps it stopped.
+HELD = "the user stopped it, and it stays stopped until they start it again (`cpersona embedding start`)"
+#: How long :func:`hold` waits for the service to stop. It finishes the requests it is
+#: running first, for up to a minute, and can be asked only once it has read its model.
+STOP_WAIT_SECS = 120.0
 
 #: The environment the service is started with: these names of this process's, and
 #: :func:`_settings`. One process serves every client of the user, so what the client
@@ -102,6 +116,21 @@ def missing() -> str | None:
     return embedding_model.package_missing()
 
 
+def _path(suffix: str) -> str:
+    return os.path.join(os.path.expanduser(embedding_model.DEFAULT_DIR), f"service{suffix}")
+
+
+def is_held() -> bool:
+    """Whether the user keeps the service stopped (:func:`hold`)."""
+    return resident.is_held(_path(service.HOLD_SUFFIX))
+
+
+def refused() -> str | None:
+    """Why the service must be neither used nor started now, for a user to read; None
+    when it may be."""
+    return missing() or (HELD if is_held() else None)
+
+
 def _settings() -> dict[str, str]:
     """What the service is told, beside :data:`PASSED`."""
     settings = {
@@ -124,7 +153,7 @@ def _argv() -> list[str]:
 
 def log_path() -> str:
     """Where the output of a service CPersona starts goes."""
-    return os.path.join(os.path.expanduser(embedding_model.DEFAULT_DIR), "service.log")
+    return _path(".log")
 
 
 class _Started:
@@ -203,20 +232,61 @@ def _accept(record: dict) -> bool:
     return True
 
 
+def _finder(**parts) -> resident_client.Finder:
+    directory = os.path.expanduser(embedding_model.DEFAULT_DIR)
+    return resident_client.Finder(
+        directory, "service", label=LABEL, start=_start, accept=_accept, refuse=refused, **parts
+    )
+
+
+def hold() -> bool:
+    """Stop the service and keep it stopped until :func:`start`; return whether a running
+    one was asked to stop. Raises ``service.ServiceError`` when it has not stopped within
+    :data:`STOP_WAIT_SECS`, or was started again meanwhile.
+
+    The hold is written first, so that whatever starts one now finds it. Unlike the hold
+    of a store, which keeps its start lock until the service has stopped, this takes that
+    lock only for each question whether one runs: this service takes it too as it stops,
+    and would wait for this command to let go of it.
+    """
+    fileperms.makedirs_private(os.path.dirname(_path("")))
+    resident.write_record(_path(service.HOLD_SUFFIX), {"held_at": time.time()})
+
+    def runs() -> bool:
+        with resident.start_lock(_path(".lock"), 2 * resident_client.START_SECS):
+            if not is_held():
+                raise service.ServiceError(f"{LABEL} was started again while it was being stopped")
+            return resident.liveness_held(_path(".alive"))
+
+    if not runs():
+        return False
+    # Counted from here: the first question may have waited for another client's look.
+    deadline = time.monotonic() + STOP_WAIT_SECS
+    asked, ended = service.stop_and_wait(runs, lambda: resident.load_record(_path(".json")), deadline)
+    if not ended:
+        raise service.ServiceError(
+            f"{LABEL} is kept stopped, but the one that runs (it holds {_path('.alive')}) has not stopped within "
+            f"{STOP_WAIT_SECS:g} seconds. No client of this version uses it or starts another; if it never stops, "
+            f"{service.how_to_end(_path('.alive'))}."
+        )
+    return asked
+
+
+def start() -> str | None:
+    """Lift the hold, if there is one, and find the service or start it; None once it
+    answers, else why it does not. The hold is lifted in either case."""
+    service.remove_hold(_path(service.HOLD_SUFFIX))
+    finder = _finder(backoff=(0.0,))
+    if finder.find() and finder.refused() is None:
+        return None
+    return finder.state()[1] or "it was stopped again meanwhile"
+
+
 class LocalClient(EmbeddingClient):
     """The embedding client of the local embedding service."""
 
     def __init__(self, backoff, **settings):
-        self.finder = resident_client.Finder(
-            os.path.expanduser(embedding_model.DEFAULT_DIR),
-            "service",
-            label=LABEL,
-            start=_start,
-            accept=_accept,
-            refuse=missing,
-            backoff=backoff,
-            on_found=self._found,
-        )
+        self.finder = _finder(backoff=backoff, on_found=self._found)
         self._answers = asyncio.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
         transport = resident_client.ResidentTransport(self.finder)
@@ -225,6 +295,17 @@ class LocalClient(EmbeddingClient):
     async def initialize(self) -> None:
         self._loop = asyncio.get_running_loop()
         await super().initialize()
+
+    async def embed_with_outcome(self, texts):
+        # A request that went without a vector because the user keeps the service stopped
+        # says nothing about the service, which may go on running (it had not stopped when
+        # they started it again): kept, it would be reported as a failure from then on.
+        # Asked before as well, as the hold may be lifted while the request is out.
+        refused = self.finder.refused()
+        result, outcome = await super().embed_with_outcome(texts)
+        if self.last_outcome is outcome and not outcome.ok and (refused or self.finder.refused()):
+            self.last_outcome = None
+        return result, outcome
 
     async def answers(self) -> None:
         """Wait until the service has been found for the first time."""
@@ -323,6 +404,32 @@ def unencrypted() -> str | None:
     return f"{what} to an embedding server on another machine without encryption: {which}"
 
 
+def held() -> bool:
+    """Whether this process would use the local embedding service and the user keeps it
+    stopped."""
+    client = _installed()
+    return isinstance(client, LocalClient) and client.finder.refused() == HELD
+
+
+async def started_again() -> None:
+    """Return once the user no longer keeps the service stopped and this process has found
+    it. One that does not start is looked for at the finder's own pace."""
+    while isinstance(client := _installed(), LocalClient) and client.finder.endpoint() is None:
+        client.finder.seek()  # which does nothing while the service is held
+        while client.finder.looking():
+            await asyncio.sleep(0.2)
+        if client.finder.endpoint() is None:
+            await asyncio.sleep(AGREEMENT_CHECK_SECS)
+
+
+def started_elsewhere() -> bool:
+    """Whether another process has started the local embedding service since this one
+    last looked: another client, or the user, whose hold and start may both lie between
+    two looks for a hold."""
+    client = _installed()
+    return isinstance(client, LocalClient) and client.finder.unseen()
+
+
 def starting() -> bool:
     """Whether the local embedding service is in use and being found or started now,
     with no failure before that which still stands."""
@@ -334,7 +441,8 @@ def state() -> dict:
     """Whether vectors are in use now, for ``GET /api/v1/state``.
 
     ``mode`` is :func:`mode`, and ``state`` one of: ``in_use``; ``starting``; ``idle``
-    (the service stopped when nothing used it, and the next request starts it);
+    (the service stopped when nothing used it, and the next request starts it); ``held``
+    (the user keeps it stopped, :func:`hold`);
     ``failed``, also while it is tried again; ``not_set_up`` (nothing is configured, and
     something is missing for the local service); ``off`` (the configuration says none, or
     names a server and no mode); ``unknown`` (a configured backend that this process has
@@ -349,10 +457,11 @@ def state() -> dict:
     elif client is None:
         reason = missing()
         # Nothing missing and no client: the user agreed a moment ago (AGREEMENT_CHECK_SECS).
-        found = "not_set_up" if reason else "starting"
+        found = "not_set_up" if reason else "held" if is_held() else "starting"
     elif isinstance(client, LocalClient):
         found, reason = client.finder.state()
-        found = "not_set_up" if found == "refused" else found
+        if found == "refused":
+            found, reason = ("held", None) if reason == HELD else ("not_set_up", reason)
     else:
         found, reason = "in_use" if outcome else "unknown", None
     if found == "in_use" and outcome and not outcome.ok:
