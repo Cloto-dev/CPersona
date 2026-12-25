@@ -17,6 +17,8 @@ import asyncio
 import functools
 import json
 import os
+import random
+import re
 import sqlite3
 import subprocess
 import sys
@@ -562,21 +564,108 @@ async def test_a_deleted_question_cannot_be_read_in_the_files(held_open, monkeyp
     assert caplog.records == []
 
 
+@pytest.mark.parametrize("seed", [14, 23])
+def test_no_copy_of_a_trimmed_question_stays_where_its_row_was_moved_from(in_use, monkeypatch, seed):
+    # Short questions beside traces of many sizes: SQLite moves such rows between pages as
+    # the oldest go, and some versions of it (3.53.1, not 3.55.0) leave a copy behind that
+    # secure_delete does not overwrite. With these seeds one is left within 30 recalls.
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 10)
+    chance = random.Random(seed)
+    for n in range(30):
+        trace = {"x": chance.randbytes(chance.randint(100, 800)).hex()}
+        row = {**_asked(""), "trace": trace, "query": f"<q{n:02d}> " + "x" * chance.randint(0, 150)}
+        assert recall_log.write(**row) is True
+        read = {int(q) for q in re.findall(rb"<q(\d\d)>", Path(recall_log.log_path()).read_bytes())}
+        assert read == set(range(max(0, n - 9), n + 1))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("delete", ["agent", "clear"])
-async def test_what_an_earlier_version_deleted_goes_with_the_next_deletion(held_open, delete):
+@pytest.mark.parametrize("delete", ["agent", "clear", "trim"])
+async def test_what_an_earlier_version_deleted_goes_with_the_next_deletion(held_open, monkeypatch, delete):
     # As 2.6 and 2.7.0b1 delete: the row is gone and its text is not.
+    _ask("also")
     _ask("second", "someone-else")
     held_open.execute("PRAGMA secure_delete = OFF")
     with held_open:
         held_open.execute("DELETE FROM recall_log WHERE agent_id = ?", (AGENT,))
-    assert _questions() == ["second"] and _on_disk("first") == {"first"}
+    assert _questions() == ["second"] and _on_disk("first", "also") == {"first", "also"}
     if delete == "agent":
         assert await recall_log.purge_agent(AGENT) == 0
-        assert _on_disk("first", "second") == {"second"}
-    else:
+        assert _on_disk("first", "also", "second") == {"second"}
+    elif delete == "clear":
         assert await recall_log.clear_recalls(config.DB_PATH) == 1
-        assert _on_disk("first", "second") == set()
+        assert _on_disk("first", "also", "second") == set()
+    else:
+        monkeypatch.setattr(config, "RECALL_LOG_SIZE", 1)
+        _ask("newest")
+        assert _on_disk("first", "also", "second", "newest") == {"newest"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete", ["agent", "clear"])
+@pytest.mark.parametrize("held", ["BEGIN IMMEDIATE", "BEGIN"], ids=["writing", "reading"])
+async def test_a_deletion_waits_for_a_file_that_is_let_go_in_time(held_open, monkeypatch, caplog, held, delete):
+    for wait in ("LOCK_WAIT_SECONDS", "PURGE_WAIT_SECONDS"):
+        monkeypatch.setattr(recall_log, wait, 20.0)
+    holder = sqlite3.connect(recall_log.log_path(), check_same_thread=False)
+    holder.execute(held)
+    holder.execute("SELECT count(*) FROM recall_log").fetchall()
+    letting_go = threading.Timer(0.3, holder.rollback)
+    letting_go.start()
+    try:
+        if delete == "agent":
+            assert await recall_log.purge_agent(AGENT) == 1
+        else:
+            assert await recall_log.clear_recalls(config.DB_PATH) == 1
+    finally:
+        letting_go.join()
+        holder.close()
+    assert _questions() == [] and _on_disk("first") == set()
+    assert os.path.getsize(f"{recall_log.log_path()}-wal") == 0
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete", ["agent", "clear"])
+async def test_the_id_of_a_deleted_recall_is_never_given_to_another(in_use, delete):
+    # A list read before the deletion opens its rows by id.
+    for name, agent in (("first", "someone-else"), ("second", AGENT), ("third", AGENT)):
+        _ask(name, agent)
+    columns = list(_rows()[0])
+    for later in ("fourth", "fifth"):
+        before = _rows()
+        for _ in range(2):  # the second finds none of the ids the first has retired
+            if delete == "agent":
+                await recall_log.purge_agent(AGENT)
+            else:
+                await recall_log.clear_recalls(in_use)
+            assert _rows() == [r for r in before if delete == "agent" and r["agent_id"] != AGENT]  # as they were
+        # As a 2.6 server that shares the file writes it, naming no id.
+        with sqlite3.connect(recall_log.log_path()) as conn:
+            named = ", ".join(columns[1:])
+            conn.execute(
+                f"INSERT INTO recall_log ({named}) VALUES ({', '.join('?' * (len(columns) - 1))})",
+                [before[-1][c] for c in columns[1:]],
+            )
+        conn.close()
+        _ask(later)
+        rows = _rows()
+        assert [r["id"] for r in rows[-2:]] == [before[-1]["id"] + 1, before[-1]["id"] + 2]
+        assert list(rows[-1]) == columns
+
+
+@pytest.mark.asyncio
+async def test_the_trim_counts_rows_where_ids_are_missing(in_use, monkeypatch):
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 3)
+    _ask("first", "someone-else")
+    _ask("second")
+    _ask("third")
+    assert await recall_log.purge_agent(AGENT) == 2
+    for name in ("fourth", "fifth"):
+        _ask(name)
+    assert _questions() == ["first", "fourth", "fifth"]
+    _ask("sixth")
+    assert _questions() == ["fourth", "fifth", "sixth"]
 
 
 @pytest.mark.asyncio
@@ -613,11 +702,16 @@ async def test_rows_that_are_written_or_deleted_are_not_reported_lost_for_what_f
         patched.setattr(sqlite3, "connect", functools.partial(connect, factory=Refusing))
         _ask("first")
         _ask("second", "someone-else")
+        if failing == "VACUUM":  # a row that pushes none out does not have the file written anew
+            assert caplog.records == []
         assert await recall_log.purge_agent(AGENT) == 1
         assert await recall_log.clear_recalls(in_use) == 1
-    assert _questions() == [] and "not purged" not in caplog.text and "not cleared" not in caplog.text
+        _ask("trimmed")
+        patched.setattr(config, "RECALL_LOG_SIZE", 1)
+        _ask("newest")
+    assert _questions() == ["newest"] and "not purged" not in caplog.text and "not cleared" not in caplog.text
     if failing == "VACUUM":  # what this version deletes is overwritten without it
-        assert _on_disk("first", "second") == set()
+        assert _on_disk("first", "second", "trimmed", "newest") == {"newest"}
     assert "history file" in caplog.text
 
 

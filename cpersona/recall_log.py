@@ -30,16 +30,21 @@ audit record, and a row that is missing is no proof that nothing happened.
 Rows go in three ways: the trim, the deletion of an agent's (``purge_agent``), and the
 owner's clearing of every recall (``clear_recalls``). A deleted question is not to stay
 readable in the file or in the write-ahead log beside it (bug-1086). SQLite leaves it in
-both by itself, so rows are deleted with ``secure_delete``, which overwrites them, and the
-write-ahead log is emptied after each write. What can still remain, and until when:
+both by itself. ``secure_delete`` overwrites the row that is deleted, but not the copies
+that SQLite can leave of a row when it moves it to another page, so a deletion of recalls
+also writes the whole file anew (``_write_anew``), and the write-ahead log is emptied after
+each write. A trim does this too, so once the log is full every recall that is recorded
+pays for it, and more the more recalls are kept. What can still remain, and until when:
 
 - A process that is reading the file, or writing to it, keeps the write-ahead log from
   being emptied. The question is then in the log, and can be in the file, until the next
   row is written or deleted with nobody in the way, or a process that can write the file is
   the last to close it.
-- An earlier version trims and deletes without overwriting. What it left in the file goes
-  at the next clearing or deletion of an agent, which write the whole file anew, and not
-  at a trim, which every recall would pay for.
+- A process that is writing to the file for longer than a deletion waits, or a full disk,
+  keeps the file from being written anew. A copy of the question can then stay in it until
+  the next deletion of recalls, which the next recall recorded in a full log makes.
+- An earlier version trims and deletes without overwriting. What it left goes at the next
+  deletion of recalls by this one.
 """
 
 from __future__ import annotations
@@ -103,6 +108,11 @@ CREATE TABLE IF NOT EXISTS write_log (
     detail TEXT NOT NULL DEFAULT '{}'
 )
 """
+
+# The same table with ids that are never given again. A file starts with the one above,
+# which is the one 2.6 makes, and has this one from the first deletion of recalls on
+# (``_retire_ids``). To a 2.6 server they read and write the same.
+_SCHEMA_OF_RETIRED_IDS = _SCHEMA.replace("INTEGER PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
 
 #: The newest write rows kept.
 WRITES_KEPT = 5000
@@ -272,23 +282,45 @@ def _delete(path: str | None, until: float, *steps: tuple[str, str, tuple]) -> i
     conn = sqlite3.connect(path, timeout=0)
     try:
         conn.execute(_OVERWRITE)
+        _wait_until(conn, until)
+        _retire_ids(conn)
         for table, sql, args in steps:
             _wait_until(conn, until)
             if _has_table(conn, table):
                 with conn:
                     touched += conn.execute(sql, args).rowcount
-        try:
-            # Writes the file anew from the rows it has, without what an earlier version
-            # deleted and did not overwrite.
-            _wait_until(conn, until)
-            conn.execute("VACUUM")
-        except sqlite3.Error as exc:
-            logger.warning("history file not written anew after a deletion: %s", type(exc).__name__)
+        _write_anew(conn, until)
         if not _empty_wal(conn, until):
             logger.warning("history file in use: what was deleted stays in its write-ahead log until the next row is written")
     finally:
         conn.close()
     return touched
+
+
+def _write_anew(conn: sqlite3.Connection, until: float) -> None:
+    """Write the file anew from the rows it has, after recalls were deleted from it: without
+    the copies SQLite left of them, and without what an earlier version deleted and did not
+    overwrite. The deletion has committed, so a failure is only logged."""
+    try:
+        _wait_until(conn, until)
+        conn.execute("VACUUM")
+    except sqlite3.Error as exc:
+        logger.warning("history file not written anew after a deletion: %s", type(exc).__name__)
+
+
+def _retire_ids(conn: sqlite3.Connection) -> None:
+    """Have no later recall given the id of one that is about to be deleted. A reader opens
+    a recall by its id, from a list it may have read before the deletion, and would be shown
+    another question as the one it chose. The trim needs none of this: it leaves the newest."""
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")  # before the look, so that two processes do not both do it
+        made = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recall_log'").fetchone()
+        if made is None or "AUTOINCREMENT" in made[0]:
+            return
+        conn.execute("ALTER TABLE recall_log RENAME TO recall_log_before")
+        conn.execute(_SCHEMA_OF_RETIRED_IDS)
+        conn.execute("INSERT INTO recall_log SELECT * FROM recall_log_before")
+        conn.execute("DROP TABLE recall_log_before")
 
 
 def _recalls_to_keep() -> int:
@@ -319,30 +351,35 @@ def write(
     path = log_path()
     if path is None:
         return False
+    until = time.monotonic() + LOCK_WAIT_SECONDS if until is None else until
     try:
         body = zlib.compress(json.dumps(trace, ensure_ascii=False, default=str).encode("utf-8"), 6)
         with _to_write(path, until) as conn:
-            conn.execute(
-                "INSERT INTO recall_log (at, tool, agent_id, project_id, channel, deep, query, args, returned, ms, trace)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    _now(),
-                    tool,
-                    agent_id,
-                    project_id or "",
-                    channel or "",
-                    1 if deep else 0,
-                    query,
-                    json.dumps(args, ensure_ascii=False, default=str),
-                    json.dumps(returned, ensure_ascii=False),
-                    round(ms, 2),
-                    body,
-                ),
-            )
-            conn.execute(
-                "DELETE FROM recall_log WHERE id <= (SELECT max(id) FROM recall_log) - ?",
-                (_recalls_to_keep(),),
-            )
+            with conn:  # the row and the trim are kept before the file is written anew
+                conn.execute(
+                    "INSERT INTO recall_log (at, tool, agent_id, project_id, channel, deep, query, args, returned, ms, trace)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        _now(),
+                        tool,
+                        agent_id,
+                        project_id or "",
+                        channel or "",
+                        1 if deep else 0,
+                        query,
+                        json.dumps(args, ensure_ascii=False, default=str),
+                        json.dumps(returned, ensure_ascii=False),
+                        round(ms, 2),
+                        body,
+                    ),
+                )
+                # By the rows there are: ids are missing where an agent's recalls were deleted.
+                trimmed = conn.execute(
+                    "DELETE FROM recall_log WHERE id <= (SELECT id FROM recall_log ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                    (_recalls_to_keep(),),
+                ).rowcount
+            if trimmed:
+                _write_anew(conn, until)
         return True
     except Exception as exc:  # noqa: BLE001 — the recall was answered; the log must not fail it
         logger.warning("recall log not written: %s", type(exc).__name__)

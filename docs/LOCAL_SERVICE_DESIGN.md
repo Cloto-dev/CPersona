@@ -498,14 +498,19 @@ entry: clients whose variable differs cannot share one service.
   writes and the memories stay as they are. A recall answered before the request is
   deleted too, also when its row was still waiting to be written by the answering
   process; later ones are recorded if recording is on. When the file cannot be written
-  within a second the answer is `500` and nothing is deleted.
+  within a second the answer is `500` and nothing is deleted. The `id` of a deleted recall
+  is never given to a later one.
 - **What a deletion leaves on the disk**: when recalls are cleared, when
   `delete_agent_data` removes an agent's rows, and when the oldest rows are trimmed, the
-  deleted text is overwritten in the file and the write-ahead log beside it
-  (`<db>.recall-log.db-wal`) is emptied. While another process reads or writes the file the
-  log cannot be emptied, and the text can stay readable until the next row is
-  written with the file free. Rows deleted by an earlier version (2.6.17 to 2.7.0b1),
-  which did not overwrite them, go at the next clearing or `delete_agent_data`.
+  deleted text is overwritten, the file is written anew from the rows that remain, and the
+  write-ahead log beside it (`<db>.recall-log.db-wal`) is emptied. Once the log is full
+  every recorded recall trims a row, so each one writes the file anew, which takes longer
+  the more recalls are kept. While another process reads or writes the file the
+  write-ahead log cannot be emptied, and the text can stay readable until the next row is
+  written with the file free. When another process keeps writing for longer than the
+  deletion waits, or the disk is full, the file is not written anew, and a copy of the
+  text can stay in it until the next deletion of any of the three kinds. That deletion
+  also removes what an earlier version (2.6.17 to 2.7.0b1) deleted without overwriting.
 - **When it holds**: from the next recall, in every process of this version that serves
   the store. Turning it off stops new rows and leaves the rows there are, until they are
   deleted as above. A session that paused persistence leaves no row whatever was chosen.
