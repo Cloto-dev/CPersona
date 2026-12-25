@@ -616,6 +616,8 @@ async def test_rows_that_are_written_or_deleted_are_not_reported_lost_for_what_f
         assert await recall_log.purge_agent(AGENT) == 1
         assert await recall_log.clear_recalls(in_use) == 1
     assert _questions() == [] and "not purged" not in caplog.text and "not cleared" not in caplog.text
+    if failing == "VACUUM":  # what this version deletes is overwritten without it
+        assert _on_disk("first", "second") == set()
     assert "history file" in caplog.text
 
 

@@ -22063,6 +22063,16 @@ MUTATIONS += [
         breaks="a row that is in the file is reported lost",
         expect="test_recall_log.py::test_rows_that_are_written_or_deleted_are_not_reported_lost_for_what_follows",
     ),
+    Mutation(
+        id="M2584",
+        tests=("tests/test_recall_log.py",),
+        target="deleting recalls — a deletion overwrites what it deletes by itself",
+        file="cpersona/recall_log.py",
+        find="        conn.execute(_OVERWRITE)\n        for table",
+        replace="        for table",
+        breaks="where the file cannot be written anew, the deleted queries stay readable in it",
+        expect="test_recall_log.py::test_rows_that_are_written_or_deleted_are_not_reported_lost_for_what_follows",
+    ),
 ]
 
 
