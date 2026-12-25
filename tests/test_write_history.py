@@ -1236,9 +1236,12 @@ async def test_a_file_with_only_writes_is_one_2_6_can_read(db):
 # ---- Reading it --------------------------------------------------------------------------
 
 
-def _recording(recalls: bool) -> dict:
+def _recording(recalls: bool, held: int = 0) -> dict:
     """What a page says is kept, with the server's setting on or off."""
-    return {"recalls": recalls, "writes": True, "decided_by": "server", "store_choice": None, "recalls_kept": 200}
+    return {
+        "recalls": recalls, "writes": True, "decided_by": "server", "store_choice": None, "recalls_kept": 200,
+        "recalls_held": held,
+    }
 
 
 def _get(scope=None, **q):
@@ -1284,12 +1287,12 @@ async def test_a_page_mixes_the_two_by_time_with_what_each_says(db, monkeypatch)
             },
         ],
         "next": None,
-        "recording": _recording(True),
+        "recording": _recording(True, held=1),
         "dropped": 0,
     }
     assert [r["kind"] for r in _get(kind="write")["rows"]] == ["write"]
     monkeypatch.setattr(config, "RECALL_LOG", False)
-    assert _get(kind="write")["recording"] == _recording(False)
+    assert _get(kind="write")["recording"] == _recording(False, held=1)
 
 
 @pytest.mark.asyncio
@@ -1400,6 +1403,18 @@ async def test_a_viewer_reads_the_writes_of_the_agents_they_read_on_both_sides(d
     assert _get(Scope({A: acl.PERM_READ}), kind="all", limit=1)["next"] is None
     assert _get(None, kind="write")["rows"][-1]["client_id"] == "desk"
     assert "client_id" not in _get(Scope({A: acl.PERM_READ, B: acl.PERM_READ}), kind="write")["rows"][-1]
+
+
+@pytest.mark.asyncio
+async def test_only_a_viewer_of_every_agent_is_told_how_many_recalls_are_held(db):
+    _log_recall(A)
+    _log_recall(B)
+    for scope in (None, Scope(None), Scope({"*": acl.PERM_READ})):
+        for kind in ("all", "write"):
+            assert _get(scope, kind=kind, limit=1)["recording"] == _recording(False, held=2)
+    one = _get(Scope({A: acl.PERM_WRITE}), kind="all")
+    assert [r["agent_id"] for r in one["rows"]] == [A]
+    assert one["recording"] == {k: v for k, v in _recording(False).items() if k != "recalls_held"}
 
 
 @pytest.mark.asyncio

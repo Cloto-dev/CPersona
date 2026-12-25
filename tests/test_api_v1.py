@@ -235,7 +235,7 @@ async def test_every_reader_of_the_history_is_told_what_is_recorded_and_why(db, 
     monkeypatch.setattr(config, "RECALL_LOG", None)
     monkeypatch.setattr(config, "RECALL_LOG_SIZE", 9)
     apps, _ = _apps()
-    said = {"recalls": False, "writes": True, "decided_by": "default", "store_choice": None, "recalls_kept": 9}
+    said = {"recalls": False, "writes": True, "decided_by": "default", "store_choice": None, "recalls_kept": 9, "recalls_held": 0}
 
     async def told():
         out = [(await _get(app, "/api/v1/recalls", params={"kind": "all", "limit": 1})).json()["recording"] for app in apps.values()]

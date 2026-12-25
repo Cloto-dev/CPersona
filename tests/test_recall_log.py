@@ -8,14 +8,20 @@ text reaches it.
 
 Where the server's setting does not say, the choice the store's owner made for the
 store does, from the next recall; without one the log is off.
+
+A question that is deleted (by the trim, with its agent, or by the owner, who can delete
+them all) is gone from the bytes of the files too.
 """
 
+import asyncio
+import functools
 import json
 import os
 import sqlite3
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -249,6 +255,7 @@ def test_the_servers_setting_comes_before_the_owners_choice_and_without_either_i
     assert recall_log.enabled() is recall_log.recalls_kept(in_use) is decided[0]
     assert recall_log.described(in_use) == {
         "recalls": decided[0], "writes": True, "decided_by": decided[1], "store_choice": own, "recalls_kept": 7,
+        "recalls_held": 0,
     }
     assert _beside(in_use).get("record_recalls") is own
 
@@ -481,3 +488,184 @@ def test_each_choice_leaves_one_line_in_the_servers_log(in_use, caplog):
         "recall log: the store's own choice to record recalls is now false (it was true)",
         "recall log: the store's own choice to record recalls is now none (it was false)",
     ]
+
+
+# ---- What is deleted ---------------------------------------------------------------------
+
+
+def _marked(name: str) -> str:
+    """A question longer than a page of the file, so that some of it is kept outside its row's own page."""
+    return f"<{name}> " * 1200
+
+
+def _asked(name: str, agent: str = AGENT) -> dict:
+    return {
+        "tool": "recall", "agent_id": agent, "project_id": "", "channel": "", "deep": False, "query": _marked(name),
+        "args": {}, "returned": [], "ms": 1.0, "trace": {},
+    }
+
+
+def _ask(name: str, agent: str = AGENT) -> None:
+    assert recall_log.write(**_asked(name, agent)) is True
+
+
+def _on_disk(*names: str) -> set[str]:
+    """Which of these questions can be read in the bytes of the log's files."""
+    path = Path(recall_log.log_path())
+    held = b"".join(p.read_bytes() for p in path.parent.glob(f"{path.name}*"))
+    return {name for name in names if f"<{name}>".encode() in held}
+
+
+def _questions() -> list[str]:
+    return [r["query"].split(">")[0][1:] for r in _rows()]
+
+
+@pytest.fixture
+def held_open(in_use):
+    """The log, open in another connection that does nothing: SQLite then leaves the
+    write-ahead log beside the file, which it removes when the last connection closes."""
+    _ask("first")
+    other = sqlite3.connect(recall_log.log_path())
+    other.execute("SELECT count(*) FROM recall_log").fetchall()
+    yield other
+    other.close()
+
+
+async def _trim(monkeypatch) -> None:
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 2)
+    _ask("newest", "someone-else")
+
+
+async def _delete_the_agent(_monkeypatch) -> None:
+    assert await recall_log.purge_agent(AGENT) == 2
+
+
+async def _clear(_monkeypatch) -> None:
+    assert await recall_log.clear_recalls(config.DB_PATH) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "delete, stay",
+    [(_trim, ["other", "newest"]), (_delete_the_agent, ["other"]), (_clear, [])],
+    ids=["trim", "agent", "clear"],
+)
+async def test_a_deleted_question_cannot_be_read_in_the_files(held_open, monkeypatch, caplog, delete, stay):
+    _ask("second")
+    _ask("other", "someone-else")
+    names = ("first", "second", "other", "newest")
+    assert _on_disk(*names) == {"first", "second", "other"}
+    await delete(monkeypatch)
+    assert _questions() == stay
+    assert _on_disk(*names) == set(stay)
+    assert os.path.getsize(f"{recall_log.log_path()}-wal") == 0  # there, so the other connection was no help
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete", ["agent", "clear"])
+async def test_what_an_earlier_version_deleted_goes_with_the_next_deletion(held_open, delete):
+    # As 2.6 and 2.7.0b1 delete: the row is gone and its text is not.
+    _ask("second", "someone-else")
+    held_open.execute("PRAGMA secure_delete = OFF")
+    with held_open:
+        held_open.execute("DELETE FROM recall_log WHERE agent_id = ?", (AGENT,))
+    assert _questions() == ["second"] and _on_disk("first") == {"first"}
+    if delete == "agent":
+        assert await recall_log.purge_agent(AGENT) == 0
+        assert _on_disk("first", "second") == {"second"}
+    else:
+        assert await recall_log.clear_recalls(config.DB_PATH) == 1
+        assert _on_disk("first", "second") == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete", ["agent", "clear"])
+async def test_while_the_file_is_being_read_the_deletion_counts_and_its_text_goes_with_the_next_row(
+    held_open, monkeypatch, caplog, delete
+):
+    monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(recall_log, "PURGE_WAIT_SECONDS", 0.1)
+    held_open.execute("BEGIN")
+    held_open.execute("SELECT count(*) FROM recall_log").fetchall()
+    if delete == "agent":
+        assert await recall_log.purge_agent(AGENT) == 1
+    else:
+        assert await recall_log.clear_recalls(config.DB_PATH) == 1
+    assert _questions() == [] and _on_disk("first") == {"first"}
+    assert "stays in its write-ahead log until the next row is written" in caplog.text
+    held_open.rollback()
+    _ask("second")
+    assert _on_disk("first", "second") == {"second"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"])
+async def test_rows_that_are_written_or_deleted_are_not_reported_lost_for_what_follows(in_use, monkeypatch, caplog, failing):
+    class Refusing(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == failing:
+                raise sqlite3.OperationalError("database or disk is full")
+            return super().execute(sql, *args)
+
+    connect = sqlite3.connect
+    with monkeypatch.context() as patched:
+        patched.setattr(sqlite3, "connect", functools.partial(connect, factory=Refusing))
+        _ask("first")
+        _ask("second", "someone-else")
+        assert await recall_log.purge_agent(AGENT) == 1
+        assert await recall_log.clear_recalls(in_use) == 1
+    assert _questions() == [] and "not purged" not in caplog.text and "not cleared" not in caplog.text
+    assert "history file" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_clearing_takes_the_rows_still_waiting_and_leaves_the_later_ones(in_use):
+    _ask("kept before")
+    release = threading.Event()
+    recall_log._writer.submit(release.wait, 10)
+    try:
+        jobs = [
+            asyncio.ensure_future(job)
+            for job in (
+                recall_log.keep_recall(**_asked("answered before")),
+                recall_log.clear_recalls(in_use),
+                recall_log.keep_recall(**_asked("answered after")),
+            )
+        ]
+        await asyncio.sleep(0.05)
+        assert _questions() == ["kept before"]
+    finally:
+        release.set()
+    assert (await asyncio.gather(*jobs))[1] == 2
+    assert _questions() == ["answered after"]
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_is_held_is_not_cleared_and_says_so(held_open, monkeypatch, caplog):
+    monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 0.05)
+    held_open.execute("BEGIN IMMEDIATE")
+    assert await recall_log.clear_recalls(config.DB_PATH) is None
+    held_open.rollback()
+    assert _questions() == ["first"] and "recalls not cleared" in caplog.text
+    assert await recall_log.clear_recalls(config.DB_PATH) == 1
+
+
+@pytest.mark.asyncio
+async def test_clearing_a_store_without_a_log_makes_none(in_use):
+    assert await recall_log.clear_recalls(in_use) == 0
+    assert await recall_log.clear_recalls(":memory:") == 0
+    assert not os.path.exists(recall_log.log_path())
+    # Made by a first write that failed: a file with no table in it.
+    Path(recall_log.log_path()).touch()
+    assert await recall_log.clear_recalls(in_use) == 0
+    assert recall_log.described(in_use)["recalls_held"] == 0
+
+
+def test_the_recalls_held_are_the_rows_there_are_and_a_file_that_cannot_be_read_has_no_number(in_use):
+    for n, agent in enumerate((AGENT, "someone-else"), 1):
+        _ask("one more", agent)
+        assert recall_log.described(in_use)["recalls_held"] == n
+    Path(recall_log.log_path()).write_bytes(b"not a database, whatever its name says" * 100)
+    said = recall_log.described(in_use)
+    assert "recalls_held" not in said and said["recalls_kept"] == 200

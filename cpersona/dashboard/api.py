@@ -40,7 +40,8 @@ behind; an HTTP server's list is its operator's setting, so there it only reads.
 
 ``recalls`` answers the history of recalls and writes (cpersona/recall_log.py) and
 under ``recording`` whether recalls are being recorded. The owner sets the store's own
-choice of that there, by the same POST and behind the same checks as the tool list.
+choice of that there, by the same POST and behind the same checks as the tool list, and
+deletes the recalls kept so far with a POST of ``{"clear": true}``.
 """
 
 import asyncio
@@ -166,18 +167,21 @@ async def _body(receive, limit: int) -> bytes | None:
 
 
 class OwnersChoice(NamedTuple):
-    """A choice the store's owner makes for it, by a POST of ``{"choice": ...}``."""
+    """A choice the store's owner makes for it, by a POST of ``{"choice": ...}``, and what
+    was kept because of it, deleted by one of ``{"clear": true}`` where there is a ``clear``."""
 
     allowed: tuple
     not_the_owner: str
     #: What to send instead of a body that says something else.
     send: str
     choose: Callable[[object], bool]
+    #: How many were deleted, or None when they could not be.
+    clear: Callable[[], Awaitable[int | None]] | None = None
 
 
-async def _make(choice: OwnersChoice, receive, reach: Scope) -> tuple[int, dict] | None:
-    """Make the choice the request sends. The refusal to answer it with, or None once the
-    choice is kept."""
+async def _make(choice: OwnersChoice, receive, reach: Scope) -> tuple[int, dict]:
+    """Do what the request sends: keep the choice, or clear. The answer, whose status is 200
+    once it is done and a refusal's otherwise."""
     if reach.grants is not None:
         return 403, {"ok": False, "error": choice.not_the_owner}
     raw = await _body(receive, config.HTTP_MAX_BODY_BYTES)
@@ -187,12 +191,17 @@ async def _make(choice: OwnersChoice, receive, reach: Scope) -> tuple[int, dict]
         payload = json.loads(raw)
     except (ValueError, RecursionError):
         return 400, {"ok": False, "error": "The request body is not JSON; nothing was changed."}
+    if choice.clear is not None and isinstance(payload, dict) and set(payload) == {"clear"} and payload["clear"] is True:
+        cleared = await choice.clear()
+        if cleared is None:
+            return 500, {"ok": False, "error": "Nothing was deleted: the file could not be written; the server's log says why."}
+        return 200, {"ok": True, "cleared": cleared}
     own = payload["choice"] if isinstance(payload, dict) and set(payload) == {"choice"} else ""
     if own is not None and not tool_surface.is_one_of(own, choice.allowed):
         return 400, {"ok": False, "error": f"{choice.send}; nothing was changed."}
     if not choice.choose(own):
         return 500, {"ok": False, "error": "The choice could not be written beside the store; the server's log says why."}
-    return None
+    return 200, {"ok": True}
 
 
 def _request_headers(scope) -> dict[str, str]:
@@ -264,8 +273,10 @@ def make_app(
         RECALLS: OwnersChoice(
             (True, False),
             "Only the store's owner chooses whether its recalls are recorded.",
-            'Send {"choice": true}, {"choice": false}, or {"choice": null} for no choice of the store\'s own',
+            'Send {"choice": true}, {"choice": false}, {"choice": null} for no choice of the store\'s own, '
+            'or {"clear": true} to delete the recalls kept',
             lambda own: recall_log.choose(own, db_path),
+            lambda: recall_log.clear_recalls(db_path),
         ),
     }
 
@@ -329,11 +340,11 @@ def make_app(
             if reach is None:
                 return await as_json(403, {"ok": False, "error": why})
             if method == "POST":
-                refused = await _make(choices[route], receive, reach)
-                if refused is not None:
-                    return await as_json(*refused)
+                code, made = await _make(choices[route], receive, reach)
+                if code != 200:
+                    return await as_json(code, made)
                 if route == RECALLS:
-                    return await as_json(200, {"ok": True, "recording": recall_log.described(db_path)})
+                    return await as_json(200, {**made, "recording": await asyncio.to_thread(recall_log.described, db_path)})
         if route == TOOL_SURFACE:
             # The list a client that sends this request's header would be shown.
             asked = _request_headers(scope).get(tool_surface.HEADER.lower(), "").strip().lower()

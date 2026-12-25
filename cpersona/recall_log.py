@@ -26,6 +26,20 @@ each write trims its own table: the newest ``CPERSONA_RECALL_LOG_SIZE`` recalls,
 newest ``WRITES_KEPT`` writes. A failed write is logged and dropped: the call it
 describes has already been answered and must not fail for it. So neither table is an
 audit record, and a row that is missing is no proof that nothing happened.
+
+Rows go in three ways: the trim, the deletion of an agent's (``purge_agent``), and the
+owner's clearing of every recall (``clear_recalls``). A deleted question is not to stay
+readable in the file or in the write-ahead log beside it (bug-1086). SQLite leaves it in
+both by itself, so rows are deleted with ``secure_delete``, which overwrites them, and the
+write-ahead log is emptied after each write. What can still remain, and until when:
+
+- A process that is reading the file, or writing to it, keeps the write-ahead log from
+  being emptied. The question is then in the log, and can be in the file, until the next
+  row is written or deleted with nobody in the way, or a process that can write the file is
+  the last to close it.
+- An earlier version trims and deletes without overwriting. What it left in the file goes
+  at the next clearing or deletion of an agent, which write the whole file anew, and not
+  at a trim, which every recall would pay for.
 """
 
 from __future__ import annotations
@@ -102,7 +116,8 @@ MAX_REFS = 100
 LOCK_WAIT_SECONDS = 1.0
 
 #: How long the deletion of an agent's rows waits for the file. Longer, because a lost row
-#: costs little and a kept one holds the queries of an agent that was deleted.
+#: costs little and a kept one holds the queries of an agent that was deleted. The owner's
+#: clearing waits no longer than a row does: rows wait behind it, and it can be asked again.
 PURGE_WAIT_SECONDS = 5.0
 
 #: The agent of a write that belongs to no one agent. Only a viewer who reads every
@@ -183,11 +198,14 @@ async def _off_loop(job: Callable[[], object], executor: Executor | None = None)
 @contextlib.contextmanager
 def _to_write(path: str, until: float | None = None) -> Iterator[sqlite3.Connection]:
     """A connection for one transaction, committed at the end, or an exception. It waits
-    for the file until ``until`` (``time.monotonic``), one LOCK_WAIT_SECONDS by default."""
+    for the file until ``until`` (``time.monotonic``), one LOCK_WAIT_SECONDS by default.
+    The write-ahead log is emptied after it if that can be done at once: the row is
+    written, and the call it describes waits for nothing more."""
     conn = _connect(path, time.monotonic() + LOCK_WAIT_SECONDS if until is None else until)
     try:
         with conn:
             yield conn
+        _empty_wal(conn, until=0)
     finally:
         conn.close()
 
@@ -196,6 +214,7 @@ def _connect(path: str, until: float) -> sqlite3.Connection:
     fileperms.create_private(path)  # owner-only before SQLite derives -wal / -shm from it
     conn = sqlite3.connect(path, timeout=0)
     try:
+        conn.execute(_OVERWRITE)
         while True:
             _wait_until(conn, until)
             try:
@@ -221,6 +240,55 @@ def _connect(path: str, until: float) -> sqlite3.Connection:
 def _wait_until(conn: sqlite3.Connection, until: float) -> None:
     """Have ``conn`` wait for a lock for what is left of the time, or not at all."""
     conn.execute(f"PRAGMA busy_timeout = {max(0, int((until - time.monotonic()) * 1000))}")
+
+
+#: Have a connection overwrite what it deletes, which SQLite otherwise leaves in the file.
+_OVERWRITE = "PRAGMA secure_delete = ON"
+
+
+def _empty_wal(conn: sqlite3.Connection, until: float) -> bool:
+    """Move what is in the write-ahead log into the file and cut the log to nothing;
+    whether that was done. It is not while another connection reads or writes the file
+    past ``until``."""
+    try:
+        _wait_until(conn, until)
+        return conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+    except sqlite3.Error:  # the rows are committed, and are not to be reported as lost
+        return False
+
+
+def _delete(path: str | None, until: float, *steps: tuple[str, str, tuple]) -> int:
+    """Delete rows of the log at ``path`` so that their text is gone from the disk too, and
+    return how many each of ``steps`` (a table, a statement, its arguments) touched
+    together. Without a file there is nothing to do and none is made.
+
+    Each statement commits by itself, and a table the file does not have is passed over: a
+    file an earlier version made has no write_log, and in one transaction that would undo
+    the deletion of the queries. Raises when a statement could not be run by ``until``.
+    What follows the statements cannot undo them, so a failure there is only logged."""
+    if path is None or not os.path.exists(path):
+        return 0
+    touched = 0
+    conn = sqlite3.connect(path, timeout=0)
+    try:
+        conn.execute(_OVERWRITE)
+        for table, sql, args in steps:
+            _wait_until(conn, until)
+            if _has_table(conn, table):
+                with conn:
+                    touched += conn.execute(sql, args).rowcount
+        try:
+            # Writes the file anew from the rows it has, without what an earlier version
+            # deleted and did not overwrite.
+            _wait_until(conn, until)
+            conn.execute("VACUUM")
+        except sqlite3.Error as exc:
+            logger.warning("history file not written anew after a deletion: %s", type(exc).__name__)
+        if not _empty_wal(conn, until):
+            logger.warning("history file in use: what was deleted stays in its write-ahead log until the next row is written")
+    finally:
+        conn.close()
+    return touched
 
 
 def _recalls_to_keep() -> int:
@@ -308,11 +376,8 @@ async def purge_agent(agent_id: str) -> int:
 
     delete_agent_data removes everything belonging to an agent, and the query text
     here is stored nowhere else. Runs whether or not recalls are logged now, since a log
-    written earlier is still on disk; with no log file there is nothing to do and
-    none is created. Each statement commits by itself, and a table the file does not
-    have is passed over: a file an earlier version made has no write_log, and in one
-    transaction that would undo the deletion of the queries. Off the event loop, as it
-    can wait for the file, and not on the thread of the rows, which would wait with it.
+    written earlier is still on disk. Off the event loop, as it can wait for the file,
+    and not on the thread of the rows, which would wait with it.
     """
     try:
         return await _off_loop(functools.partial(_purge, agent_id))
@@ -322,22 +387,36 @@ async def purge_agent(agent_id: str) -> int:
 
 
 def _purge(agent_id: str) -> int:
-    path = log_path()
-    if path is None or not os.path.exists(path):
-        return 0
-    gone = 0
     try:
-        conn = sqlite3.connect(path, timeout=PURGE_WAIT_SECONDS)
-        try:
-            for table, sql in _PURGES:
-                if _has_table(conn, table):
-                    with conn:
-                        gone += conn.execute(sql, (agent_id,)).rowcount
-        finally:
-            conn.close()
+        steps = [(table, sql, (agent_id,)) for table, sql in _PURGES]
+        return _delete(log_path(), time.monotonic() + PURGE_WAIT_SECONDS, *steps)
     except Exception as exc:  # noqa: BLE001 — post-commit, as the other purges
         logger.warning("history rows of %s not purged: %s", agent_id, type(exc).__name__)
-    return gone
+        return 0
+
+
+async def clear_recalls(db_path: str) -> int | None:
+    """Delete every recall kept of the store at ``db_path``, of every agent, and return how
+    many there were; None when the file could not be written in time, and then none is
+    deleted. The writes and the owner's choice stay as they are.
+
+    It runs on the thread of the rows, after those of the recalls this process has
+    answered: a row still waiting to be written is deleted too, and a recall answered later
+    keeps its own. A recall another process answered just before may still be waiting there,
+    and its row then stays."""
+    try:
+        return await _off_loop(functools.partial(_clear, path_for(db_path)), _writer)
+    except Exception as exc:  # noqa: BLE001 — as in _clear
+        logger.warning("recalls not cleared: %s", type(exc).__name__)
+        return None
+
+
+def _clear(path: str | None) -> int | None:
+    try:
+        return _delete(path, time.monotonic() + LOCK_WAIT_SECONDS, ("recall_log", "DELETE FROM recall_log", ()))
+    except Exception as exc:  # noqa: BLE001 — answered as a failure, also when nobody waits any more
+        logger.warning("recalls not cleared: %s", type(exc).__name__)
+        return None
 
 
 def read_trace(blob: bytes) -> dict:
@@ -681,20 +760,38 @@ def open_to_read(db_path: str) -> sqlite3.Connection | None:
     return None
 
 
-def described(db_path: str) -> dict:
+def _recalls_held(db_path: str) -> int:
+    """How many recalls the log of the store at ``db_path`` holds now."""
+    log = open_to_read(db_path)
+    if log is None:
+        return 0
+    try:
+        return log.execute("SELECT count(*) FROM recall_log").fetchone()[0]
+    finally:
+        log.close()
+
+
+def described(db_path: str, scope=None) -> dict:
     """What the versioned API answers under ``recording``: whether recalls and writes of
     the store at ``db_path`` are kept, what decided it for the recalls, the owner's own
-    choice (None for none), and how many of the newest recalls are kept."""
+    choice (None for none), and how many of the newest recalls are kept. A viewer who reads
+    every agent (``scope`` as in `history`) is also told how many are held now, unless the
+    file cannot be read: a choice that was made is answered all the same."""
     # Read once: a choice made between two reads would give an answer that contradicts itself.
     own = store_choice(db_path)
     recorded, by = _decided(own)
     has_a_file = path_for(db_path) is not None
+    held = {}
+    if scope is None or scope.everything:
+        with contextlib.suppress(sqlite3.Error):
+            held["recalls_held"] = _recalls_held(db_path)
     return {
         "recalls": has_a_file and recorded,
         "writes": has_a_file,
         "decided_by": by,
         "store_choice": own,
         "recalls_kept": _recalls_to_keep(),
+        **held,
     }
 
 
@@ -836,6 +933,6 @@ def history(
     return {
         "rows": rows,
         "next": "{at}|{kind}|{id}".format(**rows[-1]) if more else None,
-        "recording": described(db_path),
+        "recording": described(db_path, scope),
         "dropped": dropped(),
     }

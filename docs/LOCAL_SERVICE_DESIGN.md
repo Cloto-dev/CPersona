@@ -274,7 +274,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 | `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) with the newest 500 entities it mentions and how many there are, or the rest of them (`id`, `part=entities`, `offset`) |
 | `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) with its newest 500 mentions and 500 relations and how many there are of each, or the rest of one list (`id`, `part=mentions` or `part=relations`, `offset`) |
 | `profiles` | the profiles (`agent`) |
-| `recalls`, `recall` | the recall log (`q`, `agent`, `tool`, `limit`, `offset`), or with `kind` [the writes, alone or beside the recalls](#the-history-of-recalls-and-writes) (`before` in place of `offset`), one logged recall (`id`). Its owner also chooses there [whether recalls are recorded](#recording-recalls) |
+| `recalls`, `recall` | the recall log (`q`, `agent`, `tool`, `limit`, `offset`), or with `kind` [the writes, alone or beside the recalls](#the-history-of-recalls-and-writes) (`before` in place of `offset`), one logged recall (`id`). Its owner also chooses there [whether recalls are recorded](#recording-recalls) and deletes the recalls kept |
 | `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`); at most 2,000 declared lines, with how many there are in `lines` |
 | `map` | the whole store by `lens`: `tree`, `entities` (at most 2,000 lines, with how many there are in `lines`) or `clusters` |
 | `health` | the server's check, the same as `check_health` without repairs |
@@ -340,7 +340,8 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   in whatever spelling (`/api/v1/memories/` and `/api/v1//memories` among them),
   is `404` and never reaches the MCP endpoint; any other method on a route is
   `405`, but for the POST with which the local service's owner makes a choice for the
-  store (`tool-surface`, `recalls`). A number too large for the store (an `id` or an `offset`) is `400`. One
+  store (`tool-surface`, `recalls`) or deletes its recalls (`recalls`). A number too
+  large for the store (an `id` or an `offset`) is `400`. One
   `health` check runs at a time, and it counts until it has finished even when the
   caller that asked for it has gone; one asked meanwhile is `429`.
 - **One contract**: `tests/test_api_v1.py` sends every route to the local service
@@ -478,18 +479,36 @@ entry: clients whose variable differs cannot share one service.
 
 - **Reading it**: `recording`, in every answer of `GET /api/v1/recalls` that carries it, is
   `{"recalls": bool, "writes": bool, "decided_by": "server" | "store_choice" |
-  "default", "store_choice": true | false | null, "recalls_kept": 200}`: whether each
-  is being kept, what decided it for the recalls, the store's own choice, and how many of
-  the newest recalls are kept (`CPERSONA_RECALL_LOG_SIZE`).
+  "default", "store_choice": true | false | null, "recalls_kept": 200,
+  "recalls_held": 37}`: whether each is being kept, what decided it for the recalls, the
+  store's own choice, how many of the newest recalls are kept
+  (`CPERSONA_RECALL_LOG_SIZE`), and how many are held now.
+  `recalls_held` is told only to a caller who reads every agent, and is left out when
+  the file cannot be read.
 - **Choosing**: `POST /api/v1/recalls` with `{"choice": true}`, `{"choice": false}`, or
   `{"choice": null}` for no choice of the store's own, answered
   `{"ok": true, "recording": {…}}`. It is taken only where
   [the tool list](#the-stores-tool-list) is chosen, behind the same checks and refused in
   the same way. While the server's setting decides, a choice is kept and changes only
   `store_choice`.
+- **Deleting them**: `POST /api/v1/recalls` with `{"clear": true}`, taken and refused as
+  the choice is, deletes every recall kept, of every agent, and is answered
+  `{"ok": true, "cleared": 37, "recording": {…}}` with how many there were. What decides
+  the recording and whether it is on do not matter, and the choice, the history of
+  writes and the memories stay as they are. A recall answered before the request is
+  deleted too, also when its row was still waiting to be written by the answering
+  process; later ones are recorded if recording is on. When the file cannot be written
+  within a second the answer is `500` and nothing is deleted.
+- **What a deletion leaves on the disk**: when recalls are cleared, when
+  `delete_agent_data` removes an agent's rows, and when the oldest rows are trimmed, the
+  deleted text is overwritten in the file and the write-ahead log beside it
+  (`<db>.recall-log.db-wal`) is emptied. While another process reads or writes the file the
+  log cannot be emptied, and the text can stay readable until the next row is
+  written with the file free. Rows deleted by an earlier version (2.6.17 to 2.7.0b1),
+  which did not overwrite them, go at the next clearing or `delete_agent_data`.
 - **When it holds**: from the next recall, in every process of this version that serves
-  the store. Turning it off stops new rows and leaves the rows there are. A session that
-  paused persistence leaves no row whatever was chosen.
+  the store. Turning it off stops new rows and leaves the rows there are, until they are
+  deleted as above. A session that paused persistence leaves no row whatever was chosen.
 - **Where it is kept**: in `<store>.tool-surface.json`, beside the choice of tool list
   and written in the same way.
 

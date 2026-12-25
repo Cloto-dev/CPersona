@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:e8bc5351e578d46750a9638a07a41a660a3a8b52 -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:643d7b1caaadf7d63a7efa1f93332e8ce3bd54f2 -->
 
 # ローカルサービス
 
@@ -266,7 +266,7 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
 | `episodes`, `episode` | エピソード一覧 (`q`、`limit`、`offset`)、1 つのエピソード (`id`) と言及している最新のエンティティ 500 件およびその総数、または残りのエンティティ (`id`、`part=entities`、`offset`) |
 | `entities`, `entity` | エンティティ一覧 (`q`、`limit`、`offset`)、1 つのエンティティ (`id`) と最新の言及 500 件・関係 500 件およびそれぞれの総数、またはどちらかの一覧の残り (`id`、`part=mentions` または `part=relations`、`offset`) |
 | `profiles` | プロフィール (`agent`) |
-| `recalls`, `recall` | 想起ログ (`q`、`agent`、`tool`、`limit`、`offset`)、`kind` を指定した時は[書き込みだけ、または想起と並べた書き込み](#the-history-of-recalls-and-writes) (`offset` の代わりに `before`)、ログにある 1 件の想起 (`id`)。[想起を記録するかどうか](#recording-recalls)も所有者がここで選ぶ |
+| `recalls`, `recall` | 想起ログ (`q`、`agent`、`tool`、`limit`、`offset`)、`kind` を指定した時は[書き込みだけ、または想起と並べた書き込み](#the-history-of-recalls-and-writes) (`offset` の代わりに `before`)、ログにある 1 件の想起 (`id`)。同じ場所で、所有者は[想起を記録するかどうか](#recording-recalls)の選択と保存済みの想起の削除ができる |
 | `graph` | フォルダの図 (`path`、`month`)、ある記憶の隣接 (`around`、`hops`)、その記憶のグループ (`cluster_of`)、またはあるエンティティを名指す記憶 (`entity`)。宣言された線は最大 2,000 本で、総数は `lines` に示す |
 | `map` | 記録先全体を `lens` (`tree`・`entities`・`clusters`) ごとに示す。`entities` の線は最大 2,000 本で、総数は `lines` に示す |
 | `health` | サーバーの点検。修復をしない `check_health` と同じ |
@@ -328,8 +328,8 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
 - **答えるもの**: GET と HEAD。どのルートも指さない `/api/v1/` 以下のパスは、どのような
   書き方 (`/api/v1/memories/` や `/api/v1//memories` など) であっても `404` になり、
   MCP の窓口には決して届かない。ルートに対するほかのメソッドは `405` になる。例外は、
-  ローカルサービスの所有者が記録先についての選択を送る POST (`tool-surface`、`recalls`) で
-  ある。記録先には
+  ローカルサービスの所有者が記録先についての選択を送る POST (`tool-surface`、`recalls`) と、
+  想起の削除を送る POST (`recalls`) である。記録先には
   大きすぎる数値 (`id` や `offset`) は `400` になる。`health` の点検は同時に 1 つだけ動き、
   求めた呼び出し元がいなくなっても、終わるまでは動いていると数える。その間に別の点検を
   求めると `429` になる。
@@ -467,15 +467,32 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
 
 - **読み取り**: `GET /api/v1/recalls` の応答に含まれる `recording` は、`{"recalls": bool,
   "writes": bool, "decided_by": "server" | "store_choice" | "default", "store_choice":
-  true | false | null, "recalls_kept": 200}` である。それぞれを残しているか、想起について
-  それを決めた要因、記録先自身の選択、最新の想起を何件残すか
-  (`CPERSONA_RECALL_LOG_SIZE`) を表す。
+  true | false | null, "recalls_kept": 200, "recalls_held": 37}` である。それぞれを残して
+  いるか、想起についてそれを決めた要因、記録先自身の選択を表す。`recalls_kept` は最新の
+  想起を何件残すか (`CPERSONA_RECALL_LOG_SIZE`) を表す。`recalls_held` は現在保存されて
+  いる想起の件数を表し、すべてのエージェントを読める呼び出し元にだけ返され、ファイルを
+  読み取れない場合は省略される。
 - **選択**: `POST /api/v1/recalls` に `{"choice": true}`、`{"choice": false}`、または
   記録先自身の選択を無くす `{"choice": null}` を送ると、`{"ok": true, "recording": {…}}` が
   返る。受け付ける場所、行う確認、拒否の仕方は、[ツール一覧](#the-stores-tool-list)の選択と
   同じである。サーバーの設定が優先されている間も選択は保存され、`store_choice` だけが変わる。
+- **削除**: `POST /api/v1/recalls` に `{"clear": true}` を送ると、すべてのエージェントの
+  保存済みの想起すべてを削除する。受け付ける場所と拒否の仕方は上の「選択」と同じであり、
+  応答は `{"ok": true, "cleared": 37, "recording": {…}}` で、`cleared` には削除件数が入る。
+  記録を決めた要因や記録の有効・無効には関係なく実行され、所有者の選択、書き込みの履歴、
+  記憶は変更されない。要求より前に応答した想起は、応答したプロセスで書き込み待ちの行も
+  含めて削除され、要求より後の想起は記録が有効であれば保存される。ファイルに 1 秒以内に
+  書き込めない場合は `500` を返し、削除は行わない。
+- **削除後にディスクに残るもの**: 想起の一括削除、`delete_agent_data` によるエージェントの
+  行の削除、保存件数を超えた古い行の自動削除では、ファイル内の削除済みの文字列を上書きし、
+  隣の先行書き込みログ (`<db>.recall-log.db-wal`) を空にする。ただし、別のプロセスが
+  ファイルを読み書きしている間は先行書き込みログを空にできない。この場合、ファイルが空いて
+  いる状態で次の行が書き込まれるまで、文字列を読み取れる可能性がある。以前のバージョン
+  (2.6.17 〜 2.7.0b1) が削除した行は上書きされていないが、次の一括削除または
+  `delete_agent_data` で消去される。
 - **反映される時**: 記録先を提供するこのバージョンのすべてのプロセスで、次の想起から
-  反映される。無効にすると新しい行を残さなくなり、すでにある行はそのまま残る。永続化を
+  反映される。記録を無効にした場合、新しい行は追加されないが、既存の行は上記の方法で
+  削除するまで保持される。永続化を
   一時停止したセッションは、選択にかかわらず行を残さない。
 - **保存先**: `<store>.tool-surface.json` に、ツール一覧の選択と並べて、同じ方法で
   書き込む。

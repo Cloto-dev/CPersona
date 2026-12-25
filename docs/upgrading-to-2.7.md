@@ -270,6 +270,15 @@ without one recalls are not recorded, as before. A server with the variable set 
 it. A value that is neither true nor false is ignored with a warning, as if the variable
 were not set. 2.6 does not read the choice.
 
+**The recalls kept can be deleted, and a deleted question leaves the disk (after
+2.7.0b1).** The store's owner can delete every recall kept, through the local service.
+Up to 2.7.0b1 the text of a query could stay readable in `<db>.recall-log.db` and its
+write-ahead log after `delete_agent_data` had removed the agent's rows, or after the row
+had been trimmed. It is now overwritten. What an earlier version left there goes the
+next time the recalls are deleted or `delete_agent_data` runs on this version; a 2.6
+server that shares the store still leaves the text of the rows it deletes
+([Recording recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)).
+
 ## New commands
 
 | Command | What it does | From |
