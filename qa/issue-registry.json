@@ -13376,13 +13376,14 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "cpersona/recall_log.py",
-      "pattern": "conn = sqlite3\\.connect\\(path, timeout=5\\)",
+      "pattern": "off the event loop \\(bug-876\\)",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "concurrency",
       "fix_sketch": "Run the log write off the event loop (asyncio.to_thread or a fire-and-forget task after the response is built) and use a short busy timeout, so a locked log costs the dropped row and not a stalled server.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
-      "routing": "2.7"
+      "fix_note": "recall_log.keep_recall writes the row on a thread of its own and waits for the file at most one second after the call. The response is still given after the row, so that a caller finds its recall in the log. A task that outlives the response was not used: a server that ends would lose the row. test_the_event_loop_does_not_wait_for_the_file in tests/test_write_history.py holds the file's lock and measures the loop during a recall and a reconstruct.",
+      "fixed_in": "2.7.0b2"
     },
     {
       "id": "bug-877",

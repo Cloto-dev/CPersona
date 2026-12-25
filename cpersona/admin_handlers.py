@@ -4941,8 +4941,11 @@ async def _import_graph(db, tally: _ImportTally) -> None:
         )
 
 
-def _record_copy(agent_id: str, refs: list[str], written: Counter, profiles: int, **said) -> None:
-    """Tell the history what an import or a merge wrote for one agent, if it wrote anything."""
+def _record_copy(
+    agent_id: str, refs: list[str], written: Counter, profiles: int, *, always: bool = False, **said
+) -> None:
+    """Tell the history what an import or a merge wrote for one agent, if it wrote anything
+    or ``always``."""
     kinds = Counter(ref.partition(":")[0] for ref in refs)
     counts = {
         "memories": kinds["mem"], "episodes": kinds["ep"], "profiles": profiles,
@@ -4950,7 +4953,7 @@ def _record_copy(agent_id: str, refs: list[str], written: Counter, profiles: int
     }
     links = {kind: written[kind] for kind in ("aliases", "mentions") if written[kind]}
     n = sum(counts.values()) + sum(links.values())
-    if n:
+    if n or always:
         recall_log.changed(
             agent_id, refs, n=n, counts={**counts, "skipped": written["skipped"]},
             **({"associations": links} if links else {}), **said,
@@ -5184,6 +5187,8 @@ class _MergeTally:
     # False when some of the source's declarations could not be carried; the move
     # then leaves the source's graph where it is rather than delete the only copy.
     graph_carried: bool = True
+    # The folders a move deleted at the source, for its history.
+    deleted_folders: int = 0
     # Declared folders carried to the target (folders.carry's counts), or None.
     folders: dict | None = None
     # bug-132: queue only rows actually inserted, then sync after commit.
@@ -5564,7 +5569,8 @@ async def _delete_merged_source_rows(db, source_agent_id: str, tally: _MergeTall
             await db.execute("DELETE FROM entities WHERE agent_id = ?", (source_agent_id,))
             await db.execute("DELETE FROM relations WHERE agent_id = ?", (source_agent_id,))
         if not (tally.folders or {}).get("dropped"):
-            await db.execute("DELETE FROM folders WHERE agent_id = ?", (source_agent_id,))
+            cur = await db.execute("DELETE FROM folders WHERE agent_id = ?", (source_agent_id,))
+            tally.deleted_folders = cur.rowcount
     for kind, sql in _MOVE_LEFT_GRAPH_SQL:
         rows = await db.execute_fetchall(sql, (source_agent_id,))
         if rows[0][0]:
@@ -5706,16 +5712,20 @@ async def do_merge_memories(
         written[target_agent_id]["skipped"] = (
             tally.skipped_memories + tally.skipped_episodes + int(tally.skipped_profile)
         )
+        source_goes_on = left_at_source is None or any(left_at_source.values())
         _record_copy(
             target_agent_id, [item["id"] for item in tally.remote_items], written[target_agent_id],
             len(tally.copied_profile_ids), other_agent_id=source_agent_id, mode=mode,
+            # A move that empties its source takes the source's rows too, so this one is
+            # all that tells of it, also when the target already had everything.
+            always=not source_goes_on,
         )
-        if left_at_source and any(left_at_source.values()):
-            # The source goes on, so it has a history of its own to tell what left it.
+        if mode == "move" and source_goes_on:
+            # The source has a history of its own to tell what left it.
             moved = [f"mem:{row_id}" for row_id in tally.copied_memory_ids]
             moved += [f"ep:{row_id}" for row_id in tally.copied_episode_ids]
             _record_copy(
-                source_agent_id, moved, Counter(), len(tally.copied_profile_ids),
+                source_agent_id, moved, Counter(folders=tally.deleted_folders), len(tally.copied_profile_ids),
                 other_agent_id=target_agent_id, mode=mode, moved_out=True,
             )
 

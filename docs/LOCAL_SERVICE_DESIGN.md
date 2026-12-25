@@ -429,13 +429,15 @@ see what was written, when and by which tool. It is kept whether or not
   records it changed counts under the agent the call named, or `*` without one.
 - **What leaves none**: a call from a session that paused persistence, a dry run, a
   refused call, a `store` of a record already there, an edit or a deletion that found
-  no record it may change, a check that repaired nothing; the tools that tune recall
+  no record it may change, a folder operation that asked for what was already so, a
+  check that repaired nothing; the tools that tune recall
   (`calibrate_threshold`, `set_recall_precision`); a 2.6 server on the same store, and
   a program that writes the database file itself or calls the package's functions.
 - **How long it is kept**: the newest 5,000 rows, whatever the size of the recall log.
   `delete_agent_data` removes the agent's rows and its name from the others, and leaves
-  one row that says when and how many records were deleted; a merge that empties its
-  source removes the source's rows too.
+  one row that says when and how many records were deleted. A merge that empties its
+  source removes the source's rows too, and always leaves the target's, which names the
+  source, with an `n` of 0 when nothing had to be copied.
 - **A missing row proves nothing**: a write is answered as made even when its row could
   not be kept (the file was locked or damaged, the disk was full). `dropped` in the
   answer counts the rows the answering process lost since it started.

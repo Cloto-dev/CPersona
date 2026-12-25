@@ -28,17 +28,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import heapq
 import json
 import logging
 import os
 import re
 import sqlite3
-import threading
 import time
 import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Executor, ThreadPoolExecutor
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -91,9 +92,14 @@ WRITES_KEPT = 5000
 #: The most references one write row names; ``n`` counts every record it changed.
 MAX_REFS = 100
 
-#: How long a row waits for another process to let go of the file before it is dropped.
-#: The call it describes is answered only after it.
+#: How long after its call a row may still wait for another process to let go of the file.
+#: Past it the row is tried once more without waiting, and dropped if that fails. The call
+#: it describes is answered only after it.
 LOCK_WAIT_SECONDS = 1.0
+
+#: How long the deletion of an agent's rows waits for the file. Longer, because a lost row
+#: costs little and a kept one holds the queries of an agent that was deleted.
+PURGE_WAIT_SECONDS = 5.0
 
 #: The agent of a write that belongs to no one agent. Only a viewer who reads every
 #: agent sees such a row.
@@ -117,39 +123,59 @@ def enabled() -> bool:
     return bool(config.RECALL_LOG) and log_path() is not None
 
 
-# One thread of this process writes at a time. Several opening a file that is being made
-# collide on its journal mode, which SQLite answers with an error rather than a wait.
-_writing = threading.Lock()
+# The thread every row of this process is written on, one at a time and in the order of
+# the calls. The threads the event loop shares are left to others while the file is held.
+_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cpersona-history")
+
+
+async def _off_loop(job: Callable[[], object], executor: Executor | None = None):
+    """What ``job`` returns, run on a thread of ``executor`` (the event loop's own by
+    default). Cancelling the caller ends its wait and not the job, which may still be
+    waiting for a thread: what it is about has committed."""
+    return await asyncio.shield(asyncio.get_running_loop().run_in_executor(executor, job))
 
 
 @contextlib.contextmanager
-def _to_write(path: str) -> Iterator[sqlite3.Connection]:
-    """A connection for one transaction, committed at the end, or an exception."""
-    if not _writing.acquire(timeout=LOCK_WAIT_SECONDS):
-        raise TimeoutError("another write to the history is waiting for the file")
+def _to_write(path: str, until: float | None = None) -> Iterator[sqlite3.Connection]:
+    """A connection for one transaction, committed at the end, or an exception. It waits
+    for the file until ``until`` (``time.monotonic``), one LOCK_WAIT_SECONDS by default."""
+    conn = _connect(path, time.monotonic() + LOCK_WAIT_SECONDS if until is None else until)
     try:
-        conn = _connect(path)
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
+        with conn:
+            yield conn
     finally:
-        _writing.release()
+        conn.close()
 
 
-def _connect(path: str) -> sqlite3.Connection:
+def _connect(path: str, until: float) -> sqlite3.Connection:
     fileperms.create_private(path)  # owner-only before SQLite derives -wal / -shm from it
-    conn = sqlite3.connect(path, timeout=LOCK_WAIT_SECONDS)
+    conn = sqlite3.connect(path, timeout=0)
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        # Both, whichever is written: a 2.6 server that finds the file reads recall_log.
-        conn.execute(_SCHEMA)
-        conn.execute(_WRITES_SCHEMA)
+        while True:
+            _wait_until(conn, until)
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                # Both, whichever is written: a 2.6 server that finds the file reads recall_log.
+                conn.execute(_SCHEMA)
+                conn.execute(_WRITES_SCHEMA)
+                break
+            except sqlite3.OperationalError as exc:
+                # SQLite does not wait for a lock while it changes the journal mode, which
+                # several servers that make the file together all do.
+                busy = getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
+                if not busy or time.monotonic() >= until:
+                    raise
+                time.sleep(0.01)
+        _wait_until(conn, until)
     except BaseException:
         conn.close()
         raise
     return conn
+
+
+def _wait_until(conn: sqlite3.Connection, until: float) -> None:
+    """Have ``conn`` wait for a lock for what is left of the time, or not at all."""
+    conn.execute(f"PRAGMA busy_timeout = {max(0, int((until - time.monotonic()) * 1000))}")
 
 
 def _now() -> str:
@@ -168,16 +194,17 @@ def write(
     returned: list[str],
     ms: float,
     trace: dict,
+    until: float | None = None,
 ) -> bool:
     """Append one row and trim to the configured size. Returns whether it was written.
 
-    It may wait for the file's lock, so a server runs it off its event loop."""
+    It may wait for the file's lock, so a server calls ``keep_recall`` instead."""
     path = log_path()
     if path is None:
         return False
     try:
         body = zlib.compress(json.dumps(trace, ensure_ascii=False, default=str).encode("utf-8"), 6)
-        with _to_write(path) as conn:
+        with _to_write(path, until) as conn:
             conn.execute(
                 "INSERT INTO recall_log (at, tool, agent_id, project_id, channel, deep, query, args, returned, ms, trace)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -205,6 +232,15 @@ def write(
         return False
 
 
+async def keep_recall(**row) -> None:
+    """``write`` off the event loop (bug-876), for a recall that has been answered and
+    fails for nothing that happens here."""
+    try:
+        await _off_loop(functools.partial(write, **row, until=time.monotonic() + LOCK_WAIT_SECONDS), _writer)
+    except Exception as exc:  # noqa: BLE001 — as in write
+        logger.warning("recall log not written: %s", type(exc).__name__)
+
+
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
 
@@ -227,9 +263,13 @@ async def purge_agent(agent_id: str) -> int:
     none is created. Each statement commits by itself, and a table the file does not
     have is passed over: a file an earlier version made has no write_log, and in one
     transaction that would undo the deletion of the queries. Off the event loop, as it
-    can wait for the file.
+    can wait for the file, and not on the thread of the rows, which would wait with it.
     """
-    return await asyncio.to_thread(_purge, agent_id)
+    try:
+        return await _off_loop(functools.partial(_purge, agent_id))
+    except Exception as exc:  # noqa: BLE001 — as in _purge
+        logger.warning("history rows of %s not purged: %s", agent_id, type(exc).__name__)
+        return 0
 
 
 def _purge(agent_id: str) -> int:
@@ -238,7 +278,7 @@ def _purge(agent_id: str) -> int:
         return 0
     gone = 0
     try:
-        conn = sqlite3.connect(path, timeout=5)
+        conn = sqlite3.connect(path, timeout=PURGE_WAIT_SECONDS)
         try:
             for table, sql in _PURGES:
                 if _has_table(conn, table):
@@ -481,15 +521,24 @@ def _together(request: _Batch) -> _Call:
 _dropped = 0
 
 
-async def _keep(tool: str, call: _Call, session_key: str = "") -> None:
+def _lost(call: _Call, exc: Exception) -> None:
     global _dropped
+    _dropped += len(call.changes)
+    logger.warning("history of a write not kept: %s", type(exc).__name__)
+
+
+async def _keep(tool: str, call: _Call, session_key: str = "") -> None:
     if not call.changes or log_path() is None:
         return
     if session.is_paused_for(session.resolve_session_key(session_key)[0]):
         return
     principal = acl.current_principal() if acl.is_active() else None
-    if not await asyncio.to_thread(_write_changes, tool, call, principal.client_id if principal else ""):
-        _dropped += len(call.changes)
+    until = time.monotonic() + LOCK_WAIT_SECONDS
+    job = functools.partial(_write_changes, tool, call, principal.client_id if principal else "", until)
+    try:
+        await _off_loop(job, _writer)
+    except Exception as exc:  # noqa: BLE001 — the write was made; its history must not fail it
+        _lost(call, exc)
 
 
 def dropped() -> int:
@@ -502,9 +551,9 @@ def reset_dropped_for_tests() -> None:
     _dropped = 0
 
 
-def _write_changes(tool: str, call: _Call, client_id: str) -> bool:
-    """Append one row for each agent, and trim to the newest ``WRITES_KEPT``. Returns
-    whether they were written."""
+def _write_changes(tool: str, call: _Call, client_id: str, until: float) -> None:
+    """Append one row for each agent, and trim to the newest ``WRITES_KEPT``. Rows it
+    cannot write it counts itself: the call may have stopped waiting for it."""
     try:
         rows = []
         for agent_id, change in call.changes.items():
@@ -519,17 +568,15 @@ def _write_changes(tool: str, call: _Call, client_id: str) -> bool:
                     json.dumps(refs[:MAX_REFS]), change.n, json.dumps(detail),
                 )
             )
-        with _to_write(log_path()) as conn:
+        with _to_write(log_path(), until) as conn:
             conn.executemany(
                 "INSERT INTO write_log (at, tool, via, actor, client_id, agent_id, other_agent_id, project_id,"
                 " channel, refs, n, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 rows,
             )
             conn.execute("DELETE FROM write_log WHERE id <= (SELECT max(id) FROM write_log) - ?", (WRITES_KEPT,))
-        return True
-    except Exception as exc:  # noqa: BLE001 — the write was made; its history must not fail it
-        logger.warning("history of a write not kept: %s", type(exc).__name__)
-        return False
+    except Exception as exc:  # noqa: BLE001 — as in _keep
+        _lost(call, exc)
 
 
 def _recorded(name: str, handler):
@@ -568,13 +615,21 @@ _RECALL_COLUMNS = "id, at, tool, agent_id, project_id, channel, deep, query, ret
 
 
 def open_to_read(db_path: str) -> sqlite3.Connection | None:
-    """The log of the store at ``db_path``, read-only, or None when there is no file."""
+    """The log of the store at ``db_path``, read-only, or None when there is none: no
+    file, or one without its tables, which a first write that failed leaves behind."""
     path = path_for(str(Path(db_path).expanduser()))
     if not path or not os.path.isfile(path):
         return None
     conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        if _has_table(conn, "recall_log"):
+            conn.row_factory = sqlite3.Row
+            return conn
+    except BaseException:
+        conn.close()
+        raise
+    conn.close()
+    return None
 
 
 def recalls_kept(db_path: str) -> bool:
@@ -659,12 +714,18 @@ def _narrowed(kind: str, agent: str, names_agent: str, tools: Iterable[str], bef
     return f" WHERE {' AND '.join(where)}" if where else "", args
 
 
+# The time as _now writes it. Another would answer the first page again, or an empty one
+# that reads as the end of the history.
+_CURSOR = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\|(recall|write)\|(\d{1,18})", re.ASCII)
+
+
 def _cursor(text: str) -> tuple[str, str, int] | None:
     if not text:
         return None
-    at, kind, row_id = (text.split("|") + ["", ""])[:3]
-    if kind not in KINDS[:2] or not row_id.isdigit():
+    parts = _CURSOR.fullmatch(text)
+    if parts is None:
         raise ValueError("before is the next of an earlier page")
+    at, kind, row_id = parts.groups()
     return at, kind, int(row_id)
 
 

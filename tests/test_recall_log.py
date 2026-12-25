@@ -172,7 +172,7 @@ async def test_a_deep_recall_is_marked(store, log_on):
 
 @pytest.mark.asyncio
 async def test_a_failed_write_does_not_fail_the_recall(store, log_on, monkeypatch):
-    def broken(path):
+    def broken(*_args):
         raise sqlite3.OperationalError("disk I/O error")
 
     monkeypatch.setattr(recall_log, "_connect", broken)

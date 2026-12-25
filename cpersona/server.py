@@ -712,8 +712,7 @@ async def do_recall_boundary(
         **_recall_seats(),
     )
     if record and "trace" in result:
-        await asyncio.to_thread(
-            recall_log.write,
+        await recall_log.keep_recall(
             tool="recall", agent_id=agent_id, project_id=pid, channel=channel, deep=deep, query=query,
             args={"limit": limit, "full_content": full_content, "source_id": source_id,
                   **({"time_cue": time_cue} if time_cue is not None else {})},
@@ -846,8 +845,7 @@ async def do_reconstruct_boundary(
     )
     traced = result.get("trace") if trace else (sink or {}).get("trace")
     if record and traced is not None:
-        await asyncio.to_thread(
-            recall_log.write,
+        await recall_log.keep_recall(
             tool="reconstruct", agent_id=agent_id, project_id=pid, channel=channel, deep=deep, query=query,
             args={"count": count, "top_k": top_k, "max_hops": max_hops, "max_evidence": max_evidence,
                   "budget": budget, "lite": lite, "mode": mode, "source_id": source_id,
