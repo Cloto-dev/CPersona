@@ -296,6 +296,17 @@ class LocalClient(EmbeddingClient):
         self._loop = asyncio.get_running_loop()
         await super().initialize()
 
+    async def embed_with_outcome(self, texts):
+        # A request that went without a vector because the user keeps the service stopped
+        # says nothing about the service, which may go on running (it had not stopped when
+        # they started it again): kept, it would be reported as a failure from then on.
+        # Asked before as well, as the hold may be lifted while the request is out.
+        refused = self.finder.refused()
+        result, outcome = await super().embed_with_outcome(texts)
+        if self.last_outcome is outcome and not outcome.ok and (refused or self.finder.refused()):
+            self.last_outcome = None
+        return result, outcome
+
     async def answers(self) -> None:
         """Wait until the service has been found for the first time."""
         await self._answers.wait()
@@ -367,15 +378,22 @@ def held() -> bool:
 
 
 async def started_again() -> None:
-    """Return once the user no longer keeps the service stopped, and it has been looked
-    for since, whether or not it was found."""
-    while held():
-        await asyncio.sleep(AGREEMENT_CHECK_SECS)
-    client = _installed()
-    if isinstance(client, LocalClient):
-        client.finder.seek()
-        while starting():
+    """Return once the user no longer keeps the service stopped and this process has found
+    it. One that does not start is looked for at the finder's own pace."""
+    while isinstance(client := _installed(), LocalClient) and client.finder.endpoint() is None:
+        client.finder.seek()  # which does nothing while the service is held
+        while client.finder.looking():
             await asyncio.sleep(0.2)
+        if client.finder.endpoint() is None:
+            await asyncio.sleep(AGREEMENT_CHECK_SECS)
+
+
+def started_elsewhere() -> bool:
+    """Whether another process has started the local embedding service since this one
+    last looked: another client, or the user, whose hold and start may both lie between
+    two looks for a hold."""
+    client = _installed()
+    return isinstance(client, LocalClient) and client.finder.unseen()
 
 
 def starting() -> bool:

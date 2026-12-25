@@ -40,7 +40,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from cpersona import config, embedding_service, generation, tasks, vector
+from cpersona import config, generation, tasks, vector
 from cpersona.database import background_connection, connection, hold_write_lock, transaction
 from cpersona.isolation import isolation_where
 from cpersona.nodes import PARENT_TEXT, _parent_text
@@ -486,12 +486,9 @@ def building_enabled() -> bool:
 def _held() -> bool:
     """Whether the user keeps the local embedding service stopped, so that nothing can be
     built now. One sweep once they start it builds whatever was left out meanwhile."""
-    if not embedding_service.held():
-        return False
     from cpersona import vector_backfill  # it imports modules that import this one
 
-    vector_backfill.carry_on_after_hold()
-    return True
+    return vector_backfill.awaits_start()
 
 
 async def queue_build(kind: str, parent_id: int, agent_id: str, session_key: str) -> dict | None:
@@ -1075,6 +1072,8 @@ async def backfill(payload: dict) -> str:
     if start is None:
         return "malformed payload, discarded"
     kind_index, after_id = start
+    if _held():
+        return "the embedding service is kept stopped; a sweep follows its start"
     await generation.refresh()  # bug-461, as in build_blocks
     keys = generation.block_keys()
     deadline = time.monotonic() + BACKFILL_SECONDS

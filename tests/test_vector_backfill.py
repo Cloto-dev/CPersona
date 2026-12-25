@@ -2866,7 +2866,7 @@ def test_a_new_process_starts_from_what_the_reset_between_tests_leaves():
         vector_backfill._reset()
         for name in (
             "_claimed", "_repairs", "_backoff_step", "_rescan_wanted", "_parked", "_parked_for", "_resume_task",
-            "_failed", "_unanswered",
+            "_failed", "_unanswered", "_after_hold",
         ):
             assert getattr(fresh, name) == getattr(vector_backfill, name), name
         assert dataclasses.asdict(fresh.progress) == dataclasses.asdict(vector_backfill.progress) == {

@@ -91,6 +91,39 @@ def test_a_look_begins_only_once_the_wait_has_passed(tmp_path, monkeypatch):
     assert looks == [True], "a second look began while the first was under way"
 
 
+def test_a_service_another_client_started_is_used_without_the_wait(tmp_path, monkeypatch):
+    now, started, taken = [1000.0], [], []
+    monkeypatch.setattr(resident_client, "time", _Clock(now))
+    record = str(tmp_path / "svc" / "service.json")
+
+    def accept(found):
+        taken.append(found["token"])
+        return found["token"] == "good"
+
+    finder = _finder(tmp_path, start=lambda: started.append(1) or _Child(False), accept=accept)
+
+    def seek():
+        finder.seek()
+        _wait_until(lambda: not finder.looking(), "the look to end")
+
+    assert not finder.find()
+    waits_until = finder._retry_at
+    seek()
+    assert started == [1] and not finder.unseen()
+    # One that has ended by the time it is looked at: none is started in its place before
+    # the wait is over, or two clients would start one after the other without a pause.
+    resident.write_record(record, {"port": 1, "pid": 1, "token": "gone"})
+    assert finder.unseen()
+    seek()
+    seek()
+    assert taken == ["gone"] and started == [1]
+    assert finder.state() == ("failed", "it ended") and finder._retry_at == waits_until and finder._failures == 1
+    resident.write_record(record, {"port": 2, "pid": 1, "token": "good"})
+    assert finder.unseen()
+    seek()
+    assert finder.state() == ("in_use", None) and not finder.unseen() and started == [1]
+
+
 def test_nothing_is_started_while_a_service_runs_that_does_not_answer(tmp_path, monkeypatch):
     monkeypatch.setattr(resident_client, "START_SECS", 0.2)
     started = []

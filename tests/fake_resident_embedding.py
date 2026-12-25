@@ -12,6 +12,7 @@ if it finds the hold when it has its liveness lock.
 client starts a service with): ``delay`` seconds before it listens, ``says`` to log an
 error and end, ``api``, ``digests``, ``fingerprint``, ``stopping`` to answer 503,
 ``thinks`` seconds before it says what it runs, ``dies`` to be killed by the first text,
+``window`` characters (each is a token) that its embedding window covers,
 ``old`` for one of a version that does not know the hold, ``deaf`` to go on when asked to stop.
 What happens to it is added to ``~/.cembedding/fake.log``, a JSON object per line.
 """
@@ -124,6 +125,19 @@ def main() -> None:
                 note(event="request", path=self.path, texts=texts)
                 if settings().get("dies"):
                     os._exit(137)
+                if self.path == "/count_tokens":
+                    window = settings().get("window", 8192)
+                    report = [
+                        {
+                            "count": len(t),
+                            "window": window,
+                            "truncated": len(t) > window,
+                            "window_end_char": min(window, len(t)),
+                        }
+                        for t in texts
+                    ]
+                    self.answer(200, json.dumps({"token_info": report}).encode())
+                    return
                 self.answer(200, json.dumps({"embeddings": [vector(t) for t in texts]}).encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

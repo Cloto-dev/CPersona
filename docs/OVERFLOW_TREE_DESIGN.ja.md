@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/OVERFLOW_TREE_DESIGN.md@blob:0b3b62bbbc79a23fb1256b105cf822de3700d6c9 -->
+<!-- i18n-source: docs/OVERFLOW_TREE_DESIGN.md@blob:2b3903b7a5bb109d8ae74b948ea781590a37bdc6 -->
 
 # 溢れ分の tree — 設計 { #overflow-tree-design }
 
@@ -98,6 +98,10 @@ CREATE TABLE IF NOT EXISTS record_nodes (
 
 - `store` と `archive_episode` は今と同じく応答します。レコードが窓を超える時は、応答に
   `nodes: {"status": "queued"}` を加えます。窓に収まるレコードでは何も加えません。
+- ユーザーがローカル埋め込みサービスの停止を維持している間 (`cpersona embedding hold`) は、
+  どのレコードが窓を超えるかを調べられません。そのため、すべてのレコードの構築をキューに
+  入れ、応答にもそのことを示します。これらの構築は、CPersona を再起動しても、サービスが再び
+  起動するまでキューで待機します。窓に収まるレコードの構築は、その時点で何もせずに終わります。
 - ノードができるまでは、レコードは先頭から引用されます。作成待ちのノードが読み出しを失敗させたり
   待たせたりすることはありません。
 - タスクキューが無効の時は、書き込み時にノードを作りません。ノードの無い長いレコードは

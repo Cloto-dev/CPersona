@@ -144,6 +144,8 @@ class Finder:
         self._fruitless = 0
         # When the next look may begin.
         self._retry_at = 0.0
+        # The token of the last record a look has read.
+        self._seen: str | None = None
 
     def refused(self) -> str | None:
         """Why the service must be neither used nor started now; None when it may be."""
@@ -194,18 +196,22 @@ class Finder:
     def seek(self) -> None:
         """Look for the service on a thread of its own, and start one if none runs.
 
-        Returns at once. Does nothing while a look is under way, during the wait after
-        one that failed, or while the service is refused.
+        Returns at once. Does nothing while a look is under way, while the service is
+        refused, or during the wait after a look that failed, unless another client has
+        started one since (:meth:`unseen`): that one is looked at without waiting, and
+        none is started beside it.
         """
         if self.refused() is not None:
             return
+        unseen = self.unseen()
         with self._guard:
-            if self._looking or self._closed or time.monotonic() < self._retry_at:
+            waiting = time.monotonic() < self._retry_at
+            if self._looking or self._closed or (waiting and not unseen):
                 return
             self._looking = True
         # A daemon: a process that ends does not wait for a service to come up. A
         # service it was starting goes on starting, for whichever client is next.
-        thread = threading.Thread(target=self._look, args=(True,), name=f"find {self._label}", daemon=True)
+        thread = threading.Thread(target=self._look, args=(not waiting,), name=f"find {self._label}", daemon=True)
         try:
             thread.start()
         except RuntimeError as e:  # the system has no thread to give
@@ -217,6 +223,19 @@ class Finder:
         with self._guard:
             self._looking = True
         return self._look(start)
+
+    def unseen(self) -> bool:
+        """Whether the record names a service no look of this process has read of: one
+        that another client started since the last look."""
+        try:
+            record = resident.load_record(self._record)
+        except resident.UnusableRecord:
+            return False
+        return record is not None and record["token"] != self._seen
+
+    def looking(self) -> bool:
+        """Whether a look is under way, whatever the ones before it came to."""
+        return self._looking
 
     def close(self) -> None:
         """Begin no other look, and let one under way end without a result."""
@@ -259,6 +278,9 @@ class Finder:
     # looking ----------------------------------------------------------------------------
 
     def _look(self, start: bool) -> bool:
+        # One during the wait after a failure starts none (seek). It can end that failure;
+        # if it finds nothing to use, the failure and its wait stand.
+        waiting = not start and time.monotonic() < self._retry_at
         endpoint, reason = None, None
         try:
             self._unless_refused()
@@ -271,7 +293,11 @@ class Finder:
             reason = str(e) if self.refused() is None else None
         except Exception as e:  # noqa: BLE001 - a look that ended has to say so, or none follows it
             reason = f"{type(e).__name__}: {e}"
-        self._ended(endpoint, reason)
+        if endpoint is None and waiting:
+            with self._guard:
+                self._looking = False
+        else:
+            self._ended(endpoint, reason)
         return endpoint is not None
 
     def _unless_refused(self) -> None:
@@ -342,9 +368,12 @@ class Finder:
     def _recorded(self) -> tuple[dict | None, str | None]:
         """The record, or None and why it cannot be used if there is one."""
         try:
-            return resident.load_record(self._record), None
+            record = resident.load_record(self._record)
         except resident.UnusableRecord as e:
             return None, str(e)
+        if record is not None:
+            self._seen = record["token"]
+        return record, None
 
 
 class ResidentTransport(httpx.AsyncBaseTransport):

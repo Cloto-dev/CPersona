@@ -195,6 +195,9 @@ _parked: dict | None = None
 _parked_for: str | None = None
 _resume_task: asyncio.Task | None = None
 _backoff_step = 0
+# This process has seen the user keep the local embedding service stopped, and has not
+# done yet what waits for the start (_after_start).
+_after_hold = False
 # A record may lie behind the cursor of the sweep that exists: go round once more.
 _rescan_wanted = False
 # How many are putting a sweep on the queue now: callers, and a parked sweep on its way
@@ -509,30 +512,33 @@ def _schedule_resume(delay: float) -> None:
     _resume_task = asyncio.get_running_loop().create_task(_resume_after(delay))
 
 
-def carry_on_after_hold() -> None:
-    """Make sure that this process notices when the user starts the local embedding service
-    again, for work that is left undone meanwhile and has no sweep of its own waiting."""
-    if _resume_task is None or _resume_task.done():
+def awaits_start() -> bool:
+    """Whether the user keeps the local embedding service stopped, or has started it again
+    and this process has not found it since; for work that is left undone until then
+    (blocks, nodes) and has no sweep here waiting. Asking makes sure that the start is
+    noticed (:func:`_after_start`), however short the hold was."""
+    global _after_hold
+    _after_hold = _after_hold or embedding_service.held()
+    if _after_hold and (_resume_task is None or _resume_task.done()):
         _schedule_resume(0.0)
+    return _after_hold
 
 
 async def _resume_after(delay: float) -> None:
-    """Put a parked sweep back on the queue after ``delay`` seconds; if the user keeps the
-    local embedding service stopped, once they have started it, and with it a sweep for
-    the blocks that were not built meanwhile."""
+    """Put a parked sweep back on the queue after ``delay`` seconds, or as soon as another
+    process has started the local embedding service; if the user keeps that service
+    stopped, once they have started it, and with it what else waited for that."""
     global _parked, _parked_for, _claimed, _backoff_step
     give_up = time.monotonic() + delay
-    while not embedding_service.held() and (left := give_up - time.monotonic()) > 0:
+    while not (_after_hold or embedding_service.held() or embedding_service.started_elsewhere()):
+        if (left := give_up - time.monotonic()) <= 0:
+            break
         await asyncio.sleep(min(left, embedding_service.AGREEMENT_CHECK_SECS))
-    if embedding_service.held():
+    if _after_hold or embedding_service.held() or embedding_service.started_elsewhere():
         if _parked_for == _BACKEND:
             _parked_for = _HELD  # so that no recall that is answered replaces this wait
-        while embedding_service.held():  # or again, by the time the look has ended
-            await embedding_service.started_again()
+        await _after_start()
         _backoff_step = 0
-        from cpersona import blocks  # it imports this module
-
-        await blocks.queue_backfill()
     payload = _parked
     if payload is None:
         return
@@ -546,6 +552,34 @@ async def _resume_after(delay: float) -> None:
         _claimed -= 1
 
 
+async def _after_start() -> None:
+    """Wait until the local embedding service has been started again and found. If this
+    process saw it held, let the node builds that waited for it run then, and queue a sweep
+    for the blocks that were not built meanwhile."""
+    global _after_hold
+    from cpersona import blocks  # it imports this module
+
+    while True:
+        _after_hold = _after_hold or embedding_service.held()
+        await embedding_service.started_again()
+        if embedding_service.held():
+            continue  # again, by the time it was found
+        if not _after_hold:
+            break
+        # Before the sweep is queued: a block ends where a node does, so the builds of
+        # nodes, which are ahead of the sweep in the queue, must not be passed over once more.
+        _after_hold = False
+        try:
+            await blocks.queue_backfill()  # which sets it again if the service is held again
+        except asyncio.CancelledError:
+            _after_hold = True  # for the wait that replaces this one
+            raise
+        except Exception as e:
+            logger.warning("could not queue the block backfill: %s", e)
+        if tasks._task_queue is not None:
+            tasks._task_queue.wake()
+
+
 def stop() -> None:
     """Let go of a sweep waiting in memory; for the server's shutdown, once the queue
     has stopped. Its queue row, if it has one, stays for the next start and carries
@@ -555,8 +589,9 @@ def stop() -> None:
     back-off the last one reached. The count of repairs is left alone (each repair takes
     itself off it when it ends, cancelled or not), and the lock follows the running loop
     by itself."""
-    global _parked, _parked_for, _backoff_step, _unanswered
+    global _parked, _parked_for, _backoff_step, _unanswered, _after_hold
     _parked = _parked_for = None
+    _after_hold = False
     _cancel_resume()
     _backoff_step = 0
     _failed.clear()

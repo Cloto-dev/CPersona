@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 
+import httpx
 import pytest
 
 from cpersona import checks, config, entry, known_stores, proxy_stdio, server, service, tool_cli
@@ -387,6 +388,33 @@ def test_hold_asks_a_service_once_and_waits_no_longer_than_it_says(held_env, mon
     assert clock.now == 1060.0
     assert asked == [(1, "running-token", True)]
     assert service.is_held(key)
+
+
+def test_a_request_to_stop_that_got_no_answer_is_sent_again(held_env, monkeypatch):
+    # A process that is swapped out or just waking may never have had the first one.
+    _, alive = _record_a_running_service(held_env)
+    clock, locks, asked = _Clock(monkeypatch), [alive], []
+
+    def send(method, port, route, token, **kwargs):
+        asked.append((route, clock.now))
+        if len(asked) < 3:
+            raise httpx.ReadTimeout("not in time")
+        return httpx.Response(200)
+
+    def end_a_while_after_the_answer():
+        if asked and clock.now >= asked[-1][1] + 5 and len(asked) == 3 and locks:
+            os.close(locks.pop())
+
+    monkeypatch.setattr(service, "_send", send)
+    clock.during_nap = end_a_while_after_the_answer
+    try:
+        assert service.hold(service.store_path(held_env)) is True
+    finally:
+        for fd in locks:
+            os.close(fd)
+    # Not at every look, and not once it has answered.
+    assert [route for route, _ in asked] == ["stop"] * 3
+    assert [at for _, at in asked] == pytest.approx([1000.0, 1001.0, 1002.0], abs=0.11)
 
 
 def test_hold_returns_within_moments_of_the_service_ending(held_env, monkeypatch):

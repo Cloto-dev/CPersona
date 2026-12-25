@@ -95,6 +95,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import queue
 import secrets
@@ -171,6 +172,8 @@ START_TIMEOUT_SECS = 60.0
 #: How long one look at a recorded service, or one request that it stop, waits for
 #: its answer.
 PROBE_TIMEOUT_SECS = 2.0
+#: How long after a request to stop that got no answer the service is asked again.
+ASK_AGAIN_SECS = 1.0
 #: How long a relay waits for a recorded service that is running but slow to answer
 #: before it gives up, rather than start a second service on the same store.
 BUSY_WAIT_SECS = 30.0
@@ -648,9 +651,13 @@ def _ended(key: str, wait: float) -> bool:
     return True
 
 
-def _ask_to_stop(port: int, token: str, proven: bool = True) -> None:
-    with contextlib.suppress(httpx.HTTPError):
+def _ask_to_stop(port: int, token: str, proven: bool = True) -> bool:
+    """Ask the service on ``port`` to stop; return whether it answered."""
+    try:
         _send("POST", port, "stop", token, proven=proven, timeout=PROBE_TIMEOUT_SECS)
+    except httpx.HTTPError:
+        return False
+    return True
 
 
 def _replace(key: str, store: str, port: int, token: str, version: object, wait: float, proven: bool = True) -> None:
@@ -840,18 +847,23 @@ def stop_and_wait(runs, load, deadline: float) -> tuple[bool, bool]:
 
     A service records itself only once it listens, so one that holds the lock may
     have no record yet; it is asked as soon as it writes one, and again if a record
-    with another token appears. Asked only while the lock is held, so a record a
+    with another token appears. One that answered is not asked again: it finishes the
+    requests it is running first. One that did not may never have had the request (a
+    busy or swapped-out process takes longer than the request waits), so it is asked
+    again every :data:`ASK_AGAIN_SECS`. Asked only while the lock is held, so a record a
     service left behind sends nothing to the port it named.
     """
+    again_at = math.inf
     asked = None
     while runs():
         try:
             info = load()
         except _UnusableRecord:
             info = None
-        if info is not None and info["token"] != asked:
-            _ask_to_stop(info["port"], info["token"], _proves(info))
+        if info is not None and (info["token"] != asked or time.monotonic() >= again_at):
+            answered = _ask_to_stop(info["port"], info["token"], _proves(info))
             asked = info["token"]
+            again_at = time.monotonic() + ASK_AGAIN_SECS if answered is False else math.inf
         if time.monotonic() >= deadline:
             return asked is not None, False
         time.sleep(0.05)

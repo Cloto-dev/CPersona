@@ -2854,18 +2854,24 @@ async def check_stale_pending_tasks(db, agent_id: str, fix: bool) -> list[dict]:
     # scope-leak class). An empty agent_id (CLI global sweep) yields no clause and
     # keeps the corpus-wide behavior.
     iso = isolation_where(agent_id=agent_id or None)
+    # Node builds wait in the queue for as long as the user keeps the local embedding
+    # service stopped (MemoryTaskQueue._fetch_next). Deleted, they would leave the long
+    # records of that time without nodes.
+    waiting = nodes.TASK_TYPE if embedding_service.held() else ""
     stale = (
         await db.execute_fetchall(
-            f"SELECT COUNT(*) FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}",
-            iso.params,
+            f"SELECT COUNT(*) FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}"
+            " AND task_type != ?",
+            (*iso.params, waiting),
         )
     )[0][0]
     if stale == 0:
         return []
     if fix:
         await db.execute(
-            f"DELETE FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}",
-            iso.params,
+            f"DELETE FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}"
+            " AND task_type != ?",
+            (*iso.params, waiting),
         )
     # pending_memory_tasks has no `locked` column — these are un-drained queue
     # entries, not authored memories, so the DELETE reaches every row it finds
@@ -4258,6 +4264,19 @@ async def check_missing_nodes(db, agent_id: str, fix: bool, embedding_cache=None
     if "missing" not in scan:
         if not scan["unknown"]:
             return []
+        if embedding_service.held():
+            return [
+                {
+                    "type": "missing_nodes",
+                    "count": None,
+                    "repairable": None,
+                    "hint": (
+                        "the user keeps the local embedding service stopped, so records past its window "
+                        "cannot be found now. Nothing to repair: the nodes of what is stored meanwhile are "
+                        "built by themselves once they start it (`cpersona embedding start`)"
+                    ),
+                }
+            ]
         return [
             {
                 "type": "missing_nodes",
@@ -4299,7 +4318,7 @@ async def _scan_missing_blocks(candidates: list, prepare: bool) -> dict:
     divider asks no model), so a report-only run costs no embedding request.
     """
     prepared, failed = [], 0
-    if prepare:
+    if prepare and not embedding_service.held():
         prepared, failed = await _prepare_first(candidates, blocks.prepare_blocks, BLOCK_REPAIR_RECORD_CAP, "block")
     return {"missing": candidates, "prepared": prepared, "failed": failed}
 
@@ -4347,7 +4366,15 @@ async def check_missing_blocks(db, agent_id: str, fix: bool, embedding_cache=Non
             db, isolation_where(agent_id=agent_id or None)
         )
         scan = await _scan_missing_blocks(candidates, prepare=fix)
-    return await _missing_issue(db, "missing_blocks", scan, fix, blocks.write_blocks, BLOCK_REPAIR_RECORD_CAP)
+    issues = await _missing_issue(db, "missing_blocks", scan, fix, blocks.write_blocks, BLOCK_REPAIR_RECORD_CAP)
+    if embedding_service.held():
+        for issue in issues:
+            issue["repairable"] = 0
+            issue["hint"] = (
+                "Nothing to repair now: the user keeps the local embedding service stopped. Once "
+                "they start it (`cpersona embedding start`) a sweep builds the blocks by itself"
+            )
+    return issues
 
 
 class Check:
