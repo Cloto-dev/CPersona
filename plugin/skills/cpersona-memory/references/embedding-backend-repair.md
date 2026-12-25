@@ -89,6 +89,11 @@ something that used to work and stopped.
   run as evidence that the backend is up. A `fix=true` run reports the same
   finding when the probe hit the embed cache instead of the endpoint; its
   `reason` field distinguishes `served_from_cache` from `no_probe_on_this_run`.
+- **`embedding_backend_held`** (`info`, in either run) — not a fault: the user
+  stopped CPersona's own embedding service with `cpersona embedding hold`, and a
+  recall's `advisory` says so too. There is nothing to repair. `cpersona embedding
+  start` starts it; run it only if the user asks. The missing vectors follow by
+  themselves.
 - **No backend configured is deliberately not a `check_health` finding.** It is
   permanent, it was never confusable with "the server is up", and a finding
   that can never be resolved teaches an operator to skim past the check. That

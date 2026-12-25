@@ -301,6 +301,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   embedding mode in use (`none`, `http`, `api`, or `local` for the
   [local embedding service](embedding-server.md)), and `state` one of `in_use`,
   `starting`, `idle` (that service stopped after no use; the next request starts it),
+  `held` (the user keeps that service stopped with `cpersona embedding hold`),
   `failed` (also while that service is tried again), `not_set_up`, `off` (configured
   as `none`, or a server's URL without a mode) and `unknown` (a configured server not
   asked yet). `reason` says why for
@@ -813,6 +814,10 @@ the header.
   nowhere, and its store is not a path. 2.7.0b1 does not know the hold: its
   clients start a held store's service, which clients of later versions then
   neither use nor stop, so the store keeps one writer.
+  The [local embedding service](embedding-server.md) has the same hold,
+  `~/.cembedding/service.hold`, one for the user rather than one for each store. Its
+  command does not keep the start lock while it waits, because that service takes the
+  lock as it stops.
 - **Restart**: when a relay finds nothing listening (the service stopped while
   idle, crashed, or the machine slept through its idle period), or what listens
   does not prove itself (the port now belongs to another program), or the service

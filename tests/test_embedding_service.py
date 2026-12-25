@@ -1516,6 +1516,7 @@ def test_a_server_of_the_users_own_is_not_held(home, monkeypatch):
 
 
 def test_a_start_while_it_is_being_stopped_ends_the_hold_and_says_so(home, monkeypatch, capsys):
+    monkeypatch.setattr(embedding_service, "STOP_WAIT_SECS", 3.0)
     assert embedding_service.start() is None
     home.behave(deaf=True)
     real = service._ask_to_stop
