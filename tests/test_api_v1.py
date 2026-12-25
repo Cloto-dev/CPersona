@@ -122,6 +122,8 @@ def _queries(ids: dict) -> list[tuple[str, dict]]:
         ("state", {}),
         ("profiles", {}),
         ("recalls", {}),
+        ("recalls", {"kind": "all", "limit": 1}),
+        ("recalls", {"kind": "nonsense"}),
         ("recall", {"id": 1}),
         ("graph", {}),
         ("graph", {"around": ids["a"]}),
@@ -130,6 +132,25 @@ def _queries(ids: dict) -> list[tuple[str, dict]]:
         ("map", {"lens": "entities"}),
         ("map", {"lens": "nonsense"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_write_is_in_the_history_the_caller_may_read(db):
+    _clients(alice={"a": acl.PERM_WRITE}, bob={"b": acl.PERM_WRITE}, owner={"*": acl.PERM_READ})
+    for name, agent in (("alice", "a"), ("bob", "b")):
+        token = acl.set_principal(acl.Principal(client_id=name))
+        try:
+            await server.registry._handlers["store"]({"agent_id": agent, "content": f"a note of {name}"})
+        finally:
+            acl.reset_principal(token)
+    app = _apps()[0]["remote"]
+    ask = {"kind": "write", "tool": "store", "limit": 2}
+    whole = (await _get(app, "/api/v1/recalls", "tok-owner", params=ask)).json()
+    assert [(r["agent_id"], r["client_id"]) for r in whole["rows"]] == [("b", "bob"), ("a", "alice")]
+    for name, agent in (("alice", "a"), ("bob", "b")):
+        rows = (await _get(app, "/api/v1/recalls", f"tok-{name}", params=ask)).json()["rows"]
+        assert {r["agent_id"] for r in rows} == {agent} and not any("client_id" in r for r in rows)
+        assert rows[0]["records"][rows[0]["refs"][0]]["text"] == f"a note of {name}"
 
 
 # ---- The contract: each route answers what the dashboard's route answers
