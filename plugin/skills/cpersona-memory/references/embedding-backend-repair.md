@@ -79,8 +79,13 @@ something that used to work and stopped.
   repairable later (§6).
 - **`check_health(agent_id, fix=true)`** — probes the backend and reports
   `embedding_backend_unreachable` (`warn`) with the failing call's own evidence
-  when a configured backend does not answer. No finding means it answered; an
-  answer to this run's own probe outranks a fault latched earlier.
+  when a configured backend does not answer, or `embedding_backend_misconfigured`
+  when its settings let no request out. Neither of the two, and no `not_probed`,
+  means it answered; an answer to this run's own probe outranks a fault latched
+  earlier. `embedding_backend_unencrypted` (`warn`) says nothing about liveness:
+  it stands beside a backend that works, on every run, while the texts go to
+  another host over plain `http`. It is ended by an `https` URL, and needs no
+  action where the network between the two is trusted.
 - **`check_health(agent_id, fix=false)`** — does not judge liveness. It may
   still contact the backend (the dimension check's probe embed, the backend's
   identity, token counts for the node scan) but reads none of those calls as
@@ -242,8 +247,10 @@ what the outage left behind.
    still-present advisory after one would tell you about the cache, not the
    backend.
 3. **`store` a fact** — the response carries `embedded: true`.
-4. **`check_health(agent_id, fix=true)`** — no `embedding_backend` finding, and
-   the rows written during the outage are re-embedded. A `not_probed` finding
+4. **`check_health(agent_id, fix=true)`** — neither `embedding_backend_unreachable`
+   nor `embedding_backend_misconfigured`, and the rows written during the outage
+   are re-embedded. An `embedding_backend_unencrypted` finding does not count
+   against the repair (§2). A `not_probed` finding
    with `reason: served_from_cache` means step 4 asked the cache, not the
    backend; re-run it once the entry expires.
 

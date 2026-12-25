@@ -284,7 +284,8 @@ now the key was sent in the `api` mode only, so an embedding server that asks fo
 could not be used. If that variable is set beside `CPERSONA_EMBEDDING_MODE=http` and
 holds another service's key, remove it. The generic `EMBEDDING_API_KEY` is not sent in
 the `http` mode. A server on another machine reached over plain `http` is now warned of,
-in the log and by `check_health`, which then answers `degraded`; its requests are sent as before
+in the log and by `check_health`, which then answers `degraded`; its requests are sent as before.
+A server on this machine is no longer asked through a proxy that the environment or the system names
 ([A server on another machine](embedding-server.md#another-machine)).
 
 ## New commands

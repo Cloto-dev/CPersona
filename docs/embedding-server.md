@@ -180,12 +180,16 @@ sent no key, and a server that asked for one answered `401`.
 - **Use `https` outside a trusted network.** Each request carries the text of memories
   and searches, and the key. Put a reverse proxy with a certificate, or an encrypted
   tunnel, in front of the server and leave the server itself on its own `127.0.0.1`.
-  Over `http` to a host other than `localhost` or a loopback address, CPersona sends
-  its requests all the same, warns once in its log as it starts, and `check_health`
-  reports `embedding_backend_unencrypted`. It decides from the URL alone, so the name
-  of a container on the same machine, as in this repository's `compose.yaml`, counts as
-  another host; there the finding needs no action.
-- **On a trusted network without a proxy**, `EMBEDDING_HTTP_HOST=0.0.0.0` makes
+  Over `http` to a host other than this machine (`localhost`, a loopback address,
+  `0.0.0.0`), CPersona sends its requests all the same, warns once in its log as it
+  starts, and `check_health` reports `embedding_backend_unencrypted`. In the `api` mode
+  the server of `CPERSONA_VECTOR_SEARCH_MODE=remote` counts as well as the endpoint. It
+  decides from the URL alone, so the name of a container on the same machine, as in this
+  repository's `compose.yaml`, counts as another host; there the finding needs no action.
+- **A proxy set in the environment** (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) or in
+  the system is used for a server on another machine, and over `http` it can read the
+  requests. A server on this machine is always asked directly.
+- **On a trusted network without a reverse proxy**, `EMBEDDING_HTTP_HOST=0.0.0.0` makes
   CEmbedding listen on the network instead of on its own machine only.
 
 `GET /api/v1/state` says under `vectors.remote` whether the embeddings are computed on

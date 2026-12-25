@@ -6,6 +6,8 @@ rather than fail, and nothing else here watched liveness. These tests pin the fi
 replaces the warning, and the two states that must NOT be reported as defects.
 """
 
+from pathlib import Path
+
 import pytest
 import pytest_asyncio
 
@@ -276,6 +278,7 @@ def server_at(monkeypatch):
         monkeypatch.setattr(config, "EMBEDDING_URL", url if mode == "http" else "")
         monkeypatch.setattr(config, "EMBEDDING_API_URL", url if mode == "api" else "https://api.openai.com/v1/embeddings")
         monkeypatch.setattr(config, "EMBEDDING_API_KEY", key)
+        monkeypatch.setattr(config, "VECTOR_SEARCH_MODE", "local")
         monkeypatch.setattr(vector, "_embedding_client", _Backend(up=True))
 
     return at
@@ -290,6 +293,14 @@ def server_at(monkeypatch):
         ("http://[::1]:8401/embed", False),
         ("http://[::ffff:127.0.0.1]/embed", False),
         ("https://localhost/embed", False),
+        ("http://localhost.:8401/embed", False),
+        # Other spellings of a loopback address that a connection takes.
+        ("http://127.1:8401/embed", False),
+        ("http://0x7f000001/embed", False),
+        ("http://10.1/embed", True),
+        # What a server that listens on every address reports as its own.
+        ("http://0.0.0.0:8401/embed", False),
+        ("http://[::]:8401/embed", False),
         ("http://10.0.0.7:8401/embed", True),
         ("http://[fd00::7]/embed", True),
         ("http://embed.example/embed", True),
@@ -325,6 +336,44 @@ def test_what_goes_unencrypted_is_named_and_the_key_is_not_shown(server_at, mode
     assert f"{setting} is an http URL" in said
     assert ("and the embedding key" in said) is bool(key)
     assert "KEY1" not in said and "embed.example" not in said
+
+
+@pytest.mark.parametrize(
+    "mode, search, index, named",
+    [
+        ("api", "remote", "http://index.example/embed", True),
+        ("api", "remote", "https://index.example/embed", False),
+        ("api", "remote", "http://127.0.0.1:8401/embed", False),
+        # No index route is beside this one, so nothing is sent there.
+        ("api", "remote", "http://index.example/v1", False),
+        ("api", "local", "http://index.example/embed", False),
+        ("none", "remote", "http://index.example/embed", False),
+    ],
+)
+def test_a_remote_index_of_the_api_mode_is_sent_the_texts_too(server_at, monkeypatch, mode, search, index, named):
+    server_at(mode, "https://api.example/v1", "KEY1")
+    monkeypatch.setattr(config, "VECTOR_SEARCH_MODE", search)
+    monkeypatch.setattr(config, "EMBEDDING_URL", index)
+    said = embedding_service.unencrypted()
+    assert bool(said) is named
+    if named:
+        # The key goes to the endpoint alone, over https.
+        assert "CPERSONA_EMBEDDING_URL is an http URL" in said and "key" not in said
+        monkeypatch.setattr(config, "EMBEDDING_API_URL", "http://api.example/v1")
+        both = embedding_service.unencrypted()
+        assert "CPERSONA_EMBEDDING_API_URL and CPERSONA_EMBEDDING_URL are http URLs" in both
+        assert "and the embedding key" in both
+
+
+def test_the_repair_guide_does_not_take_plain_http_for_a_server_that_is_down():
+    """The finding stands beside a server that works, so a guide that waits for no
+    finding of this check never ends."""
+    path = Path(__file__).parent.parent / "plugin/skills/cpersona-memory/references/embedding-backend-repair.md"
+    guide = " ".join(path.read_text(encoding="utf-8").split())
+    assert "No finding means it answered" not in guide and "no `embedding_backend` finding" not in guide
+    step = guide.partition("4. **`check_health(agent_id, fix=true)`**")[2].partition("## 6.")[0]
+    for kind in ("unreachable", "misconfigured", "unencrypted"):
+        assert f"`embedding_backend_{kind}`" in step
 
 
 @pytest.mark.asyncio

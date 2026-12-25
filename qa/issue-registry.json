@@ -16380,6 +16380,22 @@
       "note": "In every released version that has the http mode. A credential in the URL (a name and password, or a query) was sent, and still is.",
       "fix_note": "EmbeddingClient.initialize sets the client's auth in mode http, and follows no redirect. config.EMBEDDING_API_KEY reads the generic name in the other modes only. A key that no header can carry is refused by a message without it, in both modes: the HTTP library's own error quoted the header into the log. tests/test_2611a1_u07.py requires the key on all seven routes, none without a key, and one request for a redirect; tests/test_config_parsing.py requires the generic key to be left out.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1088",
+      "summary": "(MEDIUM) With a proxy named by the environment (HTTP_PROXY, ALL_PROXY) or the system and no exception for this machine, every request to an embedding server on 127.0.0.1 or localhost went through that proxy, which received the text of each memory and search in clear although it had no reason to leave the machine. The loopback URL gave no hint of it.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-25T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/_vendored_mcp_common/embedding_client.py",
+      "pattern": "mounts=\\{f\"all://",
+      "expected": "present",
+      "status": "fixed",
+      "category": "privacy",
+      "fix_sketch": "Ask a server on this machine directly, whatever the environment says of proxies, and leave the proxy to servers elsewhere, which may be reachable through it only.",
+      "note": "In every released version that has the http or api mode. Reproduced with a listener as HTTP_PROXY and http://127.0.0.1 as the server: the listener received the text. The HTTP library makes no exception for loopback addresses by itself.",
+      "fix_note": "EmbeddingClient.initialize mounts a direct connection for each configured URL that elsewhere() places on this machine, the URL of a remote vector index included. tests/test_2611a1_u07.py runs a proxy and a server and requires the proxy to receive nothing for this machine, and the request for another host.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }

@@ -308,7 +308,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   where the local embedding service is what failed. `model` names the model in use, and
   is null while there is none or its name is not known, as with a configured server not
   asked yet. `remote` says where the embeddings are computed: true on another machine (a
-  configured server whose URL names neither `localhost` nor a loopback address), false on
+  configured server whose URL names none of `localhost`, a loopback address and `0.0.0.0`), false on
   this one, null while none are. `backfill` is
   the fill of missing vectors (its `state`, `done`, `total`, `remaining`, `failed` and
   `last_error`), and `repair_busy` whether a repair is running in the answering

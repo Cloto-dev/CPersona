@@ -402,6 +402,85 @@ async def test_a_redirect_is_a_failure_and_carries_nothing_elsewhere():
     assert "KEY1" not in outcome.error
 
 
+async def _listener(received: list[bytes]):
+    """An embedding server on 127.0.0.1 that notes what it is sent, and its port."""
+
+    async def serve(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = int(head.lower().partition(b"content-length:")[2].split(b"\r\n")[0] or 0)
+        received.append(head + await reader.readexactly(length))
+        body = b'{"embeddings": [[1.0, 0.0]], "data": [{"index": 0, "embedding": [1.0, 0.0]}]}'
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n"
+        writer.write(head % len(body) + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "api"])
+@pytest.mark.parametrize(
+    "host, through_the_proxy",
+    [
+        ("127.0.0.1", False),
+        ("localhost", False),
+        ("u:p@127.0.0.1", False),
+        ("[::1]", False),
+        # Reached through the proxy only, perhaps: that is the user's to say.
+        ("embed.invalid", True),
+    ],
+)
+async def test_a_server_on_this_machine_is_not_asked_through_a_proxy(monkeypatch, mode, host, through_the_proxy):
+    proxied, direct = [], []
+    proxy, proxy_port = await _listener(proxied)
+    server, port = await _listener(direct)
+    for name in ("HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
+    url = f"http://{host}:{port}/embed"
+    # The URL of the other mode is a server's as well: a remote index is asked beside it.
+    urls = {"http_url": url, "api_url": "https://provider.invalid/v1"} if mode == "http" else {
+        "http_url": "https://index.invalid/embed", "api_url": url}
+    client = EmbeddingClient(mode=mode, api_key="KEY1", model="m", timeout=5, **urls)
+    await client.initialize()
+    try:
+        vectors = await client.embed(["a private memory"])
+    finally:
+        await client.close()
+        proxy.close()
+        server.close()
+    assert len(proxied) == through_the_proxy, proxied
+    if host != "[::1]":  # nothing listens there: that no proxy was asked is all it shows
+        assert vectors == [[1.0, 0.0]]
+        assert len(direct) == (not through_the_proxy)
+        assert b"a private memory" in (proxied + direct)[0]
+
+
+@pytest.mark.asyncio
+async def test_a_remote_index_on_this_machine_is_not_asked_through_a_proxy(monkeypatch):
+    """The api mode computes elsewhere; the index beside the other URL may be here."""
+    proxied, direct = [], []
+    proxy, proxy_port = await _listener(proxied)
+    server, port = await _listener(direct)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
+    monkeypatch.setattr(vector, "VECTOR_SEARCH_MODE", "remote")
+    client = EmbeddingClient(mode="api", http_url=f"http://127.0.0.1:{port}/embed", api_url="https://provider.invalid/v1")
+    await client.initialize()
+    monkeypatch.setattr(vector, "_embedding_client", client)
+    try:
+        await vector.remote_index_upsert("a", [{"id": "mem:1", "text": "a private memory"}])
+    finally:
+        await client.close()
+        proxy.close()
+        server.close()
+    assert proxied == [] and len(direct) == 1 and b"a private memory" in direct[0]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["http", "api"])
 @pytest.mark.parametrize("key", ["SECRET9\n", "SECRET9\nX-Other: 1", " SECRET9", "SECRET9\u00e9"])

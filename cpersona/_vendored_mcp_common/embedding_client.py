@@ -12,9 +12,11 @@ the relevant server's startup code.
 """
 
 import hashlib
+import ipaddress
 import logging
 import math
 import re
+import socket
 import struct
 import time
 from collections import OrderedDict
@@ -205,6 +207,36 @@ def install_httpx_log_redaction() -> None:
     httpx_logger = logging.getLogger("httpx")
     if not any(isinstance(f, _RedactURLFilter) for f in httpx_logger.filters):
         httpx_logger.addFilter(_RedactURLFilter())
+
+
+def elsewhere(url: str) -> bool | None:
+    """Whether ``url`` names a machine other than this one; None where it names none.
+
+    This machine is ``localhost``, a loopback address, and the unspecified address
+    (``0.0.0.0``, ``::``), where a connection goes to this machine too and which a
+    server that listens on it reports as its own. Decided from the text, without asking
+    a name server, so any other name is another machine. The URL is read as the client
+    that sends the requests reads it, so that the two cannot take one text for two hosts.
+    """
+    try:
+        host = httpx.URL(url or "").host
+    except httpx.InvalidURL:
+        return None
+    if not host:
+        return None
+    if host in ("localhost", "localhost."):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            # The short and the hexadecimal spellings a connection takes (127.1).
+            address = ipaddress.ip_address(socket.inet_aton(host))
+        except (OSError, UnicodeError):
+            return True
+    # An IPv4 address written as IPv6 is that IPv4 address.
+    address = getattr(address, "ipv4_mapped", None) or address
+    return not (address.is_loopback or address.is_unspecified)
 
 
 def _bearer(key: str) -> str:
@@ -465,12 +497,18 @@ class EmbeddingClient:
     async def initialize(self):
         """Create persistent HTTP client."""
         install_httpx_log_redaction()
+        # A server on this machine is never asked through a proxy the environment names
+        # (HTTP_PROXY, ALL_PROXY, the system's): the proxy would read the texts and the
+        # key, which have no reason to leave this machine. One elsewhere may be reachable
+        # through the proxy only, so the environment decides there.
+        here = [httpx.URL(url) for url in (self._http_url, self._api_url) if elsewhere(url) is False]
         # Nothing from the environment (a proxy, a .netrc) has a say in a connection
         # the transport was made for.
         self._client = httpx.AsyncClient(
             timeout=self._timeout,
             transport=self._transport,
             trust_env=self._transport is None,
+            mounts={f"all://{url.netloc.decode('ascii')}": None for url in here},
             auth=_BearerAuth(self._api_key) if self.mode == "http" and self._api_key else None,
             # The answer to a redirect is a failed request: the texts and the key go to
             # the configured server and to none it names.

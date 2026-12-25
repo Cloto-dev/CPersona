@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:e555b34577fedf3bb9372fae1dd16dcc387d32c5 -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:22b36c69711f090f9a82a7f55c87877b0525ce9d -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -85,7 +85,7 @@
 
 **2.7.0b1 より後のバージョンでは、保存済みの recall の削除ができ、削除したクエリはディスクにも残りません。** 所有者はローカルサービス経由で保存済みの recall をすべて削除できます。2.7.0b1 以前のバージョンでは、`delete_agent_data` によるエージェントの行の削除後、または古い行の自動削除後も、`<db>.recall-log.db` とその先行書き込みログにクエリの文字列が残り、読み取れる可能性がありました。このバージョンでは削除時に上書きします。以前のバージョンが残した文字列は、このバージョンで次に recall をすべて削除したとき、または `delete_agent_data` を実行したときに消去されますが、ストアを共有する 2.6 のサーバーが削除した行の文字列は引き続き残ります。詳しくは[想起の記録](LOCAL_SERVICE_DESIGN.md#recording-recalls)を参照してください。
 
-**埋め込みの `http` モードが `CPERSONA_EMBEDDING_API_KEY` を送信します (2.7.0b1 より後)。** これまでは `api` モードでのみキーを送信していたため、トークンを要求する埋め込みサーバーは使用できませんでした。`CPERSONA_EMBEDDING_MODE=http` とともにこの変数が設定されていて、別のサービスのキーが入っている場合は、変数を削除してください。汎用名の `EMBEDDING_API_KEY` は `http` モードでは送信されません。別のコンピューター上のサーバーに暗号化なしの `http` で接続している場合は、ログと `check_health` が警告し、`check_health` の状態は `degraded` になります。リクエストはこれまでどおり送信されます ([別のコンピューター上のサーバー](embedding-server.md#another-machine))。
+**埋め込みの `http` モードが `CPERSONA_EMBEDDING_API_KEY` を送信します (2.7.0b1 より後)。** これまでは `api` モードでのみキーを送信していたため、トークンを要求する埋め込みサーバーは使用できませんでした。`CPERSONA_EMBEDDING_MODE=http` とともにこの変数が設定されていて、別のサービスのキーが入っている場合は、変数を削除してください。汎用名の `EMBEDDING_API_KEY` は `http` モードでは送信されません。別のコンピューター上のサーバーに暗号化なしの `http` で接続している場合は、ログと `check_health` が警告し、`check_health` の状態は `degraded` になります。リクエストはこれまでどおり送信されます。このコンピューター上のサーバーへの接続には、環境変数またはシステムで設定されたプロキシを使用しなくなりました ([別のコンピューター上のサーバー](embedding-server.md#another-machine))。
 
 ## 新しいコマンド { #new-commands }
 
