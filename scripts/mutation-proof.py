@@ -19062,7 +19062,7 @@ MUTATIONS += [
         find='        if info is not None and (info["token"] != asked or',
         replace='        if info is not None and (asked is None or',
         breaks="a service starting beside a dead one's record is never asked, runs on, and the hold reports after a minute that it did not stop",
-        expect='test_service_hold.py::test_hold_stops_a_service_that_records_itself_only_later[a-record-left-behind]',
+        expect='test_service_hold.py::test_a_service_that_takes_the_place_of_one_that_answered_is_asked_too',
     ),
     Mutation(
         id='M2173',
@@ -22470,7 +22470,7 @@ MUTATIONS += [
         target='embedding start — what waits for it waits until the service is found',
         file="cpersona/embedding_service.py",
         find='        if client.finder.endpoint() is None:\n            await asyncio.sleep(AGREEMENT_CHECK_SECS)\n',
-        replace='        break\n',
+        replace='        await asyncio.sleep(AGREEMENT_CHECK_SECS)\n        if not held():\n            break\n',
         breaks='the builds are tried and dropped when the first start fails',
         expect="test_embedding_service.py::test_what_waits_for_the_start_waits_until_the_service_is_found",
     ),

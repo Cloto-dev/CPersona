@@ -417,6 +417,22 @@ def test_a_request_to_stop_that_got_no_answer_is_sent_again(held_env, monkeypatc
     assert [at for _, at in asked] == pytest.approx([1000.0, 1001.0, 1002.0], abs=0.11)
 
 
+def test_a_service_that_takes_the_place_of_one_that_answered_is_asked_too(monkeypatch):
+    # One held the lock whenever it was looked at, and never the same one for long.
+    _Clock(monkeypatch)
+    asked = []
+
+    def ask(port, token, proven):
+        asked.append(token)
+        return True
+
+    monkeypatch.setattr(service, "_ask_to_stop", ask)
+    looks = iter(["first", "first", "second", "second"])
+    held = iter([True] * 4 + [False])
+    done = service.stop_and_wait(lambda: next(held), lambda: {"port": 1, "token": next(looks)}, 1060.0)
+    assert done == (True, True) and asked == ["first", "second"]
+
+
 def test_hold_returns_within_moments_of_the_service_ending(held_env, monkeypatch):
     _, alive = _record_a_running_service(held_env)
     monkeypatch.setattr(service, "_ask_to_stop", lambda *args: None)
