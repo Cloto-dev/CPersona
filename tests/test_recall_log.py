@@ -329,6 +329,10 @@ def test_a_choice_belongs_to_the_store_it_was_made_for(in_use, tmp_path):
     assert recall_log.described(in_use)["store_choice"] is None and recall_log.enabled() is False
     assert recall_log.choose(False, in_use) is True
     assert recall_log.decision(other) == (True, "store_choice")
+    # And whether a store is new is read from that store: this one is still to be created.
+    later = str(tmp_path / "later.db")
+    assert recall_log.choose(True, later) is True
+    assert _beside(later) == {"store": "new", "record_recalls": True}
 
 
 @pytest.mark.parametrize("before", [None, False])
