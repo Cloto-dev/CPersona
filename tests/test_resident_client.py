@@ -237,6 +237,35 @@ def test_a_refused_service_is_neither_looked_for_nor_reported_as_failed(tmp_path
     assert not finder.find() and started == []
 
 
+def test_a_refusal_ends_the_failures_before_it(tmp_path):
+    refused, started = [None], []
+    finder = _finder(tmp_path, start=lambda: started.append(1) or _Child(False), refuse=lambda: refused[0])
+    assert not finder.find() and not finder.find()
+    assert finder.state() == ("failed", "it ended") and finder._retry_at > time.monotonic() + 50
+    refused[0] = "stopped by the user"
+    assert finder.state() == ("refused", "stopped by the user")
+    refused[0] = None
+    assert finder.state() == ("idle", None)
+    finder.seek()  # at once, and the next wait is the first one again
+    _wait_until(lambda: finder.state()[0] == "failed", "the look to fail")
+    assert len(started) == 3 and finder._failures == 1
+
+
+def test_a_service_lost_to_a_refusal_has_not_failed(tmp_path):
+    refused = [None]
+    os.makedirs(tmp_path / "svc", mode=0o700)
+    finder = _finder(tmp_path, refuse=lambda: refused[0])
+    for n in range(3):
+        refused[0] = None
+        resident.write_record(str(tmp_path / "svc" / "service.json"), {"port": 1, "pid": 1, "token": f"t{n}"})
+        assert finder.find()
+        found = finder.endpoint()
+        refused[0] = "stopped by the user"
+        finder.lost(found)
+    refused[0] = None
+    assert finder._fruitless == 0 and finder.state() == ("idle", None)
+
+
 def test_a_lost_service_is_forgotten_only_if_it_is_the_one_known(tmp_path):
     record = {"port": 1, "pid": 1, "token": "t"}
     os.makedirs(tmp_path / "svc", mode=0o700)

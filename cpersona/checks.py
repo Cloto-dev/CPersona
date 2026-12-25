@@ -734,6 +734,8 @@ def _remote_vector_arm_armed() -> bool:
 def _null_embedding_severity(null_count: int, total: int, *, blobs_expected: bool = True) -> str:
     if not vector._embedding_client:
         return "info"  # mode=none: NULL is the expected steady state
+    if embedding_service.held():
+        return "info"  # the user stopped the service, and the vectors follow once they start it
     if not blobs_expected:
         # bug-182: remote search with CPERSONA_STORE_BLOB=false never writes a
         # local BLOB for a memory, so every memory row is NULL *by configuration*.
@@ -788,6 +790,11 @@ def _unrepairable_null_hint(*, blobs_expected: bool = True) -> str | None:
             "settings and that the backend is reachable, restart CPersona, then re-run "
             "with fix to backfill. The rows themselves are not locked"
         )
+    if embedding_service.held():
+        return (
+            "Nothing to repair now: the user keeps the local embedding service stopped. Once "
+            "they start it (`cpersona embedding start`) the background fill writes the vectors by itself"
+        )
     return None
 
 
@@ -795,8 +802,9 @@ def _reembeddable(null_count: int, *, blobs_expected: bool = True) -> int:
     """Rows the NULL-embedding repair would write this run (the `repairable`
     contract). Zero when the repair cannot run at all — no embedding client
     (``mode=none``), or a configuration that stores no local BLOB (bug-182) —
-    because in both cases the count is a steady state, not a backlog."""
-    if not vector._embedding_client or not blobs_expected:
+    because in both cases the count is a steady state, not a backlog — nor while the
+    user keeps the local embedding service stopped."""
+    if not vector._embedding_client or not blobs_expected or embedding_service.held():
         return 0
     return min(null_count, REEMBED_ROW_CAP)
 
@@ -849,7 +857,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     ``embedding_cache["expected_dim"]``; a configured client with no dimension back is a
     backend that did not answer. What was missing was a reader.
 
-    Four states, and the distinction that matters is between the first two:
+    Five states, and the distinction that matters is between the first two:
 
     - **unreachable** — ``warn``. Configured and not answering. Reads stay correct, so it
       is not ``critical``; it was invisible, which is why it is here.
@@ -866,6 +874,8 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     - **connected** — no finding, the same way every other check reports "nothing wrong".
       Claimed only for a probe that reached the backend, and then it outranks a fault
       latched earlier: the probe is this run's answer, the latch an older one.
+    - **held** — ``info``. The user keeps the local embedding service stopped, so nothing
+      is wrong and nothing is to be repaired; said because recall ranks by keyword meanwhile.
 
     **No backend configured is not reported here**, and that is a decision rather than an
     omission. It is the one state that was never confusable with "the server is up" —
@@ -878,6 +888,18 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     """
     if not vector._embedding_client:
         return []
+    if embedding_service.held():
+        return [
+            {
+                "type": "embedding_backend_held",
+                "status": "held",
+                "severity": "info",
+                "hint": (
+                    "the user keeps the local embedding service stopped, so recall ranks by keyword only; "
+                    "`cpersona embedding start` starts it"
+                ),
+            }
+        ]
 
     observed = health.observed_state()
     cache = embedding_cache or {}
@@ -986,7 +1008,7 @@ async def prefetch_null_embeddings(
     if not vector._embedding_client:
         return out
     # bug-129: do not re-probe a backend already latched as faulted by recall.
-    if health.is_faulted() and not backend_answered:
+    if (health.is_faulted() and not backend_answered) or embedding_service.held():
         return out
     if caps is None:
         caps = {"memories": REEMBED_ROW_CAP, "episodes": REEMBED_ROW_CAP}

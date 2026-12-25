@@ -27,6 +27,10 @@ failure, and each ends when its opposite has happened:
   it: one that ends at its first request answers the look each time. Anything may have
   ended a single one, so it is replaced at once, and the second in a row is a failure.
 
+A refusal (``refuse``) is neither: the service is not to be used, by the user's own
+choice, say. While it lasts nothing is looked for and nothing counts as a failure, and it
+ends the failures before it, so that the service is looked for at once when it is over.
+
 What the finder does not do:
 
 - It never starts a service while another holds the liveness lock, whatever is wrong
@@ -62,6 +66,10 @@ _POLL_SECS = 0.05
 
 class Unavailable(Exception):
     """There is no service to use; the message says why, for a user to read."""
+
+
+class _Refused(Unavailable):
+    """The service must not be used now (``refuse``)."""
 
 
 def without_home(text: str) -> str:
@@ -137,6 +145,15 @@ class Finder:
         # When the next look may begin.
         self._retry_at = 0.0
 
+    def refused(self) -> str | None:
+        """Why the service must be neither used nor started now; None when it may be."""
+        reason = self._refuse()
+        if reason is not None:
+            with self._guard:
+                self._failures, self._reason = 0, None
+                self._fruitless, self._retry_at = 0, 0.0
+        return reason
+
     # what a request asks ------------------------------------------------------------
 
     def endpoint(self) -> Endpoint | None:
@@ -146,7 +163,7 @@ class Finder:
         port and token, and is not used before a look has accepted it.
         """
         found = self._found
-        if found is None or self._refuse() is not None:
+        if found is None or self.refused() is not None:
             return None
         try:
             record = resident.load_record(self._record)
@@ -159,11 +176,12 @@ class Finder:
     def lost(self, endpoint: Endpoint) -> None:
         """``endpoint`` did not take a request: it is not used again until a look
         finds it."""
+        refused = self.refused() is not None
         with self._guard:
             if self._found != endpoint:
                 return
             self._found = None
-            if self._worked != endpoint:
+            if self._worked != endpoint and not refused:
                 self._fruitless += 1
                 if self._fruitless > 1:
                     self._wait(self._fruitless - 1)
@@ -179,7 +197,7 @@ class Finder:
         Returns at once. Does nothing while a look is under way, during the wait after
         one that failed, or while the service is refused.
         """
-        if self._refuse() is not None:
+        if self.refused() is not None:
             return
         with self._guard:
             if self._looking or self._closed or time.monotonic() < self._retry_at:
@@ -212,7 +230,7 @@ class Finder:
         under way meanwhile, ``starting`` while a look is under way, ``in_use`` when a
         request would go to the service, and ``idle`` when no service runs and the next
         request starts one."""
-        refused = self._refuse()
+        refused = self.refused()
         if refused is not None:
             return "refused", refused
         with self._guard:  # a look that ends changes both
@@ -243,19 +261,27 @@ class Finder:
     def _look(self, start: bool) -> bool:
         endpoint, reason = None, None
         try:
-            refused = self._refuse()
-            if refused is not None:
-                raise Unavailable(refused)
+            self._unless_refused()
             record = self._search(start)
             endpoint = Endpoint(record["port"], record["token"])
+        except _Refused:
+            pass
         except Unavailable as e:
-            reason = str(e)
+            # One that ended, or could not be asked, because of a refusal did not fail.
+            reason = str(e) if self.refused() is None else None
         except Exception as e:  # noqa: BLE001 - a look that ended has to say so, or none follows it
             reason = f"{type(e).__name__}: {e}"
         self._ended(endpoint, reason)
         return endpoint is not None
 
+    def _unless_refused(self) -> None:
+        reason = self.refused()
+        if reason is not None:
+            raise _Refused(reason)
+
     def _ended(self, endpoint: Endpoint | None, reason: str | None) -> None:
+        """A look ended: with a service, with the reason there is none to use, or, when
+        it was refused, with neither."""
         # Every reason of a look passes here, whatever raised it.
         reason = None if reason is None else without_home(reason)
         with self._guard:
@@ -263,13 +289,13 @@ class Finder:
             self._found, self._reason = endpoint, reason
             if endpoint is not None:
                 self._failures, self._retry_at = 0, 0.0
-            else:
+            elif reason is not None:
                 self._failures += 1
                 wait = self._wait(self._failures)
         if endpoint is not None:
             self._on_found()  # first: until it returns, the owner shows the last failure
             logger.info("%s was found on port %d", self._label, endpoint.port)
-        elif not self._closed:
+        elif reason is not None and not self._closed:
             logger.warning("%s is not available: %s (tried again after %.0f s)", self._label, reason, wait)
 
     def _wait(self, failures: int) -> float:
@@ -297,6 +323,7 @@ class Finder:
                 if child is None and not resident.liveness_held(self._alive):
                     if not start:
                         raise Unavailable("it is not running")
+                    self._unless_refused()  # it may have come while the lock was waited for
                     # The record of a service that has ended: its port may be anyone's.
                     ended = record and record["token"]
                     child = self._start()

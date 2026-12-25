@@ -40,7 +40,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from cpersona import config, generation, tasks, vector
+from cpersona import config, embedding_service, generation, tasks, vector
 from cpersona.database import background_connection, connection, hold_write_lock, transaction
 from cpersona.isolation import isolation_where
 from cpersona.nodes import PARENT_TEXT, _parent_text
@@ -483,16 +483,27 @@ def building_enabled() -> bool:
     return tasks._task_queue is not None and vector._embedding_client is not None
 
 
+def _held() -> bool:
+    """Whether the user keeps the local embedding service stopped, so that nothing can be
+    built now. One sweep once they start it builds whatever was left out meanwhile."""
+    if not embedding_service.held():
+        return False
+    from cpersona import vector_backfill  # it imports modules that import this one
+
+    vector_backfill.carry_on_after_hold()
+    return True
+
+
 async def queue_build(kind: str, parent_id: int, agent_id: str, session_key: str) -> dict | None:
     """Queue one record's block construction. Returns the response field, or None.
 
-    None when the enqueue failed: the record is stored and searchable by every
-    path that existed before, and the blocks are a derived layer whose absence
-    changes no answer. A write that succeeded does not report a failure it
-    cannot act on.
+    None while the embedding service is kept stopped, and when the enqueue
+    failed: the record is stored and searchable by every path that existed
+    before, and the blocks are a derived layer whose absence changes no answer.
+    A write that succeeded does not report a failure it cannot act on.
     """
     queue = tasks._task_queue
-    if queue is None:
+    if queue is None or _held():
         return None
     try:
         await queue.enqueue(
@@ -777,6 +788,8 @@ async def build_blocks(payload: dict) -> str:
         # A task queued before the gate was closed must not build now: off means
         # no rows, and a queue that outlives a setting change would write them.
         return "block building is disabled"
+    if _held():
+        return "the embedding service is kept stopped; a sweep follows its start"
 
     # bug-461: the key this build stamps and judges by is the backend's current
     # identity, not the one learned at boot (see nodes.build_nodes).
@@ -893,7 +906,7 @@ async def queue_backfill() -> bool:
     means no sweep at all, rather than a sweep that starts and finds the gate
     closed.
     """
-    if not building_enabled():
+    if not building_enabled() or _held():
         return False
     async with connection() as db:
         if await _backfill_pending(db):
@@ -1108,6 +1121,8 @@ async def backfill(payload: dict) -> str:
                             # Before the record, so the cursor still names the last
                             # one this run finished and the continuation starts here.
                             break
+                    if _held():
+                        return f"stopped after {built} records: the embedding service is kept stopped"
                     outcome, spent, wrote = await _build_one(kind, row_id, text, node_bounds)
                     characters += len(text)
                     requests += spent

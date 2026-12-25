@@ -4,12 +4,15 @@ It keeps the rules a client relies on, written here from the wire format rather 
 with the client's own code where that is what a test checks: it holds the liveness
 lock for as long as it runs, binds a port of its own, makes a token of its own, writes
 both in the record once it listens, answers a proof without the token and everything
-else only with it, and removes its record when it is told to end (SIGTERM).
+else only with it, and removes its record when it is told to end (SIGTERM, or
+``POST /api/v1/stop``, after which it takes the start lock as it ends). It ends at once
+if it finds the hold when it has its liveness lock.
 
 ``~/.cembedding/fake.json`` says how it behaves (its environment is the fixed one a
 client starts a service with): ``delay`` seconds before it listens, ``says`` to log an
 error and end, ``api``, ``digests``, ``fingerprint``, ``stopping`` to answer 503,
-``thinks`` seconds before it says what it runs, ``dies`` to be killed by the first text.
+``thinks`` seconds before it says what it runs, ``dies`` to be killed by the first text,
+``old`` for one of a version that does not know the hold, ``deaf`` to go on when asked to stop.
 What happens to it is added to ``~/.cembedding/fake.log``, a JSON object per line.
 """
 
@@ -20,6 +23,7 @@ import os
 import secrets
 import signal
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -27,6 +31,7 @@ from cpersona._vendored_mcp_common import resident
 
 HERE = os.path.join(os.path.expanduser("~"), ".cembedding")
 RECORD = os.path.join(HERE, "service.json")
+HOLD = os.path.join(HERE, "service.hold")
 
 
 def note(**what) -> None:
@@ -51,6 +56,10 @@ def main() -> None:
     if held is None:
         sys.exit(1)
     how = settings()
+    if os.path.lexists(HOLD) and not how.get("old"):
+        note(event="held")
+        print("2026-12-01 00:00:00,000 [cembedding.service] ERROR: the user keeps it stopped", flush=True)
+        sys.exit(1)
     if how.get("says"):
         print(f"2026-12-01 00:00:00,000 [cembedding.service] ERROR: {how['says']}", flush=True)
         sys.exit(1)
@@ -103,7 +112,14 @@ def main() -> None:
                 parts = (b"cpersona-service-proof-v1", body, str(port).encode())
                 framed = b"".join(len(p).to_bytes(4, "big") + p for p in parts)
                 self.answer(200, hmac.new(key, framed, hashlib.sha256).hexdigest().encode())
-            elif self.served():
+            elif not self.served():
+                pass
+            elif self.path == "/api/v1/stop":
+                note(event="asked to stop", held=os.path.lexists(HOLD))
+                self.answer(200, b"{}")
+                if not settings().get("deaf"):
+                    threading.Thread(target=end_under_the_lock).start()
+            else:
                 texts = json.loads(body)["texts"]
                 note(event="request", path=self.path, texts=texts)
                 if settings().get("dies"):
@@ -118,6 +134,10 @@ def main() -> None:
         resident.withdraw_record(RECORD, token)
         note(event="end")
         os._exit(0)
+
+    def end_under_the_lock():
+        with resident.start_lock(os.path.join(HERE, "service.lock"), 60.0):
+            end()
 
     signal.signal(signal.SIGTERM, end)
     resident.write_record(

@@ -13,7 +13,9 @@ import logging
 import os
 import signal
 import socket
+import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -22,7 +24,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from cpersona import acl, checks, config, database, embedding_model, embedding_service, generation, health
+from cpersona import acl, blocks, checks, config, database, embedding_model, embedding_service, generation, health
 from cpersona import memory_handlers, server, service, tasks, vector, vector_backfill
 from cpersona._vendored_mcp_common import resident, resident_client
 from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient, EmbedOutcome
@@ -1259,3 +1261,329 @@ def test_a_start_the_system_refuses_is_a_reason(home, monkeypatch):
     monkeypatch.setattr(service, "launch", refuse)
     with pytest.raises(Unavailable, match="it could not be started: .*denied"):
         embedding_service._start()
+
+
+# ---- Kept stopped by the user
+
+
+HOLD = "service.hold"
+
+
+@pytest.fixture
+def soon_noticed(monkeypatch):
+    """A process looks for the start every moment rather than every five seconds."""
+    monkeypatch.setattr(embedding_service, "AGREEMENT_CHECK_SECS", 0.05)
+
+
+def _runs(home) -> bool:
+    return resident.liveness_held(str(home.dir / "service.alive"))
+
+
+@pytest.mark.asyncio
+async def test_a_held_service_stops_and_no_client_starts_another(home, client, db, monkeypatch):
+    monkeypatch.setattr(embedding_service, "STOP_WAIT_SECS", 10.0)
+    await _in_use(client)
+    assert await client.embed(["before"])
+    # It takes the start lock as it ends, and would wait for whoever keeps that lock.
+    assert await asyncio.to_thread(embedding_service.hold) is True
+    assert not _runs(home)
+    assert [e["held"] for e in home.log("asked to stop")] == [True], "it was asked before the hold was written"
+    assert embedding_service.state() == {"mode": "local", "state": "held", "reason": None}
+    stored = await memory_handlers.do_store("a", {"content": "the kettle is descaled monthly"})
+    assert stored["result"] == "stored" and stored["embedded"] is False
+    for _ in range(4):
+        found = await memory_handlers.do_recall("a", "kettle", 5)
+        assert [m["content"] for m in found["messages"]] == ["the kettle is descaled monthly"]
+    looks_ended()
+    assert len(home.log("start")) == 1
+    observed = health.observed_state()
+    assert (observed["state"], observed["consecutive_failures"], observed["evidence"]) == ("hint", 0, None)
+    assert client.finder._failures == client.finder._fruitless == 0 and client.finder._retry_at == 0.0
+    # Held again, with none running, is no error.
+    assert embedding_service.hold() is False and embedding_service.is_held()
+
+
+@pytest.mark.asyncio
+async def test_a_recall_says_that_the_user_stopped_it_and_not_that_it_failed(home, client, db):
+    for _ in range(2):
+        health.observe_failure("an outage from before the hold")
+    assert health.maybe_advisory()["severity"] == "fault"
+    embedding_service.hold()
+    first, second = [(await memory_handlers.do_recall("a", "kettle", 5))["advisory"] for _ in range(2)]
+    assert [a["severity"] for a in (first, second)] == ["hint", "hint"]
+    assert [a["reason"] for a in (first, second)] == [health.HELD_REASON] * 2
+    assert first["evidence"] is None
+    assert (first["runbook"], second["runbook"]) == (health.HELD_RUNBOOK_FULL, health.HELD_RUNBOOK_SHORT)
+    for runbook in (first["runbook"], second["runbook"]):
+        assert "`cpersona embedding start`" in runbook and "Notify the user" not in runbook
+    # Once it is lifted the next recall lacks a vector for another reason.
+    os.remove(home.dir / HOLD)
+    third = await memory_handlers.do_recall("a", "kettle", 5)
+    assert "is starting" in third["advisory"]["reason"]
+    await soon(lambda: client.finder.state()[0] == "in_use", "it to be started")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old", [False, True], ids=["one that looks for the hold", "one of an earlier version"])
+async def test_a_service_held_as_it_starts_ends_too(home, client, old):
+    home.behave(delay=1.0, old=old)
+    client.finder.seek()
+    await soon(lambda: home.log("start"), "it to begin to start")
+    assert await asyncio.to_thread(embedding_service.hold) is True
+    looks_ended()
+    assert not _runs(home) and home.record() is None and len(home.log("start")) == 1
+    os.remove(home.dir / HOLD)
+    assert client.finder.state() == ("idle", None), "the end of the one that was held counts as a failure"
+
+
+@pytest.mark.asyncio
+async def test_a_look_that_waited_for_another_client_starts_nothing_once_it_is_held(home, client):
+    with resident.start_lock(str(home.dir / "service.lock"), 1.0):
+        client.finder.seek()
+        await asyncio.sleep(0.2)
+        assert embedding_service.starting()
+        (home.dir / HOLD).write_text("")  # its presence is the state, whatever is in it
+    looks_ended()
+    assert home.log("start") == []
+    os.remove(home.dir / HOLD)
+    assert client.finder.state() == ("idle", None)
+
+
+def test_a_service_a_client_of_an_earlier_version_starts_is_not_used(home, monkeypatch):
+    built = embedding_service.local_client()
+    monkeypatch.setattr(vector, "_embedding_client", built)
+    embedding_service.hold()
+    home.behave(old=True)  # and one that does not look for the hold stays
+    child = subprocess.Popen(embedding_service._argv())
+    try:
+        wait_until(lambda: home.log("ready"), "it to run")
+        assert not built.finder.find() and embedding_service.state()["state"] == "held"
+        assert home.log("request") == []
+        # Holding it again stops that one.
+        assert embedding_service.hold() is True
+        assert child.wait(10) == 0
+    finally:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.asyncio
+async def test_the_fill_carries_on_by_itself_soon_after_the_start(home, client, queue, db, monkeypatch, soon_noticed):
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (3600.0,))
+    queued = []
+
+    async def queue_blocks():
+        queued.append(embedding_service.state()["state"])
+
+    monkeypatch.setattr(blocks, "queue_backfill", queue_blocks)
+    await _in_use(client)
+    await asyncio.to_thread(embedding_service.hold)
+    asked = []
+    embed = client.embed_with_outcome
+
+    async def counted(texts):
+        asked.append(texts)
+        return await embed(texts)
+
+    monkeypatch.setattr(client, "embed_with_outcome", counted)
+    await memory_handlers.do_store("a", {"content": "stored while it is held"})
+    await soon(lambda: vector_backfill._parked is not None, "the sweep to give way")
+    asked.clear()  # the store asks for its own vector
+    await asyncio.sleep(0.3)
+    assert asked == [], "the sweep asked a service the user stopped"
+    assert vector_backfill._failed == {} and vector_backfill._backoff_step == 0
+    assert (await vector_backfill.state())["backfill"]["state"] == "paused_backend"
+    assert await _vectors_of(db) == [] and queued == []
+    home.behave(delay=0.5)
+    assert await asyncio.to_thread(embedding_service.start) is None
+    give_up = time.monotonic() + 10
+    while await _vectors_of(db) != [("stored while it is held", "1:fake")]:
+        assert time.monotonic() < give_up, "the fill did not carry on"
+        await asyncio.sleep(0.05)
+    assert queued == ["in_use"], "the blocks left out meanwhile wait for a restart"
+    assert len(home.log("start")) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_request_cut_short_by_the_hold_is_not_held_against_its_record(home, client, queue, db, monkeypatch):
+    await _in_use(client)
+    monkeypatch.setattr(vector_backfill, "_schedule_resume", lambda delay: None)
+
+    async def cut_short(texts):
+        (home.dir / HOLD).write_text("")
+        return None, EmbedOutcome(attempted=True, ok=False, error="stopping")
+
+    monkeypatch.setattr(client, "embed_with_outcome", cut_short)
+    await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', 'x', '2026-10-01')")
+    await db.commit()
+    await vector_backfill.queue_vector_backfill("startup")
+    await soon(lambda: vector_backfill._parked is not None, "the sweep to give way")
+    assert vector_backfill._parked_for == vector_backfill._HELD
+    assert vector_backfill._failed == {} and vector_backfill._parked["after_id"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_that_waits_for_a_failed_service_notices_a_hold_and_its_end(
+    home, client, queue, db, monkeypatch, soon_noticed
+):
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (3600.0,))
+    home.behave(says="it cannot")
+    client.finder.seek()
+    looks_ended()
+    client.finder._retry_at = time.monotonic() + 3600
+    await memory_handlers.do_store("a", {"content": "stored during the failure"})
+    await soon(lambda: vector_backfill._parked_for == vector_backfill._BACKEND, "the sweep to wait")
+    await asyncio.to_thread(embedding_service.hold)
+    await soon(lambda: vector_backfill._parked_for == vector_backfill._HELD, "the hold to be noticed")
+    vector_backfill.wake_after_recovery()
+    home.behave()  # the user mended it
+    os.remove(home.dir / HOLD)
+    give_up = time.monotonic() + 10
+    while not await _vectors_of(db):
+        assert time.monotonic() < give_up, "the waits of the failure from before the hold went on"
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_no_blocks_are_queued_or_built_while_it_is_held(home, client, queue, db, monkeypatch, soon_noticed):
+    monkeypatch.setattr(config, "BLOCK_BUILD_ENABLED", True)
+    text = "The kettle is descaled monthly.\n\nThe filter is changed in spring.\n\nThe lid is loose."
+    cur = await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', ?, '2026-10-01')", (text,))
+    await db.commit()
+    embedding_service.hold()
+    assert await blocks.queue_build("mem", cur.lastrowid, "a", "") is None
+    assert await blocks.queue_backfill() is False
+    # Queued before the hold: not failed, retried and dropped, but left to the sweep.
+    assert "kept stopped" in await blocks.build_blocks({"kind": "mem", "id": cur.lastrowid})
+    assert "kept stopped" in await blocks.backfill({})
+    swept = []
+
+    async def sweep(payload):
+        swept.append(payload)
+        return "swept"
+
+    monkeypatch.setattr(blocks, "backfill", sweep)
+    await asyncio.sleep(0.2)
+    assert swept == []
+    os.remove(home.dir / HOLD)
+    await soon(lambda: swept, "the sweep that builds what was left out")
+    assert swept == [{}]
+
+
+@pytest.mark.asyncio
+async def test_the_checks_call_a_held_service_no_fault(home, client, db):
+    await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', 'x', '2026-10-01')")
+    await db.commit()
+    assert (await checks.check_null_embedding(db, "", False))[0]["severity"] == "critical"
+    embedding_service.hold()
+    dim, reached = await checks.probe_embedding_dim()
+    assert dim is None and health.observed_state()["consecutive_failures"] == 0
+    for cache in (None, {"expected_dim": None, "dim_probe_reached_backend": reached}):
+        (found,) = await checks.check_embedding_backend(db, "", cache is not None, cache)
+        assert (found["type"], found["severity"]) == ("embedding_backend_held", "info")
+        assert "`cpersona embedding start`" in found["hint"]
+    (found,) = await checks.check_null_embedding(db, "", False)
+    assert (found["severity"], found["repairable"]) == ("info", 0)
+    assert "keeps the local embedding service stopped" in found["hint"]
+    assert await checks.prefetch_null_embeddings(db, backend_answered=True) == {"memories": {}, "episodes": {}}
+
+
+def test_the_hold_is_a_private_file_and_needs_no_model(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    before = time.time()
+    assert embedding_service.hold() is False
+    path = tmp_path / ".cembedding" / HOLD
+    assert before <= json.loads(path.read_text())["held_at"] <= time.time()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert embedding_service.is_held()
+
+
+def test_a_model_that_is_missing_is_told_before_the_hold(home, monkeypatch):
+    monkeypatch.setattr(vector, "_embedding_client", embedding_service.local_client())
+    embedding_service.hold()
+    _without_a_file(home)
+    told = embedding_service.state()
+    assert told["state"] == "not_set_up" and "incomplete" in told["reason"] and not embedding_service.held()
+
+
+def test_a_server_of_the_users_own_is_not_held(home, monkeypatch):
+    (home.dir / HOLD).write_text("")
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
+    monkeypatch.setattr(vector, "_embedding_client", _Answered(EmbedOutcome(attempted=True, ok=True)))
+    assert not embedding_service.held() and embedding_service.state()["state"] == "in_use"
+    health.observe_failure("x")
+    assert health.observed_state()["consecutive_failures"] == 1
+
+
+def test_a_start_while_it_is_being_stopped_ends_the_hold_and_says_so(home, monkeypatch, capsys):
+    assert embedding_service.start() is None
+    home.behave(deaf=True)
+    real = service._ask_to_stop
+
+    def asked(*args):
+        real(*args)
+        os.remove(home.dir / HOLD)
+
+    monkeypatch.setattr(service, "_ask_to_stop", asked)
+    assert embedding_model.main(["hold"]) == 1
+    assert "was started again while it was being stopped" in capsys.readouterr().err
+    assert len(home.log("asked to stop")) == 1
+
+
+def test_a_service_that_does_not_stop_is_told_and_stays_held(home, monkeypatch, capsys):
+    monkeypatch.setattr(embedding_service, "STOP_WAIT_SECS", 0.5)
+    assert embedding_service.start() is None
+    home.behave(deaf=True)
+    assert embedding_model.main(["hold"]) == 1
+    said = capsys.readouterr().err
+    assert "has not stopped within 0.5 seconds" in said and f"lsof {home.dir / 'service.alive'}" in said
+    assert len(home.log("asked to stop")) == 1 and embedding_service.is_held() and _runs(home)
+
+
+def test_the_commands_hold_it_and_start_it_again(home, capsys):
+    assert embedding_model.main(["start"]) == 0
+    assert "is running" in capsys.readouterr().out
+    assert embedding_model.main(["start"]) == 0 and len(home.log("start")) == 1
+    assert embedding_model.main(["hold"]) == 0
+    assert "Stopped the local embedding service." in capsys.readouterr().out
+    assert embedding_model.main(["hold"]) == 0
+    assert "No local embedding service was running. It stays stopped" in capsys.readouterr().out
+    assert embedding_model.main(["status"]) == 0
+    assert "kept stopped until `cpersona embedding start`" in capsys.readouterr().out
+    assert embedding_model.main(["status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["held"] is True
+    assert embedding_model.main(["start"]) == 0
+    capsys.readouterr()
+    assert _runs(home) and not embedding_service.is_held()
+    assert embedding_model.main(["status"]) == 0
+    assert "kept stopped" not in capsys.readouterr().out
+    assert embedding_model.main(["status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["held"] is False
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_start_with_something_missing_says_what_and_lifts_the_hold(home, capsys, held):
+    if held:
+        embedding_service.hold()
+    _without_agreement(home)
+    assert embedding_model.main(["start"]) == 1
+    said = capsys.readouterr().err
+    assert "`cpersona embedding install` asks before it fetches it" in said
+    assert ("It is no longer kept stopped." in said) is held
+    assert not embedding_service.is_held() and home.log("start") == []
+
+
+def test_a_start_that_fails_says_why(home, capsys):
+    home.behave(says="cannot start: onnxruntime is not installed")
+    assert embedding_model.main(["start"]) == 1
+    assert "cannot start: onnxruntime is not installed" in capsys.readouterr().err
+
+
+def test_a_directory_that_cannot_be_used_is_told_and_not_raised(home, monkeypatch, capsys):
+    def refuse(*_):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(resident, "write_record", refuse)
+    monkeypatch.setattr(service, "remove_hold", refuse)
+    assert embedding_model.main(["hold"]) == 1 and embedding_model.main(["start"]) == 1
+    assert capsys.readouterr().err.count("denied") == 2
