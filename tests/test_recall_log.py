@@ -15,6 +15,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 import pytest_asyncio
@@ -382,6 +383,93 @@ def test_the_choice_is_read_again_only_when_the_file_changed(in_use, monkeypatch
         json.dump({"store": "existing", "record_recalls": False}, handle)
     assert [recall_log.enabled() for _ in range(5)] == [False] * 5
     assert len(reads) == 1
+
+
+def _on_a_worker(step):
+    """``step`` begun on a thread of its own, as the API reads the history; the thread and what it returned."""
+    answered = []
+    worker = threading.Thread(target=lambda: answered.append(step()), daemon=True)
+    worker.start()
+    return worker, answered
+
+
+def test_a_page_being_read_does_not_put_back_a_choice_made_meanwhile(in_use, monkeypatch):
+    """The page's thread has read the file that says on when the owner's off replaces it."""
+    with open(f"{in_use}.tool-surface.json", "w") as handle:
+        json.dump({"store": "existing", "chosen": "full", "record_recalls": True}, handle)
+    tool_surface._reset()  # nor has this process read the file yet
+    real_read, real_publish = tool_surface._read, tool_surface._publish
+    has_read, may_go_on = threading.Event(), threading.Event()
+
+    def slow_read(path):
+        found = real_read(path)
+        if threading.current_thread() is not threading.main_thread():
+            has_read.set()
+            may_go_on.wait(1)  # not for ever: the choice waits for this thread
+        return found
+
+    def publish(*args, **kwargs):
+        may_go_on.set()
+        worker.join(10)
+        return real_publish(*args, **kwargs)
+
+    monkeypatch.setattr(tool_surface, "_read", slow_read)
+    monkeypatch.setattr(tool_surface, "_publish", publish)
+    worker, answered = _on_a_worker(lambda: recall_log.described(in_use)["store_choice"])
+    assert has_read.wait(10)
+    assert recall_log.choose(False, in_use) is True
+    worker.join(10)
+    assert answered == [True]
+    assert _beside(in_use) == {"store": "existing", "chosen": "full", "record_recalls": False}
+    assert recall_log.enabled() is False
+    assert recall_log.described(in_use)["store_choice"] is False
+
+
+@pytest.mark.parametrize("step", ["_publish", "_keep"])
+def test_a_choice_is_not_told_to_another_thread_until_it_is_written(in_use, monkeypatch, step):
+    """Asked while the write is failing, and once it has failed and the choice is being taken back."""
+    assert recall_log.choose(False, in_use) is True
+    real, asked = getattr(tool_surface, step), []
+
+    def ask_meanwhile():
+        worker, answered = _on_a_worker(lambda: recall_log.decision(in_use))
+        asked.append((worker, answered))
+        worker.join(0.5)  # it is made to wait, so not for ever
+
+    def fails(*args, **kwargs):
+        if step == "_publish":
+            ask_meanwhile()
+            return False
+        monkeypatch.setattr(tool_surface, "_publish", lambda *a, **k: False)
+        kept = real(*args, **kwargs)
+        ask_meanwhile()
+        return kept
+
+    monkeypatch.setattr(tool_surface, step, fails)
+    assert recall_log.choose(True, in_use) is False
+    [(worker, answered)] = asked
+    worker.join(10)
+    assert answered == [(False, "store_choice")]
+
+
+@pytest.mark.parametrize("before, after", [(True, False), (False, True), (None, True), (True, None)])
+def test_an_answer_does_not_contradict_itself_when_a_choice_is_made_meanwhile(in_use, monkeypatch, before, after):
+    """The choice changes the moment it has been read: the answer is what held before it, whole."""
+    assert recall_log.choose(before, in_use) is True
+    whole = recall_log.described(in_use)
+    real, reads = tool_surface.owners_choice, []
+
+    def read_then_changed(*args):
+        own = real(*args)
+        if not reads:
+            reads.append(own)
+            assert recall_log.choose(after, in_use) is True
+        return own
+
+    monkeypatch.setattr(tool_surface, "owners_choice", read_then_changed)
+    assert recall_log.described(in_use) == whole
+    assert reads == [before]
+    assert recall_log.described(in_use)["store_choice"] is after
 
 
 def test_each_choice_leaves_one_line_in_the_servers_log(in_use, caplog):

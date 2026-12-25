@@ -11,6 +11,7 @@ about what a client receives.
 
 import json
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -966,22 +967,43 @@ def test_a_notice_that_could_not_be_recorded_is_not_given_again_by_the_same_proc
 
 
 def test_a_record_being_read_is_not_taken_for_one_that_is_not_there(unset, monkeypatch):
-    """The API's worker threads read it too: one that asks while another is still reading reads for itself."""
+    """The API's worker threads read it too: one that asks while another is still reading is not told there is none."""
     tool_surface.store_was_created()
     _in_use(unset)
     tool_surface._reset()  # another process, which has not read it yet
-    real, meanwhile = tool_surface._read, []
+    real, meanwhile, others = tool_surface._read, [], []
 
     def slow(path):
-        if not meanwhile:
-            meanwhile.append(None)
-            meanwhile.append(tool_surface.store_kind())  # what another thread asks at this moment
+        if not others:
+            others.append(threading.Thread(target=lambda: meanwhile.append(tool_surface.store_kind()), daemon=True))
+            others[0].start()
+            others[0].join(0.5)  # it may be made to wait for this one, so not for ever
         return real(path)
 
     monkeypatch.setattr(tool_surface, "_read", slow)
     assert tool_surface.store_kind() == "new"
-    assert meanwhile == [None, "new"]
+    others[0].join(10)
+    assert meanwhile == ["new"]
     assert _record_on_disk() == {"store": "new"}
+
+
+def test_a_record_read_while_another_is_written_does_not_replace_it(unset, monkeypatch):
+    """A thread that asks while this one records a notice is answered with the record as it was written."""
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"
+    real, told, others = tool_surface._publish, [], []
+
+    def publish(*args, **kwargs):
+        others.append(threading.Thread(target=lambda: told.append(dict(tool_surface._record())), daemon=True))
+        others[0].start()
+        others[0].join(0.5)  # it is made to wait, so not for ever
+        told.append("written")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tool_surface, "_publish", publish)
+    assert tool_surface.notice(_NOON) is not None
+    others[0].join(10)
+    assert told == ["written", {"store": "existing", "told_at": _NOON.isoformat()}]
 
 
 def test_a_lock_that_cannot_be_opened_is_a_lock_that_is_not_held(unset):

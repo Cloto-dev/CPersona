@@ -35,9 +35,11 @@ connections apart, for its next start.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import os
+import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 
@@ -72,6 +74,23 @@ _records: dict[str, dict] = {}
 # record another process wrote since is read again.
 _read_as: dict[str, tuple | None] = {}
 _UNREAD = ("unread",)
+
+# Held by a thread for as long as it reads or changes what the two above say. The API
+# reads a store's record on worker threads while the event loop writes the owner's
+# choice: a thread that had read the old file would otherwise put it back over the new
+# record, which is marked as read by then, so the process would go on recording recalls
+# the owner has turned off. Reentrant, because a choice is made of several such steps.
+_knowing = threading.RLock()
+
+
+def _one_thread_at_a_time(step: Callable) -> Callable:
+    @functools.wraps(step)
+    def alone(*args, **kwargs):
+        with _knowing:
+            return step(*args, **kwargs)
+
+    return alone
+
 
 # The list each connection of the local service was shown first and what decided
 # it (`decision`), by the name its relay gives it. Bounded, because connections
@@ -213,6 +232,7 @@ def _publish(path: str, record: dict, *, over: bool) -> bool:
     return written
 
 
+@_one_thread_at_a_time
 def _keep(changes: dict, base: dict | None = None, db_path: str | None = None) -> bool:
     """Write ``changes`` over the record the file holds now; whether it was written.
 
@@ -243,6 +263,7 @@ def _keep(changes: dict, base: dict | None = None, db_path: str | None = None) -
         return False
 
 
+@_one_thread_at_a_time
 def _record(db_path: str | None = None) -> dict | None:
     """What is known of the store, read again when another process has written it since.
 
@@ -256,9 +277,8 @@ def _record(db_path: str | None = None) -> dict | None:
             found = _read(path) if seen is not None else None
             if found is not None:
                 _records[path] = found
-            # Last: the API's worker threads read this too, and another thread that found
-            # the file marked as read before its record is known would take a new store
-            # for one without a record, and write it down as an old one.
+            # Last, so that a file is never marked as read before its record is known: a
+            # new store would be taken for one without a record, and written down as an old one.
             _read_as[path] = seen
     return _records.get(path)
 
@@ -309,12 +329,14 @@ def owners_choice(key: str, allowed: tuple, db_path: str | None = None):
     return own if is_one_of(own, allowed) else None
 
 
+@_one_thread_at_a_time
 def keep_owners_choice(key: str, own, allowed: tuple, what: str, db_path: str | None = None) -> bool:
     """Record ``own`` as the owner's choice under ``key``, or with None that they no
     longer choose; whether it was written beside the store.
 
     ``what`` names the choice in the server's log. The rest of the record, the owner's
-    other choices among it, stays as the file has it.
+    other choices among it, stays as the file has it. No other thread is answered
+    with the choice until it is written.
     """
     if own is not None and not is_one_of(own, allowed):
         raise ValueError(f"not a choice of {what}: {own!r}")

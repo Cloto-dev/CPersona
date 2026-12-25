@@ -147,9 +147,13 @@ def choose(own: bool | None, db_path: str) -> bool:
 
 def decision(db_path: str) -> tuple[bool, str]:
     """Whether recalls of the store at ``db_path`` are recorded, and what decided it (``BY_*``)."""
+    return _decided(store_choice(db_path))
+
+
+def _decided(own: bool | None) -> tuple[bool, str]:
+    """`decision` for a store whose owner chose ``own``."""
     if config.RECALL_LOG is not None:
         return bool(config.RECALL_LOG), BY_SERVER
-    own = store_choice(db_path)
     return (False, BY_DEFAULT) if own is None else (own, BY_STORE_CHOICE)
 
 
@@ -681,13 +685,15 @@ def described(db_path: str) -> dict:
     """What the versioned API answers under ``recording``: whether recalls and writes of
     the store at ``db_path`` are kept, what decided it for the recalls, the owner's own
     choice (None for none), and how many of the newest recalls are kept."""
-    recorded, by = decision(db_path)
+    # Read once: a choice made between two reads would give an answer that contradicts itself.
+    own = store_choice(db_path)
+    recorded, by = _decided(own)
     has_a_file = path_for(db_path) is not None
     return {
         "recalls": has_a_file and recorded,
         "writes": has_a_file,
         "decided_by": by,
-        "store_choice": store_choice(db_path),
+        "store_choice": own,
         "recalls_kept": _recalls_to_keep(),
     }
 
