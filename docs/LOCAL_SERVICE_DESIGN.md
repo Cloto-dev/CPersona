@@ -489,7 +489,7 @@ on the service serves the dashboard.
 ## The write route
 
 From 2.7.0a2 the local service also takes several writes in one request, and so
-does an HTTP server that serves the remote dashboard: `POST /api/v1/batch`
+does an HTTP server with `CPERSONA_HTTP_WRITE_ROUTE` on: `POST /api/v1/batch`
 (`cpersona/batch.py`). It is for a program that brings many records into a store,
 which would otherwise make one tool call for each. The first is
 `cpersona import --write`

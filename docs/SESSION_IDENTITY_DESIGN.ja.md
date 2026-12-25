@@ -151,12 +151,12 @@ global **かつ**セッション形状であるものは、以下の 2 つだけ
 ### 段階 2: pause の per-session 化 { #stage-2-the-pause-becomes-per-session }
 
 **実装済み**。pause を参照する全ツールが自分の key を知るようになり、セッションは自分の
-write だけを止め、他のセッションには影響しません。`session_key` は、実際に pause を参照
-する write ツール 16 本に threading されています (`store` / `archive_episode` /
-`update_memory` / `lock_memory` / `unlock_memory` / `delete_memory` /
-`delete_episode` / `delete_agent_data` / `update_profile` / `calibrate_threshold` /
-`set_recall_precision` / `import_memories` / `merge_memories` /
-`declare_associations` / `check_health` / `deep_check`)。
+write だけを止め、他のセッションには影響しません。
+`session_key` は、実際に `session_key` を参照する 16 個の
+write ツール (`store`, `archive_episode`, `update_memory`, `lock_memory`, `unlock_memory`,
+`delete_memory`, `delete_episode`, `delete_agent_data`, `update_profile`, `calibrate_threshold`,
+`set_recall_precision`, `import_memories`, `merge_memories`, `declare_associations`, `check_health`,
+`deep_check`) に引き渡されます。
 
 `export_memories` は本パラメータを**受け取りません**。本節の以前のバージョンはこれを列挙して
 いましたが、このツールは pause gate を参照しないため、key は「そのツールでは決して効かない

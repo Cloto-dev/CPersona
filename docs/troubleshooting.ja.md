@@ -7,7 +7,7 @@
 > **翻訳について**: 原文は英語版です。記述が食い違う場合は英語版が優先です
 > (右上の言語切替から参照できます)。
 
-各項目は確認される現象から始まり、原因と対処方法を示したうえで、詳細を記載したページへリンクしています。どこから確認すればよいかわからない場合は、[`cpersona doctor`](cli.md#looking-at-the-connections) を実行してください。このコンピュータ上のどの AI アプリが CPersona に接続されているかと、それらのエントリにどのような問題があるかを示し、トークンやアドレスは表示しません。
+各項目は確認される現象から始まり、原因と対処方法を示したうえで、詳細を記載したページへリンクしています。どこから確認すればよいかわからない場合は、[`cpersona doctor`](cli.md#looking-at-the-connections) を実行してください。このコマンドは、このコンピュータ上のどの AI アプリが CPersona に接続されているかと、各 AI アプリの設定エントリにどのような問題があるかを示します。トークンやアドレスは表示しません。
 
 ## 初回起動が `no such tokenizer: trigram` で停止する { #the-first-start-stops-with-no-such-tokenizer-trigram }
 
@@ -33,7 +33,8 @@ HTTP 経由では、削除やファイルエクスポートを含むすべての
 
 2.7 以降、1 つのストアのクライアントは 1 つのローカルサービスを共有し、そのサービスはそれを起動したクライアントの設定で稼働します。設定が異なるクライアントは拒否され、エラーには異なる設定の名前が示されます。ここでの設定とは、1 つの接続を表す少数の変数を除いた `CPERSONA_*` および `EMBEDDING_*` 変数です。そのストアを使用しているほかのクライアントと同じ設定をこのクライアントに適用するか、それらのクライアントを閉じてサービスがアイドル状態になり停止するのを待ってください。`cpersona service stop` を実行すると即座に停止します。
 
-`CPersona is stopped for <store>` と返されてクライアントが拒否される場合は、別の原因です。ストアは `cpersona service hold` で停止されており、ストアのパスまたは `cpersona service list` が表示するキーを指定して `cpersona service start` を実行するまで、どのクライアントもストアを再び起動しません ([サービスの一覧表示と停止](local-service.md#listing-and-stopping-services))。ストアの停止中に開いた AI アプリでは、CPersona が起動に失敗したサーバーとして表示される場合があります。ストアを起動したあと、アプリ内で CPersona を再接続するか、アプリを再起動してください。
+クライアントに `CPersona is stopped for <store>` と返される場合、そのクライアントは別の理由で拒否されています。ストアは `cpersona service hold` で停止されており、ストアのパスまたは `cpersona service list` が表示するキーを指定して `cpersona service start` を実行するまで、どのクライアントもストアを再び起動しません ([サービスの一覧表示と停止](local-service.md#listing-and-stopping-services))。ストアの停止中に開いた AI アプリでは、CPersona が起動に失敗したサーバーとして表示される場合があります。
+ストアを起動したあと、アプリ内で CPersona を再接続するか、アプリを再起動してください。
 → [ローカルサービス: 1 つのストアのクライアントは設定を共有する](local-service.md#clients-of-one-store-share-its-settings)
 
 ## `store` が `skipped` を返す { #store-answers-skipped }
