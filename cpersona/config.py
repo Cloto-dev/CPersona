@@ -58,11 +58,14 @@ _TRUE_WORDS = ("true", "1", "yes", "on")
 _FALSE_WORDS = ("false", "0", "no", "off")
 
 
-def _parse_bool(env_key: str, default: bool, unreadable: bool | None = None) -> bool:
+def _parse_bool(env_key: str, default: bool | None, unreadable: bool | None = None) -> bool | None:
     """The setting as on or off. ``unreadable`` is what a value that is neither
     answer means, when that is not the default: a switch whose "on" opens an
     outbound connection reads an unreadable value as off, because the operator
-    who wrote one was trying to say something other than the default."""
+    who wrote one was trying to say something other than the default.
+
+    A ``default`` of None is a setting that leaves the answer to something else when
+    nobody set it; a value that is neither answer leaves it there too."""
     raw = os.environ.get(env_key)
     if raw is None or raw == "":
         return default
@@ -76,7 +79,7 @@ def _parse_bool(env_key: str, default: bool, unreadable: bool | None = None) -> 
         "invalid value for %s=%r; expected true/false (or 1/0, yes/no, on/off), using %r",
         env_key,
         raw,
-        "true" if fallback else "false",
+        "nothing (unset)" if fallback is None else "true" if fallback else "false",
     )
     return fallback
 
@@ -832,11 +835,12 @@ DASHBOARD_SESSION_KEY = os.environ.get("CPERSONA_DASHBOARD_SESSION_KEY", "")
 # reads (known_stores.py). Off, nothing is written; a list already there is still read.
 DASHBOARD_STORES = _parse_bool("CPERSONA_DASHBOARD_STORES", True)
 # The recall log (recall_log.py): the trace of each real recall and reconstruct, kept
-# beside the store in <db>.recall-log.db, the newest RECALL_LOG_SIZE rows. Off by
-# default: it keeps each query's text, which nothing else stores. A session that
+# beside the store in <db>.recall-log.db, the newest RECALL_LOG_SIZE rows. None, unset,
+# leaves it to the choice the store's owner made for it, and without one it is off: it
+# keeps each query's text, which nothing else stores. A session that
 # paused persistence writes no row. The same file holds the history of writes, which
 # neither of these two settings reaches.
-RECALL_LOG = _parse_bool("CPERSONA_RECALL_LOG", False)
+RECALL_LOG = _parse_bool("CPERSONA_RECALL_LOG", None)
 RECALL_LOG_SIZE = max(1, _parse_int("CPERSONA_RECALL_LOG_SIZE", 200))
 
 # How deep a folder may sit below its project (the project itself is depth 0).

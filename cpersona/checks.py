@@ -3933,7 +3933,7 @@ def owned_paths() -> list[OwnedPath]:
         OwnedPath(f"{db}-shm", "file", "the shared-memory index for the write-ahead log"),
         OwnedPath(sidecar, "file", "the calibrated thresholds that decide recall breadth"),
         OwnedPath(update_check.cache_path(), "file", "the cached release verdict"),
-        OwnedPath(tool_surface.record_path(), "file", "whether the store is new, which decides the tools it shows"),
+        OwnedPath(tool_surface.record_path(), "file", "whether the store is new, and what its owner chose for it"),
         OwnedPath(config.alias_ledger_path(), "file", "which memory space each caller reaches"),
     ]
     out += [
@@ -3967,8 +3967,8 @@ def owned_paths() -> list[OwnedPath]:
         out += [
             OwnedPath(
                 log, "file",
-                "which records were written and when, and with CPERSONA_RECALL_LOG on the text of recent "
-                "queries and the traces of their recalls",
+                "which records were written and when, and of the recalls that were recorded the text of "
+                "the recent queries and their traces",
             ),
             OwnedPath(f"{log}-wal", "file", "the recall log's write-ahead log"),
             OwnedPath(f"{log}-shm", "file", "the shared-memory index for the recall log's write-ahead log"),

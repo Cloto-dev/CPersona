@@ -9,6 +9,7 @@ server is pinned on two agents, as the remote dashboard's tests pin it.
 
 import contextlib
 import json
+import os
 
 import httpx
 import numpy as np
@@ -225,6 +226,40 @@ async def test_only_reads_are_answered(db, where):
     head = await _get(apps[where], "/api/v1/overview", method="HEAD")
     assert head.status_code == 200 and head.content == b"" and int(head.headers["content-length"]) > 0
     assert reached == []
+
+
+@pytest.mark.asyncio
+async def test_every_reader_of_the_history_is_told_what_is_recorded_and_why(db, monkeypatch):
+    from cpersona import tool_surface
+
+    monkeypatch.setattr(config, "RECALL_LOG", None)
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 9)
+    apps, _ = _apps()
+    said = {"recalls": False, "writes": True, "decided_by": "default", "store_choice": None, "recalls_kept": 9}
+
+    async def told():
+        out = [(await _get(app, "/api/v1/recalls", params={"kind": "all", "limit": 1})).json()["recording"] for app in apps.values()]
+        assert out[0] == out[1]
+        return out[0]
+
+    record = tool_surface.record_path()
+    before = open(record).read() if os.path.exists(record) else None
+    try:
+        assert await told() == said
+        transport = httpx.ASGITransport(app=apps["local"])
+        async with httpx.AsyncClient(transport=transport, base_url=f"http://{LOCAL_HOST}") as client:
+            chosen = await client.post("/api/v1/recalls", headers={"Authorization": f"Bearer {TOKEN}"}, json={"choice": True})
+        assert chosen.status_code == 200
+        assert await told() == chosen.json()["recording"] == {**said, "recalls": True, "decided_by": "store_choice", "store_choice": True}
+        monkeypatch.setattr(config, "RECALL_LOG", False)
+        assert await told() == {**said, "decided_by": "server", "store_choice": True}
+    finally:
+        if before is None:
+            os.remove(record)
+        else:
+            with open(record, "w") as handle:
+                handle.write(before)
+        tool_surface._reset()
 
 
 @pytest.mark.asyncio

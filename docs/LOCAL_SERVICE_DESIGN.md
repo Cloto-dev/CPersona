@@ -274,7 +274,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 | `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) with the newest 500 entities it mentions and how many there are, or the rest of them (`id`, `part=entities`, `offset`) |
 | `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) with its newest 500 mentions and 500 relations and how many there are of each, or the rest of one list (`id`, `part=mentions` or `part=relations`, `offset`) |
 | `profiles` | the profiles (`agent`) |
-| `recalls`, `recall` | the recall log (`q`, `agent`, `tool`, `limit`, `offset`), or with `kind` [the writes, alone or beside the recalls](#the-history-of-recalls-and-writes) (`before` in place of `offset`), one logged recall (`id`) |
+| `recalls`, `recall` | the recall log (`q`, `agent`, `tool`, `limit`, `offset`), or with `kind` [the writes, alone or beside the recalls](#the-history-of-recalls-and-writes) (`before` in place of `offset`), one logged recall (`id`). Its owner also chooses there [whether recalls are recorded](#recording-recalls) |
 | `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`); at most 2,000 declared lines, with how many there are in `lines` |
 | `map` | the whole store by `lens`: `tree`, `entities` (at most 2,000 lines, with how many there are in `lines`) or `clusters` |
 | `health` | the server's check, the same as `check_health` without repairs |
@@ -339,7 +339,8 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 - **What it answers**: GET and HEAD. A path below `/api/v1/` that names no route,
   in whatever spelling (`/api/v1/memories/` and `/api/v1//memories` among them),
   is `404` and never reaches the MCP endpoint; any other method on a route is
-  `405`. A number too large for the store (an `id` or an `offset`) is `400`. One
+  `405`, but for the POST with which the local service's owner makes a choice for the
+  store (`tool-surface`, `recalls`). A number too large for the store (an `id` or an `offset`) is `400`. One
   `health` check runs at a time, and it counts until it has finished even when the
   caller that asked for it has gone; one asked meanwhile is `429`.
 - **One contract**: `tests/test_api_v1.py` sends every route to the local service
@@ -408,7 +409,7 @@ dashboard's own search does, so a client never shows another order as recall's.
 After 2.7.0b1 a server keeps a row for each call that changed records, in the file the
 recall log uses (`<db>.recall-log.db`, `cpersona/recall_log.py`), so that a person can
 see what was written, when and by which tool. It is kept whether or not
-`CPERSONA_RECALL_LOG` is on, and no setting turns it off.
+[recalls are recorded](#recording-recalls), and no setting turns it off.
 
 - **What a row holds**: the time, the tool, the way in (`via`), the agent the caller
   named (`actor`) and, with an ACL, its `client_id`; the agent whose records changed,
@@ -452,7 +453,8 @@ see what was written, when and by which tool. It is kept whether or not
   an earlier page.
 - **The answer** with `kind=write`, `kind=all` or `before`: `rows`, newest first and
   each with its `kind`; `next`, for the page after this one, or null; `recording`,
-  whether `recalls` and `writes` are being kept; `dropped`. A write row carries
+  whether `recalls` and `writes` are being kept and what decided it for the recalls
+  ([below](#recording-recalls)); `dropped`. A write row carries
   `records`, the start of its first three records as they are now, or that they are
   gone. A write that names more than 100 records is found by its first 100.
 - **Without `kind`**, or with `kind=recall` and no `before`, the answer is the recall
@@ -464,6 +466,32 @@ see what was written, when and by which tool. It is kept whether or not
 
 `tests/test_write_history.py` pins what each tool leaves, that no text reaches the
 file, and that a file that cannot be written changes no answer.
+
+### Recording recalls
+
+Whether recalls are recorded is decided, in order, by the server's
+`CPERSONA_RECALL_LOG` when it is set to true or false, and by the choice the store's
+owner made for the store; without either they are not
+([Configuration](configuration.md#core-settings)). Every query's text is in the log, so
+it is the owner's to turn on, and the choice saves setting the variable in every client's
+entry: clients whose variable differs cannot share one service.
+
+- **Reading it**: `recording`, in every answer of `GET /api/v1/recalls` that carries it, is
+  `{"recalls": bool, "writes": bool, "decided_by": "server" | "store_choice" |
+  "default", "store_choice": true | false | null, "recalls_kept": 200}`: whether each
+  is being kept, what decided it for the recalls, the store's own choice, and how many of
+  the newest recalls are kept (`CPERSONA_RECALL_LOG_SIZE`).
+- **Choosing**: `POST /api/v1/recalls` with `{"choice": true}`, `{"choice": false}`, or
+  `{"choice": null}` for no choice of the store's own, answered
+  `{"ok": true, "recording": {…}}`. It is taken only where
+  [the tool list](#the-stores-tool-list) is chosen, behind the same checks and refused in
+  the same way. While the server's setting decides, a choice is kept and changes only
+  `store_choice`.
+- **When it holds**: from the next recall, in every process of this version that serves
+  the store. Turning it off stops new rows and leaves the rows there are. A session that
+  paused persistence leaves no row whatever was chosen.
+- **Where it is kept**: in `<store>.tool-surface.json`, beside the choice of tool list
+  and written in the same way.
 
 ## The dashboard
 
@@ -718,7 +746,8 @@ setting the variable in every client's entry.
   process wrote. On a filesystem that does not lock, the file is only created,
   never replaced: whether the store is new is still recorded, and a choice
   answers `500`. A value this version does not know is no choice, and is kept
-  as it was written. 2.6 does not read the file.
+  as it was written. The owner's choice of [recording recalls](#recording-recalls) is in
+  the same file. 2.6 does not read the file.
 
 ## Callers that declare no session key
 

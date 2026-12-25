@@ -2,7 +2,11 @@
 
 One SQLite file beside the store (``<db>.recall-log.db``) with a table for each.
 
-``recall_log`` (2.6.17) is off by default (``CPERSONA_RECALL_LOG``). When on, every
+``recall_log`` (2.6.17) is off by default. ``CPERSONA_RECALL_LOG`` turns it on or off,
+and where it is not set the store's owner does, through the versioned API
+(``POST /api/v1/recalls``): their choice is kept beside the store with their choice of
+tool list (cpersona/tool_surface.py), and holds from the next recall in every process
+that serves the store. Turned off, the rows there are stay. When on, every
 ``recall`` and ``reconstruct`` call writes one row: when it ran, which tool, the scope,
 the query, the arguments, the references it returned, how long it took, and its trace —
 the same trace ``trace=true`` returns, compressed with zlib and otherwise unchanged.
@@ -43,7 +47,7 @@ from concurrent.futures import Executor, ThreadPoolExecutor
 from contextvars import ContextVar
 from pathlib import Path
 
-from cpersona import acl, config, session
+from cpersona import acl, config, session, tool_surface
 from cpersona._vendored_mcp_common import fileperms
 
 logger = logging.getLogger(__name__)
@@ -119,8 +123,45 @@ def log_path() -> str | None:
     return path_for(config.DB_PATH)
 
 
+#: What decided whether recalls are recorded, in the order each is asked.
+BY_SERVER, BY_STORE_CHOICE, BY_DEFAULT = tool_surface.BY_SERVER, tool_surface.BY_STORE_CHOICE, "default"
+
+#: The key of the owner's choice in the record beside the store, and what it can be.
+RECORD_RECALLS = "record_recalls"
+_CHOICES = (True, False)
+
+
+def store_choice(db_path: str) -> bool | None:
+    """Whether the owner of the store at ``db_path`` chose to have its recalls recorded;
+    None when they have not chosen."""
+    return tool_surface.owners_choice(RECORD_RECALLS, _CHOICES, db_path)
+
+
+def choose(own: bool | None, db_path: str) -> bool:
+    """Record that choice, or with None that there is none; whether it was written beside
+    the store. It decides from the next recall, unless the server's setting does."""
+    return tool_surface.keep_owners_choice(
+        RECORD_RECALLS, own, _CHOICES, "recall log: the store's own choice to record recalls", db_path
+    )
+
+
+def decision(db_path: str) -> tuple[bool, str]:
+    """Whether recalls of the store at ``db_path`` are recorded, and what decided it (``BY_*``)."""
+    if config.RECALL_LOG is not None:
+        return bool(config.RECALL_LOG), BY_SERVER
+    own = store_choice(db_path)
+    return (False, BY_DEFAULT) if own is None else (own, BY_STORE_CHOICE)
+
+
+def recalls_kept(db_path: str) -> bool:
+    """Whether recalls of the store at ``db_path`` are being logged."""
+    return path_for(db_path) is not None and decision(db_path)[0]
+
+
 def enabled() -> bool:
-    return bool(config.RECALL_LOG) and log_path() is not None
+    """Whether this server logs its recalls: asked at each one, so a choice made in
+    another process counts from the next."""
+    return recalls_kept(config.DB_PATH)
 
 
 # The thread every row of this process is written on, one at a time and in the order of
@@ -178,6 +219,10 @@ def _wait_until(conn: sqlite3.Connection, until: float) -> None:
     conn.execute(f"PRAGMA busy_timeout = {max(0, int((until - time.monotonic()) * 1000))}")
 
 
+def _recalls_to_keep() -> int:
+    return max(1, int(config.RECALL_LOG_SIZE))
+
+
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -224,7 +269,7 @@ def write(
             )
             conn.execute(
                 "DELETE FROM recall_log WHERE id <= (SELECT max(id) FROM recall_log) - ?",
-                (max(1, int(config.RECALL_LOG_SIZE)),),
+                (_recalls_to_keep(),),
             )
         return True
     except Exception as exc:  # noqa: BLE001 — the recall was answered; the log must not fail it
@@ -632,9 +677,19 @@ def open_to_read(db_path: str) -> sqlite3.Connection | None:
     return None
 
 
-def recalls_kept(db_path: str) -> bool:
-    """Whether recalls of the store at ``db_path`` are being logged."""
-    return bool(config.RECALL_LOG) and path_for(db_path) is not None
+def described(db_path: str) -> dict:
+    """What the versioned API answers under ``recording``: whether recalls and writes of
+    the store at ``db_path`` are kept, what decided it for the recalls, the owner's own
+    choice (None for none), and how many of the newest recalls are kept."""
+    recorded, by = decision(db_path)
+    has_a_file = path_for(db_path) is not None
+    return {
+        "recalls": has_a_file and recorded,
+        "writes": has_a_file,
+        "decided_by": by,
+        "store_choice": store_choice(db_path),
+        "recalls_kept": _recalls_to_keep(),
+    }
 
 
 def _readable(scope, agent_id: str) -> bool:
@@ -775,6 +830,6 @@ def history(
     return {
         "rows": rows,
         "next": "{at}|{kind}|{id}".format(**rows[-1]) if more else None,
-        "recording": {"recalls": recalls_kept(db_path), "writes": path_for(db_path) is not None},
+        "recording": described(db_path),
         "dropped": dropped(),
     }

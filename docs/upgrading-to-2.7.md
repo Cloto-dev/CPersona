@@ -252,7 +252,7 @@ way, and is then not started again beside the new service.
 
 **The server keeps a history of writes (after 2.7.0b1).** Each call that changes
 records leaves a row in `<db>.recall-log.db`, the file the recall log uses, which
-this version therefore creates whether or not `CPERSONA_RECALL_LOG` is on. A row
+this version therefore creates whether or not recalls are recorded. A row
 says when, through which tool, for which agent, which records (by reference) and
 how many. It holds no text of a record and no name of an entity, a folder or a
 file. The newest 5,000 rows are kept, and no setting turns this off. A session that
@@ -262,6 +262,13 @@ be written, so a missing row does not prove that nothing changed. The read API's
 ([The history of recalls and writes](LOCAL_SERVICE_DESIGN.md#the-history-of-recalls-and-writes)).
 In its answer to a request that names no `kind`, `exists` now says whether there is a
 logged recall or recalls are being logged, not whether the file is there.
+
+**The store's owner can turn the recording of recalls on and off (after 2.7.0b1).**
+Where `CPERSONA_RECALL_LOG` is not set, the choice the owner made through the local
+service decides ([Recording recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)), and
+without one recalls are not recorded, as before. A server with the variable set keeps to
+it. A value that is neither true nor false is ignored with a warning, as if the variable
+were not set. 2.6 does not read the choice.
 
 ## New commands
 

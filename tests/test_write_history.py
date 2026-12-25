@@ -1236,6 +1236,11 @@ async def test_a_file_with_only_writes_is_one_2_6_can_read(db):
 # ---- Reading it --------------------------------------------------------------------------
 
 
+def _recording(recalls: bool) -> dict:
+    """What a page says is kept, with the server's setting on or off."""
+    return {"recalls": recalls, "writes": True, "decided_by": "server", "store_choice": None, "recalls_kept": 200}
+
+
 def _get(scope=None, **q):
     code, out = web.answer(database.DB_PATH, "/api/recalls", {k: str(v) for k, v in q.items()}, "store.db", scope)
     return out if code == 200 else (code, out)
@@ -1279,12 +1284,12 @@ async def test_a_page_mixes_the_two_by_time_with_what_each_says(db, monkeypatch)
             },
         ],
         "next": None,
-        "recording": {"recalls": True, "writes": True},
+        "recording": _recording(True),
         "dropped": 0,
     }
     assert [r["kind"] for r in _get(kind="write")["rows"]] == ["write"]
     monkeypatch.setattr(config, "RECALL_LOG", False)
-    assert _get(kind="write")["recording"] == {"recalls": False, "writes": True}
+    assert _get(kind="write")["recording"] == _recording(False)
 
 
 @pytest.mark.asyncio
@@ -1426,7 +1431,7 @@ async def test_a_request_that_is_not_well_formed_is_refused(db):
 
 @pytest.mark.asyncio
 async def test_without_a_file_a_page_is_empty_and_says_what_is_kept(db):
-    assert _get(kind="all") == {"rows": [], "next": None, "recording": {"recalls": False, "writes": True}, "dropped": 0}
+    assert _get(kind="all") == {"rows": [], "next": None, "recording": _recording(False), "dropped": 0}
 
 
 @pytest.mark.asyncio
@@ -1434,7 +1439,7 @@ async def test_a_file_whose_first_write_failed_is_read_as_no_file(db):
     # The file is made before SQLite writes the tables into it, which a full disk stops.
     Path(recall_log.log_path()).touch()
     assert _get() == _get(kind="recall") == {"exists": False, "rows": [], "total": 0}
-    empty = {"rows": [], "next": None, "recording": {"recalls": False, "writes": True}, "dropped": 0}
+    empty = {"rows": [], "next": None, "recording": _recording(False), "dropped": 0}
     assert _get(kind="all") == _get(kind="write") == empty
     assert web.answer(database.DB_PATH, "/api/recall", {"id": "1"}, "store.db", None)[0] == 404
     assert await recall_log.purge_agent(A) == 0

@@ -1154,7 +1154,7 @@ def profiles(conn: sqlite3.Connection, agent: str = "") -> dict:
 
 
 # The recall log (cpersona/recall_log.py): the trace of each recall and reconstruct a
-# server kept beside this store, when CPERSONA_RECALL_LOG is on. Read-only, from its
+# server kept beside this store, while its recalls are recorded. Read-only, from its
 # own file; a viewer of a shared server sees only the rows of the agents they read.
 # The same file keeps the store's writes, which recall_log.history answers.
 def recalls(

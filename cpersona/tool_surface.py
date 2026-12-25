@@ -15,7 +15,10 @@ installed beside them, call tools by name, and a client builds the tools its
 model may call from `tools/list`, so a name the list stopped showing is a call
 that never reaches the server. Which of the two a store is, is written beside it
 once and read from there afterwards -- a store that was new does not become an
-old one by filling up. The owner's choice is written in the same file.
+old one by filling up. The owner's choice is written in the same file, which
+holds each choice an owner makes for a store: whether its recalls are recorded
+(cpersona/recall_log.py) is kept beside this one, by the same functions
+(`owners_choice`, `keep_owners_choice`).
 
 A store on the full list for its age says so, on a recall, once a day: the owner
 can move to the default list, or say `full` and hear no more of it. The server
@@ -61,7 +64,8 @@ KIND = "tool_surface"
 NOTICE_EVERY = timedelta(days=1)
 
 # What is known of the store at each path:
-# {"store": NEW | EXISTING, "told_at": iso, "chosen": DEFAULT | FULL}.
+# {"store": NEW | EXISTING, "told_at": iso, "chosen": DEFAULT | FULL}, and under a key
+# of its own each other choice of the store's owner.
 _records: dict[str, dict] = {}
 
 # The file each record was last read from or written as (inode, size, mtime), so a
@@ -101,12 +105,13 @@ def chosen(asked: str | None = None) -> str:
     return asked if asked in config.TOOL_SURFACES else config.TOOL_SURFACE
 
 
-def record_path() -> str:
-    return config.DB_PATH + RECORD_SUFFIX
+def record_path(db_path: str | None = None) -> str:
+    """The record of the store at ``db_path``; None, here and below, is this server's store."""
+    return (config.DB_PATH if db_path is None else db_path) + RECORD_SUFFIX
 
 
-def _in_memory() -> bool:
-    return config.DB_PATH == ":memory:"
+def _in_memory(db_path: str | None = None) -> bool:
+    return (config.DB_PATH if db_path is None else db_path) == ":memory:"
 
 
 def _read(path: str) -> dict | None:
@@ -208,7 +213,7 @@ def _publish(path: str, record: dict, *, over: bool) -> bool:
     return written
 
 
-def _keep(changes: dict, base: dict | None = None) -> bool:
+def _keep(changes: dict, base: dict | None = None, db_path: str | None = None) -> bool:
     """Write ``changes`` over the record the file holds now; whether it was written.
 
     ``base`` stands for the record where neither the file nor this process has one.
@@ -221,8 +226,8 @@ def _keep(changes: dict, base: dict | None = None) -> bool:
     change to a record that is there, or the owner's choice, waits for the lock,
     because it could undo what another process wrote.
     """
-    path = record_path()
-    if _in_memory():
+    path = record_path(db_path)
+    if _in_memory(db_path):
         _records[path] = _changed(_records.get(path) or base, changes)
         return True
     with _locked(path) as held:
@@ -238,20 +243,23 @@ def _keep(changes: dict, base: dict | None = None) -> bool:
         return False
 
 
-def _record() -> dict | None:
+def _record(db_path: str | None = None) -> dict | None:
     """What is known of the store, read again when another process has written it since.
 
     A record that cannot be read leaves what was known: one that was read stands
     until a readable one replaces it.
     """
-    path = record_path()
-    if not _in_memory():
+    path = record_path(db_path)
+    if not _in_memory(db_path):
         seen = _signature(path)
         if seen != _read_as.get(path, _UNREAD):
-            _read_as[path] = seen
             found = _read(path) if seen is not None else None
             if found is not None:
                 _records[path] = found
+            # Last: the API's worker threads read this too, and another thread that found
+            # the file marked as read before its record is known would take a new store
+            # for one without a record, and write it down as an old one.
+            _read_as[path] = seen
     return _records.get(path)
 
 
@@ -261,7 +269,7 @@ def store_was_created() -> None:
         _keep({"store": NEW})
 
 
-def store_kind() -> str:
+def store_kind(db_path: str | None = None) -> str:
     """NEW or EXISTING, decided once per store.
 
     A store that holds something and has no record was there before anything
@@ -269,30 +277,69 @@ def store_kind() -> str:
     once. One that is not there yet, or is still empty, will be created by this
     version, and nothing is written for it here -- its creation says so.
     """
-    record = _record()
+    record = _record(db_path)
     if record is not None:
         return record["store"]
-    if _in_memory():
+    if _in_memory(db_path):
         return NEW
     try:
-        holds_something = os.path.getsize(config.DB_PATH) > 0
+        holds_something = os.path.getsize(config.DB_PATH if db_path is None else db_path) > 0
     except OSError:
         holds_something = False
     if not holds_something:
         return NEW
-    _keep({"store": EXISTING})
+    _keep({"store": EXISTING}, db_path=db_path)
     return EXISTING
 
 
-def store_choice() -> str:
-    """The list the store's owner chose for it; "" when they have not.
+def is_one_of(value: object, allowed: tuple) -> bool:
+    """Whether ``value`` is one of ``allowed``, and of its type: to Python 1 is True, but
+    a file or a request that says 1 has not said true."""
+    return any(type(value) is type(one) and value == one for one in allowed)
 
-    A value this version does not know is no choice, so the store's age decides
-    as it did before there was one.
+
+def owners_choice(key: str, allowed: tuple, db_path: str | None = None):
+    """What the store's owner chose under ``key`` of the record; None when they have not.
+
+    A value this version does not know is no choice, so what decides without one
+    decides. It costs a stat where nothing has changed (`_record`).
     """
-    record = _record()
-    own = record.get(CHOSEN) if record is not None else None
-    return own if own in (DEFAULT, FULL) else ""
+    record = _record(db_path)
+    own = record.get(key) if record is not None else None
+    return own if is_one_of(own, allowed) else None
+
+
+def keep_owners_choice(key: str, own, allowed: tuple, what: str, db_path: str | None = None) -> bool:
+    """Record ``own`` as the owner's choice under ``key``, or with None that they no
+    longer choose; whether it was written beside the store.
+
+    ``what`` names the choice in the server's log. The rest of the record, the owner's
+    other choices among it, stays as the file has it.
+    """
+    if own is not None and not is_one_of(own, allowed):
+        raise ValueError(f"not a choice of {what}: {own!r}")
+    base = {"store": store_kind(db_path)}
+    was = owners_choice(key, allowed, db_path)
+    path = record_path(db_path)
+    known = _records.get(path)
+    if _keep({key: own}, base=base, db_path=db_path):
+        # What the server does from here on follows from it, so it is in the log as the
+        # write route's requests are, to say when that changed and why.
+        logger.info("%s is now %s (it was %s)", what, *("none" if x is None else str(x).lower() for x in (own, was)))
+        return True
+    # Unwritten, it would hold in this process alone and be gone at its next
+    # start, so the owner is told it was not made, and it is not.
+    if known is None:
+        _records.pop(path, None)
+    else:
+        _records[path] = known
+    return False
+
+
+def store_choice() -> str:
+    """The list the store's owner chose for it; "" when they have not, and the store's
+    age decides."""
+    return owners_choice(CHOSEN, (DEFAULT, FULL)) or ""
 
 
 def choose(own: str | None) -> bool:
@@ -302,24 +349,7 @@ def choose(own: str | None) -> bool:
     It decides for the connections that come after it: one that has been shown a
     list keeps it (`shown_to`).
     """
-    if own is not None and own not in (DEFAULT, FULL):
-        raise ValueError(f"not a tool list: {own!r}")
-    base = {"store": store_kind()}
-    was = store_choice()
-    path = record_path()
-    known = _records.get(path)
-    if _keep({CHOSEN: own}, base=base):
-        # Every later connection's list follows from it, so it is in the log as the
-        # write route's requests are, to say when the list changed and why.
-        logger.info("tool surface: the store's own tool list is now %s (it was %s)", own or "none", was or "none")
-        return True
-    # Unwritten, it would hold in this process alone and be gone at its next
-    # start, so the owner is told it was not made, and it is not.
-    if known is None:
-        _records.pop(path, None)
-    else:
-        _records[path] = known
-    return False
+    return keep_owners_choice(CHOSEN, own, (DEFAULT, FULL), "tool surface: the store's own tool list")
 
 
 def _by_the_store() -> tuple[str, str]:
