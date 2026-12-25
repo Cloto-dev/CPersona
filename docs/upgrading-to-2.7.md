@@ -250,6 +250,19 @@ name the file. A 2.7.0a2 service started under a spelling that is not the file's
 is stopped by the first client of this version that spells the store the same
 way, and is then not started again beside the new service.
 
+**The server keeps a history of writes (after 2.7.0b1).** Each call that changes
+records leaves a row in `<db>.recall-log.db`, the file the recall log uses, which
+this version therefore creates whether or not `CPERSONA_RECALL_LOG` is on. A row
+says when, through which tool, for which agent, which records (by reference) and
+how many. It holds no text of a record and no name of an entity, a folder or a
+file. The newest 5,000 rows are kept, and no setting turns this off. A session that
+paused persistence leaves none. A row can also be missing because the file could not
+be written, so a missing row does not prove that nothing changed. The read API's
+`recalls` answers the history beside the recalls
+([The history of recalls and writes](LOCAL_SERVICE_DESIGN.md#the-history-of-recalls-and-writes)).
+In its answer to a request that names no `kind`, `exists` now says whether there is a
+logged recall or recalls are being logged, not whether the file is there.
+
 ## New commands
 
 | Command | What it does | From |
@@ -276,3 +289,8 @@ The database needs nothing: 2.7 does not change the schema. A 2.6 server refuses
 an access table with a `dashboard_sign_in` section, so take the section out first.
 2.6 does not read the sign-in's sessions beside the store
 (`<db>.dashboard-sessions.db`).
+
+2.6 reads and writes the recall log as before and leaves the history of writes in the
+same file (`<db>.recall-log.db`) alone: what it writes to the store is not added, and
+its `delete_agent_data` does not remove the agent's rows there. To remove that history,
+delete the file while no server of the store is running; the logged recalls go with it.

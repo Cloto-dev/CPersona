@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:52d9fef4f2db86daddb7bb00988ca59a8a912e52 -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:30611ea4aa5e29aaaf069e3fd9b67164a4dfb30a -->
 
 # ローカルサービス
 
@@ -266,7 +266,7 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
 | `episodes`, `episode` | エピソード一覧 (`q`、`limit`、`offset`)、1 つのエピソード (`id`) と言及している最新のエンティティ 500 件およびその総数、または残りのエンティティ (`id`、`part=entities`、`offset`) |
 | `entities`, `entity` | エンティティ一覧 (`q`、`limit`、`offset`)、1 つのエンティティ (`id`) と最新の言及 500 件・関係 500 件およびそれぞれの総数、またはどちらかの一覧の残り (`id`、`part=mentions` または `part=relations`、`offset`) |
 | `profiles` | プロフィール (`agent`) |
-| `recalls`, `recall` | 想起ログ (`q`、`limit`、`offset`)、ログにある 1 件の想起 (`id`) |
+| `recalls`, `recall` | 想起ログ (`q`、`agent`、`tool`、`limit`、`offset`)、`kind` を指定した時は[書き込みだけ、または想起と並べた書き込み](#the-history-of-recalls-and-writes) (`offset` の代わりに `before`)、ログにある 1 件の想起 (`id`) |
 | `graph` | フォルダの図 (`path`、`month`)、ある記憶の隣接 (`around`、`hops`)、その記憶のグループ (`cluster_of`)、またはあるエンティティを名指す記憶 (`entity`)。宣言された線は最大 2,000 本で、総数は `lines` に示す |
 | `map` | 記録先全体を `lens` (`tree`・`entities`・`clusters`) ごとに示す。`entities` の線は最大 2,000 本で、総数は `lines` に示す |
 | `health` | サーバーの点検。修復をしない `check_health` と同じ |
@@ -392,6 +392,65 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
 - **テキストの送り先は想起と同じ**: テキストは設定済みの埋め込みサービス (`api` モードでは
   外部プロバイダー) によって埋め込まれる。そのサービスに届いた検索は、想起と同じく、
   サーバーが把握するそのサービスの健全性を更新する。
+
+### 想起と書き込みの履歴 { #the-history-of-recalls-and-writes }
+
+2.7.0b1 より後のサーバーは、記録を変更した呼び出しごとに 1 行を、想起ログと同じファイル
+(`<db>.recall-log.db`、`cpersona/recall_log.py`) に残します。何が、いつ、どのツールで
+書き込まれたかを人が確認できるようにするためです。`CPERSONA_RECALL_LOG` が有効かどうかに
+かかわらず残し、無効にする設定はありません。
+
+- **行が持つもの**: 日時、ツール、呼び出しの経路 (`via`)、呼び出し元が名指した
+  エージェント (`actor`)、ACL がある時はその `client_id`。記録が変更されたエージェント、
+  統合の相手のエージェント、プロジェクト、チャネル。変更された記録のうち最初の 100 件の
+  参照と、変更された件数 (`n`)。および `detail` で、編集前後の長さなど、決められた項目の
+  フラグと件数だけを持つ。記録の本文、エンティティ・フォルダ・ファイルの名前、および
+  それらのハッシュは持たない。
+- **行を残す呼び出し**: `store`、`update_memory`、`delete_memory`、`lock_memory`、
+  `unlock_memory`、`archive_episode`、`delete_episode`、`update_profile`、
+  `declare_associations`、`organize_folders`、`import_memories`、`merge_memories`、
+  `delete_agent_data`、`export_memories`、および `fix` を伴う `check_health` と
+  `deep_check`。`via` は、名前で呼ばれたツールでは `mcp`、`read_ops`・`write_ops`・
+  `destructive_ops` を通した呼び出しでは `gateway`、[書き込みルート](#the-write-route)と
+  [修復ルート](#the-repair-route)では `batch`、`python -m cpersona.checkup` では `checkup`
+  になる。複数の操作を含む書き込みルートの要求は、ツールが `batch` の 1 行を残す。
+  複数のエージェントの記録を変更した呼び出しは、エージェントごとに 1 行を残す。
+  どのエージェントの記録を変更したかを示さない修復は、呼び出しが名指した
+  エージェントの行に数え、名指しが無い時は `*` の行に数える。
+- **行を残さないもの**: 永続化を一時停止したセッションの呼び出し、dry run、拒否された
+  呼び出し、すでにある記録の `store`、変更できる記録が見つからなかった編集や削除、
+  何も修復しなかった点検。想起を調整するツール (`calibrate_threshold`、`set_recall_precision`)。同じ記録先を
+  使う 2.6 のサーバー、およびデータベースファイルに直接書き込むプログラムや、パッケージの
+  関数を呼ぶプログラム。
+- **残す期間**: 想起ログの件数とは関係なく、最新の 5,000 行。`delete_agent_data` は
+  そのエージェントの行と、ほかの行にあるその名前を消し、いつ何件の記録を削除したかを
+  示す 1 行を残す。移動元を空にする統合も、移動元の行を消す。
+- **行が無いことは何の証明にもならない**: 行を残せなかった時 (ファイルがロックされていた、
+  壊れていた、ディスクの空きが無かった) も、書き込みは成功として応答する。応答の `dropped` は、
+  応答しているプロセスが起動してから失った行の数を示す。
+
+`GET /api/v1/recalls` がこれに答えます。
+
+- **要求**: `kind` は `recall` (既定)、`write`、`all` のいずれか。`agent` は 1 つの
+  エージェントの正確な ID で、統合ではどちら側でも一致する。`tool` は 1 つのツール、または
+  コンマで区切った複数のツール。`q` に参照 (`mem:12`) を指定すると、トレースがその記録を
+  名指す想起と、その記録を変更した書き込みを返す。それ以外の文字列を指定すると、クエリに
+  その文字列を含む想起を返し、書き込みは一致しない。`limit` は 1 〜 200 (既定は 50)。
+  `before` は前のページの `next`。
+- **応答** (`kind=write`、`kind=all`、または `before` を指定した時): `rows` は新しい順で、
+  各行が `kind` を持つ。`next` は次のページを指し、無ければ null。`recording` は `recalls` と
+  `writes` のそれぞれを残しているかを示す。`dropped` も含む。書き込みの行の `records` は、
+  最初の 3 件の記録の現在の冒頭、または記録がもう無いことを示す。100 件を超える記録を
+  変更した書き込みは、最初の 100 件の参照でだけ見つかる。
+- **`kind` を指定しない時**、または `before` 無しの `kind=recall` では、ダッシュボードが読む
+  形で想起ログだけを返す。`exists` は記録された想起があるか、または想起を記録する設定で
+  あるかを示し、ほかに `rows` と `total` を持つ。
+- **呼び出し元に見えるもの**: 呼び出し元が読めるエージェントの行。統合の行は両方を
+  読める時だけ見える。`*` の行と行の `client_id` は、すべてのエージェントを読める
+  呼び出し元にだけ返す。
+
+`tests/test_write_history.py` は、各ツールが何を残すか、本文がファイルに届かないこと、
+ファイルに書き込めなくても応答が変わらないことを固定しています。
 
 ## ダッシュボード { #the-dashboard }
 

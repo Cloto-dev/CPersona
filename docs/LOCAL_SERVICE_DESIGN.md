@@ -274,7 +274,7 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
 | `episodes`, `episode` | the episodes (`q`, `limit`, `offset`), one episode (`id`) with the newest 500 entities it mentions and how many there are, or the rest of them (`id`, `part=entities`, `offset`) |
 | `entities`, `entity` | the entities (`q`, `limit`, `offset`), one entity (`id`) with its newest 500 mentions and 500 relations and how many there are of each, or the rest of one list (`id`, `part=mentions` or `part=relations`, `offset`) |
 | `profiles` | the profiles (`agent`) |
-| `recalls`, `recall` | the recall log (`q`, `limit`, `offset`), one logged recall (`id`) |
+| `recalls`, `recall` | the recall log (`q`, `agent`, `tool`, `limit`, `offset`), or with `kind` [the writes, alone or beside the recalls](#the-history-of-recalls-and-writes) (`before` in place of `offset`), one logged recall (`id`) |
 | `graph` | a folder's picture (`path`, `month`), or the neighbours of a memory (`around`, `hops`), its group (`cluster_of`), or the memories naming an entity (`entity`); at most 2,000 declared lines, with how many there are in `lines` |
 | `map` | the whole store by `lens`: `tree`, `entities` (at most 2,000 lines, with how many there are in `lines`) or `clusters` |
 | `health` | the server's check, the same as `check_health` without repairs |
@@ -402,6 +402,66 @@ dashboard's own search does, so a client never shows another order as recall's.
 - **The text goes where a recall's goes**: it is embedded by the configured
   embedding service, an outside provider in `api` mode, and a search that reaches
   that service updates what the server knows of its health, as a recall does.
+
+### The history of recalls and writes
+
+After 2.7.0b1 a server keeps a row for each call that changed records, in the file the
+recall log uses (`<db>.recall-log.db`, `cpersona/recall_log.py`), so that a person can
+see what was written, when and by which tool. It is kept whether or not
+`CPERSONA_RECALL_LOG` is on, and no setting turns it off.
+
+- **What a row holds**: the time, the tool, the way in (`via`), the agent the caller
+  named (`actor`) and, with an ACL, its `client_id`; the agent whose records changed,
+  the other agent of a merge, the project and the channel; references to the first 100
+  records changed and how many things changed (`n`); and `detail`, a closed list of
+  flags and counts such as the length before and after an edit. It holds no text of a
+  record, no name of an entity, a folder or a file, and no hash of any of them.
+- **Which calls leave one**: `store`, `update_memory`, `delete_memory`,
+  `lock_memory`, `unlock_memory`, `archive_episode`, `delete_episode`,
+  `update_profile`, `declare_associations`, `organize_folders`, `import_memories`,
+  `merge_memories`, `delete_agent_data`, `export_memories`, and `check_health` and
+  `deep_check` with `fix`. `via` is `mcp` for a tool called by its name, `gateway`
+  for one called through `read_ops`, `write_ops` or `destructive_ops`, `batch` for the
+  [write route](#the-write-route) and the [repair route](#the-repair-route), and
+  `checkup` for `python -m cpersona.checkup`. One request of the write route with
+  several operations leaves one row, whose tool is `batch`. A call that changed
+  records of several agents leaves one for each; a repair that does not say whose
+  records it changed counts under the agent the call named, or `*` without one.
+- **What leaves none**: a call from a session that paused persistence, a dry run, a
+  refused call, a `store` of a record already there, an edit or a deletion that found
+  no record it may change, a check that repaired nothing; the tools that tune recall
+  (`calibrate_threshold`, `set_recall_precision`); a 2.6 server on the same store, and
+  a program that writes the database file itself or calls the package's functions.
+- **How long it is kept**: the newest 5,000 rows, whatever the size of the recall log.
+  `delete_agent_data` removes the agent's rows and its name from the others, and leaves
+  one row that says when and how many records were deleted; a merge that empties its
+  source removes the source's rows too.
+- **A missing row proves nothing**: a write is answered as made even when its row could
+  not be kept (the file was locked or damaged, the disk was full). `dropped` in the
+  answer counts the rows the answering process lost since it started.
+
+`GET /api/v1/recalls` answers it:
+
+- **The request**: `kind`, `recall` (the default), `write` or `all`; `agent`, one
+  agent's exact id, on either side of a merge; `tool`, one tool or several separated by
+  commas; `q`, a reference (`mem:12`) for the recalls whose trace names that record and
+  the writes that changed it, or any other text for the recalls whose query contains
+  it, which matches no write; `limit`, 1 to 200 (default 50); `before`, the `next` of
+  an earlier page.
+- **The answer** with `kind=write`, `kind=all` or `before`: `rows`, newest first and
+  each with its `kind`; `next`, for the page after this one, or null; `recording`,
+  whether `recalls` and `writes` are being kept; `dropped`. A write row carries
+  `records`, the start of its first three records as they are now, or that they are
+  gone. A write that names more than 100 records is found by its first 100.
+- **Without `kind`**, or with `kind=recall` and no `before`, the answer is the recall
+  log alone, as the dashboard reads it: `exists`, whether there is a logged recall or
+  recalls are being logged, `rows` and `total`.
+- **What a caller sees**: the rows of the agents it reads, and a merge only when it
+  reads both. Rows under `*` and the `client_id` of a row go only to a caller who reads
+  every agent.
+
+`tests/test_write_history.py` pins what each tool leaves, that no text reaches the
+file, and that a file that cannot be written changes no answer.
 
 ## The dashboard
 
