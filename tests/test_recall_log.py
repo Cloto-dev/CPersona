@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -577,6 +578,48 @@ def test_no_copy_of_a_trimmed_question_stays_where_its_row_was_moved_from(in_use
         assert recall_log.write(**row) is True
         read = {int(q) for q in re.findall(rb"<q(\d\d)>", Path(recall_log.log_path()).read_bytes())}
         assert read == set(range(max(0, n - 9), n + 1))
+
+
+@pytest.mark.asyncio
+async def test_a_recall_is_answered_before_a_full_log_is_written_anew(in_use, monkeypatch, caplog):
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 2)
+    _ask("first")
+    _ask("second")
+    begun, go_on = threading.Event(), threading.Event()
+    write_anew = recall_log._write_anew
+
+    def held(conn, until):
+        begun.set()
+        assert go_on.wait(20)
+        write_anew(conn, until)
+
+    monkeypatch.setattr(recall_log, "_write_anew", held)
+    try:
+        # Answered while the rewrite is held: it would not return if it waited for that.
+        await asyncio.wait_for(recall_log.keep_recall(**_asked("third")), 10)
+        assert await asyncio.to_thread(begun.wait, 10)
+        assert _questions() == ["second", "third"]
+    finally:
+        go_on.set()
+    await recall_log._off_loop(lambda: None, recall_log._writer)  # the rewrite has ended
+    assert _on_disk("first", "second", "third") == {"second", "third"}
+    assert caplog.records == []
+
+
+def test_a_process_that_is_ending_writes_the_file_anew_itself(in_use, monkeypatch, caplog):
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 1)
+    ended = ThreadPoolExecutor(max_workers=1)
+    ended.shutdown()
+    monkeypatch.setattr(recall_log, "_writer", ended)
+    done = []
+    write_anew = recall_log._write_anew
+    monkeypatch.setattr(recall_log, "_write_anew", lambda conn, until: (done.append(1), write_anew(conn, until)))
+    assert recall_log.write(**_asked("first"), after=recall_log._soon) is True
+    assert done == []  # nothing was trimmed
+    assert recall_log.write(**_asked("second"), after=recall_log._soon) is True
+    assert done == [1]
+    assert _on_disk("first", "second") == {"second"}
+    assert caplog.records == []
 
 
 @pytest.mark.asyncio

@@ -33,8 +33,9 @@ readable in the file or in the write-ahead log beside it (bug-1086). SQLite leav
 both by itself. ``secure_delete`` overwrites the row that is deleted, but not the copies
 that SQLite can leave of a row when it moves it to another page, so a deletion of recalls
 also writes the whole file anew (``_write_anew``), and the write-ahead log is emptied after
-each write. A trim does this too, so once the log is full every recall that is recorded
-pays for it, and more the more recalls are kept. What can still remain, and until when:
+each write. A trim does this too, so once the log is full every recall that is recorded has
+the file written anew, which takes longer the more recalls are kept. A server does that part
+after the recall was answered (``_soon``). What can still remain, and until when:
 
 - A process that is reading the file, or writing to it, keeps the write-ahead log from
   being emptied. The question is then in the log, and can be in the file, until the next
@@ -308,6 +309,26 @@ def _write_anew(conn: sqlite3.Connection, until: float) -> None:
         logger.warning("history file not written anew after a deletion: %s", type(exc).__name__)
 
 
+def _trimmed(path: str) -> None:
+    """Write the file at ``path`` anew after a trim that has committed."""
+    try:
+        until = time.monotonic() + LOCK_WAIT_SECONDS
+        with _to_write(path, until) as conn:
+            _write_anew(conn, until)
+    except Exception as exc:  # noqa: BLE001 — the row is written, and the next trim does this again
+        logger.warning("history file not written anew after a deletion: %s", type(exc).__name__)
+
+
+def _soon(job: Callable[[], object]) -> None:
+    """Run ``job`` on the thread of the rows, after those that wait there and before any later
+    one, so that no recall is answered later for it. A process that is ending takes no more
+    jobs; it is run here then, as the text it is about would stay."""
+    try:
+        _writer.submit(job)
+    except RuntimeError:
+        job()
+
+
 def _retire_ids(conn: sqlite3.Connection) -> None:
     """Have no later recall given the id of one that is about to be deleted. A reader opens
     a recall by its id, from a list it may have read before the deletion, and would be shown
@@ -344,8 +365,11 @@ def write(
     ms: float,
     trace: dict,
     until: float | None = None,
+    after: Callable[[Callable[[], object]], None] | None = None,
 ) -> bool:
     """Append one row and trim to the configured size. Returns whether it was written.
+
+    A trim has the file written anew: at once, or by ``after``, which is given that job.
 
     It may wait for the file's lock, so a server calls ``keep_recall`` instead."""
     path = log_path()
@@ -355,7 +379,7 @@ def write(
     try:
         body = zlib.compress(json.dumps(trace, ensure_ascii=False, default=str).encode("utf-8"), 6)
         with _to_write(path, until) as conn:
-            with conn:  # the row and the trim are kept before the file is written anew
+            with conn:  # the row and the trim are kept whatever becomes of the rest
                 conn.execute(
                     "INSERT INTO recall_log (at, tool, agent_id, project_id, channel, deep, query, args, returned, ms, trace)"
                     " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -378,8 +402,10 @@ def write(
                     "DELETE FROM recall_log WHERE id <= (SELECT id FROM recall_log ORDER BY id DESC LIMIT 1 OFFSET ?)",
                     (_recalls_to_keep(),),
                 ).rowcount
-            if trimmed:
+            if trimmed and after is None:
                 _write_anew(conn, until)
+        if trimmed and after is not None:
+            after(functools.partial(_trimmed, path))
         return True
     except Exception as exc:  # noqa: BLE001 — the recall was answered; the log must not fail it
         logger.warning("recall log not written: %s", type(exc).__name__)
@@ -390,7 +416,8 @@ async def keep_recall(**row) -> None:
     """``write`` off the event loop (bug-876), for a recall that has been answered and
     fails for nothing that happens here."""
     try:
-        await _off_loop(functools.partial(write, **row, until=time.monotonic() + LOCK_WAIT_SECONDS), _writer)
+        until = time.monotonic() + LOCK_WAIT_SECONDS
+        await _off_loop(functools.partial(write, **row, until=until, after=_soon), _writer)
     except Exception as exc:  # noqa: BLE001 — as in write
         logger.warning("recall log not written: %s", type(exc).__name__)
 

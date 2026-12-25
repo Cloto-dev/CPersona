@@ -504,8 +504,8 @@ entry: clients whose variable differs cannot share one service.
   `delete_agent_data` removes an agent's rows, and when the oldest rows are trimmed, the
   deleted text is overwritten, the file is written anew from the rows that remain, and the
   write-ahead log beside it (`<db>.recall-log.db-wal`) is emptied. Once the log is full
-  every recorded recall trims a row, so each one writes the file anew, which takes longer
-  the more recalls are kept. While another process reads or writes the file the
+  every recorded recall trims a row, so the file is written anew after each one was
+  answered, which takes longer the more recalls are kept. While another process reads or writes the file the
   write-ahead log cannot be emptied, and the text can stay readable until the next row is
   written with the file free. When another process keeps writing for longer than the
   deletion waits, or the disk is full, the file is not written anew, and a copy of the
