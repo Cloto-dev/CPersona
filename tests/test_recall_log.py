@@ -564,7 +564,7 @@ async def test_a_deleted_question_cannot_be_read_in_the_files(held_open, monkeyp
     assert caplog.records == []
 
 
-@pytest.mark.parametrize("seed", [14, 23])
+@pytest.mark.parametrize("seed", [24, 73, 104])
 def test_no_copy_of_a_trimmed_question_stays_where_its_row_was_moved_from(in_use, monkeypatch, seed):
     # Short questions beside traces of many sizes: SQLite moves such rows between pages as
     # the oldest go, and some versions of it (3.53.1, not 3.55.0) leave a copy behind that
