@@ -20827,6 +20827,16 @@ MUTATIONS += [
         expect="test_embedding_service.py::test_what_the_server_does_as_it_starts",
     ),
     Mutation(
+        id="M2433",
+        tests=("tests/test_embedding_service.py",),
+        target="embedding service — the local service's model is named as the user agreed to it",
+        file="cpersona/embedding_service.py",
+        find="return embedding_model.MODEL if isinstance(client, LocalClient) else generation.trace_model() or None",
+        replace="return generation.trace_model() or None",
+        breaks="a client shows the name another server gave, or none, for the model in use",
+        expect="test_embedding_service.py::test_the_model_of_the_local_service_is_the_one_the_user_agreed_to",
+    ),
+    Mutation(
         id="M2360",
         tests=("tests/test_managed_install.py",),
         target='managed install — the file is looked for in the environment that runs',

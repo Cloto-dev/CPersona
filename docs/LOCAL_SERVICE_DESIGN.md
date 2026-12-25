@@ -305,7 +305,9 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   as `none`, or a server's URL without a mode) and `unknown` (a configured server not
   asked yet). `reason` says why for
   `failed`, `not_set_up` and a URL without a mode, with the home directory written `~`
-  where the local embedding service is what failed. `backfill` is
+  where the local embedding service is what failed. `model` names the model in use, and
+  is null while there is none or its name is not known, as with a configured server not
+  asked yet. `backfill` is
   the fill of missing vectors (its `state`, `done`, `total`, `remaining`, `failed` and
   `last_error`), and `repair_busy` whether a repair is running in the answering
   process: `check_health` with `fix`, over MCP or the [repair route](#the-repair-route).

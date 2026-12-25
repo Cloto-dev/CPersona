@@ -945,6 +945,33 @@ def test_the_state_of_a_configured_server_is_what_its_last_answer_was(monkeypatc
     assert embedding_service.state() == {"mode": "http", **state}
 
 
+@pytest.mark.parametrize(
+    "mode, configured, reported, name",
+    [
+        # Over HTTP the default name never reaches the server, so it is not told.
+        ("http", False, None, None),
+        ("http", True, None, "a-model"),
+        ("http", True, "the-servers-own", "the-servers-own"),
+        ("api", False, None, "a-model"),
+    ],
+)
+def test_the_model_of_a_configured_server_is_named_where_it_is_known(monkeypatch, mode, configured, reported, name):
+    monkeypatch.setattr(config, "EMBEDDING_MODE", mode)
+    monkeypatch.setattr(config, "EMBEDDING_MODEL", "a-model")
+    monkeypatch.setattr(config, "EMBEDDING_MODEL_CONFIGURED", configured)
+    monkeypatch.setattr(generation, "_reported_model", reported)
+    monkeypatch.setattr(vector, "_embedding_client", _Answered(None))
+    assert embedding_service.model() == name
+    monkeypatch.setattr(vector, "_embedding_client", None)
+    assert embedding_service.model() is None, "nothing embeds"
+
+
+def test_the_model_of_the_local_service_is_the_one_the_user_agreed_to(home, client, monkeypatch):
+    # Whatever is configured or was reported for another server.
+    monkeypatch.setattr(generation, "_reported_model", "another")
+    assert embedding_service.model() == "bge-m3-int8"
+
+
 @pytest.mark.asyncio
 async def test_a_service_that_answers_with_an_error_is_not_in_use(home, client):
     await _in_use(client)

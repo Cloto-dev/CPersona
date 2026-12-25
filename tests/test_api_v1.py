@@ -174,7 +174,7 @@ async def test_every_route_answers_what_the_dashboard_answers(db, where):
         answer = response.json()
         if route == "state":
             # The one thing only the running server knows (test_embedding_service.py).
-            assert set(answer.pop("vectors")) == {"mode", "state", "reason", "repair_busy", "backfill"}
+            assert set(answer.pop("vectors")) == {"mode", "state", "reason", "model", "repair_busy", "backfill"}
         assert answer == json.loads(json.dumps(expected)), (route, q)
         assert response.headers["cache-control"] == "no-store"
         routes_seen.add(route)
