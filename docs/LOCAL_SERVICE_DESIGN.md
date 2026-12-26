@@ -637,9 +637,14 @@ which would otherwise make one tool call for each. The first is
 - **An `add` can say who wrote the text** (`source`), in the form `store` takes at
   its top level: a program that writes what a person typed names the person.
   Without it `store` records the request's agent, and with `{}` that the producer
-  is unknown.
-- **`lock`, `unlock` and `source` came after 2.7.0b2.** An earlier server does not
-  know them and answers `400`, having run nothing.
+  is unknown. A text the same project and channel already hold under another source
+  id is `rejected`, and `existing_id` names the row that holds it.
+- **An `add` can lock what it stores** (`"lock": true`), as `store` can, without a
+  second request. The lock follows the write, and `locked` in the answer says
+  whether it was made: a record can be `stored` with `locked` `false`. In a dry run
+  it is always `false`, since nothing is locked.
+- **`lock`, `unlock` and an `add`'s `source` and `lock` came after 2.7.0b2.** An
+  earlier server does not know them and answers `400`, having run nothing.
 - **A request that is not well formed runs nothing** (`400`): every operation is
   read and checked against its tool's argument schema before the first one runs.
   A key the request or an operation does not take is refused, not ignored. One
