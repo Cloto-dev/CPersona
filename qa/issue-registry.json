@@ -16427,6 +16427,22 @@
       "note": "Measured on macOS 27.0.1 from the unified log and the coalition ids of the running processes. The next request starts the service again, so no record is lost, but a request that was running fails, and what the service held in memory is gone: a client's no-persist pause ends without the person asking for it. Linux and Windows are not affected.",
       "fix_note": "service.launch() hands the process to launchd through a launcher (cpersona/launchd.py) and starts it directly where launchd cannot, or where the service may need a permission the person gave to the app; such a service still ends with the app. Reverting the fix fails tests/test_service_launchd.py::test_launchd_gives_the_service_a_coalition_of_its_own on macOS and tests/test_service_launchd.py::test_launchd_is_given_a_job_that_lasts_as_long_as_the_process everywhere.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1085",
+      "summary": "(LOW) Each page of the dashboard's memory list, its search and its episode list sorted whole rows, so the text of every record in the store went through the sort to keep one page of it. On a store of 12,569 memories a page took 45 to 90 ms, and the network view of the desktop app, which reads up to 25 pages, showed nothing for over two seconds, and longer beside other work.",
+      "severity": "LOW",
+      "discovered": "2026-12-24T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/dashboard/store.py",
+      "pattern": "AS chosen FROM",
+      "expected": "present",
+      "status": "fixed",
+      "category": "performance",
+      "fix_sketch": "Choose the ids of the page first, then read only their rows, as the overview does.",
+      "note": "Seen on a copy of a real store: the answers of 17 requests (pages, folders, months, searches, episodes) are the same before and after, and the pages the network view reads take 13 ms each.",
+      "fix_note": "store._page chooses the ids and is used by memories, search and episodes. tests/test_270b2_list_pages.py reads the tables through a view that counts the texts it hands out, and requires a page to read only its own.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }
