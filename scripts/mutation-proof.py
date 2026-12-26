@@ -14032,7 +14032,7 @@ MUTATIONS += [
         file='cpersona/batch.py',
         find='        if given - takes:\n',
         replace='        if False:\n',
-        breaks='an operation carries arguments of its tool the route does not offer (a lock, another bucket)',
+        breaks='an operation carries arguments of its tool the route does not offer (an association, another bucket)',
         expect='test_api_v1_batch.py::test_a_malformed_request_runs_none_of_its_operations',
     ),
     Mutation(
@@ -23885,7 +23885,8 @@ MUTATIONS += [
     ),
 ]
 
-# The locks and the source of the write route (cpersona/batch.py).
+# The locks and the source of the write route (cpersona/batch.py), and the row store names
+# when it refuses a text another source holds.
 MUTATIONS += [
     Mutation(
         id="M2709",
@@ -23956,6 +23957,46 @@ MUTATIONS += [
         replace='"delete"})',
         breaks="a request that locked records leaves a row that says nothing was done",
         expect="test_write_history.py::test_a_request_counts_its_locks_and_its_unlocks",
+    ),
+    Mutation(
+        id="M2716",
+        tests=("tests/test_api_v1_batch.py",),
+        target="write route: an add takes a lock",
+        file="cpersona/batch.py",
+        find='"metadata", "lock"}',
+        replace='"metadata"}',
+        breaks="a record to be kept needs a second request, and stays open when that one fails",
+        expect="test_api_v1_batch.py::test_an_add_can_be_locked_in_the_same_operation",
+    ),
+    Mutation(
+        id="M2717",
+        tests=("tests/test_store_flat_form.py",),
+        target="store: a text another source holds is refused by the row that holds it",
+        file="cpersona/memory_handlers.py",
+        find='            return _held_for_another_source(row_id)\n',
+        replace='            return _store_rejected(_OTHER_SOURCE_IN_BUCKET)\n',
+        breaks="a caller told that its text is stored already cannot open the record that holds it",
+        expect="test_store_flat_form.py::test_a_text_another_source_holds_is_refused_by_the_row_that_holds_it",
+    ),
+    Mutation(
+        id="M2718",
+        tests=("tests/test_2618a2_u06.py",),
+        target="store: the loser of a race is refused by the row that won",
+        file="cpersona/memory_handlers.py",
+        find='        return _held_for_another_source(row[0][0])\n',
+        replace='        return _store_rejected(_OTHER_SOURCE_IN_BUCKET)\n',
+        breaks="the same refusal names the record or not by when the other writer committed",
+        expect="test_2618a2_u06.py::test_bug_825_race_loser_under_another_source_is_rejected",
+    ),
+    Mutation(
+        id="M2719",
+        tests=("tests/test_store_flat_form.py",),
+        target="store: the row of another source is not the one a store resolved to",
+        file="cpersona/memory_handlers.py",
+        find='"existing_id": row_id}',
+        replace='"existing_id": row_id, "id": row_id}',
+        breaks="a lock sent with a refused store protects another producer's record",
+        expect="test_store_flat_form.py::test_a_text_another_source_holds_is_refused_by_the_row_that_holds_it",
     ),
 ]
 
