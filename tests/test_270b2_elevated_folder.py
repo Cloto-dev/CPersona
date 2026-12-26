@@ -93,7 +93,7 @@ def test_bug_1089_the_command_gives_a_folder_back(tmp_path):
 
 
 def _refusal(monkeypatch, tmp_path, error: OSError) -> str:
-    def refuses(key):
+    def refuses(key, patient=True):
         raise error
 
     monkeypatch.setattr(service, "_locked", refuses)
