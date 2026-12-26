@@ -75,6 +75,18 @@ async def test_the_pages_make_up_the_whole_list_in_order(lists, name):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["memories", "search", "episodes"])
+async def test_a_page_asked_for_one_row_or_none_holds_the_first_row(lists, name):
+    """A page is never empty where the list is not, and SQLite takes a limit below 0
+    for no limit at all."""
+    which, _ = lists
+    first = which[name](limit=ROWS)["rows"][:1]
+    assert len(first) == 1
+    for limit in (1, 0, -1):
+        assert which[name](limit=limit)["rows"] == first, limit
+
+
+@pytest.mark.asyncio
 async def test_a_search_reads_only_its_own_texts_and_keeps_its_order(lists):
     which, read = lists
     found = [i for i in range(ROWS) if i % 4]
