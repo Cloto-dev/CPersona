@@ -24286,6 +24286,16 @@ MUTATIONS += [
         breaks='the text does not say that the memory is another one than those listed below',
         expect="test_a_relay_to_a_registered_server_is_told_with_its_id_in_every_app",
     ),
+    Mutation(
+        id="M2748",
+        tests=("tests/test_doctor.py",),
+        target="cpersona doctor: the server started with the word stdio",
+        file="cpersona/ai_apps.py",
+        find='    if not args or args == ["stdio"]:\n',
+        replace="    if not args:\n",
+        breaks="the entry CPersona+ writes for Cursor is told as one that is not understood",
+        expect="test_an_entry_is_recognised_by_what_its_command_runs",
+    ),
 ]
 
 

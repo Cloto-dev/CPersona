@@ -397,9 +397,9 @@ def _through(options: list[tuple[str, str]], words: list[str], started_by: str, 
 
 
 def _given(args: list[str]) -> Run:
-    """What the ``cpersona`` command is with ``args``: the server without any, and with
-    ``proxy --remote ID`` the relay to a server registered in CPersona+."""
-    if not args:
+    """What the ``cpersona`` command is with ``args``: the server without any or with
+    ``stdio``, and with ``proxy --remote ID`` the relay to a server registered in CPersona+."""
+    if not args or args == ["stdio"]:
         return Run(SERVER)
     from cpersona import remotes
 

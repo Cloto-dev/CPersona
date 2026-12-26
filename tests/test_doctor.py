@@ -213,6 +213,11 @@ def words(line, **more):
         ({"command": "cmd", "args": ["/c", "C:\\Program Files\\x\\cpersona.exe"]}, "local", "command", None),
         (words(PLUS), "local", "cpersona_plus", None),
         (words(f"{PLUS} proxy --remote r_7f3a9c2e"), "relay", "cpersona_plus", None),
+        # How CPersona+ connects Cursor, which cuts a command without arguments at a space.
+        (words(f"{PLUS} stdio"), "local", "cpersona_plus", None),
+        (words("cpersona stdio"), "local", "command", None),
+        (words("uvx cpersona@2.7.0b2 stdio"), "local", "uvx", "2.7.0b2"),
+        (words("python3 -m cpersona stdio"), "local", "python", None),
         ({"command": "C:\\Users\\me\\AppData\\Roaming\\dev.cloto.cpersona-plus\\bin\\cpersona.exe"}, "local", "cpersona_plus", None),
         # Named otherwise than its folder's end: another program's own copy.
         (words("/home/me/not-dev.cloto.cpersona-plus/bin/cpersona"), "local", "command", None),
@@ -1704,6 +1709,7 @@ def test_that_relay_is_recognised_however_it_is_started(box, registered, line, s
         f"cpersona proxy --local {REMOTE}",
         f"cpersona --remote {REMOTE}",
         f"cpersona stdio --remote {REMOTE}",
+        "cpersona stdio more",
         f"uvx cpersona proxy {REMOTE}",
         "python -m cpersona proxy --remote x",
         f"python -m cpersona.server proxy --remote {REMOTE}",
