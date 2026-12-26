@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from cpersona import database, generation, server, tasks, vector
+from cpersona import config, database, generation, server, tasks, vector
 
 
 async def _contend_on_the_write_lock() -> None:
@@ -330,7 +330,7 @@ async def _drive_main_with_a_queue_that_fails_to_stop(monkeypatch, client):
     monkeypatch.setattr(server, "install_mgp_validation_filter", lambda: None)
     monkeypatch.setattr(tasks.MemoryTaskQueue, "stop", failing_stop)
 
-    async def no_identity_probe(_client):
+    async def no_identity_probe(_client=None):
         pass
 
     # main() builds its embedding client through this; hand it one to close.
@@ -340,6 +340,8 @@ async def _drive_main_with_a_queue_that_fails_to_stop(monkeypatch, client):
     # main() sets both; monkeypatch puts back what was there before the test.
     monkeypatch.setattr(tasks, "_task_queue", tasks._task_queue)
     monkeypatch.setattr(vector, "_embedding_client", vector._embedding_client)
+    # So does the startup calibration, when it gets that far before main() abandons it.
+    monkeypatch.setattr(config, "VECTOR_MIN_SIMILARITY", config.VECTOR_MIN_SIMILARITY)
     return closed
 
 

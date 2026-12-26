@@ -113,6 +113,11 @@ would add seconds to a call that returns in milliseconds today.
 - `store` and `archive_episode` answer as they do now. When the record runs
   past the window, the response adds `nodes: {"status": "queued"}`. A record
   that fits adds nothing.
+- While the user keeps the local embedding service stopped
+  (`cpersona embedding hold`) nothing can say which records run past the window,
+  so a build is queued for each record, and the response says so. These builds
+  wait in the queue, also through a restart, until the service is started again;
+  a build then does nothing for a record that fits.
 - Until its nodes exist, a record is quoted from its start. Pending nodes never
   make a read fail or wait.
 - With the task queue disabled, nodes are not built at write time. A health

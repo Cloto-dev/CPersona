@@ -18,6 +18,7 @@ All in a directory only this user can enter (``fileperms.makedirs_private``):
                   (:func:`start_lock`), so two clients do not start two services.
 ``<name>.alive``  held by the service for as long as it runs
                   (:func:`hold_liveness`).
+``<name>.hold``   there while the user keeps the service stopped (:func:`is_held`).
 
 Whether a service is running is asked of ``<name>.alive``, never of the record:
 the system drops the lock when the process ends, however it ends, while a
@@ -158,6 +159,18 @@ def hold_liveness(path: str) -> int | None:
         return fd
     os.close(fd)
     return None
+
+
+def is_held(path: str) -> bool:
+    """Whether the user keeps the service whose hold is at ``path`` stopped.
+
+    Asked of the file's presence alone: an empty, damaged or widened file still keeps
+    the service stopped, so a doubt about it never starts one the user stopped. What
+    stops a service writes the hold first and looks at the liveness lock after, and a
+    service looks for the hold only once it holds that lock: so one that is starting
+    either sees the hold and exits, or is found holding the lock and asked to stop.
+    """
+    return os.path.lexists(path)
 
 
 def liveness_held(path: str) -> bool:

@@ -91,6 +91,47 @@ def test_a_look_begins_only_once_the_wait_has_passed(tmp_path, monkeypatch):
     assert looks == [True], "a second look began while the first was under way"
 
 
+def test_a_service_another_client_started_is_used_without_the_wait(tmp_path, monkeypatch):
+    now, started, taken = [1000.0], [], []
+    monkeypatch.setattr(resident_client, "time", _Clock(now))
+    record = str(tmp_path / "svc" / "service.json")
+
+    def accept(found):
+        taken.append(found["token"])
+        return found["token"] == "good"
+
+    finder = _finder(tmp_path, start=lambda: started.append(1) or _Child(False), accept=accept)
+
+    def seek():
+        finder.seek()
+        _wait_until(lambda: not finder.looking(), "the look to end")
+
+    assert not finder.find()
+    waits_until = finder._retry_at
+    seek()
+    assert started == [1] and not finder.unseen()
+    # One that has ended by the time it is looked at: none is started in its place before
+    # the wait is over, or two clients would start one after the other without a pause.
+    resident.write_record(record, {"port": 1, "pid": 1, "token": "gone"})
+    assert finder.unseen()
+    seek()
+    seek()
+    assert taken == ["gone"] and started == [1]
+    assert finder.state() == ("failed", "it ended") and finder._retry_at == waits_until and finder._failures == 1
+    resident.write_record(record, {"port": 2, "pid": 1, "token": "good"})
+    assert finder.unseen()
+    seek()
+    assert finder.state() == ("in_use", None) and not finder.unseen() and started == [1]
+
+
+def test_a_record_that_cannot_be_read_does_not_end_the_wait(tmp_path):
+    finder = _finder(tmp_path)
+    assert not finder.find()
+    (tmp_path / "svc" / "service.json").write_text("not json")
+    finder.seek()
+    assert not finder.unseen() and not finder.looking(), "every request would look again"
+
+
 def test_nothing_is_started_while_a_service_runs_that_does_not_answer(tmp_path, monkeypatch):
     monkeypatch.setattr(resident_client, "START_SECS", 0.2)
     started = []
@@ -235,6 +276,35 @@ def test_a_refused_service_is_neither_looked_for_nor_reported_as_failed(tmp_path
     assert not finder._looking and finder.state() == ("refused", "not agreed")
     assert finder.why() == "the service is not available: not agreed"
     assert not finder.find() and started == []
+
+
+def test_a_refusal_ends_the_failures_before_it(tmp_path):
+    refused, started = [None], []
+    finder = _finder(tmp_path, start=lambda: started.append(1) or _Child(False), refuse=lambda: refused[0])
+    assert not finder.find() and not finder.find()
+    assert finder.state() == ("failed", "it ended") and finder._retry_at > time.monotonic() + 50
+    refused[0] = "stopped by the user"
+    assert finder.state() == ("refused", "stopped by the user")
+    refused[0] = None
+    assert finder.state() == ("idle", None)
+    finder.seek()  # at once, and the next wait is the first one again
+    _wait_until(lambda: finder.state()[0] == "failed", "the look to fail")
+    assert len(started) == 3 and finder._failures == 1
+
+
+def test_a_service_lost_to_a_refusal_has_not_failed(tmp_path):
+    refused = [None]
+    os.makedirs(tmp_path / "svc", mode=0o700)
+    finder = _finder(tmp_path, refuse=lambda: refused[0])
+    for n in range(3):
+        refused[0] = None
+        resident.write_record(str(tmp_path / "svc" / "service.json"), {"port": 1, "pid": 1, "token": f"t{n}"})
+        assert finder.find()
+        found = finder.endpoint()
+        refused[0] = "stopped by the user"
+        finder.lost(found)
+    refused[0] = None
+    assert finder._fruitless == 0 and finder.state() == ("idle", None)
 
 
 def test_a_lost_service_is_forgotten_only_if_it_is_the_one_known(tmp_path):

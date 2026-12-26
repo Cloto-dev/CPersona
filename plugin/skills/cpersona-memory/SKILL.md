@@ -384,7 +384,7 @@ such as `Bash(cpersona check_health --agent_id my-agent --yes)`.
 
 ## Key facts
 
-- Schema v21 (auto-migrating) · ~58,529 LOC Python across focused modules · MIT.
+- Schema v21 (auto-migrating) · ~58,906 LOC Python across focused modules · MIT.
 - Zero LLM dependency at the storage layer → deterministic, no API cost.
 - Single SQLite file → the user owns their memory; back it up with the
   owner-only `.backup` recipe under Operating knowledge (WAL-safe — a plain

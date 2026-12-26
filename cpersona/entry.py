@@ -11,7 +11,8 @@ arguments and the environment alone.
   stopped, and ``start [STORE|KEY]`` lifts the hold and starts them.
 - ``cpersona embedding install|status|remove`` fetches the embedding model a local
   embedding service runs, once the user agrees, says whether it is there, or
-  deletes it.
+  deletes it; ``hold`` stops that service and keeps it stopped, and ``start``
+  lifts the hold and starts it.
 - ``cpersona doctor`` says how CPersona is connected on this computer: the AI apps'
   entries, their stores and services, and what is wrong with them. It only reads,
   and shows no token or address (cpersona/doctor.py).
@@ -327,7 +328,8 @@ transport, it relays its client to the store's local service.
 commands:
   dashboard              open the read-only dashboard of a store
   service ...            list, stop, hold or start the local services
-  embedding ...          install, check or remove the embedding model
+  embedding ...          install, check or remove the embedding model; hold or
+                         start the service that runs it
   doctor                 say how CPersona is connected on this computer
   hook EVENT             run the agent plugin's hook for EVENT
   import ROOT            bring in memories another tool keeps as files
