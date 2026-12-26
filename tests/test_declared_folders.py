@@ -245,6 +245,16 @@ async def test_an_episode_can_be_filed(clean_db):
 
 
 @pytest.mark.asyncio
+async def test_a_folder_is_not_moved_to_where_one_of_its_name_is(clean_db):
+    await _organize(_create("a"), _create("b"), _create("b", "A"))
+    report = await _organize({"op": "move", "path": ["a"], "parent": ["b"]})
+    assert report["applied"] == []
+    assert [d["reason"] for d in report["dropped"]] == ["a folder named 'a' is already there"]
+    rows = await clean_db.execute_fetchall("SELECT parent_id = 0 FROM folders WHERE name = 'a'")
+    assert [tuple(r) for r in rows] == [(1,)]
+
+
+@pytest.mark.asyncio
 async def test_file_stored_leaves_a_missing_folder_unfiled_and_names_the_existing(
     clean_db,
 ):
