@@ -18,7 +18,7 @@ import pytest
 import pytest_asyncio
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from cpersona import acl, aliases, server, session
+from cpersona import acl, aliases, memory_handlers, server, session
 from cpersona.database import get_db
 
 AGENT = "flat-form-agent"
@@ -200,6 +200,25 @@ async def test_lock_on_a_duplicate_locks_the_existing_row(db):
     assert again["result"] == "skipped" and again["id"] == first["id"] and again["locked"] is True, again
     [row] = await _rows(db)
     assert row[6] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_text_another_source_holds_is_refused_by_the_row_that_holds_it(db):
+    handler = _store_handler()
+    # The shared channel's copy is seen from the chat too, and is not the one in the way there.
+    await handler({"agent_id": AGENT, "content": "said by several"})
+    said = {"agent_id": AGENT, "content": "said by several", "channel": "chat"}
+    held = await handler({**said, "source": {"type": "User", "id": "bob"}})
+    refused = await handler({**said, "source": {"type": "User", "id": "ada"}, "lock": True})
+    # Named apart from `id`, which the lock sent with a store acts on: the row is another producer's.
+    assert refused == {
+        "ok": False,
+        "result": "rejected",
+        "reason": memory_handlers._OTHER_SOURCE_IN_BUCKET,
+        "existing_id": held["id"],
+        "locked": False,
+    }
+    assert await db.execute_fetchall("SELECT COUNT(*), SUM(locked) FROM memories") == [(2, 0)]
 
 
 @pytest.mark.asyncio

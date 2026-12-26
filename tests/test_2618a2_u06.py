@@ -99,6 +99,9 @@ async def test_bug_825_race_loser_under_another_source_is_rejected(clean_db, mon
     )
     assert res.get("reason") == seq.get("reason"), (res, seq)
     assert "id" not in res, res
+    # Both name the row that holds the text.
+    ((held,),) = await clean_db.execute_fetchall("SELECT id FROM memories WHERE content = ?", (text,))
+    assert (seq["existing_id"], res["existing_id"]) == (first["id"], held)
 
 
 @pytest.mark.asyncio

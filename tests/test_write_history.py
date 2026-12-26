@@ -722,6 +722,22 @@ async def test_a_request_of_one_lock_or_unlock_leaves_the_row_of_its_tool(db):
 
 
 @pytest.mark.asyncio
+async def test_a_request_that_adds_and_locks_leaves_what_the_store_tool_leaves(db):
+    (row,) = await _batch({"op": "add", "content": "to keep", "lock": True})
+    ((memory,),) = await db.execute_fetchall("SELECT id FROM memories")
+    assert _said(row) == ("store", A, [f"mem:{memory}"], 1, {"result": "stored", "lock": True, "was_locked": False})
+    assert row["via"] == "batch"
+    # Of several, the lock is part of the add and is not counted as one of its own.
+    there = await _store("there already")
+    (row,) = await _batch(
+        {"op": "add", "content": "another to keep", "lock": True},
+        {"op": "add", "content": "there already", "lock": True},  # nothing added, and the lock is a change
+        {"op": "add", "content": "to keep", "lock": True},  # there and locked already
+    )
+    assert _said(row) == ("batch", A, [f"mem:{there + 1}", f"mem:{there}"], 2, {"ops": {"add": 2}})
+
+
+@pytest.mark.asyncio
 async def test_a_request_counts_its_locks_and_its_unlocks(db):
     one, two = await _store("one"), await _store("two")
     (row,) = await _batch(
@@ -763,6 +779,7 @@ async def test_a_dry_run_and_a_request_that_changed_nothing_leave_no_row(db):
         {"op": "add", "content": "new"}, {"op": "add", "content": "there already"},
         {"op": "update", "memory_id": memory, "content": "x"}, {"op": "delete", "memory_id": memory},
         {"op": "lock", "memory_id": memory}, {"op": "unlock", "memory_id": memory},
+        {"op": "add", "content": "new", "lock": True}, {"op": "add", "content": "there already", "lock": True},
     ]
     assert await _batch(*ops, dry_run=True) == []
     for op in ops:

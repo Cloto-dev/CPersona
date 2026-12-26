@@ -256,6 +256,34 @@ async def test_a_dry_run_reads_the_source_an_add_names(db):
         assert (own["result"], own["id"]) == ("skipped", held), dry_run
         # One copy of a text is kept in a bucket, and this one is another producer's.
         assert other["result"] == "rejected" and "different source id" in other["reason"], dry_run
+        assert other["existing_id"] == held and "id" not in other, dry_run
+
+
+@pytest.mark.asyncio
+async def test_an_add_can_be_locked_in_the_same_operation(db):
+    held = await _seed(db, "already here")
+    theirs = await _seed(db, "another producer's")
+    response = await _send(
+        _apps()["local"],
+        _request(
+            {"op": "add", "content": "to keep", "lock": True},
+            {"op": "add", "content": "to leave open", "lock": False},
+            {"op": "add", "content": "said nothing of a lock"},
+            # As store does it: the row already there is the one asked for, and is locked.
+            {"op": "add", "content": "already here", "lock": True},
+            # Refused: no row is this add's, so none is locked.
+            {"op": "add", "content": "another producer's", "source": {"type": "User", "id": "ada"}, "lock": True},
+            {"op": "add", "content": "   ", "lock": True},
+        ),
+    )
+    results = response.json()["results"]
+    assert [(result["result"], result.get("locked")) for result in results] == [
+        ("stored", True), ("stored", None), ("stored", None), ("skipped", True), ("rejected", False), ("rejected", False),
+    ]
+    assert (results[3]["id"], results[4]["existing_id"]) == (held, theirs)
+    assert {row["content"]: row["locked"] for row in await _rows(db)} == {
+        "already here": 1, "another producer's": 0, "to keep": 1, "to leave open": 0, "said nothing of a lock": 0,
+    }
 
 
 @pytest.mark.asyncio
@@ -425,6 +453,24 @@ async def test_a_dry_run_of_a_lock_and_an_unlock_changes_neither_row(db):
         ),
     ]
     assert {row["id"]: row["locked"] for row in await _rows(db)} == {free: 0, held: 1}
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_of_an_add_with_a_lock_neither_adds_nor_locks(db):
+    held = await _seed(db, "already here")
+    before = await _rows(db)
+    response = await _send(
+        _apps()["local"],
+        _request(
+            {"op": "add", "content": "a new one", "lock": True},
+            {"op": "add", "content": "already here", "lock": True},
+            dry_run=True,
+        ),
+    )
+    new, there = response.json()["results"]
+    assert new == {"ok": True, "result": "would_store", "dry_run": True, "locked": False}
+    assert (there["result"], there["id"], there["locked"]) == ("skipped", held, False)
+    assert await _rows(db) == before
 
 
 @pytest.mark.asyncio
@@ -765,6 +811,41 @@ async def test_with_an_access_table_a_lock_needs_what_the_lock_tools_need(db, mo
 
 
 @pytest.mark.asyncio
+async def test_a_refused_add_names_only_a_row_its_caller_can_read(db):
+    # The same text under another source, held by the agent, by one the client only
+    # reads, and by one it has no grant for.
+    text = "said by several"
+    held = {agent: await _seed(db, text, agent=agent) for agent in (AGENT, "read-only", "no-grant")}
+    add = {"op": "add", "content": text, "source": {"type": "User", "id": "ada"}}
+    acl.activate(
+        acl.AclConfig(
+            grants_by_client={"writer": {AGENT: acl.PERM_WRITE, "empty": acl.PERM_WRITE, "read-only": acl.PERM_READ}},
+            token_entries=(("writer-token", "writer"),),
+        )
+    )
+    app = _apps()["remote"]
+
+    async def answer(agent):
+        response = await _send(app, {"agent_id": agent, "ops": [add]}, token="writer-token")
+        return response.json()["results"][0]
+
+    mine = await answer(AGENT)
+    assert (mine["result"], mine["existing_id"]) == ("rejected", held[AGENT])
+    # The caller that was given the id reads the row with it.
+    token = acl.set_principal(acl.Principal(client_id="writer"))
+    try:
+        read = await server.registry._handlers["get_contents"]({"agent_id": AGENT, "refs": [f"mem:{held[AGENT]}"]})
+    finally:
+        acl.reset_principal(token)
+    assert text in json.dumps(read), read
+    for agent in ("read-only", "no-grant"):
+        refused = await answer(agent)
+        assert refused["error"] == "permission_denied" and "existing_id" not in refused, refused
+    # Copies of agents beside it do not answer an agent that has none.
+    assert (await answer("empty"))["result"] == "stored"
+
+
+@pytest.mark.asyncio
 async def test_on_an_http_server_each_operation_is_the_token_holders_tool_call(db, caplog):
     caplog.set_level(logging.INFO, logger="cpersona.server")
     mine = await _seed(db, "readable only", agent="read-only")
@@ -844,6 +925,12 @@ async def test_a_client_scoped_per_user_writes_its_own_users_records_only(db, tm
         assert [result.get("ok") for result in across + named] == [False, False, False], across + named
         assert [row["content"] for row in await _rows(db, their_alias)] == ["user two's"]
         assert [row["content"] for row in await _rows(db, mine["resolved_agent_id"])] == ["user one's"]
+        # A text the other person holds is no duplicate here; one's own is named when it is refused.
+        add = {"op": "add", "content": "user two's", "source": {"type": "User", "id": "ada"}}
+        (stored,) = await as_person("user-1", {"agent_id": "@me", "ops": [add]})
+        assert stored["result"] == "stored" and "existing_id" not in stored, stored
+        (refused,) = await as_person("user-1", {"agent_id": "@me", "ops": [{**add, "source": {"type": "User", "id": "bob"}}]})
+        assert (refused["result"], refused["existing_id"]) == ("rejected", stored["id"])
     finally:
         acl.activate_ledger(None)
 
@@ -885,7 +972,9 @@ def _good():
         {"agent_id": AGENT, "ops": [_good(), {"op": ["add"], "content": "x"}]},
         {"agent_id": AGENT, "ops": [_good(), {"op": "add"}]},
         {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "agent_id": "other"}]},
-        {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "lock": True}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "associations": {}}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "lock": "yes"}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "update", "memory_id": 1, "content": "x", "lock": True}]},
         {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "project_id": "p"}]},
         {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": 5}]},
         {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "timestamp": None}]},

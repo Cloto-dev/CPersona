@@ -13,8 +13,9 @@ operations, and each one runs the tool a client would have called for it:
 Each call goes through the tool's own handler as the server holds it, so the
 access table, a paused session, the content rules and the duplicate checks apply
 to a batch exactly as they apply to the tools. There is no second way to write.
-An ``add`` may say who wrote its text (``source``); ``store`` reads it, and
-settles who that is when it is left out.
+An ``add`` may say who wrote its text (``source``) and ask for the record to be
+locked with it (``lock``); ``store`` reads both, and settles who wrote the text
+when that is left out.
 
 A request that is not well formed runs nothing: every operation is read, and
 checked against its tool's argument schema, before the first one runs. After
@@ -45,7 +46,7 @@ MAX_OPS = 100
 
 #: Operation -> (the tool it runs, the keys it takes besides ``op``, the ones it must carry).
 OPERATIONS: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {
-    "add": ("store", frozenset({"id", "content", "source", "timestamp", "metadata"}), frozenset({"content"})),
+    "add": ("store", frozenset({"id", "content", "source", "timestamp", "metadata", "lock"}), frozenset({"content"})),
     "update": ("update_memory", frozenset({"memory_id", "content"}), frozenset({"memory_id", "content"})),
     "delete": ("delete_memory", frozenset({"memory_id"}), frozenset({"memory_id"})),
     "lock": ("lock_memory", frozenset({"memory_id"}), frozenset({"memory_id"})),
