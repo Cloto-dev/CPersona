@@ -282,13 +282,13 @@ async def _store_dedup_answer(
         if _declared_source_id(row_source) == own_source_id:
             # v2.5.2 additive: same id echo as the msg_id branch above.
             return _store_skipped("duplicate content", row_id)
-    for row_id, _row_source, row_project, row_channel in existing:
-        if row_project == project_id and row_channel == channel:
-            # The unique index allows one copy of a text per exact bucket, so
-            # this caller's copy cannot be written beside the other source's.
-            # Refused, not skipped: nothing was stored under this source, and a
-            # skip would have reported the write as harmlessly done.
-            return _held_for_another_source(row_id)
+    held = {(row_project, row_channel): row_id for row_id, _row_source, row_project, row_channel in existing}
+    if (project_id, channel) in held:
+        # The unique index allows one copy of a text per exact bucket, so
+        # this caller's copy cannot be written beside the other source's.
+        # Refused, not skipped: nothing was stored under this source, and a
+        # skip would have reported the write as harmlessly done.
+        return _held_for_another_source(held[project_id, channel])
     return None
 
 
@@ -317,12 +317,13 @@ async def _unique_index_answer(
         )
         if row:
             return _store_skipped("duplicate (unique index)")
-    row = await db.execute_fetchall(
+    held = await db.execute_fetchall(
         "SELECT id, source FROM memories WHERE agent_id = ? AND project_id = ? AND channel = ? AND content = ? LIMIT 1",
         (agent_id, project_id, channel, content),
     )
-    if row and _declared_source_id(row[0][1]) != own_source_id:
-        return _held_for_another_source(row[0][0])
+    for row_id, row_source in held:
+        if _declared_source_id(row_source) != own_source_id:
+            return _held_for_another_source(row_id)
     return _store_skipped("duplicate (unique index)")
 
 

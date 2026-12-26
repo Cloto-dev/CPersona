@@ -260,6 +260,21 @@ async def test_a_dry_run_reads_the_source_an_add_names(db):
 
 
 @pytest.mark.asyncio
+async def test_a_dry_run_names_the_copy_in_the_place_it_would_write_to(db):
+    # The shared copy is seen from every project and is in the way of none of them.
+    await _seed(db, "said twice")
+    place = {"project_id": "a-project", "channel": "a-channel"}
+    said = {"op": "add", "content": "said twice"}
+    bob, ada = ({**said, "source": {"type": "User", "id": who}} for who in ("bob", "ada"))
+    (there,) = (await _send(_apps()["local"], _request(bob, **place))).json()["results"]
+    for where, expected in ((place, "rejected"), ({**place, "channel": "another"}, "would_store")):
+        (tried,) = (await _send(_apps()["local"], _request(ada, **where, dry_run=True))).json()["results"]
+        assert (tried["result"], tried.get("existing_id")) == (
+            expected, there["id"] if expected == "rejected" else None,
+        ), where
+
+
+@pytest.mark.asyncio
 async def test_an_add_can_be_locked_in_the_same_operation(db):
     held = await _seed(db, "already here")
     theirs = await _seed(db, "another producer's")
