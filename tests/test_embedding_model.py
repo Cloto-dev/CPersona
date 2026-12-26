@@ -17,10 +17,11 @@ import pytest
 from cpersona import embedding_model as em
 from cpersona import entry
 
+# The tests damage a file by its first byte, which a random one could be already.
 CONTENT = {
-    "model.onnx": os.urandom(300_000),
+    "model.onnx": b"\1" + os.urandom(299_999),
     "tokenizer.json": b'{"model": "test"}' * 1000,
-    "sentencepiece.bpe.model": os.urandom(5_000),
+    "sentencepiece.bpe.model": b"\1" + os.urandom(4_999),
 }
 PATHS = {"model.onnx": "onnx/model_int8.onnx", "tokenizer.json": "tokenizer.json", "sentencepiece.bpe.model": "sp.model"}
 REVISION = "0123456789abcdef0123456789abcdef01234567"
