@@ -26,7 +26,10 @@ States
 - ``hint``    : embeddings are unconfigured (``mode=none``) — recall is intentionally
                 keyword/FTS-only. Detected statically at ``do_recall`` entry
                 (``observe_config``); the vector embed path is never entered when
-                ``mode=none``, so ``hint`` never reaches the probe.
+                ``mode=none``, so ``hint`` never reaches the probe. Also while the user
+                keeps the local embedding service stopped (``HELD_REASON``), seen where a
+                request for a vector was refused for it (``observe_failure``); nothing is
+                counted meanwhile, and a ``fault`` from before ends.
 - ``fault``   : ``mode=http``/``api``, or the local embedding service, but the endpoint
                 is unreachable. Promoted only after
                 ``FAULT_PROMOTE_THRESHOLD`` consecutive probe failures (single-blip
@@ -241,6 +244,20 @@ STARTING_RUNBOOK = (
 )
 
 
+# While the user keeps that service stopped there is no failure either: it is their choice.
+HELD_REASON = "the user stopped the local embedding service; recall is keyword/FTS-only until they start it again"
+HELD_RUNBOOK_FULL = (
+    "The user stopped the local embedding service, and it stays stopped until they start it "
+    "again. Until then recall is keyword/FTS-only: memories phrased differently from the query "
+    "may be missed, and a new record gets its vector after the start, by itself.\n\n"
+    "`cpersona embedding start` starts it. Do not run that command unless the user asks for it."
+)
+HELD_RUNBOOK_SHORT = (
+    "Reminder: the user keeps the local embedding service stopped; recall is keyword/FTS-only "
+    "until `cpersona embedding start`, which is theirs to ask for."
+)
+
+
 def observe_config() -> None:
     """Detect the static ``hint`` case (``mode=none``) at ``do_recall`` entry.
 
@@ -258,9 +275,9 @@ def observe_config() -> None:
             _severity = "hint"
             _reason = "embeddings disabled (mode=none); recall is keyword/FTS-only"
             _evidence = "mode=none / no embedding backend configured"
-    elif _state == HINT:
-        # The user agreed to the embedding model while this process ran, and it now has
-        # an embedding client.
+    elif _state == HINT and not embedding_service.held():
+        # The user started the local embedding service again, or agreed to the embedding
+        # model while this process ran, and it now has an embedding client.
         observe_new_backend()
     # http/api: no-op — the probe drives healthy/fault.
 
@@ -301,6 +318,14 @@ def observe_failure(evidence: str | None, *, attempted: bool = True) -> None:
     """
     global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_emitted
     global _fault_kind
+    if embedding_service.held():
+        # Not a failure: there is no vector because the user stopped the service.
+        if _reason != HELD_REASON:
+            observe_new_backend()
+            _state, _severity, _reason = HINT, "hint", HELD_REASON
+            _advisory_emitted = False
+            _told_sessions.clear()
+        return
     _consecutive_failures += 1
     # bug-275: the success side has asked whether the call reached the backend since
     # bug-248; the failure side believed one without asking. A failure with
@@ -410,7 +435,9 @@ def _build_payload(full: bool, shared: bool, declared: bool = False) -> dict:
     keyless caller on a transport whose process serves several sessions.
     """
     evidence = _evidence or "no detail captured"
-    if _severity == "hint" and config.EMBEDDING_CONFIGURED:
+    if _reason == HELD_REASON:
+        runbook = HELD_RUNBOOK_FULL if full else HELD_RUNBOOK_SHORT
+    elif _severity == "hint" and config.EMBEDDING_CONFIGURED:
         runbook = HINT_RUNBOOK_FULL if full else HINT_RUNBOOK_SHORT
     elif _severity == "hint":
         missing = embedding_service.missing() or "nothing; it is used in a few seconds"

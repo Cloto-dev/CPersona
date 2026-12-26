@@ -13,14 +13,56 @@ the page that describes the command in full.
 | `cpersona tools` | Lists the MCP tools, each with the first sentence of its description. A tool marked `[--yes]` is marked destructive. |
 | `cpersona TOOL [MAIN] [--NAME VALUE ...]` | Calls one MCP tool and prints its MCP result as JSON: see [Calling a tool](#calling-a-tool). |
 | `cpersona --help` | Lists the commands. A word that is neither a command nor a tool is refused. |
+| `cpersona doctor` | Says how CPersona is connected on this computer: the entries of the AI apps it knows, the store each one opens, whether a service runs for it, and what is wrong with a next step for each. It only reads: see [Looking at the connections](#looking-at-the-connections). |
 | `cpersona service list` | Lists the local services recorded on this machine, without their tokens, and the stores kept stopped. |
 | `cpersona service stop [STORE or KEY]` | Asks every recorded local service, or the one for `STORE` or `KEY`, to stop. The next request of a client starts it again. A service also stops by itself once it has been idle. |
 | `cpersona service hold [STORE or KEY]` | Stops the service of `STORE` (every running one without a name) and [keeps it stopped](local-service.md#listing-and-stopping-services): its clients are answered with an error until `cpersona service start`. |
 | `cpersona service start [STORE or KEY]` | Starts the service of `STORE` (every store kept stopped without a name) with the settings its clients use, and lifts the hold. |
+| `cpersona embedding install` / `status` / `remove` | Fetches the model of the [local embedding service](embedding-server.md) once you agree, says whether it is there, or deletes it. |
+| `cpersona embedding hold` / `start` | Stops the local embedding service and keeps it stopped, or lifts that and starts it. While it is kept stopped, recalls in every store rank by keyword. |
 | `cpersona dashboard` | Opens the read-only [dashboard](dashboard.md) of a store in the browser. |
 | `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps in a folder and reports what [bringing them in](importing.md#bringing-in-memories-another-tool-keeps-as-files) would carry. With `--write` it writes them to the store as the memories of the agent `--agent` names; `--remote` writes them to the server `CPERSONA_REMOTE_URL` names instead. |
 | `python -m cpersona.vector_index build` / `status` | Builds or reports the [contiguous vector index](index-files.md#the-contiguous-vector-index), and for memories the coarse index. |
 | `python -m cpersona.block_index build` / `status` | Builds or reports the [block index file](index-files.md#the-block-index-file). |
+
+## Looking at the connections
+
+`cpersona doctor` reads the settings files of the AI apps in your place. Those
+files hold the tokens of every server you use, and an agent that opens one
+brings them into its conversation. The answer holds no token, header, address or
+host name, in its error messages either. Of an entry's settings it gives the names,
+and no value but the path of the store. A remote connection is
+told only as remote, and whether it carries credentials as yes or no: yes also when
+a part of its address could be a key, as an address cannot say which it is. A name
+or a path that could be something else is told as not shown.
+
+It changes, starts and stops nothing. A running service is asked only to prove
+itself, which does not count as use, so it still stops when it has been idle.
+
+It knows Claude Code, Codex, Claude Desktop, Cursor, VS Code, Antigravity and
+Grok Build. It reads each app's own settings file and the one in the current
+folder, and for Claude Code also those of the projects that app lists. On macOS
+it does not go into folders the system would ask your permission for, such as
+Documents, or onto other volumes, and on Windows not onto network shares. It passes
+over projects there, or whose file is a link to such a place, and says how many; an
+app's own settings file is read wherever it leads. To
+have such a project read, run the command in its folder. A store kept there is listed
+by its path, with its service, and the answer says that it did not look for the file
+(`"there": null`, also for a store whose path is not known). It cannot see
+everything, connectors added in an account for example, and the answer ends with what
+it could not see.
+
+The `cpersona-setup` skill of the [agent
+plugin](getting-started.md#let-the-agent-do-it-claude-code) starts with this command,
+then asks you what you want and proposes each change.
+
+`--json` prints the same answer as one JSON object. `format` in it is 1; keys
+may be added to that format, but none is renamed.
+
+**Exit codes.** 0 when no problem was found (there may be notices). 1 when at
+least one was, and the answer on standard output is complete. 2 when it could not
+look: a wrong argument, no home folder, or an unexpected error, which standard
+error names by its type alone.
 
 ## Calling a tool
 

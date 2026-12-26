@@ -95,6 +95,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import queue
 import secrets
@@ -169,8 +170,11 @@ def tool_surface_headers(environ=None) -> dict[str, str]:
 #: How long a relay waits for a service it started to answer.
 START_TIMEOUT_SECS = 60.0
 #: How long one look at a recorded service, or one request that it stop, waits for
-#: its answer.
+#: its answer; and how long a relay that may only look once waits for the start lock,
+#: which another client's start usually holds for less.
 PROBE_TIMEOUT_SECS = 2.0
+#: How long after a request to stop that got no answer the service is asked again.
+ASK_AGAIN_SECS = 1.0
 #: How long a relay waits for a recorded service that is running but slow to answer
 #: before it gives up, rather than start a second service on the same store.
 BUSY_WAIT_SECS = 30.0
@@ -184,6 +188,10 @@ REPLACE_WAIT_SECS = 60.0
 HEARTBEAT_SECS = 300.0
 #: A log larger than this is started afresh when a service starts.
 LOG_MAX_BYTES = 5 * 1024 * 1024
+
+#: Whether the service is started through launchd, as the apps of macOS take what they
+#: started with them (cpersona/launchd.py).
+MACOS = sys.platform == "darwin"
 
 # Windows: start the service detached, in a group of its own and outside the job
 # the client runs in (cpersona/detach.py, which also covers a job that does not let
@@ -363,21 +371,30 @@ def _same_file(a: str, b: str) -> bool:
 EMPTY_IS_A_VALUE = frozenset({"EMBEDDING_API_URL", "EMBEDDING_MODEL"})
 
 
-def store_settings(environ: dict[str, str] | None = None) -> dict[str, str]:
-    """The settings that belong to the store, by name, with paths made absolute.
+def settings_beside_store(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The settings that belong to the store, by name, with paths made absolute, and
+    without the store's own path: nothing is looked at on the disk.
 
     A setting set to "" is left out, as config.py reads it as unset: a client that
     names a setting with no value and one that does not name it are configured
     alike and use the same service.
     """
     env = os.environ if environ is None else environ
-    settings = {
+    return {
         name: _absolute(name, value)
         for name, value in env.items()
         if name.startswith(SETTING_PREFIXES)
         and name not in CONNECTION_SETTINGS
+        and name != "CPERSONA_DB_PATH"
         and (value != "" or name in EMPTY_IS_A_VALUE)
     }
+
+
+def store_settings(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """:func:`settings_beside_store`, with the store itself: the settings every client
+    of it has to share."""
+    env = os.environ if environ is None else environ
+    settings = settings_beside_store(env)
     # The file, not its spelling: clients that name one file differently share it.
     settings["CPERSONA_DB_PATH"] = canonical_store(store_path(env))
     return settings
@@ -398,6 +415,20 @@ def settings_digest(settings: dict[str, str], salt: str) -> dict[str, str]:
 
 def differing_settings(mine: dict[str, str], theirs: dict[str, str]) -> list[str]:
     return sorted(name for name in set(mine) | set(theirs) if mine.get(name) != theirs.get(name))
+
+
+def refused_settings(key: str, environ: dict[str, str]) -> list[str]:
+    """The names of the settings for which the service recorded for ``key`` refuses a
+    client of its store with ``environ``; none when it has no usable record. Compared
+    as :func:`_running` compares them, by the record's own digests, so nothing is
+    asked of the service. The store's path is left out: ``key`` says it is the same
+    file, and spelling it as the service does would list the folders it is in."""
+    info = _read_info(key)
+    theirs = info.get("settings") if info is not None else None
+    if not isinstance(theirs, dict):
+        return []
+    mine = settings_digest(settings_beside_store(environ), str(info.get("salt", "")))
+    return differing_settings(mine, {name: digest for name, digest in theirs.items() if name != "CPERSONA_DB_PATH"})
 
 
 def service_key(store: str) -> str:
@@ -478,6 +509,10 @@ def log_path(key: str) -> str:
 def alive_path(key: str) -> str:
     return os.path.join(service_dir(), f"{key}.alive")
 
+
+#: The last release that does not know a hold (:func:`hold`): its relay starts a held
+#: store's service on its next request.
+LAST_WITHOUT_HOLD = "2.7.0b1"
 
 #: Not ``.json``: every version lists each ``*.json`` in the directory as a record.
 HOLD_SUFFIX = ".hold"
@@ -620,9 +655,12 @@ def withdraw(key: str, token: str) -> None:
         logger.warning("the service record %s was not removed: %s", _info_path(key), e)
 
 
-def _locked(key: str):
-    """Held while a relay finds or starts the service for ``key``."""
-    return resident.start_lock(os.path.join(service_dir(), f"{key}.lock"), START_TIMEOUT_SECS * 2)
+def _locked(key: str, patient: bool = True):
+    """Held while a relay finds or starts the service for ``key``. While another holds
+    it, it is waited for: as long as a start queued behind another may take, or
+    :data:`PROBE_TIMEOUT_SECS` with ``patient`` False."""
+    wait = START_TIMEOUT_SECS * 2 if patient else PROBE_TIMEOUT_SECS
+    return resident.start_lock(os.path.join(service_dir(), f"{key}.lock"), wait)
 
 
 def hold_liveness(key: str) -> int | None:
@@ -648,9 +686,13 @@ def _ended(key: str, wait: float) -> bool:
     return True
 
 
-def _ask_to_stop(port: int, token: str, proven: bool = True) -> None:
-    with contextlib.suppress(httpx.HTTPError):
+def _ask_to_stop(port: int, token: str, proven: bool = True) -> bool:
+    """Ask the service on ``port`` to stop; return whether it answered."""
+    try:
         _send("POST", port, "stop", token, proven=proven, timeout=PROBE_TIMEOUT_SECS)
+    except httpx.HTTPError:
+        return False
+    return True
 
 
 def _replace(key: str, store: str, port: int, token: str, version: object, wait: float, proven: bool = True) -> None:
@@ -674,12 +716,12 @@ def _replace(key: str, store: str, port: int, token: str, version: object, wait:
 
 
 @contextlib.contextmanager
-def _legacy_locked(store: str):
+def _legacy_locked(store: str, patient: bool = True):
     """Hold the start locks the relays of :data:`LEGACY_KEYED_VERSIONS` take, so none
     of them starts its service while this relay stops one or starts its own."""
     with contextlib.ExitStack() as stack:
         for key in legacy_keys(store):
-            stack.enter_context(_locked(key))
+            stack.enter_context(_locked(key, patient))
         yield
 
 
@@ -712,12 +754,16 @@ def _stop_legacy(key: str, store: str, patient: bool) -> None:
 
 
 def _how_to_end(key: str) -> str:
-    """How to end the running service for ``key`` when its record does not lead to it.
+    return how_to_end(alive_path(key))
+
+
+def how_to_end(alive: str) -> str:
+    """How to end the running service that holds the liveness lock ``alive`` when its
+    record does not lead to it.
 
     Not ``cpersona service stop``: that reaches a service through its record, and
     lists none whose record is missing or refused, or does not answer.
     """
-    alive = alive_path(key)
     return (
         f"end the process that has {alive} open (`lsof {alive}` names it on macOS and Linux; "
         "on Windows, search for the file under Associated Handles in Resource Monitor)"
@@ -734,13 +780,8 @@ def _held_but_unreachable(key: str, store: str, why: str) -> ServiceError:
 
 
 def is_held(key: str) -> bool:
-    """Whether the user keeps the service for ``key``'s store stopped (:func:`hold`).
-
-    Asked of the file's presence alone: an empty, damaged or widened file still
-    keeps the store stopped, so a doubt about it never starts a service the user
-    stopped.
-    """
-    return os.path.lexists(hold_path(key))
+    """Whether the user keeps the service for ``key``'s store stopped (:func:`hold`)."""
+    return resident.is_held(hold_path(key))
 
 
 def held_message(store: str, key: str) -> str:
@@ -783,15 +824,20 @@ def store_of(key: str) -> str | None:
     return _hold_info(key).get("store")
 
 
-def _remove_hold(key: str, wait: float = 1.0) -> None:
-    """Remove the hold for ``key``, if there is one. Tried again for up to ``wait``
+def _remove_hold(key: str) -> None:
+    """Remove the hold for ``key``, if there is one."""
+    remove_hold(hold_path(key))
+
+
+def remove_hold(path: str, wait: float = 1.0) -> None:
+    """Remove the hold at ``path``, if there is one. Tried again for up to ``wait``
     seconds while it is refused: on Windows a file another process is reading (the
     service list reads a hold's store) cannot be removed, as :func:`resident.replace_file`
     finds for a record."""
     give_up = time.monotonic() + wait
     while True:
         try:
-            os.remove(hold_path(key))
+            os.remove(path)
             return
         except FileNotFoundError:
             return
@@ -815,32 +861,48 @@ def release(key: str) -> bool:
 def _stop_holder(key: str, store: str, deadline: float) -> bool:
     """Ask the service holding ``key``'s liveness lock to stop, and wait until
     ``deadline`` for it to let go; return whether one was asked. Raises
-    :class:`ServiceError` when it has not let go by then.
+    :class:`ServiceError` when it has not let go by then."""
+    asked, ended = stop_and_wait(lambda: _liveness_held(key), lambda: _load_info(key), deadline)
+    if not ended:
+        why = "was asked to stop and" if asked else "has no record it can be asked through, and"
+        raise ServiceError(
+            f"CPersona for {store} is kept stopped, but the service running for it (it holds "
+            f"{alive_path(key)}) {why} has not stopped within {REPLACE_WAIT_SECS:g} seconds (a service "
+            "finishes the requests it is running first). No client of this version starts it again; if "
+            f"it never stops, {_how_to_end(key)}."
+        )
+    return asked
+
+
+def stop_and_wait(runs, load, deadline: float) -> tuple[bool, bool]:
+    """Ask a service to stop while ``runs()`` says that one holds its liveness lock, and
+    wait until ``deadline`` for it to let go; return whether one was asked, and whether
+    none runs. ``load()`` reads its record. For this store's service, and for the local
+    embedding service (cpersona/embedding_service.py), which is asked at the same route.
 
     A service records itself only once it listens, so one that holds the lock may
     have no record yet; it is asked as soon as it writes one, and again if a record
-    with another token appears. Asked only while the lock is held, so a record a
+    with another token appears. One that answered is not asked again: it finishes the
+    requests it is running first. One that did not may never have had the request (a
+    busy or swapped-out process takes longer than the request waits), so it is asked
+    again every :data:`ASK_AGAIN_SECS`. Asked only while the lock is held, so a record a
     service left behind sends nothing to the port it named.
     """
+    again_at = math.inf
     asked = None
-    while _liveness_held(key):
+    while runs():
         try:
-            info = _load_info(key)
+            info = load()
         except _UnusableRecord:
             info = None
-        if info is not None and info["token"] != asked:
-            _ask_to_stop(info["port"], info["token"], _proves(info))
+        if info is not None and (info["token"] != asked or time.monotonic() >= again_at):
+            answered = _ask_to_stop(info["port"], info["token"], _proves(info))
             asked = info["token"]
+            again_at = time.monotonic() + ASK_AGAIN_SECS if answered is False else math.inf
         if time.monotonic() >= deadline:
-            why = "was asked to stop and" if asked is not None else "has no record it can be asked through, and"
-            raise ServiceError(
-                f"CPersona for {store} is kept stopped, but the service running for it (it holds "
-                f"{alive_path(key)}) {why} has not stopped within {REPLACE_WAIT_SECS:g} seconds (a service "
-                "finishes the requests it is running first). No client of this version starts it again; if "
-                f"it never stops, {_how_to_end(key)}."
-            )
+            return asked is not None, False
         time.sleep(0.05)
-    return asked is not None
+    return asked is not None, True
 
 
 def hold(store: str) -> bool:
@@ -885,6 +947,8 @@ class _Child:
     # POSIX: the process itself. Windows starts it through a launcher that exits
     # at once, so there is only the number.
     proc: subprocess.Popen | None = None
+    # macOS: the job of launchd's that the process is, unless it was started directly.
+    job: str | None = None
 
     def alive(self) -> bool:
         if self.proc is not None:
@@ -892,6 +956,7 @@ class _Child:
             # zombie until it is reaped, and os.kill(pid, 0) succeeds on a zombie,
             # so a service that failed to start looked alive until the deadline.
             return self.proc.poll() is None
+        # A process that launchd started is reaped by launchd, so it is no zombie.
         return _alive(self.pid)
 
     def end(self) -> None:
@@ -907,6 +972,10 @@ class _Child:
                     self.proc.kill()
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     self.proc.wait(5)
+        elif self.job is not None:
+            from cpersona import launchd
+
+            launchd.end(self.job, self.pid)
         elif _alive(self.pid):
             with contextlib.suppress(OSError):
                 os.kill(self.pid, signal.SIGTERM)  # TerminateProcess on Windows
@@ -933,13 +1002,17 @@ def launch(argv: list[str], cwd: str, env: dict[str, str], log: str) -> _Child:
     client, its output added to the file ``log`` (an absolute path).
 
     For a process that outlives the one that starts it: this store's service, and the
-    local embedding service (cpersona/embedding_service.py)."""
+    local embedding service (cpersona/embedding_service.py). On macOS it is handed to
+    launchd (:func:`_through_launchd`), and started from here where it cannot be."""
     with contextlib.suppress(OSError):
         if os.path.getsize(log) > LOG_MAX_BYTES:
             os.remove(log)
     out = fileperms.open_private(log, "a", encoding="utf-8")
     try:
         if os.name != "nt":
+            child = _through_launchd(argv, cwd, env, log) if MACOS else None
+            if child is not None:
+                return child
             proc = subprocess.Popen(
                 argv,
                 cwd=cwd,
@@ -994,6 +1067,28 @@ def launch(argv: list[str], cwd: str, env: dict[str, str], log: str) -> _Child:
             raise ServiceError(f"the service launcher failed: {done.stderr.strip()[-300:]}") from None
     finally:
         out.close()
+
+
+def _through_launchd(argv: list[str], cwd: str, env: dict[str, str], log: str) -> _Child | None:
+    """:func:`launch` by way of launchd, or None, with why in the log, when the process
+    has to be started directly: nothing here keeps a client from its service."""
+    from cpersona import launchd  # not loaded by a relay that starts nothing
+
+    launchd.sweep(log)
+    why, level = launchd.why_not(cwd, env, log), logging.INFO
+    if why is None:
+        try:
+            pid, job = launchd.start(argv, cwd, env, log)
+            return _Child(pid, job=job)
+        except launchd.NotStarted as e:
+            why, level = str(e), logging.WARNING
+    logger.log(
+        level,
+        "starting the service directly and not through launchd (%s); if this was started by an app, macOS ends the "
+        "service a few seconds after the person quits that app, and the next use starts it again",
+        why,
+    )
+    return None
 
 
 def _alive(pid: int) -> bool:
@@ -1052,8 +1147,9 @@ def ensure(
     :class:`ServiceHeld` when the user keeps the store stopped (:func:`hold`), and
     :class:`ServiceError` when one cannot be found or started, the service
     directory included. ``patient=False`` looks once instead of waiting for a
-    running service that is slow to answer or about to end: for a relay that
-    asks again with every request after its first attempt failed.
+    running service that is slow to answer or about to end, and waits only
+    :data:`PROBE_TIMEOUT_SECS` for a start lock another client holds: for a relay
+    that asks again with every request after its first attempt failed.
 
     ``any_settings=True`` takes the running service whatever its settings: for a
     client that only reads what the store holds (the dashboard), which the
@@ -1077,7 +1173,7 @@ def ensure(
         store = store_path(env)
         key = service_key(store)
         settings = store_settings(env)
-        with _locked(key), _legacy_locked(store):
+        with _locked(key, patient), _legacy_locked(store, patient):
             # Before anything else: a store the user keeps stopped has no service of
             # this version started, nor another version's stopped for one.
             if release:
@@ -1091,9 +1187,19 @@ def ensure(
                 return running
             return _start(key, store, settings, env, connection)
     except OSError as e:
-        # An unwritable or missing directory, a record that cannot be written, or
-        # a lock that was not granted in time: the relay reports these to its
-        # client as it reports a service that would not start.
+        if isinstance(e, TimeoutError) and e.errno is None:
+            # start_lock's own, which carries no system error: the directory is
+            # usable, and other clients held the lock for the whole wait, one that
+            # hangs or several in turn, each waiting for a service that does not answer.
+            raise ServiceError(
+                f"the CPersona service for {store} was not looked for, because other clients of this store "
+                f"were finding or starting it the whole time this one waited ({e}). This client tries again "
+                "with its next request. If this goes on, the service may be running without answering any of "
+                f"them: {_how_to_end(key)}. Or one of the processes that have that lock file open hangs: "
+                "close the AI apps that use this store and open them again."
+            ) from None
+        # An unwritable or missing directory, or a record that cannot be written: the
+        # relay reports these to its client as it reports a service that would not start.
         raise ServiceError(
             f"the CPersona service for {store} could not use its directory {service_dir()}: {e}"
         ) from None
@@ -1383,36 +1489,82 @@ def start_own(environ: dict[str, str] | None = None, *, connection: str | None =
     return Own(Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid if isinstance(pid, int) else proc.pid, True, 0), proc)
 
 
-def known_services() -> list[dict]:
+#: How long a look that must not count as use waits for a service to prove itself.
+#: Longer than the 2 seconds Windows takes to refuse a port nothing listens on: a
+#: shorter wait took a record left by a service that had ended for a busy one.
+QUIET_PROOF_SECS = 4.0
+
+
+def _quiet_look(info: dict) -> dict:
+    """Whether the service ``info`` records runs, asked without counting as use.
+
+    Only the proof is asked, which carries no token and which the service answers
+    before it counts a request (server.LocalServiceMiddleware). ``state`` is
+    ``running`` (it proved itself), ``not_running`` (refused, or something else is on
+    its port), ``not_answering`` (no answer in time), or ``unknown``: a service of a
+    version that cannot prove itself is not asked, because telling it from another
+    program would take its token or its lock, and taking a lock makes files.
+    """
+    if not _proves(info):
+        return {"running": None, "state": "unknown"}
+    try:
+        service_proof.prove(info["port"], info["token"], QUIET_PROOF_SECS)
+    except httpx.TimeoutException:
+        return {"running": None, "state": "not_answering"}
+    except httpx.HTTPError:
+        return {"running": False, "state": "not_running"}
+    return {"running": True, "state": "running"}
+
+
+def _quiet_looks(infos: list[dict]) -> dict[str, dict]:
+    """:func:`_quiet_look` at each record, by key; all at once, so that several services
+    that do not answer take no longer than one."""
+    from concurrent.futures import ThreadPoolExecutor  # not loaded by the relay
+
+    with ThreadPoolExecutor(max_workers=max(1, min(len(infos), 32))) as pool:
+        return dict(zip((info["key"] for info in infos), pool.map(_quiet_look, infos), strict=True))
+
+
+def known_services(*, count_as_use: bool = True) -> list[dict]:
     """The services recorded in the directory, without their tokens, then the stores
     kept stopped (:func:`hold`) that have no record. Each row says whether its
     store is ``held``.
 
     A held store's service withdraws its record as it ends, so without the second
     part a store the user stopped would leave the list.
+
+    Asking a service what it is counts as use of it, so it runs for another idle
+    period. ``count_as_use=False`` asks only for its proof (:func:`_quiet_look`),
+    takes no lock and makes no file; each row then also has a ``state``, and
+    ``running`` is None where that could not be told.
     """
     rows = []
     try:
         names = sorted(os.listdir(service_dir()))
     except OSError:
         return rows
-    for name in names:
-        if name.endswith(".json"):
-            info = _read_info(name[: -len(".json")])
-            if info is not None:
-                if _proves(info):
-                    state, _seen = _probe(info["port"], info.get("token", ""), timeout=1.0)
-                else:
-                    # A service of a version that cannot prove itself is asked only
-                    # while one holds the store: its port may belong to anything now.
-                    with _locked(info["key"]):
-                        held = _liveness_held(info["key"])
-                    state = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=False)[0] if held else ABSENT
-                running = state == ANSWERED
-                rows.append(
-                    {k: v for k, v in info.items() if k not in ("token", "salt", "settings")}
-                    | {"running": running, "held": is_held(info["key"])}
-                )
+    read = (_read_info(name[: -len(".json")]) for name in names if name.endswith(".json"))
+    records = [info for info in read if info is not None]
+    looks = {} if count_as_use else _quiet_looks(records)
+    for info in records:
+        quiet = looks.get(info["key"], {})
+        if quiet:
+            running = quiet["running"]
+        elif _proves(info):
+            state, _seen = _probe(info["port"], info.get("token", ""), timeout=1.0)
+            running = state == ANSWERED
+        else:
+            # A service of a version that cannot prove itself is asked only
+            # while one holds the store: its port may belong to anything now.
+            with _locked(info["key"]):
+                held = _liveness_held(info["key"])
+            state = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=False)[0] if held else ABSENT
+            running = state == ANSWERED
+        rows.append(
+            {k: v for k, v in info.items() if k not in ("token", "salt", "settings")}
+            | {"running": running, "held": is_held(info["key"])}
+            | quiet
+        )
     listed = {row["key"] for row in rows}
     for name in names:
         if name.endswith(HOLD_SUFFIX) and name[: -len(HOLD_SUFFIX)] not in listed:
@@ -1420,6 +1572,7 @@ def known_services() -> list[dict]:
             info = _hold_info(key)
             rows.append(
                 {"key": key, "store": info.get("store"), "held_at": info.get("held_at"), "running": False, "held": True}
+                | ({} if count_as_use else {"state": "not_running"})
             )
     return rows
 
@@ -1629,8 +1782,9 @@ def _recoverer(connection: str):
     ``sent_with=None`` is a relay that has had no service yet: the service found is
     the first this client uses, so there is no state to lose and the message goes
     to it. Each such message looks once rather than waiting for a service that is
-    busy or ending; the relay's first attempt already waited. So does a message
-    that fails after a recovery waited for the same service and could not have it.
+    busy or ending, or for long behind another client that holds the start lock; the
+    relay's first attempt already waited. So does a message that fails after a
+    recovery waited for the same service and could not have it.
     """
     import asyncio
 
@@ -1654,9 +1808,10 @@ def _recoverer(connection: str):
                 return None
             # A recovery that waited for the service and still could not have it
             # has done the waiting. The messages that fail after it look once, as
-            # a relay with no service does, so each is answered at once: waiting
-            # again would hold every one of them, one behind the other, for up to
-            # 32 seconds apiece for as long as the service stays unusable.
+            # a relay with no service does, so each is answered within a few seconds:
+            # waiting again would hold every one of them, one behind the other, for up
+            # to 32 seconds apiece for as long as the service stays unusable, and for
+            # up to two minutes apiece behind a client that hangs with the start lock.
             try:
                 service = await asyncio.to_thread(ensure, connection=connection, patient=not waited_in_vain)
             except ServiceHeld as e:

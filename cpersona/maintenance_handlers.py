@@ -9,6 +9,8 @@ behaviour live there, response envelopes live here.
 
 import contextlib
 import logging
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 
 from cpersona import __version__
 from cpersona import acl
@@ -16,6 +18,7 @@ from cpersona import checks as checks_registry
 from cpersona import config
 from cpersona import findings as findings_seam
 from cpersona import generation
+from cpersona import recall_log
 from cpersona import session
 from cpersona import update_check
 from cpersona import vector
@@ -111,6 +114,54 @@ async def _sync_remote_index(effects: list) -> None:
             break
 
 
+@dataclass
+class _Repairs:
+    """What the committed repairs of one check_health run found and wrote."""
+
+    issues: list = field(default_factory=list)
+    noted: dict = field(default_factory=dict)  # check -> its entries of checks.repair_effects
+
+
+#: Where a finding of a fix run says what its repair did, in the order they are asked.
+_OUTCOMES = ("fixed", "rebuilt", "re_embedded", "normalized", "mapped", "built")
+
+
+def _repaired(issue: dict) -> int:
+    """How much the repair behind a fix run's finding put right.
+
+    A repair that reports no outcome of its own ran in the transaction that committed,
+    so it wrote what it had declared it could (``repairable``).
+    """
+    if not checks_registry.is_fix_capable(issue["check"]):
+        return 0
+    for key in _OUTCOMES:
+        if key in issue:
+            return int(issue[key])
+    return issue.get("repairable") or 0
+
+
+def _record_repairs(agent_id: str, repairs: _Repairs) -> None:
+    """Tell the history what a run repaired: for each agent whose records a repair named,
+    and for the rest (a time, a source, a file: repairs that only count) under the
+    agent the run was for."""
+    checks: dict[str, Counter] = defaultdict(Counter)
+    refs: dict[str, dict] = defaultdict(dict)
+    for check, effects in repairs.noted.items():
+        for owner, row_id, _text in effects:
+            checks[owner][check] += 1
+            refs[owner][f"mem:{row_id}"] = None
+    uncounted: Counter = Counter()
+    for issue in repairs.issues:
+        if issue["check"] not in repairs.noted:
+            uncounted[issue["check"]] += _repaired(issue)
+    if uncounted.total():
+        checks[agent_id] += uncounted
+    for owner, counts in checks.items():
+        named = refs.get(owner, {})
+        rest = uncounted.total() if owner == agent_id else 0
+        recall_log.changed(owner, named, n=len(named) + rest, checks=counts)
+
+
 async def do_check_health(
     agent_id: str = "", fix: bool = False, checks: list | None = None, session_key: str = ""
 ) -> dict:
@@ -127,21 +178,25 @@ async def do_check_health(
     (``vector_backfill.repair_running``), and whether it answers or raises, the fill goes
     on with what it left without a vector (:func:`_fill_the_rest`).
     """
+    repairs = _Repairs()
     if not fix:
-        return await _check_health(agent_id, fix, checks, session_key)
+        return await _check_health(agent_id, fix, checks, session_key, repairs)
     selected = checks or checks_registry.HEALTH_CHECK_NAMES
     with vector_backfill.repair_running():
         try:
             if any(check in selected for check, _ in _NULL_EMBEDDING_TABLES):
                 async with vector_backfill.repairing():
-                    return await _check_health(agent_id, fix, checks, session_key)
-            return await _check_health(agent_id, fix, checks, session_key)
+                    return await _check_health(agent_id, fix, checks, session_key, repairs)
+            return await _check_health(agent_id, fix, checks, session_key, repairs)
         except Exception:
             # The step that raised was undone; one before it, committed, may have cleared
             # vectors. A paused session's run repaired nothing, so it owes no fill.
             if not session.is_paused_for(resolve_session_key(session_key)[0]):
                 await _fill_the_rest()
             raise
+        finally:
+            # Also of a run that raised: what it had committed by then stays.
+            _record_repairs(agent_id, repairs)
 
 
 async def _fill_the_rest() -> None:
@@ -151,8 +206,10 @@ async def _fill_the_rest() -> None:
         await vector_backfill.queue_vector_backfill("repair")
 
 
-async def _check_health(agent_id: str, fix: bool, checks: list | None, session_key: str) -> dict:
-    """The body of :func:`do_check_health`."""
+async def _check_health(
+    agent_id: str, fix: bool, checks: list | None, session_key: str, repairs: _Repairs
+) -> dict:
+    """The body of :func:`do_check_health`. ``repairs`` is given what it committed."""
     # bug-230: an unrecognised name selects NOTHING, so the run used to answer
     # status='healthy' with an empty issues list after executing zero checks —
     # a typo ('empty_contnet') read as a clean bill of health, and the response
@@ -305,14 +362,19 @@ async def _check_health(agent_id: str, fix: bool, checks: list | None, session_k
         # what that owes is done after the commit -- never under the write lock, and
         # never for a run that rolled back.
         effects = [] if fix else None
+        noted: dict[str, list] = {}
         token = checks_registry.repair_effects.set(effects)
         try:
             async with (transaction() if fix else connection()) as db:
                 issues, severity_summary = await checks_registry.run_health_checks(
-                    db, agent_id=agent_id, fix=fix, checks=locked_checks, embedding_cache=embedding_cache
+                    db, agent_id=agent_id, fix=fix, checks=locked_checks, embedding_cache=embedding_cache,
+                    noted=noted,
                 )
         finally:
             checks_registry.repair_effects.reset(token)
+        if fix:
+            repairs.issues += issues
+            repairs.noted = noted
         await _after_repairs_commit(effects, key)
     if scan_issues:
         # Registry order, as if one run had produced them. The scan findings are
@@ -378,6 +440,7 @@ async def _check_health(agent_id: str, fix: bool, checks: list | None, session_k
             post_issues, _ = await checks_registry.run_health_checks(
                 db, agent_id=agent_id, fix=True, checks=post_commit_names, after_commit=True
             )
+        repairs.issues += post_issues
         issues = checks_registry.merge_issues(issues, post_issues)
 
     # bug-059: after a fix run, re-derive status/severity_summary from the RESIDUAL
@@ -692,6 +755,12 @@ async def do_deep_check(
                 await _run(db, writing, savepoints=True)
         finally:
             checks_registry.repair_effects.reset(token)
+        repaired = {name: results[name].get("fixed", 0) for name in writing}
+        if any(repaired.values()):
+            recall_log.changed(
+                agent_id, [f"mem:{row_id}" for _owner, row_id, _text in effects],
+                n=sum(repaired.values()), checks=repaired,
+            )
         await _after_repairs_commit(effects, key)
 
     out = {

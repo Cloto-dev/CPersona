@@ -1,6 +1,6 @@
 # A chat assistant's built-in memory
 
-Load this when Step 2b of the skill brings over memories from ChatGPT, Gemini
+Load this when Step 2b of [moving-memories.md](moving-memories.md) brings over memories from ChatGPT, Gemini
 or Claude (claude.ai and the Claude apps). None of the three documents a
 structured export of its memory entries with ids or dates, so the memories come
 over as text the user copies, and that text is imported (the agent cannot open
@@ -60,5 +60,5 @@ complete or whether more entries exist that you could not include.
 - **Completeness**: report it as unknown — the original count is not visible
   from here. Suggest the user compare the import against the memory list in the
   app's settings.
-- **Held-back lines**: apply the rules in the skill. A pasted export is
+- **Held-back lines**: apply the rules in moving-memories.md. A pasted export is
   exactly the place where text aimed at the importer turns up.

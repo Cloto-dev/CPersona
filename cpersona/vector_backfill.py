@@ -23,7 +23,7 @@ It fills only rows whose ``embedding`` is NULL. It never replaces a vector, neve
 changes a record's text or metadata, and writes no history row: what it writes is
 derived from the record, as a block or a node is.
 
-It gives way to two things:
+It gives way to three things:
 
 - A recall. A local embedding backend runs one request at a time and finishes
   every text in it before it takes the next, so a recall that arrives behind a
@@ -33,6 +33,9 @@ It gives way to two things:
 - A repair in this process that fills the same rows (``check_health`` with
   ``fix``, through :func:`repairing`). The sweep stops for it rather than
   embedding the same rows a second time, and carries on when it ends.
+- The user, who can keep the local embedding service stopped (``cpersona embedding
+  hold``). The sweep sends nothing and counts no failure meanwhile, and carries on within
+  seconds of the start, which it looks for itself.
 
 A failed request looks the same whether the backend is away, refuses a record, or was
 taken down (or kept busy for longer than the client waits) by one. One rule tells the
@@ -73,7 +76,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 
-from cpersona import config, generation, health, tasks, vector
+from cpersona import config, embedding_service, generation, health, tasks, vector
 from cpersona.database import background_connection, connection, transaction
 from cpersona.isolation import isolation_where
 
@@ -147,6 +150,7 @@ _PROBE = ("test", "test")
 _BACKEND = "the embedding backend"
 _REPAIR = "a repair filling the same rows"
 _RECALL = "a recall holding the embedding backend"
+_HELD = "the user keeping the local embedding service stopped"
 
 
 @dataclass
@@ -184,13 +188,16 @@ _repairs = 0
 #: the versioned API sets it for the ``check_health`` call it makes; no tool argument does.
 REPAIR_CONTINUES: ContextVar[bool] = ContextVar("cpersona_repair_continues", default=True)
 
-# The cursor of a sweep that stopped for the backend or for a repair, and which of
-# the two. It has no queue row while it waits: a row would be drained at once and
+# The cursor of a sweep that stopped for the backend, for a repair or for the user, and
+# which of the three. It has no queue row while it waits: a row would be drained at once and
 # stop again.
 _parked: dict | None = None
 _parked_for: str | None = None
 _resume_task: asyncio.Task | None = None
 _backoff_step = 0
+# This process has seen the user keep the local embedding service stopped, and has not
+# done yet what waits for the start (_after_start).
+_after_hold = False
 # A record may lie behind the cursor of the sweep that exists: go round once more.
 _rescan_wanted = False
 # How many are putting a sweep on the queue now: callers, and a parked sweep on its way
@@ -485,6 +492,8 @@ def _park(payload: dict, why: str, error: str | None = None) -> None:
         _backoff_step += 1
         logger.info("vector backfill: the embedding backend is away, trying again in %.0f s (%s)", delay, error)
         _schedule_resume(delay)
+    elif why == _HELD:
+        _schedule_resume(0.0)  # which waits for the user
 
 
 def _cancel_resume() -> None:
@@ -503,10 +512,33 @@ def _schedule_resume(delay: float) -> None:
     _resume_task = asyncio.get_running_loop().create_task(_resume_after(delay))
 
 
+def awaits_start() -> bool:
+    """Whether the user keeps the local embedding service stopped, or has started it again
+    and this process has not found it since; for work that is left undone until then
+    (blocks, nodes) and has no sweep here waiting. Asking makes sure that the start is
+    noticed (:func:`_after_start`), however short the hold was."""
+    global _after_hold
+    _after_hold = _after_hold or embedding_service.held()
+    if _after_hold and (_resume_task is None or _resume_task.done()):
+        _schedule_resume(0.0)
+    return _after_hold
+
+
 async def _resume_after(delay: float) -> None:
-    """Put a parked sweep back on the queue after ``delay`` seconds."""
-    global _parked, _parked_for, _claimed
-    await asyncio.sleep(delay)
+    """Put a parked sweep back on the queue after ``delay`` seconds, or as soon as another
+    process has started the local embedding service; if the user keeps that service
+    stopped, once they have started it, and with it what else waited for that."""
+    global _parked, _parked_for, _claimed, _backoff_step
+    give_up = time.monotonic() + delay
+    while not (_after_hold or embedding_service.held() or embedding_service.started_elsewhere()):
+        if (left := give_up - time.monotonic()) <= 0:
+            break
+        await asyncio.sleep(min(left, embedding_service.AGREEMENT_CHECK_SECS))
+    if _after_hold or embedding_service.held() or embedding_service.started_elsewhere():
+        if _parked_for == _BACKEND:
+            _parked_for = _HELD  # so that no recall that is answered replaces this wait
+        await _after_start()
+        _backoff_step = 0
     payload = _parked
     if payload is None:
         return
@@ -520,6 +552,34 @@ async def _resume_after(delay: float) -> None:
         _claimed -= 1
 
 
+async def _after_start() -> None:
+    """Wait until the local embedding service has been started again and found. If this
+    process saw it held, let the node builds that waited for it run then, and queue a sweep
+    for the blocks that were not built meanwhile."""
+    global _after_hold
+    from cpersona import blocks  # it imports this module
+
+    while True:
+        _after_hold = _after_hold or embedding_service.held()
+        await embedding_service.started_again()
+        if embedding_service.held():
+            continue  # again, by the time it was found
+        if not _after_hold:
+            break
+        # Before the sweep is queued: a block ends where a node does, so the builds of
+        # nodes, which are ahead of the sweep in the queue, must not be passed over once more.
+        _after_hold = False
+        try:
+            await blocks.queue_backfill()  # which sets it again if the service is held again
+        except asyncio.CancelledError:
+            _after_hold = True  # for the wait that replaces this one
+            raise
+        except Exception as e:
+            logger.warning("could not queue the block backfill: %s", e)
+        if tasks._task_queue is not None:
+            tasks._task_queue.wake()
+
+
 def stop() -> None:
     """Let go of a sweep waiting in memory; for the server's shutdown, once the queue
     has stopped. Its queue row, if it has one, stays for the next start and carries
@@ -529,8 +589,9 @@ def stop() -> None:
     back-off the last one reached. The count of repairs is left alone (each repair takes
     itself off it when it ends, cancelled or not), and the lock follows the running loop
     by itself."""
-    global _parked, _parked_for, _backoff_step, _unanswered
+    global _parked, _parked_for, _backoff_step, _unanswered, _after_hold
     _parked = _parked_for = None
+    _after_hold = False
     _cancel_resume()
     _backoff_step = 0
     _failed.clear()
@@ -593,6 +654,8 @@ def _chunk(kind: str, page: list[tuple[int, str]], room: int) -> list[tuple[int,
 
 async def _in_the_way(deadline: float) -> str | None:
     """What the next request gives way to, or None once it may go out."""
+    if embedding_service.held():
+        return _HELD
     if _lock_for_this_loop().locked():
         return _REPAIR
     if not await wait_for_recall_quiet(deadline):
@@ -637,6 +700,8 @@ async def _fill(kind: str, chunk: list[tuple[int, str]]) -> tuple[int, int, str 
     label = await generation.record_label()
     embeddings, error, answered = await _embed([text for _, text in chunk])
     if error is not None:
+        if embedding_service.held():
+            return 0, 0, error  # nobody's fault: the user stopped the service
         # Whose fault it was is known only where the request carried one record.
         own = 1 if len(chunk) == 1 else 0
         for row in chunk:
@@ -674,7 +739,8 @@ async def backfill(payload: object) -> str:
     once more from the start if a round was asked for and records are still without a
     vector; otherwise it is done. A bound stops it, or a recall holds the backend too
     long: it queues its continuation. A repair holds the rows, or the backend is away: it
-    waits in memory without a queue row (see the module docstring). Only an unexpected
+    waits in memory without a queue row (see the module docstring), as it does while the
+    user keeps the service stopped. Only an unexpected
     error raises, into the queue's retry path.
     """
     point = _resume_point(payload)
@@ -789,8 +855,8 @@ async def _run(point: dict, kinds: tuple[str, ...]) -> str:
     if stopped_by == _BACKEND:
         _park(carried_on, _BACKEND, last_error)
         return f"stopped: {stopped_by} did not answer ({last_error}); {report}"
-    if stopped_by == _REPAIR:
-        _park(carried_on, _REPAIR)
+    if stopped_by in (_REPAIR, _HELD):
+        _park(carried_on, stopped_by)
         return f"stopped for {stopped_by} after {where}, carries on after it; {report}"
     if stopped_by is not None:
         await _enqueue(carried_on)
@@ -830,8 +896,9 @@ async def state() -> dict:
     ``backfill.state`` is ``disabled`` without an embedding client or a queue,
     ``running`` while a run is filling, ``queued`` while a run is waiting on the
     queue or for a repair in this process, ``paused_backend`` while the backend is
-    away, and ``idle`` otherwise. ``repair_busy`` is whether a repair is running in this
-    process, one that fills vectors or any other (:func:`repair_busy`).
+    away or kept stopped by the user, and ``idle`` otherwise. ``repair_busy`` is whether a
+    repair is running in this process, one that fills vectors or any other
+    (:func:`repair_busy`).
     """
     kinds = _target_kinds()
     async with connection() as db:
@@ -839,7 +906,7 @@ async def state() -> dict:
         pending = await _pending(db)
     if vector._embedding_client is None or tasks._task_queue is None:
         reported = "disabled"
-    elif _parked_for == _BACKEND:
+    elif _parked_for in (_BACKEND, _HELD):
         reported = "paused_backend"
     elif _parked_for == _REPAIR or _claimed:
         reported = "queued"

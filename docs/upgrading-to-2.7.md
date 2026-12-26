@@ -250,12 +250,70 @@ name the file. A 2.7.0a2 service started under a spelling that is not the file's
 is stopped by the first client of this version that spells the store the same
 way, and is then not started again beside the new service.
 
+**The agent skills are divided anew (after 2.7.0b1).** `cpersona-setup` connects
+CPersona to your AI apps, repairs it and brings memories in; it takes the place of
+`cpersona-onboarding`, which is gone, and of the setup and repair parts of
+`cpersona-memory`, which keeps the day-to-day use. With the plugin, an update is
+all it takes. If you copied the skills by hand, remove both old copies, then copy
+the new ones ([how](getting-started.md#let-the-agent-do-it-claude-code)). A
+`cpersona-onboarding` left behind would answer the same requests as
+`cpersona-setup`, and a copy over an old `cpersona-memory` would keep its former
+setup pages. The two folders hold the skills' own pages and no memories:
+
+```sh
+# in Codex: ~/.codex/skills in place of ~/.claude/skills
+rm -r ~/.claude/skills/cpersona-onboarding ~/.claude/skills/cpersona-memory
+```
+
+The policy block in your always-loaded file moves to v7, whose first and last lines
+name the new skill. A v6 block keeps working: its rules did not change. To replace
+it, ask the agent to update the CPersona policy block.
+
+**The server keeps a history of writes (after 2.7.0b1).** Each call that changes
+records leaves a row in `<db>.recall-log.db`, the file the recall log uses, which
+this version therefore creates whether or not recalls are recorded. A row
+says when, through which tool, for which agent, which records (by reference) and
+how many. It holds no text of a record and no name of an entity, a folder or a
+file. The newest 5,000 rows are kept, and no setting turns this off. A session that
+paused persistence leaves none. A row can also be missing because the file could not
+be written, so a missing row does not prove that nothing changed. The read API's
+`recalls` answers the history beside the recalls
+([The history of recalls and writes](LOCAL_SERVICE_DESIGN.md#the-history-of-recalls-and-writes)).
+In its answer to a request that names no `kind`, `exists` now says whether there is a
+logged recall or recalls are being logged, not whether the file is there.
+
+**The store's owner can turn the recording of recalls on and off (after 2.7.0b1).**
+Where `CPERSONA_RECALL_LOG` is not set, the choice the owner made through the local
+service decides ([Recording recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)), and
+without one recalls are not recorded, as before. A server with the variable set keeps to
+it. A value that is neither true nor false is ignored with a warning, as if the variable
+were not set. 2.6 does not read the choice.
+
+**The recalls kept can be deleted, and a deleted question leaves the disk (after
+2.7.0b1).** The store's owner can delete every recall kept, through the local service.
+Up to 2.7.0b1 the text of a query could stay readable in `<db>.recall-log.db` and its
+write-ahead log after `delete_agent_data` had removed the agent's rows, or after the row
+had been trimmed. It is now overwritten, and the file is written anew. What an earlier
+version left there goes the next time this version deletes recalls, also when it trims the
+oldest; a 2.6 server that shares the store still leaves the text of the rows it deletes
+([Recording recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)).
+
+**The `http` embedding mode sends `CPERSONA_EMBEDDING_API_KEY` (after 2.7.0b1).** Until
+now the key was sent in the `api` mode only, so an embedding server that asks for a token
+could not be used. If that variable is set beside `CPERSONA_EMBEDDING_MODE=http` and
+holds another service's key, remove it. The generic `EMBEDDING_API_KEY` is not sent in
+the `http` mode. A server on another machine reached over plain `http` is now warned of,
+in the log and by `check_health`, which then answers `degraded`; its requests are sent as before.
+A server on this machine is no longer asked through a proxy that the environment or the system names
+([A server on another machine](embedding-server.md#another-machine)).
+
 ## New commands
 
 | Command | What it does | From |
 | --- | --- | --- |
 | `cpersona service list` / `stop [KEY]` | Lists or stops the local services on this machine | 2.7.0a1 |
 | `cpersona service hold` / `start [STORE or KEY]` | Stops a store's service and keeps it stopped, or starts it again; `stop` also takes a store's path. 2.7.0b1 does not know the hold, so an AI app still on it starts a held store's service; update every client first, and restart the AI apps that were open during the update | after 2.7.0b1 |
+| `cpersona doctor` | Says how CPersona is connected on this computer and what is wrong, without showing a token or an address | after 2.7.0b1 |
 | `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service, or with `--remote` to a server | 2.7.0a2 |
 | `cpersona hook <event>` | Runs the agent plugin's hook with the package's own Python, for a host with no other Python | 2.7.0a2 |
 | `cpersona dashboard --remote` | Opens the dashboard of the remote server the stdio proxy reaches (`CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`), without an agent | 2.7.0a2 |
@@ -276,3 +334,8 @@ The database needs nothing: 2.7 does not change the schema. A 2.6 server refuses
 an access table with a `dashboard_sign_in` section, so take the section out first.
 2.6 does not read the sign-in's sessions beside the store
 (`<db>.dashboard-sessions.db`).
+
+2.6 reads and writes the recall log as before and leaves the history of writes in the
+same file (`<db>.recall-log.db`) alone: what it writes to the store is not added, and
+its `delete_agent_data` does not remove the agent's rows there. To remove that history,
+delete the file while no server of the store is running; the logged recalls go with it.

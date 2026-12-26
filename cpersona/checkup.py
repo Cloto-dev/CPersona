@@ -135,6 +135,7 @@ async def _run(args) -> int:
     from cpersona.checks import exit_code
     from cpersona.database import close_db
     from cpersona.maintenance_handlers import do_check_health, do_deep_check
+    from cpersona.recall_log import recording
 
     # The server refuses to start on a mode the embedding client cannot act on
     # (bug-275), so a gate that passed the same configuration would be passing a
@@ -169,13 +170,17 @@ async def _run(args) -> int:
             await asyncio.to_thread(client.finder.find, args.fix)
             if not args.fix:
                 client.finder.close()
-        report = await do_check_health(agent_id=args.agent, fix=args.fix)
+        # A repair made here is kept in the store's history as one the tools made is.
+        kept = {"via": "checkup", "actor": {"type": "System", "id": "checkup", "name": ""}}
+        async with recording("check_health", **kept):
+            report = await do_check_health(agent_id=args.agent, fix=args.fix)
 
         if args.deep:
             agents = await _deep_sweep_agents(args.agent)
             report["deep"] = {}
             for agent in agents:
-                report["deep"][agent] = await do_deep_check(agent, fix=args.fix)
+                async with recording("deep_check", **kept):
+                    report["deep"][agent] = await do_deep_check(agent, fix=args.fix)
     except Exception as exc:
         # C9: a corrupt DB, or one missing the `memories` table, is exactly the
         # failure class this monitoring CLI exists to catch. Without this guard

@@ -12,9 +12,11 @@ the relevant server's startup code.
 """
 
 import hashlib
+import ipaddress
 import logging
 import math
 import re
+import socket
 import struct
 import time
 from collections import OrderedDict
@@ -207,6 +209,65 @@ def install_httpx_log_redaction() -> None:
         httpx_logger.addFilter(_RedactURLFilter())
 
 
+def elsewhere(url: str) -> bool | None:
+    """Whether ``url`` names a machine other than this one; None where it names none.
+
+    This machine is ``localhost``, a loopback address, and the unspecified address
+    (``0.0.0.0``, ``::``), where a connection goes to this machine too and which a
+    server that listens on it reports as its own. Decided from the text, without asking
+    a name server, so any other name is another machine. The URL is read as the client
+    that sends the requests reads it, so that the two cannot take one text for two hosts.
+    """
+    try:
+        host = httpx.URL(url or "").host
+    except httpx.InvalidURL:
+        return None
+    if not host:
+        return None
+    if host in ("localhost", "localhost."):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            # The short and the hexadecimal spellings a connection takes (127.1).
+            address = ipaddress.ip_address(socket.inet_aton(host))
+        except (OSError, UnicodeError):
+            return True
+    # An IPv4 address written as IPv6 is that IPv4 address.
+    address = getattr(address, "ipv4_mapped", None) or address
+    return not (address.is_loopback or address.is_unspecified)
+
+
+def _bearer(key: str) -> str:
+    """The ``Authorization`` value that carries ``key``.
+
+    A key a header cannot carry (a line break at its end, a character outside ASCII)
+    is refused here, by a message without it: the HTTP library's own refusal quotes
+    the whole header, and that text would go into the log and the reported outcome.
+    """
+    if key and not (key.isascii() and key.isprintable() and key == key.strip()):
+        raise ValueError("the configured key has characters an HTTP header cannot carry")
+    return f"Bearer {key}"
+
+
+class _BearerAuth(httpx.Auth):
+    """The key of a self-hosted server, on every request the client sends.
+
+    On the client and not at each call, because callers send requests of their own
+    through it to the routes beside ``/embed`` (an index service's), and a server that
+    asks for the key asks for it on all of them. As the client's ``auth`` it also
+    stands before a name and password in the URL.
+    """
+
+    def __init__(self, key: str):
+        self._key = key
+
+    def auth_flow(self, request):
+        request.headers["Authorization"] = _bearer(self._key)
+        yield request
+
+
 @dataclass(frozen=True)
 class TokenInfo:
     """Where the backend's embedding window closes on one text.
@@ -374,6 +435,10 @@ class EmbeddingClient:
     """Client for computing vector embeddings via HTTP or OpenAI-compatible API.
 
     Includes a TTL-based LRU cache for single-text queries (recall dedup).
+
+    ``api_key`` goes as a bearer token to whichever server ``mode`` names, the
+    ``http_url`` one included: a caller that resolves it from a key meant for another
+    provider must leave that key out under ``mode="http"``.
     """
 
     def __init__(
@@ -432,10 +497,22 @@ class EmbeddingClient:
     async def initialize(self):
         """Create persistent HTTP client."""
         install_httpx_log_redaction()
+        # A server on this machine is never asked through a proxy the environment names
+        # (HTTP_PROXY, ALL_PROXY, the system's): the proxy would read the texts and the
+        # key, which have no reason to leave this machine. One elsewhere may be reachable
+        # through the proxy only, so the environment decides there.
+        here = [httpx.URL(url) for url in (self._http_url, self._api_url) if elsewhere(url) is False]
         # Nothing from the environment (a proxy, a .netrc) has a say in a connection
         # the transport was made for.
         self._client = httpx.AsyncClient(
-            timeout=self._timeout, transport=self._transport, trust_env=self._transport is None
+            timeout=self._timeout,
+            transport=self._transport,
+            trust_env=self._transport is None,
+            mounts={f"all://{url.netloc.decode('ascii')}": None for url in here},
+            auth=_BearerAuth(self._api_key) if self.mode == "http" and self._api_key else None,
+            # The answer to a redirect is a failed request: the texts and the key go to
+            # the configured server and to none it names.
+            follow_redirects=False,
         )
         logger.info(
             "EmbeddingClient initialized (mode=%s, cache=%d, ttl=%ds, timeout=%ds)",
@@ -880,7 +957,7 @@ class EmbeddingClient:
         response = await self._client.post(
             self._api_url,
             headers={
-                "Authorization": f"Bearer {self._api_key}",
+                "Authorization": _bearer(self._api_key),
                 "Content-Type": "application/json",
             },
             json={"model": self._model, "input": texts},

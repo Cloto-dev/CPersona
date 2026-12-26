@@ -41,11 +41,13 @@ import json
 import logging
 import re
 import unicodedata
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from cpersona._vendored_mcp_common.isolation import coerce_for_write
 from cpersona import database as _database
+from cpersona import recall_log
 from cpersona.database import connection, transaction
 from cpersona.isolation import isolation_where, source_id_where
 from cpersona.utils import episode_timestamp, fits_sqlite_integer
@@ -307,7 +309,7 @@ class _ReadAhead(_ScopeNames):
 
 async def _register_entity(
     db, scope: _Scope, name: str, declared_by: str, now: str, *, exact: bool = False,
-    names: _ScopeNames | None = None,
+    names: _ScopeNames | None = None, added: Counter | None = None,
 ) -> tuple[int, bool]:
     """The entity for `name`, registering it in the exact scope when new.
 
@@ -318,7 +320,8 @@ async def _register_entity(
     entity of its own scope, which its reader sees beside the wider one.
 
     `names` is the declaration's reading of its scopes, asked in place of the store
-    and told of the entity this registers.
+    and told of the entity this registers. `added`, here and below, counts the rows a
+    call wrote, which is fewer than it named when some were already there.
     """
     normalized = normalize(name)
     if names is not None:
@@ -334,6 +337,8 @@ async def _register_entity(
     )
     if names is not None:
         names.wrote(scope, normalized, cur.lastrowid)
+    if added is not None:
+        added["entities"] += 1
     return cur.lastrowid, True
 
 
@@ -357,29 +362,36 @@ async def _alias_refusal(
 
 
 async def _add_alias(
-    db, scope: _Scope, entity_id: int, alias: str, names: _ScopeNames | None = None
+    db, scope: _Scope, entity_id: int, alias: str, names: _ScopeNames | None = None, added: Counter | None = None
 ) -> str | None:
     """Attach an alias to an entity of exactly `scope`; the reason it could not be, or None."""
     reason = await _alias_refusal(db, scope, entity_id, alias, names)
     if reason is None:
-        await db.execute(
+        cur = await db.execute(
             "INSERT OR IGNORE INTO entity_aliases (entity_id, alias, normalized) VALUES (?, ?, ?)",
             (entity_id, alias, normalize(alias)),
         )
+        if added is not None:
+            added["aliases"] += cur.rowcount
         if names is not None:
             names.wrote(scope, normalize(alias), entity_id)
     return reason
 
 
-async def _add_mention(db, entity_id: int, ref: str, declared_by: str, now: str) -> None:
-    await db.execute(
+async def _add_mention(
+    db, entity_id: int, ref: str, declared_by: str, now: str, added: Counter | None = None
+) -> None:
+    cur = await db.execute(
         "INSERT OR IGNORE INTO entity_mentions (entity_id, ref, declared_by, created_at) VALUES (?, ?, ?, ?)",
         (entity_id, ref, declared_by, now),
     )
+    if added is not None:
+        added["mentions"] += cur.rowcount
 
 
 async def _endpoint(
-    db, scope: _Scope, value, declared_by: str, now: str, names: _ScopeNames | None = None
+    db, scope: _Scope, value, declared_by: str, now: str, names: _ScopeNames | None = None,
+    added: Counter | None = None,
 ) -> tuple[str, int] | str:
     """Resolve a relation endpoint: a record ref or an entity name (registered if new)."""
     parsed = parse_ref(value)
@@ -395,7 +407,7 @@ async def _endpoint(
     name = _text(value)
     if name is None:
         return "endpoint must be an entity name or a record ref"
-    entity_id, _ = await _register_entity(db, scope, name, declared_by, now, names=names)
+    entity_id, _ = await _register_entity(db, scope, name, declared_by, now, names=names, added=added)
     return "entity", entity_id
 
 
@@ -443,6 +455,7 @@ async def declare(
     # it only what changed since is read (see _ReadAhead). A store that reads on
     # its writer reads them under the lock, each scope once.
     names: _ScopeNames | None = await _ReadAhead.read(scope) if entities or relations else None
+    added, refs = Counter(), []  # the rows this call writes, and the records they name
     async with transaction() as db:
         if not isinstance(names, _ReadAhead) or not await names.catch_up(db, scope):
             names = _ScopeNames()
@@ -466,19 +479,21 @@ async def declare(
                 aliases = []
             carries_aliases = any(_text(a) is not None for a in aliases[:MAX_ALIASES])
             entity_id, created = await _register_entity(
-                db, scope, name, declared_by, now, exact=carries_aliases, names=names
+                db, scope, name, declared_by, now, exact=carries_aliases, names=names, added=added
             )
             entry = {"id": entity_id, "name": name, "created": created}
             for a_index, alias in enumerate(aliases[:MAX_ALIASES]):
                 text = _text(alias)
                 reason = (
-                    "must be a nonempty string" if text is None else await _add_alias(db, scope, entity_id, text, names)
+                    "must be a nonempty string"
+                    if text is None
+                    else await _add_alias(db, scope, entity_id, text, names, added)
                 )
                 if reason:
                     dropped.append({"item": f"entities[{index}].aliases[{a_index}]", "reason": reason})
             dropped.extend(_excess(f"entities[{index}].aliases", aliases, MAX_ALIASES, "alias"))
             if anchor:
-                await _add_mention(db, entity_id, anchor, declared_by, now)
+                await _add_mention(db, entity_id, anchor, declared_by, now, added)
                 report["mentions"] += 1
             report["entities"].append(entry)
         dropped.extend(_excess("entities", entities, MAX_ITEMS, "item"))
@@ -492,22 +507,25 @@ async def declare(
             if predicate is None or not normalize(predicate):
                 dropped.append({"item": label, "reason": "predicate must be a nonempty string"})
                 continue
-            subject = await _endpoint(db, scope, item.get("subject"), declared_by, now, names)
+            subject = await _endpoint(db, scope, item.get("subject"), declared_by, now, names, added)
             if isinstance(subject, str):
                 dropped.append({"item": f"{label}.subject", "reason": subject})
                 continue
-            obj = await _endpoint(db, scope, item.get("object"), declared_by, now, names)
+            obj = await _endpoint(db, scope, item.get("object"), declared_by, now, names, added)
             if isinstance(obj, str):
                 dropped.append({"item": f"{label}.object", "reason": obj})
                 continue
             key = (scope.agent_id, scope.project_id, scope.channel, subject[0], subject[1],
                    normalize(predicate), obj[0], obj[1], anchor)
-            await db.execute(
+            cur = await db.execute(
                 "INSERT OR IGNORE INTO relations (agent_id, project_id, channel, subject_kind, subject_id, "
                 "predicate, object_kind, object_id, anchor_ref, declared_by, declared_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (*key, declared_by, now),
             )
+            if cur.rowcount:
+                added["relations"] += 1
+                refs += _record_refs(subject, obj, anchor)
             rows = await db.execute_fetchall(
                 "SELECT id FROM relations WHERE agent_id = ? AND project_id = ? AND channel = ? "
                 "AND subject_kind = ? AND subject_id = ? AND predicate = ? AND object_kind = ? "
@@ -516,7 +534,17 @@ async def declare(
             )
             report["relations"].append(rows[0][0])
         dropped.extend(_excess("relations", relations, MAX_ITEMS, "item"))
+    if added.total():
+        recall_log.changed(
+            agent_id, [anchor, *refs] if anchor else refs, n=added.total(),
+            project_id=scope.project_id, channel=scope.channel, associations=added,
+        )
     return report
+
+
+def _record_refs(subject: tuple[str, int], obj: tuple[str, int], anchor: str) -> list[str]:
+    """The records a relation names: its ends that are records, and what evidences it."""
+    return [f"{kind}:{row_id}" for kind, row_id in (subject, obj) if kind in RECORD_KINDS] + ([anchor] if anchor else [])
 
 
 def _retract_list(items, name: str, dropped: list) -> tuple[list, list[dict]]:
@@ -543,13 +571,21 @@ async def retract(
     # the report is built before the lock is taken.
     relations, relations_excess = _retract_list(relations, "relations", report["dropped"])
     mentions, mentions_excess = _retract_list(mentions, "mentions", report["dropped"])
+    refs: list[str] = []  # the records the removed declarations named
     async with transaction() as db:
         for index, relation_id in enumerate(relations):
             if not _is_id(relation_id):
                 report["dropped"].append({"item": f"retract.relations[{index}]", "reason": "must be an integer id"})
                 continue
+            named = await db.execute_fetchall(
+                "SELECT subject_kind, subject_id, object_kind, object_id, anchor_ref FROM relations "
+                "WHERE id = ? AND agent_id = ?",
+                (relation_id, agent_id),
+            )
             cur = await db.execute("DELETE FROM relations WHERE id = ? AND agent_id = ?", (relation_id, agent_id))
             report["relations"] += cur.rowcount
+            for row in named:
+                refs += _record_refs((row[0], row[1]), (row[2], row[3]), row[4])
         report["dropped"].extend(relations_excess)
         for index, item in enumerate(mentions):
             label = f"retract.mentions[{index}]"
@@ -564,7 +600,12 @@ async def retract(
                 (entity_id, canonical_ref(ref), agent_id),
             )
             report["mentions"] += cur.rowcount
+            if cur.rowcount:
+                refs.append(canonical_ref(ref))
         report["dropped"].extend(mentions_excess)
+    removed = report["relations"] + report["mentions"]
+    if removed:
+        recall_log.changed(agent_id, refs, n=removed, associations={"retracted": removed})
     return report
 
 
@@ -723,6 +764,7 @@ async def carry(
     agent_id: str | None = None,
     entity_map: dict | None = None,
     dry_run: bool = False,
+    written: dict[str, Counter] | None = None,
 ) -> Carried:
     """Write `graph` into the store with every record ref remapped through `ref_map`.
 
@@ -740,7 +782,9 @@ async def carry(
 
     Mentions and relations go in with INSERT OR IGNORE, so carrying a graph twice
     writes it once. `dry_run` writes nothing and counts what a real run would carry.
+    `written` is given the rows each agent got, without the ones it already had.
     """
+    written = written if written is not None else defaultdict(Counter)
     out = Carried(entity_map=dict(entity_map or {}))
     owners: dict[int, str] = {}
     now = _now()
@@ -767,6 +811,7 @@ async def carry(
                 )
                 entity_id = cur.lastrowid
                 names.wrote(scope, normalize(name), entity_id)
+                written[owner]["entities"] += 1
         out.entity_map[old_id] = entity_id
         owners[old_id] = owner
         out.entities += 1
@@ -778,7 +823,7 @@ async def carry(
             elif dry_run:
                 reason = await _alias_refusal(db, scope, entity_id, text, names)
             else:
-                reason = await _add_alias(db, scope, entity_id, text, names)
+                reason = await _add_alias(db, scope, entity_id, text, names, written[owner])
             if reason:
                 out.aliases_dropped += 1
                 out.incomplete.add(old_id)
@@ -801,7 +846,9 @@ async def carry(
             out.dropped += 1
             continue
         if not dry_run:
-            await _add_mention(db, entity_id, ref, declared_by, _stamp(record.get("created_at"), now))
+            await _add_mention(
+                db, entity_id, ref, declared_by, _stamp(record.get("created_at"), now), written[owner]
+            )
         out.mentions += 1
 
     for record in graph.relations:
@@ -832,13 +879,14 @@ async def carry(
         if not dry_run:
             scope = _Scope(owner, record.get("project_id"), record.get("channel"))
             (s_kind, s_id), (o_kind, o_id) = ends
-            await db.execute(
+            cur = await db.execute(
                 "INSERT OR IGNORE INTO relations (agent_id, project_id, channel, subject_kind, subject_id, "
                 "predicate, object_kind, object_id, anchor_ref, declared_by, declared_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (owner, scope.project_id, scope.channel, s_kind, s_id, normalize(predicate), o_kind, o_id,
                  anchor, declared_by, _stamp(record.get("declared_at"), now)),
             )
+            written[owner]["relations"] += cur.rowcount
         out.relations += 1
     return out
 

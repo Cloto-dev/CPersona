@@ -21,8 +21,8 @@ its grants as its tools are.
 The read routes answer GET and HEAD only. A path that names no route answers 404
 here and never falls through to the MCP endpoint mounted beside it.
 
-Three routes write: ``batch``, and on the local service ``repair`` and
-``tool-surface``. ``batch`` takes several adds, edits and deletes in one POST, each
+Four routes write: ``batch``, and on the local service ``repair``, ``tool-surface``
+and ``recalls``. ``batch`` takes several adds, edits and deletes in one POST, each
 run by the tool a client would have called (``cpersona/batch.py``), so under the
 access check that call would meet. An HTTP server has it wherever it has this app,
 behind its bearer check as its MCP endpoint is: a caller with the credentials to
@@ -37,15 +37,21 @@ tool, which a host asks the person about.
 what decided it (cpersona/tool_surface.py). On the local service its owner also
 sets the store's own choice there with a POST, behind the checks ``batch`` is
 behind; an HTTP server's list is its operator's setting, so there it only reads.
+
+``recalls`` answers the history of recalls and writes (cpersona/recall_log.py) and
+under ``recording`` whether recalls are being recorded. The owner sets the store's own
+choice of that there, by the same POST and behind the same checks as the tool list, and
+deletes the recalls kept so far with a POST of ``{"clear": true}``.
 """
 
 import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
+from typing import NamedTuple
 from urllib.parse import parse_qs
 
-from cpersona import acl, config, tool_surface
+from cpersona import acl, config, recall_log, tool_surface
 from cpersona.dashboard import ranked, web
 from cpersona.dashboard.scope import Scope
 
@@ -55,9 +61,10 @@ PREFIX = "/api/v1"
 BATCH = "batch"
 REPAIR = "repair"
 
-#: The tool list a client is shown; where the local service's owner sets the store's own.
+#: The routes where the local service's owner also makes a choice for the store: the tool
+#: list a client is shown, and whether recalls are recorded.
 TOOL_SURFACE = "tool-surface"
-NOT_THE_OWNER = "Only the store's owner chooses its tool list."
+RECALLS = "recalls"
 
 #: The data routes, as ``web.answer`` names them without the ``/api/`` prefix.
 ROUTES = frozenset(
@@ -159,6 +166,44 @@ async def _body(receive, limit: int) -> bytes | None:
             return b"".join(chunks)
 
 
+class OwnersChoice(NamedTuple):
+    """A choice the store's owner makes for it, by a POST of ``{"choice": ...}``, and what
+    was kept because of it, deleted by one of ``{"clear": true}`` where there is a ``clear``."""
+
+    allowed: tuple
+    not_the_owner: str
+    #: What to send instead of a body that says something else.
+    send: str
+    choose: Callable[[object], bool]
+    #: How many were deleted, or None when they could not be.
+    clear: Callable[[], Awaitable[int | None]] | None = None
+
+
+async def _make(choice: OwnersChoice, receive, reach: Scope) -> tuple[int, dict]:
+    """Do what the request sends: keep the choice, or clear. The answer, whose status is 200
+    once it is done and a refusal's otherwise."""
+    if reach.grants is not None:
+        return 403, {"ok": False, "error": choice.not_the_owner}
+    raw = await _body(receive, config.HTTP_MAX_BODY_BYTES)
+    if raw is None:
+        return 413, {"ok": False, "error": f"The request is longer than {config.HTTP_MAX_BODY_BYTES} bytes."}
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        return 400, {"ok": False, "error": "The request body is not JSON; nothing was changed."}
+    if choice.clear is not None and isinstance(payload, dict) and set(payload) == {"clear"} and payload["clear"] is True:
+        cleared = await choice.clear()
+        if cleared is None:
+            return 500, {"ok": False, "error": "Nothing was deleted: the file could not be written; the server's log says why."}
+        return 200, {"ok": True, "cleared": cleared}
+    own = payload["choice"] if isinstance(payload, dict) and set(payload) == {"choice"} else ""
+    if own is not None and not tool_surface.is_one_of(own, choice.allowed):
+        return 400, {"ok": False, "error": f"{choice.send}; nothing was changed."}
+    if not choice.choose(own):
+        return 500, {"ok": False, "error": "The choice could not be written beside the store; the server's log says why."}
+    return 200, {"ok": True}
+
+
 def _request_headers(scope) -> dict[str, str]:
     """The request's headers by lower-case name (the last of a repeated one)."""
     return {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in scope.get("headers", [])}
@@ -218,6 +263,22 @@ def make_app(
     checking = OneRun()
     turns = ranked.Turns()
     posts = {BATCH: writes, REPAIR: repair}
+    choices = {
+        TOOL_SURFACE: OwnersChoice(
+            (tool_surface.DEFAULT, tool_surface.FULL),
+            "Only the store's owner chooses its tool list.",
+            'Send {"choice": "default"}, {"choice": "full"}, or {"choice": null} to leave the choice to the store\'s age',
+            lambda own: tool_surface.choose(own),
+        ),
+        RECALLS: OwnersChoice(
+            (True, False),
+            "Only the store's owner chooses whether its recalls are recorded.",
+            'Send {"choice": true}, {"choice": false}, {"choice": null} for no choice of the store\'s own, '
+            'or {"clear": true} to delete the recalls kept',
+            lambda own: recall_log.choose(own, db_path),
+            lambda: recall_log.clear_recalls(db_path),
+        ),
+    }
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
@@ -267,8 +328,8 @@ def make_app(
             except (ValueError, RecursionError):
                 return await as_json(400, {"ok": False, "error": "The request body is not JSON; nothing was run."})
             return await as_json(*await posts[route](payload))
-        if route == TOOL_SURFACE:
-            # Set where the write route is the owner's: the local service's.
+        if route in choices:
+            # Made where the write route is the owner's: the local service's.
             sets = local and writes is not None
             method = scope.get("method")
             if method not in ("GET", "HEAD") and not (sets and method == "POST"):
@@ -279,31 +340,12 @@ def make_app(
             if reach is None:
                 return await as_json(403, {"ok": False, "error": why})
             if method == "POST":
-                if reach.grants is not None:
-                    return await as_json(403, {"ok": False, "error": NOT_THE_OWNER})
-                raw = await _body(receive, config.HTTP_MAX_BODY_BYTES)
-                if raw is None:
-                    return await as_json(
-                        413, {"ok": False, "error": f"The request is longer than {config.HTTP_MAX_BODY_BYTES} bytes."}
-                    )
-                try:
-                    payload = json.loads(raw)
-                except (ValueError, RecursionError):
-                    return await as_json(400, {"ok": False, "error": "The request body is not JSON; nothing was changed."})
-                own = payload["choice"] if isinstance(payload, dict) and set(payload) == {"choice"} else ""
-                if own is not None and own not in (tool_surface.DEFAULT, tool_surface.FULL):
-                    return await as_json(
-                        400,
-                        {
-                            "ok": False,
-                            "error": 'Send {"choice": "default"}, {"choice": "full"}, or {"choice": null} to '
-                            "leave the choice to the store's age; nothing was changed.",
-                        },
-                    )
-                if not tool_surface.choose(own):
-                    return await as_json(
-                        500, {"ok": False, "error": "The choice could not be written beside the store; the server's log says why."}
-                    )
+                code, made = await _make(choices[route], receive, reach)
+                if code != 200:
+                    return await as_json(code, made)
+                if route == RECALLS:
+                    return await as_json(200, {**made, "recording": await asyncio.to_thread(recall_log.described, db_path)})
+        if route == TOOL_SURFACE:
             # The list a client that sends this request's header would be shown.
             asked = _request_headers(scope).get(tool_surface.HEADER.lower(), "").strip().lower()
             # An HTTP server's connections have no name, so it shows what it decided first.

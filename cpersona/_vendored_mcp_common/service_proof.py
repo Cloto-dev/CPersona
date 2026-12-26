@@ -27,6 +27,7 @@ import asyncio
 import hashlib
 import hmac
 import os
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 
 import httpcore
@@ -184,6 +185,22 @@ def _unproven(error: Exception) -> ProofFailed:
     return ProofFailed(f"the connection failed while it was being proven: {type(error).__name__}: {error}")
 
 
+def _deadline(timeout: float | None) -> float | None:
+    return None if timeout is None else time.monotonic() + timeout
+
+
+def _left(deadline: float | None) -> float | None:
+    """What is left until ``deadline``. The timeout is for the whole proof: given to
+    each read anew, it never ran out on a program that took the service's port and
+    keeps sending a little."""
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise httpcore.ReadTimeout("the answer did not end in time")
+    return left
+
+
 def _token_getter(token: str | Callable[[], str]) -> Callable[[], str]:
     return token if callable(token) else (lambda: token)
 
@@ -196,13 +213,14 @@ class _Backend(httpcore.NetworkBackend):
         self._inner = httpcore.SyncBackend()
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        deadline = _deadline(timeout)
         stream = self._inner.connect_tcp(
             host, port, timeout=timeout, local_address=local_address, socket_options=socket_options
         )
         try:
             token, nonce, reply = self._token(), os.urandom(NONCE_BYTES), _Reply()
-            stream.write(_question(host, port, nonce), timeout=timeout)
-            while not reply.feed(stream.read(_MAX_HEAD_BYTES, timeout=timeout)):
+            stream.write(_question(host, port, nonce), timeout=_left(deadline))
+            while not reply.feed(stream.read(_MAX_HEAD_BYTES, timeout=_left(deadline))):
                 pass
             reply.check(token, nonce, port)
         except httpcore.TimeoutException as e:
@@ -231,13 +249,14 @@ class _AsyncBackend(httpcore.AsyncNetworkBackend):
         self._inner = httpcore.AnyIOBackend()
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        deadline = _deadline(timeout)
         stream = await self._inner.connect_tcp(
             host, port, timeout=timeout, local_address=local_address, socket_options=socket_options
         )
         try:
             token, nonce, reply = self._token(), os.urandom(NONCE_BYTES), _Reply()
-            await stream.write(_question(host, port, nonce), timeout=timeout)
-            while not reply.feed(await stream.read(_MAX_HEAD_BYTES, timeout=timeout)):
+            await stream.write(_question(host, port, nonce), timeout=_left(deadline))
+            while not reply.feed(await stream.read(_MAX_HEAD_BYTES, timeout=_left(deadline))):
                 pass
             reply.check(token, nonce, port)
         except httpcore.TimeoutException as e:
@@ -396,6 +415,23 @@ class AsyncProvingTransport(httpx.AsyncBaseTransport):
 
     async def aclose(self) -> None:
         await self._connections.aclose()
+
+
+def prove(port: int, token: str, timeout: float) -> None:
+    """Return when the service on ``port`` proves it holds ``token``; raise otherwise:
+    ``httpx.TimeoutException`` when it did not answer in ``timeout`` seconds, another
+    ``httpx.HTTPError`` when nothing listens there or what does is not that service.
+
+    Nothing but the question is sent, so the token stays here, and the service does
+    not count the question as use (it stops when idle all the same).
+    """
+    try:
+        _Backend(lambda: token).connect_tcp("127.0.0.1", port, timeout=timeout).close()
+    except Exception as e:
+        mapped = _mapped(e)
+        if mapped is None:
+            raise
+        raise mapped from None
 
 
 def request(method: str, url: str, token: str, *, headers: dict | None = None, **kwargs) -> httpx.Response:

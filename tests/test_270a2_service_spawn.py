@@ -57,6 +57,13 @@ _REPORT = (
 )
 
 
+@pytest.fixture
+def directly(monkeypatch):
+    """On macOS too, start the service as this process's child, whose exit is waited for
+    here. What launchd starts gets the same (tests/test_service_launchd.py)."""
+    monkeypatch.setattr(service, "MACOS", False)
+
+
 def _spawned_report(tmp_path, monkeypatch) -> tuple[dict, str, str]:
     """Start a stand-in service the way the relay starts one, from a project folder;
     return what it found, the project and the service directory."""
@@ -74,7 +81,7 @@ def _spawned_report(tmp_path, monkeypatch) -> tuple[dict, str, str]:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the POSIX start; the Windows launcher has its own test")
-def test_bug_951_the_service_does_not_import_from_the_client_working_directory(tmp_path, monkeypatch):
+def test_bug_951_the_service_does_not_import_from_the_client_working_directory(tmp_path, monkeypatch, directly):
     project, mark = _project_with(tmp_path, "cpersona_probe_951")
     argv = service._service_argv()
     assert argv[-2:] == ["-m", "cpersona"]
@@ -105,19 +112,19 @@ def test_bug_951_the_service_command_keeps_the_working_directory_off_the_import_
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the POSIX start; the Windows launcher has its own test")
-def test_bug_951_the_service_runs_in_the_service_directory(tmp_path, monkeypatch):
+def test_bug_951_the_service_runs_in_the_service_directory(tmp_path, monkeypatch, directly):
     seen, project, services = _spawned_report(tmp_path, monkeypatch)
     assert os.path.realpath(seen["cwd"]) == services, f"the service ran in {seen['cwd']}, not its directory"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the POSIX start; the Windows launcher has its own test")
-def test_bug_951_the_service_environment_sets_python_safe_path(tmp_path, monkeypatch):
+def test_bug_951_the_service_environment_sets_python_safe_path(tmp_path, monkeypatch, directly):
     seen, _, _ = _spawned_report(tmp_path, monkeypatch)
     assert seen["safe_path"] is True, "the service's environment leaves the working directory on its import path"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the POSIX start; the Windows launcher has its own test")
-def test_bug_951_a_relative_path_setting_names_the_file_the_client_named(tmp_path, monkeypatch):
+def test_bug_951_a_relative_path_setting_names_the_file_the_client_named(tmp_path, monkeypatch, directly):
     # The service no longer runs where its client does, so a relative path setting
     # has to reach it as the absolute path the client meant (the one its settings
     # are compared as), not as text the service resolves somewhere else.
@@ -126,7 +133,7 @@ def test_bug_951_a_relative_path_setting_names_the_file_the_client_named(tmp_pat
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the POSIX start; the Windows launcher has its own test")
-def test_bug_951_a_relative_service_directory_names_the_one_the_client_named(tmp_path, monkeypatch):
+def test_bug_951_a_relative_service_directory_names_the_one_the_client_named(tmp_path, monkeypatch, directly):
     # A connection setting, never compared, but the service holds its liveness lock
     # in that directory: resolved anywhere else, the relay would not see the lock and
     # could start a second service on the same store.
