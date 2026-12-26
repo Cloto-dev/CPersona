@@ -363,7 +363,10 @@ async def test_export_failure_preserves_previous_backup(clean_db, tmp_path, monk
 
     import os as _os
 
+    written = []
+
     def failing_replace(src, dst):
+        written.append(src)
         raise OSError("injected replace fault")
 
     monkeypatch.setattr(admin_handlers.os, "replace", failing_replace)
@@ -371,6 +374,8 @@ async def test_export_failure_preserves_previous_backup(clean_db, tmp_path, monk
         await admin_handlers.do_export_memories("exp", out)
     monkeypatch.undo()
 
+    # A file on another disk, where the working directory may be, cannot be renamed to it.
+    assert [_os.path.dirname(src) for src in written] == [str(tmp_path)], "not written beside its destination"
     assert open(out, "rb").read() == previous_bytes, "failed export clobbered the previous backup"
     assert not _os.path.exists(out + ".tmp"), "failed export left a temp file behind"
     # The temp file carries a per-call suffix beside the output, so only a listing

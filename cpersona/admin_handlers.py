@@ -9,6 +9,7 @@ Accesses `vector._embedding_client` (remote vector index sync) and
 
 import base64
 import contextlib
+import errno
 import functools
 import glob
 import hashlib
@@ -18,6 +19,7 @@ import math
 import os
 import sqlite3
 import stat
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -3558,6 +3560,22 @@ def _confine_io_path(path: str) -> str | None:
     return path
 
 
+def _not_allowed(error: Exception) -> str:
+    """What to add to the text of ``error`` where macOS may be what refuses the file.
+
+    macOS asks the person before a program reads or writes some folders, and the local
+    service stands for itself there, not for the app that started it (cpersona/launchd.py).
+    The path comes with a call, so the service could not be started to suit it.
+    """
+    if sys.platform != "darwin" or getattr(error, "errno", None) != errno.EPERM:
+        return ""
+    return (
+        "; macOS asks before a program uses some folders (Desktop, Documents, Downloads, iCloud Drive) and other "
+        "volumes, and a permission you gave the app may not count for the CPersona service: use another folder, or "
+        "set CPERSONA_EXPORT_DIR to this one (docs/local-service.md)"
+    )
+
+
 # The ACL pattern meaning "every agent". Spelled out rather than imported: the
 # guard imports this module lazily, and this one must not import the guard.
 _EVERY_AGENT = "*"
@@ -3712,8 +3730,6 @@ async def do_export_memories(agent_id: str, output_path: str, include_embeddings
     iso_r = isolation_where(agent_id=agent_id or None, alias="r")
 
     out_dir = os.path.dirname(output_path)
-    if out_dir:
-        fileperms.makedirs_private(out_dir)
 
     exported_memories = 0
     exported_episodes = 0
@@ -3734,9 +3750,14 @@ async def do_export_memories(agent_id: str, output_path: str, include_embeddings
     # the rename stays the publication step. The descriptor is closed immediately and
     # the path reopened through fileperms, so the 0600 the mode is created with is the
     # mode the published file carries.
-    _tmp_fd, tmp_path = tempfile.mkstemp(
-        dir=out_dir or ".", prefix=os.path.basename(output_path) + ".tmp."
-    )
+    try:
+        if out_dir:
+            fileperms.makedirs_private(out_dir)
+        _tmp_fd, tmp_path = tempfile.mkstemp(
+            dir=out_dir or ".", prefix=os.path.basename(output_path) + ".tmp."
+        )
+    except PermissionError as e:
+        return error_response(f"could not write {output_path}: {e}{_not_allowed(e)}")
     os.close(_tmp_fd)
     try:
         async with read_snapshot() as db:
@@ -4928,7 +4949,7 @@ async def do_import_memories(
     # and the registry wrapper answered a bare {"error": ...} with no `ok` and none of
     # the tally keys. Every import refusal returns the one documented shape.
     except (OSError, UnicodeDecodeError) as e:
-        return error_response(f"could not read {input_path}: {e}")
+        return error_response(f"could not read {input_path}: {e}{_not_allowed(e)}")
 
     try:
         async with (connection() if dry_run else transaction()) as db:

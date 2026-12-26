@@ -2294,7 +2294,9 @@ def test_one_relay_at_a_time_finds_or_starts_a_service(isolated):
 @pytest.mark.skipif(os.name == "nt", reason="POSIX sessions")
 def test_a_service_runs_in_a_session_of_its_own(tmp_path, monkeypatch):
     # Outside the client's session, so a terminal that closes or a client that
-    # signals its process group does not take the shared service with it.
+    # signals its process group does not take the shared service with it. A job of
+    # launchd's is outside it too, in launchd's own (tests/test_service_launchd.py).
+    monkeypatch.setattr(service, "MACOS", False)
     monkeypatch.setattr(service, "_service_argv", lambda: [sys.executable, "-c", "import os; print('leader', os.getsid(0) == os.getpid())"])
     log = tmp_path / "s.log"
     child = service._spawn(dict(os.environ), str(log))
