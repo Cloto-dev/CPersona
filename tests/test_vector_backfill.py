@@ -1965,6 +1965,20 @@ async def test_a_recall_in_front_of_the_question_leaves_the_error_the_sweep_wait
 
 
 @pytest.mark.asyncio
+async def test_a_wait_ends_when_its_time_is_over(monkeypatch):
+    async with _Store() as store:
+        monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (0.4,))
+        await _seed("mem", ["a record to fill"])
+        _install(monkeypatch).down = True
+        await vector_backfill.queue_vector_backfill("startup")
+        await store.drain()
+        began = time.monotonic()
+        await vector_backfill._resume_task
+        assert 0.3 < time.monotonic() - began < 1.2
+        assert len(await store.sweeps()) == 1
+
+
+@pytest.mark.asyncio
 async def test_one_resume_waits_at_a_time_and_the_newest_wins(monkeypatch):
     async with _Store() as store:
         await _seed("mem", ["a record to fill"])

@@ -23,7 +23,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -920,6 +922,25 @@ def test_a_service_that_has_not_stopped_in_time_is_reported(monkeypatch, caplog,
         service.run_relay()
     warned = [r for r in caplog.records if "has not stopped" in r.getMessage()]
     assert len(warned) == (0 if stopped else 1)
+
+
+def test_what_took_the_port_of_the_service_is_not_told_its_token_at_the_end(monkeypatch):
+    heard = []
+
+    class Stranger(BaseHTTPRequestHandler):
+        def do_POST(self):
+            heard.append((self.path, self.headers.get("Authorization")))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    monkeypatch.setattr(service, "_first_process", lambda: True)
+    with HTTPServer(("127.0.0.1", 0), Stranger) as there:
+        threading.Thread(target=there.serve_forever, daemon=True).start()
+        with service._stop_on_exit(_Target(f"http://127.0.0.1:{there.server_port}/mcp/", "shared"), ""):
+            pass
+        there.shutdown()
+    assert heard and heard == [("/api/v1/proof", None)] * len(heard)
 
 
 def test_any_other_relay_leaves_the_store_s_service_running(monkeypatch):
