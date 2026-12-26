@@ -1571,12 +1571,15 @@ async def _an_outage_uses_up_the_back_off(store, client, trigger="startup"):
     """Park the sweep behind a backend that is away until its waits have all passed."""
     client.down = True
     await vector_backfill.queue_vector_backfill(trigger)
-    for _ in range(len(vector_backfill.BACKOFF_SECS) + 1):
+    # Its last wait repeats and is short here, so on a slow machine a resume can come
+    # between the end of the queue and the look: the look is taken again then.
+    for _ in range(50):
         await store.drain()
+        parked = (await vector_backfill.state())["backfill"]["state"] == "paused_backend"
+        if parked and vector_backfill._backoff_step > len(vector_backfill.BACKOFF_SECS):
+            return
         await _settle()
-    await store.drain()
-    assert (await vector_backfill.state())["backfill"]["state"] == "paused_backend"
-    assert vector_backfill._backoff_step > len(vector_backfill.BACKOFF_SECS)
+    raise AssertionError("the sweep did not use its waits up")
 
 
 async def _recall(text="a query that reaches the backend"):
