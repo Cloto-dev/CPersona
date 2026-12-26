@@ -10,6 +10,9 @@ Env vars:
   CPERSONA_AUTH_TOKEN          - Bearer token for authentication (required)
   CPERSONA_PROXY_MAX_INFLIGHT  - Messages accepted from stdin but not yet answered
                                  (default: 8). Also the cap on concurrent POSTs.
+
+``cpersona proxy --remote ID`` runs the same proxy for a server registered in the
+desktop app CPersona+, which gives the address and the token (cpersona/remotes.py).
 """
 
 import asyncio
@@ -18,6 +21,7 @@ import logging
 import os
 import sys
 import threading
+import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -67,6 +71,16 @@ class Target:
     it (cpersona/_vendored_mcp_common/service_proof.py), against the token current when it is opened:
     for the local service, whose port another program may hold once it has stopped.
     A proof that fails is a connection that failed, which ``recover`` handles.
+
+    ``expired`` is set for a remote server whose token ``recover`` fetches and renews
+    (cpersona/remotes.py): what the client is told when the server refuses (401) a token
+    that was just renewed. Such a server is not one to find again, so only a 401 awaits
+    ``recover`` there: a 503 may come from anything in front of it, and a connection that
+    fails needs no new token. What the client is told of the server is then told with the
+    token struck out, should the server repeat it.
+
+    ``stale`` is asked before each message whether ``url`` / ``token`` may no longer be
+    the ones to use; ``recover`` is then awaited with ``None`` first.
     """
 
     url: str
@@ -75,6 +89,8 @@ class Target:
     recover: Callable[["Target", str], Awaitable[str | None]] | None = None
     trust_env: bool = True
     prove: bool = False
+    expired: str | None = None
+    stale: Callable[[], bool] = lambda: False
 
 
 #: What a client is told to do when the proxy sends nothing.
@@ -147,6 +163,10 @@ def _default_target() -> Target:
 #: 503, a service that is stopping. Nothing ran, so the message can go to the
 #: service recovery finds.
 UNREAD_STATUSES = frozenset({401, 503})
+
+#: What a remote server whose token can be renewed (``Target.expired``) answers a
+#: message it did not read with: the token was refused before anything ran.
+REFUSED_TOKEN_STATUSES = frozenset({401})
 
 
 def _max_inflight() -> int:
@@ -257,7 +277,20 @@ def _json_rpc_payload(text: str):
     return parsed if isinstance(parsed, (dict, list)) else None
 
 
-def _response_messages(response: httpx.Response) -> list[str]:
+def _struck(text: str, secret: str) -> str:
+    """``text`` without ``secret``, also as JSON may write it: with ``\\/`` for ``/``."""
+    if secret:
+        text = text.replace(secret, "[token]").replace(secret.replace("/", "\\/"), "[token]")
+    return text
+
+
+def _quoted(text: str, secret: str = "") -> str:
+    """The start of what a server answered, as an error or the log repeats it, with
+    ``secret`` struck out of it: before the cut, which could leave a part of it."""
+    return _struck(text, secret).strip()[:200]
+
+
+def _response_messages(response: httpx.Response, secret: str = "") -> list[str]:
     """Extract the JSON-RPC messages carried by a successful remote response.
 
     Raises ``_NotJsonRpc`` when the body carries data but no JSON-RPC message.
@@ -265,7 +298,8 @@ def _response_messages(response: httpx.Response) -> list[str]:
     web root's fallback page or a mistyped CPERSONA_REMOTE_URL all answer 200
     with HTML, and writing that to stdout is the stream corruption the status
     guard in _forward exists to prevent -- non-JSON lines for the client's
-    reader, and no reply for the request that is waiting.
+    reader, and no reply for the request that is waiting. ``secret`` is struck out
+    of what is logged.
     """
     content_type = response.headers.get("content-type", "")
     messages: list[str] = []
@@ -290,7 +324,7 @@ def _response_messages(response: httpx.Response) -> list[str]:
             logger.warning(
                 "Dropped %d SSE data line(s) that are not JSON-RPC messages: %r",
                 len(rejected),
-                rejected[0][:200],
+                _quoted(rejected[0], secret),
             )
     else:
         # JSON response
@@ -327,6 +361,18 @@ async def _forward(
     """
     if target is None:
         target = _default_target()
+    # The token this message is sent with: another message's recovery may point the
+    # target at a new service before this one's recovery runs.
+    sent_with = ""
+
+    def secret() -> str:
+        return "" if target.expired is None else sent_with
+
+    def owe_error(message: str) -> None:
+        # The one way out for what is said of the server's answer: its status line, its
+        # headers and an error made of them can repeat the token too.
+        out_queue.put_nowait(_ErrorFor(line, _struck(message, secret())))
+
     try:
 
         def headers_now() -> dict:
@@ -343,24 +389,23 @@ async def _forward(
                 headers["Mcp-Session-Id"] = session["id"]
             return headers
 
-        if not target.url and target.recover is not None:
+        if target.recover is not None and (not target.url or target.stale()):
             # No service yet: the relay's first attempt found none. Each message
             # asks again, and one that still finds none is answered with why.
             refusal = await target.recover(target, None)
             if refusal is not None:
-                out_queue.put_nowait(_ErrorFor(line, refusal))
+                owe_error(refusal)
                 return
         try:
-            # The token this message is sent with: another message's recovery may
-            # point the target at a new service before this one's recovery runs.
             sent_with = target.token
+            unread_statuses = UNREAD_STATUSES if target.expired is None else REFUSED_TOKEN_STATUSES
             try:
                 response = await client.post(target.url, content=line, headers=headers_now())
-                unread = target.recover is not None and response.status_code in UNREAD_STATUSES
+                unread = target.recover is not None and response.status_code in unread_statuses
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 # Nothing was sent: no connection, or one whose proof failed or
                 # was not answered in time (cpersona/_vendored_mcp_common/service_proof.py).
-                if target.recover is None:
+                if target.recover is None or target.expired is not None:
                     raise
                 unread = True
             if unread:
@@ -373,9 +418,13 @@ async def _forward(
                 # client, which the client is told first.
                 refusal = await target.recover(target, sent_with)
                 if refusal is not None:
-                    out_queue.put_nowait(_ErrorFor(line, refusal))
+                    owe_error(refusal)
                     return
+                sent_with = target.token
                 response = await client.post(target.url, content=line, headers=headers_now())
+                if target.expired is not None and response.status_code in unread_statuses:
+                    owe_error(target.expired)
+                    return
         except (httpx.TransportError, httpx.HTTPError) as e:
             # bug-051: catch the whole transport/HTTP hierarchy, not just
             # ConnectError + ReadTimeout. ConnectTimeout/PoolTimeout/WriteTimeout
@@ -384,7 +433,7 @@ async def _forward(
             # killed main() — a single transient network blip permanently took
             # down the whole stdio bridge for the session. Report a JSON-RPC
             # error for this one request and keep the bridge alive.
-            out_queue.put_nowait(_ErrorFor(line, f"Remote request failed: {type(e).__name__}: {e}"))
+            owe_error(f"Remote request failed: {type(e).__name__}: {e}")
             return
 
         # Track session ID. The remote runs stateless and never issues one; if a
@@ -408,27 +457,22 @@ async def _forward(
         # redirect range. Only a 2xx can carry a JSON-RPC/SSE payload; reject
         # everything else.
         if not (200 <= response.status_code < 300):
-            out_queue.put_nowait(
-                _ErrorFor(line, f"Remote returned HTTP {response.status_code}: {response.text.strip()[:200]}")
-            )
+            owe_error(f"Remote returned HTTP {response.status_code}: {_quoted(response.text, secret())}")
             return
 
         try:
-            messages = _response_messages(response)
+            messages = _response_messages(response, secret())
         except _NotJsonRpc:
             content_type = response.headers.get("content-type", "") or "no content-type"
-            out_queue.put_nowait(
-                _ErrorFor(
-                    line,
-                    f"Remote returned HTTP {response.status_code} with a body that is not "
-                    f"a JSON-RPC message ({content_type}): {response.text.strip()[:200]}",
-                )
+            owe_error(
+                f"Remote returned HTTP {response.status_code} with a body that is not "
+                f"a JSON-RPC message ({content_type}): {_quoted(response.text, secret())}"
             )
             return
         out_queue.put_nowait(messages)
     except Exception as e:  # noqa: BLE001 - a forward must never take the bridge down
-        logger.exception("Unhandled error while forwarding a message")
-        out_queue.put_nowait(_ErrorFor(line, f"Proxy error: {type(e).__name__}: {e}"))
+        logger.error("Unhandled error while forwarding a message\n%s", _struck(traceback.format_exc(), secret()))
+        owe_error(f"Proxy error: {type(e).__name__}: {e}")
     finally:
         # Answered (or given up on): let the reader take the next line.
         if slots is not None:

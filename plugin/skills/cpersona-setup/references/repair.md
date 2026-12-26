@@ -24,6 +24,7 @@ that answered. What `next` leaves to you:
 | `store_held` | The user stopped CPersona themselves. Do not start it unless they ask. An app that starts 2.7.0b1 or an earlier release is not stopped by it and still writes the store |
 | `memories_apart` | Can be on purpose. If not, agree on the memory to keep before an entry changes: see below |
 | `entry_not_understood` | Not known to be CPersona. Ask what it is, and change nothing in it. It can be a CPersona in a container or behind a script, so nothing is installed before the user has answered |
+| `relay_not_ready` | The app's memory is on a remote server registered in CPersona+, and its requests do not get there. What was saved is on that server, so nothing is lost. It is put right in CPersona+, not in the entry; do not connect the app to a store here instead |
 | `old_version_shares_store` | Update that app's entry to the release the others start; do not take the others back. An entry whose `version` is `null` starts the newest stable one or whatever is installed, which can be older than 2.7: call `check_update` in that app, whose `running` is the version |
 | `service_record_unusable` | The guide it speaks of: [Files](https://cloto-dev.github.io/CPersona/2.7/local-service/#files) |
 | `embedding_not_set_up`, `embedding_url_without_mode`, `embedding_mode_unsupported`, `embedding_off` | Search by meaning: see [When recall is degraded](#when-recall-is-degraded) |

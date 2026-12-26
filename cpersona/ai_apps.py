@@ -16,7 +16,8 @@ How an entry is recognised
 In this order:
 
 1. By its command: the ``cpersona`` command, ``uvx`` / ``uv`` / ``pipx`` running it,
-   ``python -m cpersona``, a checkout's ``server.py``, or the relay to a remote server.
+   ``python -m cpersona``, a checkout's ``server.py``, or the relay to a remote server
+   (``python -m cpersona.proxy_stdio``, ``cpersona proxy --remote ID``).
    The command line is read up to the word that is run, so ``uvx --with cpersona
    other-tool`` is not CPersona.
 2. By its name: the entry is called ``cpersona``.
@@ -285,6 +286,9 @@ class Run:
     env_file: bool = False
     #: Whether the cembedding package comes with it; None when that cannot be told.
     brings_model_package: bool | None = None
+    #: The id of the server registered in CPersona+ that a relay leads to, when it is
+    #: started for one (cpersona/remotes.py).
+    remote_id: str | None = None
 
 
 # uv's options (uv 0.11), which are read past to find the command it runs. One not
@@ -376,7 +380,7 @@ def _through(options: list[tuple[str, str]], words: list[str], started_by: str, 
     if module:
         inner = read_command(["python", "-m", *words])
     elif package == "cpersona" and not re.search(r"[\\/]", words[0]):
-        inner = Run(SERVER if len(words) == 1 else UNCLEAR)
+        inner = _given(words[1:])
         version = pinned or version
         if _with_model_package(words[0]):
             model_package = True
@@ -387,24 +391,41 @@ def _through(options: list[tuple[str, str]], words: list[str], started_by: str, 
         return Run(OTHER)
     if inner.what not in (SERVER, RELAY):
         return inner
-    return Run(inner.what, started_by, version, env_file or inner.env_file, model_package)
+    return replace(
+        inner, started_by=started_by, version=version, env_file=env_file or inner.env_file, brings_model_package=model_package
+    )
+
+
+def _given(args: list[str]) -> Run:
+    """What the ``cpersona`` command is with ``args``: the server without any or with
+    ``stdio``, and with ``proxy --remote ID`` the relay to a server registered in CPersona+."""
+    if not args or args == ["stdio"]:
+        return Run(SERVER)
+    from cpersona import remotes
+
+    remote_id = remotes.asked_for(args[1:]) if args[0] == "proxy" else None
+    return Run(UNCLEAR) if remote_id is None else Run(RELAY, remote_id=remote_id)
 
 
 def _module(name: str, rest: list[str]) -> Run:
-    if name in ("cpersona", "cpersona.server", "cpersona.__main__"):
+    if name in ("cpersona", "cpersona.__main__"):
+        return replace(_given(rest), started_by="python")
+    if name == "cpersona.server":
         return Run(UNCLEAR if rest else SERVER, "python")
     if name == "cpersona.proxy_stdio":
         return Run(RELAY, "python")
     return Run(OTHER)
 
 
-def _script(path: str) -> Run | None:
+def _script(path: str, args: list[str]) -> Run | None:
     """A checkout's own files, run as scripts; None for any other file."""
-    parts = [part.casefold() for part in re.split(r"[\\/]", path)]
-    if parts[-1] == "proxy_stdio.py":
-        return Run(RELAY, "checkout")
-    if parts[-2:] in (["cpersona", "server.py"], ["cpersona", "__main__.py"]):
-        return Run(SERVER, "checkout")
+    match [part.casefold() for part in re.split(r"[\\/]", path)]:
+        case [*_, "proxy_stdio.py"]:
+            return Run(RELAY, "checkout")
+        case [*_, "cpersona", "server.py"]:
+            return Run(SERVER, "checkout")
+        case [*_, "cpersona", "__main__.py"]:
+            return replace(_given(args), started_by="checkout")
     return None
 
 
@@ -422,7 +443,7 @@ def _python(words: list[str]) -> Run:
         elif word.startswith("-"):
             return Run(UNCLEAR)
         else:
-            return _script(word) or Run(OTHER)
+            return _script(word, words) or Run(OTHER)
     return Run(OTHER)
 
 
@@ -439,7 +460,7 @@ def read_command(words: list[str]) -> Run:
     program, rest = _program(words[0]), list(words[1:])
     if program == "cpersona":
         plus = _is_cpersona_plus(words[0])
-        return Run(UNCLEAR if rest else SERVER, "cpersona_plus" if plus else "command")
+        return replace(_given(rest), started_by="cpersona_plus" if plus else "command")
     if program == "cmd":
         while rest and re.fullmatch(r"/[a-zA-Z](:\w+)?", rest[0]):
             rest.pop(0)
@@ -466,7 +487,7 @@ def read_command(words: list[str]) -> Run:
         return Run(UNCLEAR) if read is None else _through(*read, "pipx")
     if re.fullmatch(r"(python|pypy)w?[\d.]*t?|pyw?", program):
         return _python(rest)
-    return _script(words[0]) or Run(UNCLEAR)
+    return _script(words[0], rest) or Run(UNCLEAR)
 
 
 def _names_cpersona(words: list[str]) -> bool:
@@ -508,6 +529,9 @@ class Entry:
     #: Whether settings also come from a file or the app's own environment.
     more_settings: bool
     carries_credentials: bool | None
+    #: The id under which CPersona+ has the server that a relay leads to, for a relay that
+    #: takes its address from that app and not from its settings.
+    remote_id: str | None = None
 
 
 #: Headers that say how to talk and not who is asking.
@@ -611,6 +635,9 @@ def _entry(app: str, name: str, server: dict, file: str, scope: str, folder: str
         credentials = _carries_credentials(server, url)
     elif connection == "relay":
         credentials = bool(env.get("CPERSONA_AUTH_TOKEN")) or _in_url(env.get("CPERSONA_REMOTE_URL", ""))
+        # A relay to a registered server does not read the setting: its address is in
+        # CPersona+'s list, from where cpersona/doctor.py adds it.
+        url = None if run.remote_id else env.get("CPERSONA_REMOTE_URL")
     return Entry(
         app=app,
         name=name,
@@ -625,11 +652,12 @@ def _entry(app: str, name: str, server: dict, file: str, scope: str, folder: str
         version=shown_version(run.version),
         brings_model_package=run.brings_model_package if run.started_by == "uvx" else None,
         env=env,
-        url=env.get("CPERSONA_REMOTE_URL") if connection == "relay" else url,
+        url=url,
         names=names,
         settings_told=told,
         more_settings=more,
         carries_credentials=credentials,
+        remote_id=run.remote_id,
     )
 
 

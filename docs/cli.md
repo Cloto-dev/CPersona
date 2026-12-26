@@ -10,6 +10,7 @@ the page that describes the command in full.
 | --- | --- |
 | `cpersona` | Starts the server. Under stdio, the default transport, it relays the client's messages to the store's [local service](local-service.md), and starts that service when none is running. A client whose store is not named by a path gets a service of its own, which stops when the client exits; a `cpersona` that is a container's first process stops the store's service before it exits. Under the [HTTP transport](http.md) it serves HTTP. |
 | `cpersona stdio` | Starts the server over stdio, whatever `CPERSONA_TRANSPORT` says. For a client that needs an argument after the command: Cursor cuts a command without arguments at each space, so it starts a `cpersona` whose path has a space only this way. |
+| `cpersona proxy --remote ID` | Relays a client that speaks MCP over stdio to the remote server registered as `ID` in the desktop app CPersona+, which gives it the address and the token: see [A server registered in CPersona+](http.md#a-server-registered-in-cpersona). |
 | `cpersona tools` | Lists the MCP tools, each with the first sentence of its description. A tool marked `[--yes]` is marked destructive. |
 | `cpersona TOOL [MAIN] [--NAME VALUE ...]` | Calls one MCP tool and prints its MCP result as JSON: see [Calling a tool](#calling-a-tool). |
 | `cpersona --help` | Lists the commands. A word that is neither a command nor a tool is refused. |
@@ -35,6 +36,13 @@ and no value but the path of the store. A remote connection is
 told only as remote, and whether it carries credentials as yes or no: yes also when
 a part of its address could be a key, as an address cannot say which it is. A name
 or a path that could be something else is told as not shown.
+
+A connection to a [server registered in
+CPersona+](http.md#a-server-registered-in-cpersona) is a relay with that server's id.
+For it the command reads the app's list of servers, and tells when the server is not
+in it, when the list cannot be used, and when the app is no longer where the list
+says. It asks neither the app nor the server, so it does not know whether you are
+still signed in.
 
 It changes, starts and stops nothing. A running service is asked only to prove
 itself, which does not count as use, so it still stops when it has been idle.
