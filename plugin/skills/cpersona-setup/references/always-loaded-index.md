@@ -3,12 +3,12 @@
 Some MCP clients keep a small file that is injected into **every** session —
 Claude Code's `MEMORY.md` is the one this reference is written against. This
 page is about pairing such a file with CPersona. It is loaded on demand; the
-one-line rule that belongs in every session lives in the policy block in
-`SKILL.md`.
+one-line rule that belongs in every session lives in the
+[policy block](policy-block.md).
 
 Read this before moving any existing memory. **The migration is not a setup
-step, and this skill does not perform it.** The `cpersona-onboarding` skill
-does, on the terms in "Moving existing memories" below.
+step.** [moving-memories.md](moving-memories.md) is how it is done, on the terms in
+"Moving existing memories" below, when the user asks for it.
 
 ## Why pair them at all
 
@@ -128,11 +128,11 @@ So decide the rule before you need it:
 
 ## Moving existing memories
 
-**Ask before moving anything, and never let a move run unattended.** This
-skill does not move memories; the `cpersona-onboarding` skill does, and it is
-built around the three hazards below — it never deletes or rewrites the old
-copy, gives every record a stable id so a re-run skips what already came
-across, and shows a plan before it writes and a count after:
+**Ask before moving anything, and never let a move run unattended.** The steps
+are in [moving-memories.md](moving-memories.md), and they are
+built around the three hazards below — they never delete or rewrite the old
+copy, give every record a stable id so a re-run skips what already came
+across, and show a plan before they write and a count after:
 
 - It is destructive in a way that is hard to see. If the bodies are deleted
   from their old location after being stored, the old location is the only

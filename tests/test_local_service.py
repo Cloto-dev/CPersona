@@ -2616,6 +2616,22 @@ def test_the_service_list_asks_no_unproven_port_whose_store_no_service_holds(iso
     assert stranger.requests == []
 
 
+@pytest.mark.parametrize("proves", [True, False])
+@pytest.mark.parametrize(("state", "running"), [(service.ANSWERED, True), (service.BUSY, False), (service.ABSENT, False)])
+def test_the_service_list_calls_running_only_a_service_that_answered_within_a_second(isolated, monkeypatch, proves, state, running):
+    waited = []
+
+    def probe(port, token, timeout=None, proven=True):
+        waited.append((timeout, proven))
+        return state, None
+
+    monkeypatch.setattr(service, "_probe", probe)
+    monkeypatch.setattr(service, "_liveness_held", lambda key: True)
+    _record(isolated, 9, proves=proves)
+    assert [row["running"] for row in service.known_services()] == [running]
+    assert waited == [(1.0, proves)]
+
+
 def test_the_service_list_leaves_out_what_tells_a_service_apart(isolated):
     key = service.service_key(service.store_path(isolated))
     fileperms.makedirs_private(service.service_dir())

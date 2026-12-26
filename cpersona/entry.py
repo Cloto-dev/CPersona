@@ -12,6 +12,9 @@ arguments and the environment alone.
 - ``cpersona embedding install|status|remove`` fetches the embedding model a local
   embedding service runs, once the user agrees, says whether it is there, or
   deletes it.
+- ``cpersona doctor`` says how CPersona is connected on this computer: the AI apps'
+  entries, their stores and services, and what is wrong with them. It only reads,
+  and shows no token or address (cpersona/doctor.py).
 - ``cpersona hook session-start|prompt|compact`` runs the agent plugin's hook for
   that event with this package's Python, for a host that has no other Python to
   run the plugin's script with.
@@ -276,6 +279,12 @@ def _embedding_command(args: list[str]) -> int:
     return embedding_main(args)
 
 
+def _doctor_command(args: list[str]) -> int:
+    from cpersona.doctor import main as doctor_main
+
+    return doctor_main(args)
+
+
 def _import_command(args: list[str]) -> int:
     from cpersona.importer.cli import main as import_main
 
@@ -302,6 +311,7 @@ SUBCOMMANDS = {
     "dashboard": _dashboard_command,
     "service": _service_command,
     "embedding": _embedding_command,
+    "doctor": _doctor_command,
     "hook": _hook_command,
     "import": _import_command,
     "tools": _tools_command,
@@ -318,6 +328,7 @@ commands:
   dashboard              open the read-only dashboard of a store
   service ...            list, stop, hold or start the local services
   embedding ...          install, check or remove the embedding model
+  doctor                 say how CPersona is connected on this computer
   hook EVENT             run the agent plugin's hook for EVENT
   import ROOT            bring in memories another tool keeps as files
   tools                  list the MCP tools; each runs as a command

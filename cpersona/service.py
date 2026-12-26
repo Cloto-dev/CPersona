@@ -364,21 +364,30 @@ def _same_file(a: str, b: str) -> bool:
 EMPTY_IS_A_VALUE = frozenset({"EMBEDDING_API_URL", "EMBEDDING_MODEL"})
 
 
-def store_settings(environ: dict[str, str] | None = None) -> dict[str, str]:
-    """The settings that belong to the store, by name, with paths made absolute.
+def settings_beside_store(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The settings that belong to the store, by name, with paths made absolute, and
+    without the store's own path: nothing is looked at on the disk.
 
     A setting set to "" is left out, as config.py reads it as unset: a client that
     names a setting with no value and one that does not name it are configured
     alike and use the same service.
     """
     env = os.environ if environ is None else environ
-    settings = {
+    return {
         name: _absolute(name, value)
         for name, value in env.items()
         if name.startswith(SETTING_PREFIXES)
         and name not in CONNECTION_SETTINGS
+        and name != "CPERSONA_DB_PATH"
         and (value != "" or name in EMPTY_IS_A_VALUE)
     }
+
+
+def store_settings(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """:func:`settings_beside_store`, with the store itself: the settings every client
+    of it has to share."""
+    env = os.environ if environ is None else environ
+    settings = settings_beside_store(env)
     # The file, not its spelling: clients that name one file differently share it.
     settings["CPERSONA_DB_PATH"] = canonical_store(store_path(env))
     return settings
@@ -399,6 +408,20 @@ def settings_digest(settings: dict[str, str], salt: str) -> dict[str, str]:
 
 def differing_settings(mine: dict[str, str], theirs: dict[str, str]) -> list[str]:
     return sorted(name for name in set(mine) | set(theirs) if mine.get(name) != theirs.get(name))
+
+
+def refused_settings(key: str, environ: dict[str, str]) -> list[str]:
+    """The names of the settings for which the service recorded for ``key`` refuses a
+    client of its store with ``environ``; none when it has no usable record. Compared
+    as :func:`_running` compares them, by the record's own digests, so nothing is
+    asked of the service. The store's path is left out: ``key`` says it is the same
+    file, and spelling it as the service does would list the folders it is in."""
+    info = _read_info(key)
+    theirs = info.get("settings") if info is not None else None
+    if not isinstance(theirs, dict):
+        return []
+    mine = settings_digest(settings_beside_store(environ), str(info.get("salt", "")))
+    return differing_settings(mine, {name: digest for name, digest in theirs.items() if name != "CPERSONA_DB_PATH"})
 
 
 def service_key(store: str) -> str:
@@ -479,6 +502,10 @@ def log_path(key: str) -> str:
 def alive_path(key: str) -> str:
     return os.path.join(service_dir(), f"{key}.alive")
 
+
+#: The last release that does not know a hold (:func:`hold`): its relay starts a held
+#: store's service on its next request.
+LAST_WITHOUT_HOLD = "2.7.0b1"
 
 #: Not ``.json``: every version lists each ``*.json`` in the directory as a record.
 HOLD_SUFFIX = ".hold"
@@ -1398,36 +1425,82 @@ def start_own(environ: dict[str, str] | None = None, *, connection: str | None =
     return Own(Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid if isinstance(pid, int) else proc.pid, True, 0), proc)
 
 
-def known_services() -> list[dict]:
+#: How long a look that must not count as use waits for a service to prove itself.
+#: Longer than the 2 seconds Windows takes to refuse a port nothing listens on: a
+#: shorter wait took a record left by a service that had ended for a busy one.
+QUIET_PROOF_SECS = 4.0
+
+
+def _quiet_look(info: dict) -> dict:
+    """Whether the service ``info`` records runs, asked without counting as use.
+
+    Only the proof is asked, which carries no token and which the service answers
+    before it counts a request (server.LocalServiceMiddleware). ``state`` is
+    ``running`` (it proved itself), ``not_running`` (refused, or something else is on
+    its port), ``not_answering`` (no answer in time), or ``unknown``: a service of a
+    version that cannot prove itself is not asked, because telling it from another
+    program would take its token or its lock, and taking a lock makes files.
+    """
+    if not _proves(info):
+        return {"running": None, "state": "unknown"}
+    try:
+        service_proof.prove(info["port"], info["token"], QUIET_PROOF_SECS)
+    except httpx.TimeoutException:
+        return {"running": None, "state": "not_answering"}
+    except httpx.HTTPError:
+        return {"running": False, "state": "not_running"}
+    return {"running": True, "state": "running"}
+
+
+def _quiet_looks(infos: list[dict]) -> dict[str, dict]:
+    """:func:`_quiet_look` at each record, by key; all at once, so that several services
+    that do not answer take no longer than one."""
+    from concurrent.futures import ThreadPoolExecutor  # not loaded by the relay
+
+    with ThreadPoolExecutor(max_workers=max(1, min(len(infos), 32))) as pool:
+        return dict(zip((info["key"] for info in infos), pool.map(_quiet_look, infos), strict=True))
+
+
+def known_services(*, count_as_use: bool = True) -> list[dict]:
     """The services recorded in the directory, without their tokens, then the stores
     kept stopped (:func:`hold`) that have no record. Each row says whether its
     store is ``held``.
 
     A held store's service withdraws its record as it ends, so without the second
     part a store the user stopped would leave the list.
+
+    Asking a service what it is counts as use of it, so it runs for another idle
+    period. ``count_as_use=False`` asks only for its proof (:func:`_quiet_look`),
+    takes no lock and makes no file; each row then also has a ``state``, and
+    ``running`` is None where that could not be told.
     """
     rows = []
     try:
         names = sorted(os.listdir(service_dir()))
     except OSError:
         return rows
-    for name in names:
-        if name.endswith(".json"):
-            info = _read_info(name[: -len(".json")])
-            if info is not None:
-                if _proves(info):
-                    state, _seen = _probe(info["port"], info.get("token", ""), timeout=1.0)
-                else:
-                    # A service of a version that cannot prove itself is asked only
-                    # while one holds the store: its port may belong to anything now.
-                    with _locked(info["key"]):
-                        held = _liveness_held(info["key"])
-                    state = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=False)[0] if held else ABSENT
-                running = state == ANSWERED
-                rows.append(
-                    {k: v for k, v in info.items() if k not in ("token", "salt", "settings")}
-                    | {"running": running, "held": is_held(info["key"])}
-                )
+    read = (_read_info(name[: -len(".json")]) for name in names if name.endswith(".json"))
+    records = [info for info in read if info is not None]
+    looks = {} if count_as_use else _quiet_looks(records)
+    for info in records:
+        quiet = looks.get(info["key"], {})
+        if quiet:
+            running = quiet["running"]
+        elif _proves(info):
+            state, _seen = _probe(info["port"], info.get("token", ""), timeout=1.0)
+            running = state == ANSWERED
+        else:
+            # A service of a version that cannot prove itself is asked only
+            # while one holds the store: its port may belong to anything now.
+            with _locked(info["key"]):
+                held = _liveness_held(info["key"])
+            state = _probe(info["port"], info.get("token", ""), timeout=1.0, proven=False)[0] if held else ABSENT
+            running = state == ANSWERED
+        rows.append(
+            {k: v for k, v in info.items() if k not in ("token", "salt", "settings")}
+            | {"running": running, "held": is_held(info["key"])}
+            | quiet
+        )
     listed = {row["key"] for row in rows}
     for name in names:
         if name.endswith(HOLD_SUFFIX) and name[: -len(HOLD_SUFFIX)] not in listed:
@@ -1435,6 +1508,7 @@ def known_services() -> list[dict]:
             info = _hold_info(key)
             rows.append(
                 {"key": key, "store": info.get("store"), "held_at": info.get("held_at"), "running": False, "held": True}
+                | ({} if count_as_use else {"state": "not_running"})
             )
     return rows
 

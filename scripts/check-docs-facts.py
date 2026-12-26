@@ -67,22 +67,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC_FILES = [
     ROOT / "README.md",
     ROOT / "SUPPORT.md",
-    ROOT / "plugin" / "skills" / "cpersona-memory" / "SKILL.md",
-    # The skill's on-demand reference. It ships on the user's disk with the
-    # package exactly as SKILL.md does, and it is the page that names commands,
-    # environment variables and endpoints for someone whose install is already
-    # broken — the reader least able to absorb a stale instruction.
-    ROOT / "plugin" / "skills" / "cpersona-memory" / "references" / "embedding-backend-repair.md",
-    # The other on-demand reference: it names the store call and the tool a
-    # reader pairs with a client memory file, and it is read while someone is
-    # about to move a corpus, so a stale argument name there costs data.
-    ROOT / "plugin" / "skills" / "cpersona-memory" / "references" / "always-loaded-index.md",
-    # The onboarding skill and its references name store arguments, tool names
-    # and file locations for someone about to move a whole corpus, so a stale
-    # one there writes data to the wrong place or under the wrong key.
-    ROOT / "plugin" / "skills" / "cpersona-onboarding" / "SKILL.md",
-    ROOT / "plugin" / "skills" / "cpersona-onboarding" / "references" / "sources.md",
-    ROOT / "plugin" / "skills" / "cpersona-onboarding" / "references" / "cloud-memories.md",
+    # The agent skills ship on the user's disk with the package, and an agent
+    # follows them word for word: they name commands, environment variables,
+    # endpoints, tools and store arguments, to a reader whose install may already
+    # be broken or who is about to move a whole corpus. Every page is found by its
+    # folder rather than listed, so a page added to a skill is checked from its
+    # first commit.
+    *sorted((ROOT / "plugin" / "skills").rglob("*.md")),
     ROOT / "docs" / "index.md",
     ROOT / "docs" / "getting-started.md",
     ROOT / "docs" / "embedding-server.md",
