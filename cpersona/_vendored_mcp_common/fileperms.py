@@ -233,6 +233,113 @@ def temp_beside(path: str, tag: str = ".tmp") -> str:
     return name
 
 
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    def _windows_error(path: str | None = None) -> OSError:
+        return ctypes.WinError(ctypes.get_last_error(), path)
+
+    def _user_sid() -> str:
+        """The account this process runs as, ``S-1-5-21-...``, elevated or not."""
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        token_query, token_user = 0x0008, 1
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)):
+            raise _windows_error()
+        try:
+            size = wintypes.DWORD()
+            advapi32.GetTokenInformation(token, token_user, None, 0, ctypes.byref(size))
+            user = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(token, token_user, user, size, ctypes.byref(size)):
+                raise _windows_error()
+            # TOKEN_USER starts with the pointer to the SID, which is in the same buffer.
+            sid = ctypes.c_void_p.from_buffer(user)
+            text = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                raise _windows_error()
+            try:
+                return ctypes.wstring_at(text)
+            finally:
+                kernel32.LocalFree(text)
+        finally:
+            kernel32.CloseHandle(token)
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.DWORD),
+            ("descriptor", ctypes.c_void_p),
+            ("inherit_handle", wintypes.BOOL),
+        ]
+
+    def _mkdir_private(directory: str) -> None:
+        # bug-1089: os.mkdir with 0o700 names the folder's owner and not the user.
+        # They differ in a program that runs as administrator, whose folders belong
+        # to the administrators: the same user's ordinary programs, the AI apps
+        # among them, were then shut out of the folder for good. So the user is
+        # named, on the folder and on whatever is made in it later.
+        try:
+            sid = _user_sid()
+        except OSError as e:
+            logger.debug("the account is not known, so %s is its owner's: %s", directory, e)
+            os.mkdir(directory, PRIVATE_DIR_MODE)
+            return
+        everything = "".join(f"(A;OICI;FA;;;{who})" for who in ("SY", "BA", sid))
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_SecurityAttributes)]
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        describe = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        describe.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_void_p,
+        ]
+        descriptor = ctypes.c_void_p()
+        if not describe(f"D:P{everything}", 1, ctypes.byref(descriptor), None):
+            raise _windows_error(directory)
+        try:
+            attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+            if not kernel32.CreateDirectoryW(directory, ctypes.byref(attributes)):
+                raise _windows_error(directory)
+        finally:
+            kernel32.LocalFree(descriptor)
+
+    def giving_back(directory: str) -> str | None:
+        """The command with which an administrator gives ``directory`` back to this user."""
+        try:
+            return f'icacls "{directory}" /grant "*{_user_sid()}:(OI)(CI)F" /T'
+        except OSError:
+            return None
+
+else:
+
+    def _mkdir_private(directory: str) -> None:
+        os.mkdir(directory, PRIVATE_DIR_MODE)
+
+    def giving_back(directory: str) -> str | None:
+        """None: only on Windows can a user's own program shut the user out of a folder."""
+        return None
+
+
 def makedirs_private(path: str) -> None:
     """``os.makedirs(path, exist_ok=True)`` with every directory it creates owner-only.
 
@@ -243,6 +350,9 @@ def makedirs_private(path: str) -> None:
     mode is still masked by the umask, which can narrow it further but never
     widen it, and a directory that already exists is left exactly as it is: its
     mode belongs to whoever set it, and it may be one the operator chose.
+
+    On Windows the folder's access list does what the mode does elsewhere: the
+    user, the administrators and the system, for the folder and what is made in it.
     """
     if not path:
         os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)  # raises, as it always did
@@ -256,7 +366,7 @@ def makedirs_private(path: str) -> None:
         head = parent
     for directory in reversed(missing):
         try:
-            os.mkdir(directory, PRIVATE_DIR_MODE)
+            _mkdir_private(directory)
         except FileExistsError:
             # Made meanwhile by another process; anything but a directory is the
             # caller's error, as it is for os.makedirs.

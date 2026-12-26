@@ -1201,8 +1201,24 @@ def ensure(
         # An unwritable or missing directory, or a record that cannot be written: the
         # relay reports these to its client as it reports a service that would not start.
         raise ServiceError(
-            f"the CPersona service for {store} could not use its directory {service_dir()}: {e}"
+            f"the CPersona service for {store} could not use its directory {service_dir()}: {e}{_shut_out(e)}"
         ) from None
+
+
+def _shut_out(e: OSError) -> str:
+    """What to do about a folder an earlier version made as administrator, or nothing."""
+    if not isinstance(e, PermissionError):
+        return ""
+    directory = service_dir()
+    if directory == os.path.expanduser(DEFAULT_DIR):
+        directory = os.path.dirname(directory)
+    command = fileperms.giving_back(os.path.normpath(directory))
+    if command is None:
+        return ""
+    return (
+        ". A CPersona that once ran as administrator may have made the folder for administrators alone; "
+        f"this command, in a terminal opened as administrator, gives it back to you: {command}"
+    )
 
 
 def _running(

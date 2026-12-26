@@ -16492,6 +16492,22 @@
       "note": "In every released version that has the http or api mode. Reproduced with a listener as HTTP_PROXY and http://127.0.0.1 as the server: the listener received the text. The HTTP library makes no exception for loopback addresses by itself.",
       "fix_note": "EmbeddingClient.initialize mounts a direct connection for each configured URL that elsewhere() places on this machine, the URL of a remote vector index included. tests/test_2611a1_u07.py runs a proxy and a server and requires the proxy to receive nothing for this machine, and the request for another host.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1089",
+      "summary": "(MEDIUM) On Windows, a CPersona that once ran as administrator shut its user's other programs out of ~/.cpersona. fileperms.makedirs_private made the folder with os.mkdir and mode 0o700, whose access list on Windows names the system, the administrators and the owner. The owner of what an elevated process makes is the group of administrators, so the same user's ordinary programs, the AI apps among them, could neither read nor write the folder, and every later start failed with WinError 5 without saying why or what to do.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-26T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/_vendored_mcp_common/fileperms.py",
+      "pattern": "for who in \\(\"SY\", \"BA\", sid\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "reliability",
+      "fix_sketch": "Name the user's own account in the access list of each folder that is made, inherited by what is made in it, and give the command that returns a folder an earlier version made.",
+      "note": "Found by starting the server from Cursor on Windows 11 in a home where an earlier trial had run in an elevated session. A folder that already exists is left as it is, as on the other systems.",
+      "fix_note": "_mkdir_private calls CreateDirectoryW with a protected access list of the system, the administrators and the account of the process token; when the account cannot be told it falls back to os.mkdir. A PermissionError on the service folder now ends with the icacls command, with the folder and the account filled in. tests/test_270b2_elevated_folder.py reads the access lists on Windows, where CI runs it.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }

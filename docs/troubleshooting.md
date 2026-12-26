@@ -67,6 +67,23 @@ failed to start; after starting the store, reconnect CPersona in the app or
 restart the app.
 → [The local service: clients of one store share its settings](local-service.md#clients-of-one-store-share-its-settings)
 
+## On Windows, a client is told access to `.cpersona` is denied
+
+The error says that the service "could not use its directory", with
+`[WinError 5]`. CPersona ran once as administrator, from a terminal opened that
+way for instance, and an earlier version (up to 2.7.0b1) then made
+`%USERPROFILE%\.cpersona` for administrators alone. Your AI apps run without
+those rights and cannot use the folder. Open a terminal as administrator and give
+it back to yourself; the memories in it stay as they are:
+
+```
+icacls "C:\Users\<you>\.cpersona" /grant "<you>:(OI)(CI)F" /T
+```
+
+Then restart the AI app. The error of a later version contains this command with
+your own folder and account filled in, and later versions make the folder so that
+you can use it either way.
+
 ## `store` answers `skipped`
 
 Nothing went wrong. The memory was not written because it was already there

@@ -264,7 +264,7 @@ jobs:
         # The thread timeout is named because pytest-timeout's signal method needs SIGALRM; Windows has none.
         run: uv run pytest tests/test_vector_index_rebuild_while_loaded.py tests/test_vector_index_builder.py tests/test_agent_plugin.py tests/test_dashboard_shortcut.py::test_a_block_spanning_lines_runs_in_windows_powershell -q -o timeout_method=thread
       - name: Run the local-service tests
-        run: uv run pytest tests/test_local_service.py tests/test_270b1_own_service.py -q -o timeout_method=thread
+        run: uv run pytest tests/test_local_service.py tests/test_270b1_own_service.py tests/test_270b2_elevated_folder.py -q -o timeout_method=thread
       - name: Nothing the tests started is still running
         # A service a test started and did not end outlives the tests, here and on
         # a developer's machine. On Windows a service is started through a launcher
