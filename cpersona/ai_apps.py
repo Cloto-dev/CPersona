@@ -378,6 +378,8 @@ def _through(options: list[tuple[str, str]], words: list[str], started_by: str, 
     elif package == "cpersona" and not re.search(r"[\\/]", words[0]):
         inner = Run(SERVER if len(words) == 1 else UNCLEAR)
         version = pinned or version
+        if _with_model_package(words[0]):
+            model_package = True
     else:
         inner = read_command(words)
     if inner.what == UNCLEAR and not _names_cpersona(words):

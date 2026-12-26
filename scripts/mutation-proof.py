@@ -23873,6 +23873,16 @@ MUTATIONS += [
         breaks="ONNX Runtime sends usage data to Microsoft from every computer the service runs on",
         expect="test_embedding_service.py::test_the_service_is_started_with_a_fixed_environment",
     ),
+    Mutation(
+        id="M2708",
+        tests=("tests/test_doctor.py",),
+        target="cpersona doctor — the extra in the command itself",
+        file="cpersona/ai_apps.py",
+        find="        if _with_model_package(words[0]):\n            model_package = True\n",
+        replace="",
+        breaks='`uvx "cpersona[embedding]"` is told that it lacks the package it brings',
+        expect="test_doctor.py::test_what_comes_with_a_command_is_read_from_its_options",
+    ),
 ]
 
 

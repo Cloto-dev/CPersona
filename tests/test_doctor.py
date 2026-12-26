@@ -309,6 +309,12 @@ def test_an_entry_that_is_not_sure_is_told_and_nothing_is_said_about_its_store(b
         ("uvx --with a,cembedding[onnx] cpersona", False, True),
         ("uvx --from cpersona[embedding] cpersona", False, True),
         ("uvx --from cpersona[other,Embedding]==2.7.0 cpersona", False, True),
+        # The command itself can name the extra.
+        ("uvx cpersona[embedding]", False, True),
+        ("uvx cpersona[embedding]@2.7.0", False, True),
+        ("uvx cpersona[embedding]==2.7.0", False, True),
+        ("uvx --with-requirements r.txt cpersona[embedding]", False, True),
+        ("uvx cpersona[other]", False, False),
         # Another extra, and the extra of another package, bring something else.
         ("uvx --from cpersona[other] cpersona", False, False),
         ("uvx --with other[embedding] cpersona", False, False),
