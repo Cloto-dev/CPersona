@@ -16333,6 +16333,38 @@
       "fixed_in": "2.7.0b2"
     },
     {
+      "id": "bug-1079",
+      "summary": "(MEDIUM) A repair of missing vectors never gave a store of long records any. check_health(fix=true) and POST /api/v1/repair embedded 32 records in one request whatever their length. The time a request takes grows with its text, so 32 long records outlast the embedding client's 30-second timeout, all of them stay without a vector, and the next run sends the same request again. The background fill, which bounds its requests by characters, was not affected; where the task queue is off nothing else fills them.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-23T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/checks.py",
+      "pattern": "batches\\(rows, lambda row: row\\[1\\], EMBED_BATCH_SIZE, EMBED_BATCH_CHARS\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "health-check",
+      "fix_sketch": "Bound a request by its characters as well as by its number of texts.",
+      "note": "Reproduced with 32 Japanese records of about 15,950 characters and bge-m3 (int8) on a CPU: re_embedded was 0 and remaining 32.",
+      "fix_note": "utils.batches splits rows by both bounds; a repair sends at most 32 texts and 16,000 characters, and a longer record alone. Reverting the fix fails tests/test_request_sizes.py::test_a_repair_sends_long_records_in_requests_the_backend_can_answer_in_time.",
+      "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1080",
+      "summary": "(LOW) On a store of long records the health check could not say which ones lack nodes and blamed an old embedding server. The scan asked for the token report of 64 records in one request. Long Japanese records make that more than the 1 MiB an aiohttp server accepts by default, the server refuses it, and one refused request gives up the whole scan: missing_nodes answered count null with a hint about a server older than CEmbedding 0.8.0.",
+      "severity": "LOW",
+      "discovered": "2026-12-23T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/nodes.py",
+      "pattern": "batches\\(records, lambda record: record\\[2\\], _COUNT_BATCH, _COUNT_CHARS\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "health-check",
+      "fix_sketch": "Bound the request by characters, below 1 MiB for any text.",
+      "note": "The embedding server counts 21 records of 16,000 Japanese characters in one request and refuses 22.",
+      "fix_note": "A token report request holds at most 64 texts and 160,000 characters, which is below 1 MiB at 6 bytes of JSON a character. Reverting the fix fails tests/test_request_sizes.py::test_the_scan_for_nodes_sends_no_more_than_a_server_takes.",
+      "fixed_in": "2.7.0b2"
+    },
+    {
       "id": "bug-1081",
       "summary": "(MEDIUM) On macOS and Linux the wait for a local service's start lock had no limit, although each caller gives one. start_lock looked at its deadline only when taking the lock failed, and there the system call waits instead of failing. A client that hangs or is suspended while it holds the lock kept every other client of that store waiting for ever, with no message.",
       "severity": "MEDIUM",
