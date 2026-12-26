@@ -90,6 +90,9 @@ async def test_bug_825_race_loser_under_another_source_is_rejected(clean_db, mon
     seq = await memory_handlers.do_store(AGENT, {"content": text + " seq", "source": _user("bob")})
     assert first["result"] == "stored" and seq["result"] == "rejected", (first, seq)
 
+    # Another agent holds the text in a project of the same name: not this agent's to hear of.
+    other = await memory_handlers.do_store("u06.a.other", {"content": text, "source": _user("carol")}, project_id="X")
+    assert other["result"] == "stored", other
     armed = _racing(monkeypatch, content=text, source_id="alice", project_id="X")
     res = await memory_handlers.do_store(AGENT, {"content": text, "source": _user("bob")}, project_id="X")
     assert armed["n"] == 1, "the race was never armed"
@@ -100,7 +103,9 @@ async def test_bug_825_race_loser_under_another_source_is_rejected(clean_db, mon
     assert res.get("reason") == seq.get("reason"), (res, seq)
     assert "id" not in res, res
     # Both name the row that holds the text.
-    ((held,),) = await clean_db.execute_fetchall("SELECT id FROM memories WHERE content = ?", (text,))
+    ((held,),) = await clean_db.execute_fetchall(
+        "SELECT id FROM memories WHERE agent_id = ? AND content = ?", (AGENT, text)
+    )
     assert (seq["existing_id"], res["existing_id"]) == (first["id"], held)
 
 
