@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/troubleshooting.md@blob:3cb59324f6dd343029cccce17f4ab0827a939d4e -->
+<!-- i18n-source: docs/troubleshooting.md@blob:e14e4c9737d66cd6f69848fbc0aa3b450bad977c -->
 
 # トラブルシューティング { #troubleshooting }
 
@@ -36,6 +36,16 @@ HTTP 経由では、削除やファイルエクスポートを含むすべての
 クライアントに `CPersona is stopped for <store>` と返される場合、そのクライアントは別の理由で拒否されています。ストアは `cpersona service hold` で停止されており、ストアのパスまたは `cpersona service list` が表示するキーを指定して `cpersona service start` を実行するまで、どのクライアントもストアを再び起動しません ([サービスの一覧表示と停止](local-service.md#listing-and-stopping-services))。ストアの停止中に開いた AI アプリでは、CPersona が起動に失敗したサーバーとして表示される場合があります。
 ストアを起動したあと、アプリ内で CPersona を再接続するか、アプリを再起動してください。
 → [ローカルサービス: 1 つのストアのクライアントは設定を共有する](local-service.md#clients-of-one-store-share-its-settings)
+
+## Windows で `.cpersona` フォルダーへのアクセスが拒否される { #on-windows-a-client-is-told-access-to-cpersona-is-denied }
+
+Windows でクライアント (AI アプリ) に対する `.cpersona` フォルダーへのアクセスが拒否され、エラー文に "could not use its directory" と `[WinError 5]` が含まれる場合があります。2.7.0b1 以前のバージョンの CPersona を管理者として実行したことがある場合 (例: 管理者として開いたターミナル)、`%USERPROFILE%\.cpersona` が管理者専用フォルダーとして作成されます。管理者以外で動作する AI アプリはこのフォルダーを使用できません。管理者として開いたターミナルで、次のコマンドを実行してください。
+
+```
+icacls "C:\Users\<you>\.cpersona" /grant "<you>:(OI)(CI)F" /T
+```
+
+このコマンドを実行すると、利用者自身にフォルダーの権限が付与され、フォルダー内の記憶は変更されません。コマンドの実行後、AI アプリを再起動してください。2.7.0b1 より後のバージョンでは、エラー文にフォルダーとアカウントを記入済みの同じコマンドが含まれており、管理者として実行した場合も利用者が使用できるフォルダーが作成されます。
 
 ## `store` が `skipped` を返す { #store-answers-skipped }
 

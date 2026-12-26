@@ -23,7 +23,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from cpersona import generation, tasks, vector
+from cpersona import embedding_service, generation, tasks, vector
 from cpersona.database import connection, hold_write_lock, transaction
 from cpersona.utils import batches
 
@@ -194,21 +194,29 @@ def building_enabled() -> bool:
 
 
 async def runs_past_window(text: str) -> bool:
-    """Whether ``text`` runs past the embedding window. False when not known.
+    """Whether ``text`` runs past the embedding window, or may. False when not known.
 
     Unknown is never read as "fits" for the purpose of building (that is the
     task's own check); here it only means no build is queued, so the record is
     quoted from its start, as it is without this feature. Never raises: a write
     must not fail because the token report did.
+
+    While the user keeps the local embedding service stopped nothing can be measured,
+    for days if they choose. The answer is True then: the build waits in the queue for
+    the start (``MemoryTaskQueue._fetch_next``), and does nothing for a text that fits.
     """
     if not building_enabled():
         return False
+    if embedding_service.held():
+        return True
     try:
         infos = await vector._embedding_client.count_tokens([text])
     except Exception as e:  # the report is advisory to the write path
         logger.warning("token report failed at write time, no nodes queued: %s", e)
         return False
-    return bool(infos) and bool(infos[0].truncated)
+    if not infos:
+        return embedding_service.held()  # stopped while it was asked
+    return bool(infos[0].truncated)
 
 
 async def queue_build(kind: str, parent_id: int, agent_id: str, session_key: str) -> dict | None:

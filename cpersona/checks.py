@@ -739,6 +739,8 @@ def _remote_vector_arm_armed() -> bool:
 def _null_embedding_severity(null_count: int, total: int, *, blobs_expected: bool = True) -> str:
     if not vector._embedding_client:
         return "info"  # mode=none: NULL is the expected steady state
+    if embedding_service.held():
+        return "info"  # the user stopped the service, and the vectors follow once they start it
     if not blobs_expected:
         # bug-182: remote search with CPERSONA_STORE_BLOB=false never writes a
         # local BLOB for a memory, so every memory row is NULL *by configuration*.
@@ -793,6 +795,11 @@ def _unrepairable_null_hint(*, blobs_expected: bool = True) -> str | None:
             "settings and that the backend is reachable, restart CPersona, then re-run "
             "with fix to backfill. The rows themselves are not locked"
         )
+    if embedding_service.held():
+        return (
+            "Nothing to repair now: the user keeps the local embedding service stopped. Once "
+            "they start it (`cpersona embedding start`) the background fill writes the vectors by itself"
+        )
     return None
 
 
@@ -800,8 +807,9 @@ def _reembeddable(null_count: int, *, blobs_expected: bool = True) -> int:
     """Rows the NULL-embedding repair would write this run (the `repairable`
     contract). Zero when the repair cannot run at all — no embedding client
     (``mode=none``), or a configuration that stores no local BLOB (bug-182) —
-    because in both cases the count is a steady state, not a backlog."""
-    if not vector._embedding_client or not blobs_expected:
+    because in both cases the count is a steady state, not a backlog — nor while the
+    user keeps the local embedding service stopped."""
+    if not vector._embedding_client or not blobs_expected or embedding_service.held():
         return 0
     return min(null_count, REEMBED_ROW_CAP)
 
@@ -854,7 +862,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     ``embedding_cache["expected_dim"]``; a configured client with no dimension back is a
     backend that did not answer. What was missing was a reader.
 
-    Four states, and the distinction that matters is between the first two:
+    Five states, and the distinction that matters is between the first two:
 
     - **unreachable** — ``warn``. Configured and not answering. Reads stay correct, so it
       is not ``critical``; it was invisible, which is why it is here.
@@ -871,6 +879,8 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     - **connected** — no finding, the same way every other check reports "nothing wrong".
       Claimed only for a probe that reached the backend, and then it outranks a fault
       latched earlier: the probe is this run's answer, the latch an older one.
+    - **held** — ``info``. The user keeps the local embedding service stopped, so nothing
+      is wrong and nothing is to be repaired; said because recall ranks by keyword meanwhile.
 
     **No backend configured is not reported here**, and that is a decision rather than an
     omission. It is the one state that was never confusable with "the server is up" —
@@ -880,9 +890,40 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
     has an owner: ``observe_config()`` raises the hint that reaches the user on the
     surface they actually read, and it downgrades there for this same reason (a standing
     condition, not an outage).
+
+    **A server on another machine reached over plain http** is reported beside whichever
+    of the states above holds, ``warn``: it is a fault of the same configuration, in what
+    the network between the two can read. Unlike an absent backend it is one the operator
+    may not know of, and an ``https`` URL ends it.
     """
     if not vector._embedding_client:
         return []
+    if embedding_service.held():
+        return [
+            {
+                "type": "embedding_backend_held",
+                "status": "held",
+                "severity": "info",
+                "hint": (
+                    "the user keeps the local embedding service stopped, so recall ranks by keyword only; "
+                    "`cpersona embedding start` starts it"
+                ),
+            }
+        ]
+
+    in_clear = embedding_service.unencrypted()
+    unencrypted = [
+        {
+            "type": "embedding_backend_unencrypted",
+            "status": "unencrypted",
+            "severity": "warn",
+            "detail": in_clear,
+            "hint": (
+                "put the server behind https (a reverse proxy) or an encrypted tunnel and change the URL, "
+                "unless the network between the two machines is trusted; requests are sent as before either way"
+            ),
+        }
+    ] if in_clear else []
 
     observed = health.observed_state()
     cache = embedding_cache or {}
@@ -912,6 +953,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
         # observation point, so read it rather than re-deriving it here.
         misconfigured = observed.get("fault_kind") == "misconfigured"
         return [
+            *unencrypted,
             {
                 "type": "embedding_backend_misconfigured" if misconfigured else "embedding_backend_unreachable",
                 "status": "misconfigured" if misconfigured else "unreachable",
@@ -941,6 +983,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
         # to "connected", so the check built to remove this silence was answered by it.
         from_cache = embedding_cache is not None
         return [
+            *unencrypted,
             {
                 "type": "embedding_backend_not_probed",
                 "status": "not_probed",
@@ -962,7 +1005,7 @@ async def check_embedding_backend(db, agent_id: str, fix: bool, embedding_cache=
             }
         ]
 
-    return []
+    return unencrypted
 
 
 async def prefetch_null_embeddings(
@@ -991,7 +1034,7 @@ async def prefetch_null_embeddings(
     if not vector._embedding_client:
         return out
     # bug-129: do not re-probe a backend already latched as faulted by recall.
-    if health.is_faulted() and not backend_answered:
+    if (health.is_faulted() and not backend_answered) or embedding_service.held():
         return out
     if caps is None:
         caps = {"memories": REEMBED_ROW_CAP, "episodes": REEMBED_ROW_CAP}
@@ -2836,18 +2879,24 @@ async def check_stale_pending_tasks(db, agent_id: str, fix: bool) -> list[dict]:
     # scope-leak class). An empty agent_id (CLI global sweep) yields no clause and
     # keeps the corpus-wide behavior.
     iso = isolation_where(agent_id=agent_id or None)
+    # Node builds wait in the queue for as long as the user keeps the local embedding
+    # service stopped (MemoryTaskQueue._fetch_next). Deleted, they would leave the long
+    # records of that time without nodes.
+    waiting = nodes.TASK_TYPE if embedding_service.held() else ""
     stale = (
         await db.execute_fetchall(
-            f"SELECT COUNT(*) FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}",
-            iso.params,
+            f"SELECT COUNT(*) FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}"
+            " AND task_type != ?",
+            (*iso.params, waiting),
         )
     )[0][0]
     if stale == 0:
         return []
     if fix:
         await db.execute(
-            f"DELETE FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}",
-            iso.params,
+            f"DELETE FROM pending_memory_tasks WHERE created_at < datetime('now', '-1 hour'){iso.and_clause}"
+            " AND task_type != ?",
+            (*iso.params, waiting),
         )
     # pending_memory_tasks has no `locked` column — these are un-drained queue
     # entries, not authored memories, so the DELETE reaches every row it finds
@@ -3937,7 +3986,7 @@ def owned_paths() -> list[OwnedPath]:
         OwnedPath(f"{db}-shm", "file", "the shared-memory index for the write-ahead log"),
         OwnedPath(sidecar, "file", "the calibrated thresholds that decide recall breadth"),
         OwnedPath(update_check.cache_path(), "file", "the cached release verdict"),
-        OwnedPath(tool_surface.record_path(), "file", "whether the store is new, which decides the tools it shows"),
+        OwnedPath(tool_surface.record_path(), "file", "whether the store is new, and what its owner chose for it"),
         OwnedPath(config.alias_ledger_path(), "file", "which memory space each caller reaches"),
     ]
     out += [
@@ -3964,11 +4013,16 @@ def owned_paths() -> list[OwnedPath]:
         OwnedPath(signed_in, "file", "the dashboard's sign-in sessions and their refresh tokens"),
         OwnedPath(f"{signed_in}-journal", "file", "the dashboard's sign-in sessions while they are written"),
     ]
-    # The recall log keeps each query's text beside the store (recall_log.py).
+    # The history beside the store: its writes, and each query's text when recalls are
+    # logged (recall_log.py).
     log = recall_log.log_path()
     if log:
         out += [
-            OwnedPath(log, "file", "the text of recent queries and the traces of their recalls"),
+            OwnedPath(
+                log, "file",
+                "which records were written and when, and of the recalls that were recorded the text of "
+                "the recent queries and their traces",
+            ),
             OwnedPath(f"{log}-wal", "file", "the recall log's write-ahead log"),
             OwnedPath(f"{log}-shm", "file", "the shared-memory index for the recall log's write-ahead log"),
         ]
@@ -4235,6 +4289,19 @@ async def check_missing_nodes(db, agent_id: str, fix: bool, embedding_cache=None
     if "missing" not in scan:
         if not scan["unknown"]:
             return []
+        if embedding_service.held():
+            return [
+                {
+                    "type": "missing_nodes",
+                    "count": None,
+                    "repairable": None,
+                    "hint": (
+                        "the user keeps the local embedding service stopped, so records past its window "
+                        "cannot be found now. Nothing to repair: the nodes of what is stored meanwhile are "
+                        "built by themselves once they start it (`cpersona embedding start`)"
+                    ),
+                }
+            ]
         return [
             {
                 "type": "missing_nodes",
@@ -4276,7 +4343,7 @@ async def _scan_missing_blocks(candidates: list, prepare: bool) -> dict:
     divider asks no model), so a report-only run costs no embedding request.
     """
     prepared, failed = [], 0
-    if prepare:
+    if prepare and not embedding_service.held():
         prepared, failed = await _prepare_first(candidates, blocks.prepare_blocks, BLOCK_REPAIR_RECORD_CAP, "block")
     return {"missing": candidates, "prepared": prepared, "failed": failed}
 
@@ -4324,7 +4391,15 @@ async def check_missing_blocks(db, agent_id: str, fix: bool, embedding_cache=Non
             db, isolation_where(agent_id=agent_id or None)
         )
         scan = await _scan_missing_blocks(candidates, prepare=fix)
-    return await _missing_issue(db, "missing_blocks", scan, fix, blocks.write_blocks, BLOCK_REPAIR_RECORD_CAP)
+    issues = await _missing_issue(db, "missing_blocks", scan, fix, blocks.write_blocks, BLOCK_REPAIR_RECORD_CAP)
+    if embedding_service.held():
+        for issue in issues:
+            issue["repairable"] = 0
+            issue["hint"] = (
+                "Nothing to repair now: the user keeps the local embedding service stopped. Once "
+                "they start it (`cpersona embedding start`) a sweep builds the blocks by itself"
+            )
+    return issues
 
 
 class Check:
@@ -4640,6 +4715,7 @@ async def run_health_checks(
     checks: list | None = None,
     embedding_cache=None,
     after_commit: bool = False,
+    noted: dict[str, list] | None = None,
 ) -> tuple[list[dict], dict]:
     """Run (a subset of) the registry; returns (issues, severity_summary).
 
@@ -4654,6 +4730,8 @@ async def run_health_checks(
     caller's second call, once that transaction has committed: ``db`` is a read
     connection, those checks repair on seams of their own, and every other check
     is only detected.
+
+    ``noted`` is given what each check recorded in ``repair_effects``, by its name.
     """
     selected = set(checks) if checks else None
     issues: list[dict] = []
@@ -4713,6 +4791,8 @@ async def run_health_checks(
                 # paths. Never the outermost one, so this never commits.
                 with contextlib.suppress(Exception):
                     await db.execute(f'RELEASE "{savepoint}"')
+        if noted is not None and effects is not None and len(effects) > effects_mark:
+            noted[check.name] = effects[effects_mark:]
         for issue in found:
             issue.setdefault("severity", check.base_severity)
             issue.setdefault("check", check.name)

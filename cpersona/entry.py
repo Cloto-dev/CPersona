@@ -11,7 +11,8 @@ arguments and the environment alone.
   stopped, and ``start [STORE|KEY]`` lifts the hold and starts them.
 - ``cpersona embedding install|status|remove`` fetches the embedding model a local
   embedding service runs, once the user agrees, says whether it is there, or
-  deletes it.
+  deletes it; ``hold`` stops that service and keeps it stopped, and ``start``
+  lifts the hold and starts it.
 - ``cpersona doctor`` says how CPersona is connected on this computer: the AI apps'
   entries, their stores and services, and what is wrong with them. It only reads,
   and shows no token or address (cpersona/doctor.py).
@@ -298,6 +299,28 @@ def _import_command(args: list[str]) -> int:
         raise
 
 
+def _relay() -> None:
+    """Serve one client over stdio, through its store's local service."""
+    from cpersona import service
+
+    try:
+        service.run_relay()
+    except service.ToldToStop as told:
+        # Not through Python's shutdown, which aborts on the input still open.
+        os._exit(told.code)
+
+
+def _stdio_command(args: list[str]) -> int:
+    """What ``cpersona`` does without a word, for a client that needs one: Cursor
+    cuts a command that has no arguments at each space, so a path with a space
+    in it starts only when something follows."""
+    if args:
+        print(f"cpersona stdio: takes no arguments, not {args[0]!r}", file=sys.stderr)
+        return 2
+    _relay()
+    return 0
+
+
 def _tools_command(args: list[str]) -> int:
     from cpersona import tool_cli
 
@@ -314,6 +337,7 @@ SUBCOMMANDS = {
     "doctor": _doctor_command,
     "hook": _hook_command,
     "import": _import_command,
+    "stdio": _stdio_command,
     "tools": _tools_command,
 }
 HELP_WORDS = ("help", "-h", "--help")
@@ -327,10 +351,13 @@ transport, it relays its client to the store's local service.
 commands:
   dashboard              open the read-only dashboard of a store
   service ...            list, stop, hold or start the local services
-  embedding ...          install, check or remove the embedding model
+  embedding ...          install, check or remove the embedding model; hold or
+                         start the service that runs it
   doctor                 say how CPersona is connected on this computer
   hook EVENT             run the agent plugin's hook for EVENT
   import ROOT            bring in memories another tool keeps as files
+  stdio                  the MCP server over stdio, for a client whose
+                         configuration needs an argument
   tools                  list the MCP tools; each runs as a command
 
   TOOL [MAIN] [--NAME VALUE ...] [--yes] [--remote]
@@ -354,14 +381,8 @@ def run() -> None:
         from cpersona import tool_cli
 
         sys.exit(tool_cli.call_tool(args))
-    from cpersona import service
-
     if os.environ.get("CPERSONA_TRANSPORT", "stdio") == "stdio":
-        try:
-            service.run_relay()
-        except service.ToldToStop as told:
-            # Not through Python's shutdown, which aborts on the input still open.
-            os._exit(told.code)
+        _relay()
         return
     from cpersona.server import serve
 

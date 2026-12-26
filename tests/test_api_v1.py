@@ -9,6 +9,7 @@ server is pinned on two agents, as the remote dashboard's tests pin it.
 
 import contextlib
 import json
+import os
 
 import httpx
 import numpy as np
@@ -122,6 +123,8 @@ def _queries(ids: dict) -> list[tuple[str, dict]]:
         ("state", {}),
         ("profiles", {}),
         ("recalls", {}),
+        ("recalls", {"kind": "all", "limit": 1}),
+        ("recalls", {"kind": "nonsense"}),
         ("recall", {"id": 1}),
         ("graph", {}),
         ("graph", {"around": ids["a"]}),
@@ -130,6 +133,25 @@ def _queries(ids: dict) -> list[tuple[str, dict]]:
         ("map", {"lens": "entities"}),
         ("map", {"lens": "nonsense"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_write_is_in_the_history_the_caller_may_read(db):
+    _clients(alice={"a": acl.PERM_WRITE}, bob={"b": acl.PERM_WRITE}, owner={"*": acl.PERM_READ})
+    for name, agent in (("alice", "a"), ("bob", "b")):
+        token = acl.set_principal(acl.Principal(client_id=name))
+        try:
+            await server.registry._handlers["store"]({"agent_id": agent, "content": f"a note of {name}"})
+        finally:
+            acl.reset_principal(token)
+    app = _apps()[0]["remote"]
+    ask = {"kind": "write", "tool": "store", "limit": 2}
+    whole = (await _get(app, "/api/v1/recalls", "tok-owner", params=ask)).json()
+    assert [(r["agent_id"], r["client_id"]) for r in whole["rows"]] == [("b", "bob"), ("a", "alice")]
+    for name, agent in (("alice", "a"), ("bob", "b")):
+        rows = (await _get(app, "/api/v1/recalls", f"tok-{name}", params=ask)).json()["rows"]
+        assert {r["agent_id"] for r in rows} == {agent} and not any("client_id" in r for r in rows)
+        assert rows[0]["records"][rows[0]["refs"][0]]["text"] == f"a note of {name}"
 
 
 # ---- The contract: each route answers what the dashboard's route answers
@@ -152,7 +174,15 @@ async def test_every_route_answers_what_the_dashboard_answers(db, where):
         answer = response.json()
         if route == "state":
             # The one thing only the running server knows (test_embedding_service.py).
-            assert set(answer.pop("vectors")) == {"mode", "state", "reason", "model", "repair_busy", "backfill"}
+            assert set(answer.pop("vectors")) == {
+                "mode",
+                "state",
+                "reason",
+                "model",
+                "remote",
+                "repair_busy",
+                "backfill",
+            }
         assert answer == json.loads(json.dumps(expected)), (route, q)
         assert response.headers["cache-control"] == "no-store"
         routes_seen.add(route)
@@ -204,6 +234,40 @@ async def test_only_reads_are_answered(db, where):
     head = await _get(apps[where], "/api/v1/overview", method="HEAD")
     assert head.status_code == 200 and head.content == b"" and int(head.headers["content-length"]) > 0
     assert reached == []
+
+
+@pytest.mark.asyncio
+async def test_every_reader_of_the_history_is_told_what_is_recorded_and_why(db, monkeypatch):
+    from cpersona import tool_surface
+
+    monkeypatch.setattr(config, "RECALL_LOG", None)
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 9)
+    apps, _ = _apps()
+    said = {"recalls": False, "writes": True, "decided_by": "default", "store_choice": None, "recalls_kept": 9, "recalls_held": 0}
+
+    async def told():
+        out = [(await _get(app, "/api/v1/recalls", params={"kind": "all", "limit": 1})).json()["recording"] for app in apps.values()]
+        assert out[0] == out[1]
+        return out[0]
+
+    record = tool_surface.record_path()
+    before = open(record).read() if os.path.exists(record) else None
+    try:
+        assert await told() == said
+        transport = httpx.ASGITransport(app=apps["local"])
+        async with httpx.AsyncClient(transport=transport, base_url=f"http://{LOCAL_HOST}") as client:
+            chosen = await client.post("/api/v1/recalls", headers={"Authorization": f"Bearer {TOKEN}"}, json={"choice": True})
+        assert chosen.status_code == 200
+        assert await told() == chosen.json()["recording"] == {**said, "recalls": True, "decided_by": "store_choice", "store_choice": True}
+        monkeypatch.setattr(config, "RECALL_LOG", False)
+        assert await told() == {**said, "decided_by": "server", "store_choice": True}
+    finally:
+        if before is None:
+            os.remove(record)
+        else:
+            with open(record, "w") as handle:
+                handle.write(before)
+        tool_surface._reset()
 
 
 @pytest.mark.asyncio

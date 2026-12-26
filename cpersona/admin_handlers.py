@@ -21,6 +21,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -34,6 +35,7 @@ from cpersona import associations
 from cpersona import blocks
 from cpersona import folders
 from cpersona import config
+from cpersona import embedding_service
 from cpersona._vendored_mcp_common import fileperms
 from cpersona import generation
 from cpersona import nodes
@@ -165,6 +167,7 @@ async def do_update_profile(agent_id: str, profile: str = "", session_key: str =
                    updated_at = excluded.updated_at""",
             (agent_id, profile),
         )
+    recall_log.changed(agent_id, n=1, chars_after=len(profile), **({"truncated": True} if truncated else {}))
     result = {"ok": True, "profiles_updated": 1}
     if truncated:
         result["truncated"] = True
@@ -715,6 +718,16 @@ def _by_id_refusal(memory_id: int, agent_id: str, unscoped: str) -> dict:
     return error_response(unscoped)
 
 
+async def _history_facts(db, memory_id: int) -> tuple | None:
+    """What the history says of a memory a statement is about to change, beside its ref:
+    (agent_id, project_id, channel, locked, length of its text). Read inside the write's
+    own transaction, so it is the row that write met."""
+    rows = await db.execute_fetchall(
+        "SELECT agent_id, project_id, channel, locked, length(content) FROM memories WHERE id = ?", (memory_id,)
+    )
+    return rows[0] if rows else None
+
+
 async def do_delete_memory(memory_id: int, agent_id: str = "", session_key: str = "") -> dict:
     """Delete a single memory by ID.
 
@@ -753,6 +766,7 @@ async def do_delete_memory(memory_id: int, agent_id: str = "", session_key: str 
     # bug-007 dedup DELETE fix established, extended to the admin path.
     # bug-042/043: transaction() serialises the DELETE+commit behind the shared lock.
     async with transaction() as db:
+        facts = await _history_facts(db, memory_id)
         if agent_id:
             cursor = await db.execute(
                 "DELETE FROM memories WHERE id = ? AND agent_id = ? AND locked = 0",
@@ -762,6 +776,7 @@ async def do_delete_memory(memory_id: int, agent_id: str = "", session_key: str 
             cursor = await db.execute("DELETE FROM memories WHERE id = ? AND locked = 0", (memory_id,))
     if cursor.rowcount == 0:
         return error_response(f"Memory {memory_id} not found, not owned by agent, or locked")
+    recall_log.changed(facts[0], [f"mem:{memory_id}"], project_id=facts[1], channel=facts[2])
 
     if VECTOR_SEARCH_MODE == "remote" and vector._embedding_client and vector._embedding_client._http_url:
         # bug-023: the row was indexed under its OWNER's namespace (cpersona:{owner}).
@@ -891,6 +906,7 @@ async def do_update_memory(
     holder_id = None
     still_there = None
     async with transaction() as db:
+        facts = await _history_facts(db, memory_id)
         try:
             cursor = await db.execute(
                 "UPDATE memories SET content = ?, embedding = ?, embedding_model = ? WHERE id = ? AND locked = 0",
@@ -920,6 +936,10 @@ async def do_update_memory(
                 memory_id, agent_id, f"Memory {memory_id} is locked and cannot be edited"
             )
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
+    recall_log.changed(
+        facts[0], [f"mem:{memory_id}"], project_id=facts[1], channel=facts[2],
+        chars_before=facts[4], chars_after=len(content), **({"truncated": True} if truncated else {}),
+    )
 
     # Keep the remote vector entry in step with the new text (same
     # namespace/id scheme as do_store; non-fatal).
@@ -981,11 +1001,15 @@ async def do_lock_memory(memory_id: int, agent_id: str = "", session_key: str = 
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
 
     async with transaction() as db:  # bug-042/043: serialise write+commit
+        facts = await _history_facts(db, memory_id)
         cur = await db.execute("UPDATE memories SET locked = 1 WHERE id = ?", (memory_id,))
     if cur.rowcount == 0:
         # bug-099: the ownership pre-check and this UPDATE straddle an await — a
         # concurrent delete in between must not be acknowledged as a lock.
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
+    recall_log.changed(
+        facts[0], [f"mem:{memory_id}"], project_id=facts[1], channel=facts[2], was_locked=bool(facts[3])
+    )
     return {"ok": True, "locked_id": memory_id}
 
 
@@ -1007,14 +1031,18 @@ async def do_unlock_memory(memory_id: int, agent_id: str = "", session_key: str 
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
 
     async with transaction() as db:  # bug-042/043: serialise write+commit
+        facts = await _history_facts(db, memory_id)
         cur = await db.execute("UPDATE memories SET locked = 0 WHERE id = ?", (memory_id,))
     if cur.rowcount == 0:
         # bug-099: see do_lock_memory.
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
+    recall_log.changed(
+        facts[0], [f"mem:{memory_id}"], project_id=facts[1], channel=facts[2], was_locked=bool(facts[3])
+    )
     return {"ok": True, "unlocked_id": memory_id}
 
 
-async def _delete_agent_rows(db, agent_id: str) -> dict:
+async def _delete_agent_rows(db, agent_id: str) -> tuple[dict, dict]:
     """Leaf: delete the agent's rows inside the CALLER's open transaction.
 
     Takes the caller's transaction() connection so a composite operation
@@ -1022,7 +1050,12 @@ async def _delete_agent_rows(db, agent_id: str) -> dict:
     unit instead of a second transaction with a loss window in between.
     Also clears the agent's crash-recovery queue rows (bug-093): a wiped
     agent must not have the drain resurrect its data later.
+
+    Returns the counts of the tool's answer, and the declared graph's and the
+    folders' beside them, which that answer does not carry.
     """
+    # Counted first: the triggers below take the relations a record anchors.
+    relations = await db.execute_fetchall("SELECT COUNT(*) FROM relations WHERE agent_id = ?", (agent_id,))
     mem_cursor = await db.execute("DELETE FROM memories WHERE agent_id = ?", (agent_id,))
     prof_cursor = await db.execute("DELETE FROM profiles WHERE agent_id = ?", (agent_id,))
     ep_cursor = await db.execute("DELETE FROM episodes WHERE agent_id = ?", (agent_id,))
@@ -1034,17 +1067,17 @@ async def _delete_agent_rows(db, agent_id: str) -> dict:
     # is the agent's entities (their aliases and mentions follow by trigger)
     # and any relation that names no record at all — an agent-level assertion
     # only the agent axis can reach.
-    await db.execute("DELETE FROM entities WHERE agent_id = ?", (agent_id,))
+    entities = await db.execute("DELETE FROM entities WHERE agent_id = ?", (agent_id,))
     await db.execute("DELETE FROM relations WHERE agent_id = ?", (agent_id,))
     # Declared folders (schema v21): the records' memberships went with them by
     # trigger; the folders themselves only the agent axis can reach.
-    await db.execute("DELETE FROM folders WHERE agent_id = ?", (agent_id,))
+    folder_cursor = await db.execute("DELETE FROM folders WHERE agent_id = ?", (agent_id,))
     return {
         "deleted_memories": mem_cursor.rowcount,
         "deleted_profiles": prof_cursor.rowcount,
         "deleted_episodes": ep_cursor.rowcount,
         "deleted_pending_tasks": task_cursor.rowcount,
-    }
+    }, {"entities": entities.rowcount, "relations": relations[0][0], "folders": folder_cursor.rowcount}
 
 
 def _purge_agent_calibration(agent_id: str) -> bool:
@@ -1252,7 +1285,9 @@ async def _purge_agent_remote_namespace(agent_id: str) -> None:
 
 
 async def do_delete_agent_data(agent_id: str, session_key: str = "") -> dict:
-    """Delete ALL data for a specific agent (memories, profiles, episodes, recall log rows)."""
+    """Delete ALL data for a specific agent (memories, profiles, episodes, history rows).
+
+    The history keeps one row of the deletion itself, with counts and nothing else."""
     key, _declared = resolve_session_key(session_key)
     if session.is_paused_for(key):
         return session.make_skipped_response(
@@ -1275,12 +1310,17 @@ async def do_delete_agent_data(agent_id: str, session_key: str = "") -> dict:
     # the shared lock; its auto-rollback keeps a partial wipe from surviving as
     # another writer's commit.
     async with transaction() as db:
-        counts = await _delete_agent_rows(db, agent_id)
+        counts, others = await _delete_agent_rows(db, agent_id)
+    gone = {
+        "memories": counts["deleted_memories"], "episodes": counts["deleted_episodes"],
+        "profiles": counts["deleted_profiles"], **others,
+    }
+    recall_log.changed(agent_id, n=sum(gone.values()), counts=gone)
 
     _purge_agent_calibration(agent_id)
     dropped_indexes = _purge_local_vector_index(counts)
     await _purge_agent_remote_namespace(agent_id)
-    recall_log.purge_agent(agent_id)  # bug-913: its query text goes with it
+    await recall_log.purge_agent(agent_id)  # bug-913: its query text goes with it
 
     result = {"ok": True, "agent_id": agent_id, **counts}
     if dropped_indexes:
@@ -3407,6 +3447,9 @@ async def do_delete_episode(episode_id: int, agent_id: str = "", session_key: st
     owner_agent_id = rows[0][0]
     # bug-042/043: transaction() serialises the DELETE+commit behind the shared lock.
     async with transaction() as db:
+        facts = await db.execute_fetchall(
+            "SELECT agent_id, project_id, channel FROM episodes WHERE id = ?", (episode_id,)
+        )
         if agent_id:
             cursor = await db.execute(
                 "DELETE FROM episodes WHERE id = ? AND agent_id = ?",
@@ -3416,6 +3459,7 @@ async def do_delete_episode(episode_id: int, agent_id: str = "", session_key: st
             cursor = await db.execute("DELETE FROM episodes WHERE id = ?", (episode_id,))
     if cursor.rowcount == 0:
         return error_response(f"Episode {episode_id} not found or not owned by agent")
+    recall_log.changed(facts[0][0], [f"ep:{episode_id}"], project_id=facts[0][1], channel=facts[0][2])
 
     if VECTOR_SEARCH_MODE == "remote" and vector._embedding_client and vector._embedding_client._http_url:
         # bug-023 sibling: episodes are pushed into the same remote index on create
@@ -3957,6 +4001,11 @@ async def do_export_memories(agent_id: str, output_path: str, include_embeddings
         result["associations"] = exported_graph
     if folder_rows:
         result["folders"] = {"folders": len(folder_rows), "members": len(member_rows)}
+    # Nothing in the store changed, but its records now exist in a file outside it.
+    records = {"memories": exported_memories, "episodes": exported_episodes, "profiles": exported_profiles}
+    recall_log.changed(
+        agent_id, n=sum(records.values()), counts={**exported_graph, "folders": len(folder_rows), **records}
+    )
     return result
 
 
@@ -4140,6 +4189,8 @@ async def _queue_derived_builds(agent_id: str, items: list[dict], session_key: s
         except Exception as e:  # the report is advisory to the write path
             logger.warning("token report failed after a bulk write, no nodes queued: %s", e)
             past_window = None
+        if past_window is None and embedding_service.held():
+            past_window = records  # as in nodes.runs_past_window: the builds measure them after the start
         for kind, row_id, _text in past_window or ():
             await nodes.queue_build(kind, row_id, agent_id, session_key)
     if blocks.building_enabled():
@@ -4233,6 +4284,9 @@ class _ImportTally:
     episode_keys: _EpisodeSummaryIndex = field(default_factory=_EpisodeSummaryIndex)
     # bug-132: queue only rows actually inserted, then sync after commit.
     remote_items: dict[str, list[dict]] = field(default_factory=dict)
+    # What each agent got besides the rows of `remote_items` and the profiles, and how
+    # many of its records were passed over: for the history, which keeps a row per agent.
+    written: dict[str, Counter] = field(default_factory=lambda: defaultdict(Counter))
     # Whether each agent id the file names may receive rows, asked once per id.
     reserved_agents: dict[str, bool] = field(default_factory=dict)
 
@@ -4407,6 +4461,7 @@ async def _import_line(handler, db, record: dict, aid: str, tally: "_ImportTally
     so a refusal leaves nothing half-done for this line, and the preview refuses
     exactly what the real run does.
     """
+    skipped = tally.skipped_memories + tally.skipped_episodes
     try:
         await handler(db, record, aid, tally, line_num)
     except _FieldRefused as e:
@@ -4415,6 +4470,7 @@ async def _import_line(handler, db, record: dict, aid: str, tally: "_ImportTally
         elif kind == "episode":
             tally.skipped_episodes += 1
         tally.errors.append(f"Line {line_num}: {kind} {e}; it was not imported")
+    tally.written[aid]["skipped"] += tally.skipped_memories + tally.skipped_episodes - skipped
 
 
 async def _import_memory_record(db, record: dict, aid: str, tally: _ImportTally, line_num: int) -> None:
@@ -4879,7 +4935,7 @@ async def _import_folders(db, tally: _ImportTally, target_agent_id: str) -> None
         return
     carried = await folders.carry(
         db, tally.folder_records, tally.member_records, tally.ref_map,
-        agent_id=target_agent_id or None, dry_run=tally.dry_run,
+        agent_id=target_agent_id or None, dry_run=tally.dry_run, written=tally.written,
     )
     tally.folders = {"folders": carried["folders"], "members": carried["members"]}
     if carried["dropped"]:
@@ -4893,7 +4949,9 @@ async def _import_graph(db, tally: _ImportTally) -> None:
     """Write the file's declared graph, pointed at the rows its records now live in."""
     if not tally.graph:
         return
-    carried = await associations.carry(db, tally.graph, tally.ref_map, dry_run=tally.dry_run)
+    carried = await associations.carry(
+        db, tally.graph, tally.ref_map, dry_run=tally.dry_run, written=tally.written
+    )
     tally.associations = carried.counts()
     if carried.dropped:
         tally.errors.append(
@@ -4904,6 +4962,25 @@ async def _import_graph(db, tally: _ImportTally) -> None:
         tally.errors.append(
             f"{carried.aliases_dropped} aliases were not restored: each already names another entity "
             "in its scope"
+        )
+
+
+def _record_copy(
+    agent_id: str, refs: list[str], written: Counter, profiles: int, *, always: bool = False, **said
+) -> None:
+    """Tell the history what an import or a merge wrote for one agent, if it wrote anything
+    or ``always``."""
+    kinds = Counter(ref.partition(":")[0] for ref in refs)
+    counts = {
+        "memories": kinds["mem"], "episodes": kinds["ep"], "profiles": profiles,
+        **{kind: written[kind] for kind in ("entities", "relations", "folders")},
+    }
+    links = {kind: written[kind] for kind in ("aliases", "mentions") if written[kind]}
+    n = sum(counts.values()) + sum(links.values())
+    if n or always:
+        recall_log.changed(
+            agent_id, refs, n=n, counts={**counts, "skipped": written["skipped"]},
+            **({"associations": links} if links else {}), **said,
         )
 
 
@@ -5049,6 +5126,11 @@ async def do_import_memories(
             result["errors"] = tally.errors.reported()
         return result
 
+    if not dry_run:
+        profiles = Counter(aid for aid, _user_id in tally.profile_lines)
+        for aid in dict.fromkeys([*tally.remote_items, *profiles, *tally.written]):
+            refs = [item["id"] for item in tally.remote_items.get(aid, ())]
+            _record_copy(aid, refs, tally.written[aid], profiles[aid])
     # Outside the transaction, so nothing here is covered by its rollback. A
     # preview reaches this loop with an empty queue by construction — see
     # _ImportTally.queue_remote.
@@ -5129,6 +5211,8 @@ class _MergeTally:
     # False when some of the source's declarations could not be carried; the move
     # then leaves the source's graph where it is rather than delete the only copy.
     graph_carried: bool = True
+    # The folders a move deleted at the source, for its history.
+    deleted_folders: int = 0
     # Declared folders carried to the target (folders.carry's counts), or None.
     folders: dict | None = None
     # bug-132: queue only rows actually inserted, then sync after commit.
@@ -5509,7 +5593,8 @@ async def _delete_merged_source_rows(db, source_agent_id: str, tally: _MergeTall
             await db.execute("DELETE FROM entities WHERE agent_id = ?", (source_agent_id,))
             await db.execute("DELETE FROM relations WHERE agent_id = ?", (source_agent_id,))
         if not (tally.folders or {}).get("dropped"):
-            await db.execute("DELETE FROM folders WHERE agent_id = ?", (source_agent_id,))
+            cur = await db.execute("DELETE FROM folders WHERE agent_id = ?", (source_agent_id,))
+            tally.deleted_folders = cur.rowcount
     for kind, sql in _MOVE_LEFT_GRAPH_SQL:
         rows = await db.execute_fetchall(sql, (source_agent_id,))
         if rows[0][0]:
@@ -5581,6 +5666,7 @@ async def do_merge_memories(
         )
 
     tally = _MergeTally(dry_run=dry_run)
+    written: dict[str, Counter] = defaultdict(Counter)  # what the target got beside its records
 
     # bug-020/022: whole merge in one transaction, carrying the project_id /
     # channel / locked axes + embedding and using INSERT OR IGNORE so a content
@@ -5610,7 +5696,7 @@ async def do_merge_memories(
             carried = None
             if graph:
                 carried = await associations.carry(
-                    db, graph, tally.ref_map, agent_id=target_agent_id, dry_run=dry_run
+                    db, graph, tally.ref_map, agent_id=target_agent_id, dry_run=dry_run, written=written
                 )
                 tally.graph_carried = not (carried.dropped or carried.aliases_dropped)
 
@@ -5619,7 +5705,8 @@ async def do_merge_memories(
             folder_rows, member_rows = await folders.read_tree(db, source_agent_id)
             if folder_rows:
                 tally.folders = await folders.carry(
-                    db, folder_rows, member_rows, tally.ref_map, agent_id=target_agent_id, dry_run=dry_run
+                    db, folder_rows, member_rows, tally.ref_map, agent_id=target_agent_id, dry_run=dry_run,
+                    written=written,
                 )
 
             move_counts = None
@@ -5645,6 +5732,27 @@ async def do_merge_memories(
             "skipped_profile": tally.skipped_profile,
         }
 
+    if not dry_run:
+        written[target_agent_id]["skipped"] = (
+            tally.skipped_memories + tally.skipped_episodes + int(tally.skipped_profile)
+        )
+        source_goes_on = left_at_source is None or any(left_at_source.values())
+        _record_copy(
+            target_agent_id, [item["id"] for item in tally.remote_items], written[target_agent_id],
+            len(tally.copied_profile_ids), other_agent_id=source_agent_id, mode=mode,
+            # A move that empties its source takes the source's rows too, so this one is
+            # all that tells of it, also when the target already had everything.
+            always=not source_goes_on,
+        )
+        if mode == "move" and source_goes_on:
+            # The source has a history of its own to tell what left it.
+            moved = [f"mem:{row_id}" for row_id in tally.copied_memory_ids]
+            moved += [f"ep:{row_id}" for row_id in tally.copied_episode_ids]
+            _record_copy(
+                source_agent_id, moved, Counter(folders=tally.deleted_folders), len(tally.copied_profile_ids),
+                other_agent_id=target_agent_id, mode=mode, moved_out=True,
+            )
+
     # The delete happened inside the merge transaction (bug-088); only the
     # non-DB side effects (calibration purge, remote namespace) run here,
     # post-commit, mirroring do_delete_agent_data's ordering.
@@ -5666,7 +5774,7 @@ async def do_merge_memories(
         if not any(left_at_source.values()):
             _purge_agent_calibration(source_agent_id)
             await _purge_agent_remote_namespace(source_agent_id)
-            recall_log.purge_agent(source_agent_id)  # bug-913
+            await recall_log.purge_agent(source_agent_id)  # bug-913
         else:
             # bug-346: the source is still live, so the namespace must stay -- but the
             # rows this move took out of it must not. The purge above is the teardown

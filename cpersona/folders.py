@@ -19,9 +19,10 @@ folder. Names may contain ``/``: a path is a list, never a joined string.
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
 
-from cpersona import config
+from cpersona import config, recall_log
 from cpersona._vendored_mcp_common.isolation import coerce_for_write
 from cpersona.associations import canonical_ref, normalize, parse_ref
 from cpersona.database import connection, transaction
@@ -172,7 +173,10 @@ async def _file(
     declared_by: str,
     now: str,
 ) -> dict:
-    """File one record. Returns {"ok": True, ...} or {"ok": False, "reason": ...}."""
+    """File one record. Returns {"ok": True, ...} or {"ok": False, "reason": ...}.
+
+    Here and in ``_apply``, ``changed`` False on an accepted operation says that what it
+    asked for was already so. It is for the history: a caller takes it out of its answer."""
     canon = canonical_ref(ref)
     if canon is None:
         return {"ok": False, "reason": "ref must be mem:<id> or ep:<id>"}
@@ -200,13 +204,17 @@ async def _file(
             "ok": False,
             "reason": f"the folder is deeper than the limit {config.FOLDER_MAX_DEPTH}",
         }
+    held = await db.execute_fetchall("SELECT folder_id FROM folder_members WHERE ref = ?", (canon,))
     await db.execute(
         "INSERT INTO folder_members (ref, folder_id, declared_by, declared_at) VALUES (?, ?, ?, ?) "
         "ON CONFLICT(ref) DO UPDATE SET folder_id = excluded.folder_id, "
         "declared_by = excluded.declared_by, declared_at = excluded.declared_at",
         (canon, folder_id, declared_by, now),
     )
-    return {"ok": True, "ref": canon, "folder": await path_of(db, folder_id)}
+    return {
+        "ok": True, "ref": canon, "folder": await path_of(db, folder_id),
+        "changed": not held or held[0][0] != folder_id,
+    }
 
 
 async def _apply(
@@ -261,6 +269,7 @@ async def _apply(
                     db, await _child(db, agent_id, project_id, parent_id, path[-1])
                 ),
                 "created": False,
+                "changed": False,
             }
         cur = await db.execute(
             "INSERT INTO folders (agent_id, project_id, parent_id, name, normalized, declared_by, created_at) "
@@ -284,9 +293,9 @@ async def _apply(
             **await _missing(db, agent_id, project_id, path, depth, parent),
         }
     row = await db.execute_fetchall(
-        "SELECT parent_id FROM folders WHERE id = ?", (folder_id,)
+        "SELECT parent_id, name FROM folders WHERE id = ?", (folder_id,)
     )
-    parent_id = row[0][0]
+    parent_id, present_name = row[0]
 
     if op == "rename":
         name = _name(item.get("name"))
@@ -299,7 +308,7 @@ async def _apply(
             "UPDATE folders SET name = ?, normalized = ? WHERE id = ?",
             (name, normalize(name), folder_id),
         )
-        return {"ok": True, "folder": await path_of(db, folder_id)}
+        return {"ok": True, "folder": await path_of(db, folder_id), "changed": name != present_name}
 
     if op == "move":
         target = _path(item.get("parent", []))
@@ -330,18 +339,13 @@ async def _apply(
                 "ok": False,
                 "reason": f"the moved folders would be deeper than the limit {config.FOLDER_MAX_DEPTH}",
             }
-        name = (
-            await db.execute_fetchall(
-                "SELECT name FROM folders WHERE id = ?", (folder_id,)
-            )
-        )[0][0]
-        clash = await _child(db, agent_id, project_id, target_id, name)
+        clash = await _child(db, agent_id, project_id, target_id, present_name)
         if clash is not None and clash != folder_id:
-            return {"ok": False, "reason": f"a folder named {name!r} is already there"}
+            return {"ok": False, "reason": f"a folder named {present_name!r} is already there"}
         await db.execute(
             "UPDATE folders SET parent_id = ? WHERE id = ?", (target_id, folder_id)
         )
-        return {"ok": True, "folder": await path_of(db, folder_id)}
+        return {"ok": True, "folder": await path_of(db, folder_id), "changed": target_id != parent_id}
 
     if op == "delete":
         # bug-1009: one name is enough to know the folder is not empty.
@@ -356,6 +360,10 @@ async def _apply(
         return {"ok": True, "folder": path}
 
     return {"ok": False, "reason": "op must be one of " + ", ".join(OPERATIONS)}
+
+
+# What an operation does to a folder, in the words the history counts changes by.
+_CHANGES = {"create": "add", "rename": "update", "move": "update", "delete": "delete"}
 
 
 async def organize(
@@ -375,6 +383,7 @@ async def organize(
         report["dropped"].append({"item": "operations", "reason": "must be a list"})
         return report
     now = _now()
+    ops, refs, filed = Counter(), [], 0
     async with transaction() as db:
         for index, item in enumerate(operations):
             label = f"operations[{index}]"
@@ -391,8 +400,21 @@ async def organize(
                 continue
             outcome = await _apply(db, agent_id, project_id, item, declared_by, now)
             ok = outcome.pop("ok")
+            changed = outcome.pop("changed", True)
             entry = {"item": label, "op": item.get("op"), **outcome}
             (report["applied"] if ok else report["dropped"]).append(entry)
+            if not ok or not changed:
+                continue
+            if item["op"] in ("file", "unfile"):
+                refs.append(outcome["ref"])
+                filed += item["op"] == "file"
+            else:
+                ops[_CHANGES[item["op"]]] += 1
+    if refs or ops:
+        recall_log.changed(
+            agent_id, refs, n=len(refs) + ops.total(), project_id=project_id, ops=ops,
+            **({"filed": filed} if filed else {}),
+        )
     return report
 
 
@@ -411,6 +433,8 @@ async def file_stored(agent_id: str, project_id: str, ref: str, path) -> dict:
             db, agent_id, coerce_for_write(project_id), ref, names, "agent", _now()
         )
     if outcome.pop("ok"):
+        if outcome["changed"]:
+            recall_log.changed(agent_id, [outcome["ref"]], filed=True)
         return {"filed": True, "folder": outcome["folder"]}
     return {"filed": False, **outcome}
 
@@ -498,6 +522,7 @@ async def carry(
     *,
     agent_id: str | None = None,
     dry_run: bool = False,
+    written: dict[str, Counter] | None = None,
 ) -> dict:
     """Write folders and memberships, with folder ids and record refs remapped.
 
@@ -506,7 +531,8 @@ async def carry(
     created otherwise. A membership whose record the map does not hold, whose folder
     did not come along, or whose record already sits in a folder is not written: a
     carry restores declarations, it does not move a record the target already filed.
-    `dry_run` writes nothing and counts what a real run would carry.
+    `dry_run` writes nothing and counts what a real run would carry. `written` is
+    given the folders each agent got.
     """
     out = {"folders": 0, "members": 0, "dropped": 0}
     by_id = {r.get("id"): r for r in folder_records if isinstance(r.get("id"), int)}
@@ -565,6 +591,8 @@ async def carry(
         )
         new_id[old] = cur.lastrowid
         out["folders"] += 1
+        if written is not None:
+            written[owner]["folders"] += 1
         return cur.lastrowid
 
     for old in by_id:
