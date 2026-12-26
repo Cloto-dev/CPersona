@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:52d9fef4f2db86daddb7bb00988ca59a8a912e52 -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:a60f4d7456e9ec11d25d6c350ff149cf947a024d -->
 
 # ローカルサービス
 
@@ -296,7 +296,9 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
   設定されている、またはモード無しでサーバーの URL が設定されている)、`unknown` (設定された
   サーバーにまだ問い合わせていない) のいずれかになる。`reason` は `failed`、`not_set_up`、
   およびモード無しの URL の場合にその理由を示し、ローカル埋め込みサービスが失敗した時は
-  ホームディレクトリを `~` で表す。`backfill` は欠けているベクトルの補充 (`state`、`done`、
+  ホームディレクトリを `~` で表す。`model` は使用中のモデルの名前で、使用中のモデルが
+  無い場合と、まだ問い合わせていない設定済みのサーバーのように名前が分からない場合は
+  null になる。`backfill` は欠けているベクトルの補充 (`state`、`done`、
   `total`、`remaining`、`failed`、`last_error`) で、`repair_busy` は応答しているプロセスで
   修復 (MCP または[修復ルート](#the-repair-route)経由の、`fix` を伴う `check_health`) が
   実行中かどうかを示す。
