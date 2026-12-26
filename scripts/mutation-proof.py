@@ -23885,6 +23885,80 @@ MUTATIONS += [
     ),
 ]
 
+# The locks and the source of the write route (cpersona/batch.py).
+MUTATIONS += [
+    Mutation(
+        id="M2709",
+        tests=("tests/test_api_v1_batch.py",),
+        target="do_lock_memory: stops before the lock under the preview flag",
+        file="cpersona/admin_handlers.py",
+        find='    if session.PREVIEW.get():\n        return {"ok": True, "dry_run": True, "would_lock_id": memory_id}\n',
+        replace="",
+        breaks="a dry run's lock protects the row",
+        expect="test_api_v1_batch.py::test_a_dry_run_of_a_lock_and_an_unlock_changes_neither_row",
+    ),
+    Mutation(
+        id="M2710",
+        tests=("tests/test_api_v1_batch.py",),
+        target="do_unlock_memory: stops before the unlock under the preview flag",
+        file="cpersona/admin_handlers.py",
+        find='    if session.PREVIEW.get():\n        return {"ok": True, "dry_run": True, "would_unlock_id": memory_id}\n',
+        replace="",
+        breaks="a dry run's unlock leaves the row open to an edit or a deletion",
+        expect="test_api_v1_batch.py::test_a_dry_run_of_a_lock_and_an_unlock_changes_neither_row",
+    ),
+    Mutation(
+        id="M2711",
+        tests=("tests/test_api_v1_batch.py",),
+        target="write route: a lock runs lock_memory",
+        file="cpersona/batch.py",
+        find='"lock": ("lock_memory",',
+        replace='"lock": ("unlock_memory",',
+        breaks="a row asked to be locked is unlocked",
+        expect="test_api_v1_batch.py::test_a_lock_and_an_unlock_change_the_row_they_name",
+    ),
+    Mutation(
+        id="M2712",
+        tests=("tests/test_api_v1_batch.py",),
+        target="write route: an unlock runs unlock_memory",
+        file="cpersona/batch.py",
+        find='"unlock": ("unlock_memory",',
+        replace='"unlock": ("lock_memory",',
+        breaks="a row asked to be unlocked stays locked",
+        expect="test_api_v1_batch.py::test_a_lock_and_an_unlock_change_the_row_they_name",
+    ),
+    Mutation(
+        id="M2713",
+        tests=("tests/test_api_v1_batch.py",),
+        target="write route: an add takes a source",
+        file="cpersona/batch.py",
+        find='"content", "source", "timestamp"',
+        replace='"content", "timestamp"',
+        breaks="a request that says who wrote a text is refused whole",
+        expect="test_api_v1_batch.py::test_an_add_is_stored_under_the_source_it_names",
+    ),
+    Mutation(
+        id="M2714",
+        tests=("tests/test_api_v1_batch.py",),
+        target="write route: store settles the source an add leaves out",
+        file="cpersona/batch.py",
+        find='            arguments.update(scope)\n',
+        replace='            arguments.update(scope)\n            arguments.setdefault("source", {})\n',
+        breaks="a record added without a source is anonymous where the tool names the agent",
+        expect="test_api_v1_batch.py::test_an_add_without_a_source_is_stored_under_the_one_the_tool_gives",
+    ),
+    Mutation(
+        id="M2715",
+        tests=("tests/test_write_history.py",),
+        target="history: a request's locks and unlocks are counted",
+        file="cpersona/recall_log.py",
+        find='"delete", "lock", "unlock"})',
+        replace='"delete"})',
+        breaks="a request that locked records leaves a row that says nothing was done",
+        expect="test_write_history.py::test_a_request_counts_its_locks_and_its_unlocks",
+    ),
+]
+
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, **kw)
