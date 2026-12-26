@@ -21352,6 +21352,36 @@ MUTATIONS += [
         breaks="nothing says that a caller was refused a repair",
         expect="test_api_v1_repair.py::test_a_caller_repairs_what_its_grants_let_the_tool_repair",
     ),
+    Mutation(
+        id="M2430",
+        tests=("tests/test_request_sizes.py",),
+        target="batches — the characters of a run are bounded",
+        file="cpersona/utils.py",
+        find="(i - start >= most or held + size > characters)",
+        replace="i - start >= most",
+        breaks="a repair sends 32 long records in one request, which times out, so none gets a vector",
+        expect="test_request_sizes.py::test_a_repair_sends_long_records_in_requests_the_backend_can_answer_in_time",
+    ),
+    Mutation(
+        id="M2431",
+        tests=("tests/test_request_sizes.py",),
+        target="batches — each run counts its own characters",
+        file="cpersona/utils.py",
+        find="            start, held = i, 0\n",
+        replace="            start = i\n",
+        breaks="after the first full run every record goes in a request of its own",
+        expect="test_request_sizes.py::test_a_repair_sends_long_records_in_requests_the_backend_can_answer_in_time",
+    ),
+    Mutation(
+        id="M2432",
+        tests=("tests/test_request_sizes.py",),
+        target="nodes — the token report is asked for in requests a server takes",
+        file="cpersona/nodes.py",
+        find="_COUNT_CHARS = 160_000",
+        replace="_COUNT_CHARS = 1_600_000",
+        breaks="on a store of long records no record gets a token report, so none gets nodes",
+        expect="test_request_sizes.py::test_the_scan_for_nodes_sends_no_more_than_a_server_takes",
+    ),
 ]
 
 
