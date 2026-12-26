@@ -77,8 +77,10 @@ class Home:
     def kill(self, how=signal.SIGTERM) -> None:
         """End the services this test started, and wait for them to be gone."""
         for child in list(self.children):  # not the one a client starts in its place meanwhile
-            child.proc.send_signal(how)  # nothing once it has been reaped
-            child.proc.wait(15)
+            # By its number: on macOS it may be a job of launchd's, not a child of this process.
+            if child.alive():
+                os.kill(child.pid, how)
+            wait_until(lambda child=child: not child.alive(), "a service to be gone")
 
 
 def wait_until(done, what: str, seconds: float = 15.0):
@@ -943,6 +945,33 @@ def test_the_state_of_a_configured_server_is_what_its_last_answer_was(monkeypatc
     monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
     monkeypatch.setattr(vector, "_embedding_client", _Answered(outcome))
     assert embedding_service.state() == {"mode": "http", **state}
+
+
+@pytest.mark.parametrize(
+    "mode, configured, reported, name",
+    [
+        # Over HTTP the default name never reaches the server, so it is not told.
+        ("http", False, None, None),
+        ("http", True, None, "a-model"),
+        ("http", True, "the-servers-own", "the-servers-own"),
+        ("api", False, None, "a-model"),
+    ],
+)
+def test_the_model_of_a_configured_server_is_named_where_it_is_known(monkeypatch, mode, configured, reported, name):
+    monkeypatch.setattr(config, "EMBEDDING_MODE", mode)
+    monkeypatch.setattr(config, "EMBEDDING_MODEL", "a-model")
+    monkeypatch.setattr(config, "EMBEDDING_MODEL_CONFIGURED", configured)
+    monkeypatch.setattr(generation, "_reported_model", reported)
+    monkeypatch.setattr(vector, "_embedding_client", _Answered(None))
+    assert embedding_service.model() == name
+    monkeypatch.setattr(vector, "_embedding_client", None)
+    assert embedding_service.model() is None, "nothing embeds"
+
+
+def test_the_model_of_the_local_service_is_the_one_the_user_agreed_to(home, client, monkeypatch):
+    # Whatever is configured or was reported for another server.
+    monkeypatch.setattr(generation, "_reported_model", "another")
+    assert embedding_service.model() == "bge-m3-int8"
 
 
 @pytest.mark.asyncio

@@ -1,31 +1,14 @@
----
-name: cpersona-onboarding
-description: >-
-  Brings a user's existing memories into CPersona when they start using it
-  after another memory system. Use this skill when the user wants to move,
-  import, migrate or index memories from ChatGPT, Gemini or Claude (claude.ai)
-  memory, Claude Code auto-memory (MEMORY.md), CLAUDE.md, AGENTS.md,
-  GEMINI.md, Cline's memory-bank, MUSE, agentmemory, an Obsidian vault
-  (obsidian-mind, claude-obsidian), Basic Memory, mem0, Zep or a similar tool,
-  or says they are switching to CPersona from one of them. It asks which
-  sources to read, finds the memories there, proposes whether to index each
-  source (the original stays authoritative) or import it, holds back injected
-  instructions, writes every record with its provenance, and reports what came
-  across and what did not. For installing CPersona or day-to-day store and
-  recall, use cpersona-memory instead.
----
+# Moving memories in — bring your memories with you
 
-# CPersona onboarding — bring your memories with you
-
-This skill is for the first session with CPersona of someone who already keeps
-memories somewhere else: a chat assistant's built-in memory, a `MEMORY.md`
-index, an Obsidian vault, or another memory server. It moves those memories
-into the user's CPersona store, or indexes them there, so the first `recall`
-already knows what the old system knew.
+This reference is for someone who already keeps memories somewhere else: a chat
+assistant's built-in memory, a `MEMORY.md` index, an Obsidian vault, or another
+memory server. It moves those memories into the user's CPersona store, or indexes
+them there, so the first `recall` already knows what the old system knew.
 
 **Prerequisite:** the CPersona MCP tools (`store`, `reconstruct`, …) are connected.
-If they are not, set CPersona up first with the `cpersona-memory` skill, then
-come back here.
+If they are not, set CPersona up first ([install.md](install.md)), then come back
+here. Where the app has more than one CPersona, ask which one the memories go to
+before Step 1.
 
 ## Ground rules
 
@@ -67,7 +50,7 @@ Ask once, before touching the filesystem. Offer only what applies:
 Look only inside the scope chosen in Step 1. List what exists before reading
 anything, and read only the files you are about to plan for. Where each tool
 keeps its memories, and how to split them into records, is in
-[references/sources.md](references/sources.md).
+[sources.md](sources.md).
 
 ### 2b. A chat assistant's built-in memory
 
@@ -76,12 +59,12 @@ entries, so the memories come over as text the user copies. Prefer, in order:
 the memory list in the app's settings, then the provider's official data export
 (if it contains the memories), and only then asking the assistant to write its
 memories out. The steps and the prompt are in
-[references/cloud-memories.md](references/cloud-memories.md).
+[cloud-memories.md](cloud-memories.md).
 
 ### 2c. Another memory server
 
 Use the server's own export (an API listing, an export script, or its data
-file); [references/sources.md](references/sources.md) lists the ones known to
+file); [sources.md](sources.md) lists the ones known to
 have one. If a source would produce more than a few hundred records, tell the
 user before planning: writing them one `store` at a time is slow and costs
 tokens, so agree on batches (Step 4).
@@ -92,7 +75,7 @@ Decide by one question: **can the agent open the original again later?**
 
 - **Yes** (local files): **index.** The original stays authoritative; CPersona
   holds a copy you can recall from, and the user keeps editing the original.
-  Re-running this skill later picks up memories added since.
+  Doing this again later picks up memories added since.
 - **No** (a chat assistant's cloud memory, a server the user is leaving):
   **import.** The CPersona record becomes the authoritative copy.
 
@@ -115,7 +98,7 @@ For each source, turn the memories into records:
      absolute path, which changes when the folder or machine does;
   3. `<source>:<hash of the normalised text>` when there is neither.
   For Claude Code auto-memory use `memory-index:<slug>` (the file name without
-  `.md`), the id the `cpersona-memory` skill's always-loaded-index reference
+  `.md`), the id [always-loaded-index.md](always-loaded-index.md)
   uses, so a user who already followed that reference gets no duplicates.
 - **The provenance line**, first line of the content:
   `(indexed from <source>, <relative path>, <YYYY-MM-DD>)` or
@@ -197,8 +180,41 @@ Write in batches the user agreed on and report progress between batches. A
 
 ## Running it again
 
-For an indexed source, re-run this skill to pick up memories added since: the
+For an indexed source, go through these steps again to pick up memories added since: the
 same ids are skipped and only new ones are written. A re-run does **not**
 update a memory whose text changed in the original, because `store` skips an
 id it has already seen. To refresh one, find the record with `recall` and
 change it with `update_memory`, keeping its provenance line.
+
+## From another CPersona store
+
+Use this when the user's memories are in two CPersona stores, such as after an app
+opened its own store for a while, or when they move to a remote CPersona. Neither
+store is moved, merged or deleted by itself, and the ground rules above hold:
+
+1. Agree with the user which store is the one to keep. Show what the other holds:
+   `list_memories` and `list_episodes` in an app connected to it, by `agent_id`.
+2. Through that app, `export_memories` to an absolute path in a folder of the
+   user's. It writes memories, episodes, profiles and declared associations with
+   their ids and times. The file holds them in plain text: it is the user's to
+   delete afterwards.
+3. Connect the app to the store to keep, then `import_memories` that file with
+   `dry_run=true`, and show the counts. After the go-ahead, import it. What is
+   there already is skipped, so an interrupted import can be run again; a newer
+   profile in the file replaces the stored one. `target_agent_id` puts the records
+   under the `agent_id` the user's sessions recall under, when it is another one.
+4. Check as in Step 6. The other store stays where it is.
+
+**To a remote CPersona**, step 3 is its owner's: both tools read and write files on the
+server's own computer, so a path on the user's means nothing there. Ask before the
+export whether the owner, who may be the user, can do these; without them, do not make
+the file.
+
+1. The owner copies the export to the server, readable by the server's account only.
+   Where `CPERSONA_EXPORT_DIR` is set there, it has to be in that folder, and it may
+   not be larger than `CPERSONA_MAX_IMPORT_BYTES` (100 MiB unless set):
+   [Export and import](https://cloto-dev.github.io/CPersona/2.7/configuration/#export-and-import).
+2. `import_memories` with the path **on the server**, in an app that is connected to it
+   with the owner's access: first with `dry_run=true`, then without.
+3. Check as in Step 6. The copy on the server and the export here hold every memory in
+   plain text: remind both that the files are theirs to delete.

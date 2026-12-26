@@ -122,20 +122,21 @@ def replace_file(src: str, dst: str, wait: float = 1.0) -> None:
 
 @contextlib.contextmanager
 def start_lock(path: str, timeout: float):
-    """Hold the lock file at ``path``, waiting up to ``timeout`` seconds for it."""
+    """Hold the lock file at ``path``, waiting up to ``timeout`` seconds for it.
+
+    Raises :class:`TimeoutError`, an ``OSError``, when another process holds it for
+    longer. Asked again and again rather than waited for in the system call, which
+    has no limit on macOS and Linux and one of its own on Windows. It blocks the
+    thread that calls it: an asyncio caller takes it on another thread.
+    """
     fileperms.makedirs_private(os.path.dirname(path))
     fd = fileperms.open_lock(path)
     try:
         deadline = time.monotonic() + timeout
-        while True:
-            try:
-                fileperms.lock_file(fd)
-                break
-            except OSError:
-                # Windows gives up after ten seconds; another client may be waiting
-                # on a first start that takes longer.
-                if time.monotonic() > deadline:
-                    raise
+        while not fileperms.try_lock_file(fd):
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{path} was still locked by another process after {timeout:g} seconds")
+            time.sleep(0.05)
         try:
             yield
         finally:

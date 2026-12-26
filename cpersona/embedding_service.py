@@ -279,6 +279,16 @@ def mode() -> str:
     return LOCAL if isinstance(_installed(), LocalClient) else config.EMBEDDING_MODE
 
 
+def model() -> str | None:
+    """The name of the model in use, for a person to read, or None where none is or
+    this process does not know it: a configured server is not asked for it here, so it
+    may be named only once it has been used."""
+    client = _installed()
+    if client is None:
+        return None
+    return embedding_model.MODEL if isinstance(client, LocalClient) else generation.trace_model() or None
+
+
 def starting() -> bool:
     """Whether the local embedding service is in use and being found or started now,
     with no failure before that which still stands."""

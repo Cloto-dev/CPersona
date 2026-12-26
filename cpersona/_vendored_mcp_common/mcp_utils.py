@@ -90,10 +90,13 @@ class ToolRegistry:
     *instructions* is forwarded to the SDK ``Server`` and lands in the
     ``initialize`` response's ``instructions`` field — the MCP-native channel
     for serving operating guidance to every connected client.
+
+    *version* is the server's own, which the same response names beside
+    *server_name*; without one the SDK gives its own version there.
     """
 
-    def __init__(self, server_name: str, instructions: str | None = None):
-        self.server = Server(server_name, instructions=instructions)
+    def __init__(self, server_name: str, instructions: str | None = None, version: str | None = None):
+        self.server = Server(server_name, version=version, instructions=instructions)
         self._tools: list[Tool] = []
         self._handlers: dict[str, Callable] = {}
         self._bind()

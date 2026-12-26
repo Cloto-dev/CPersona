@@ -156,7 +156,9 @@ does not mean it is free, or that it behaves the same everywhere:
 A machine-readable index of these pages is published at
 [`llms.txt`](llms.txt). The bundled
 [`cpersona-memory` skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory)
-teaches an agent the day-to-day store / recall / archive workflow and links
+teaches an agent the day-to-day store / recall / archive workflow, and the
+[`cpersona-setup` skill](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup)
+connects CPersona, repairs it and brings memories in. Both link
 back here for the canonical detail.
 
 ## :material-gift-outline: Sponsorship { #sponsorship }
