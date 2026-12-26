@@ -31,7 +31,9 @@ without a request. No store and no recall waits for it: a record stored
 meanwhile gets its vector later, and a recall ranks by keyword and says that the
 service is starting. A service that does not start, or that ends each time before it
 has embedded anything, is tried again after 30 seconds, then less often, down to every
-5 minutes. Its files, `service.log` among them, are in `~/.cembedding`.
+5 minutes. Its files, `service.log` among them, are in `~/.cembedding`. ONNX Runtime,
+which runs the model, sends usage data to Microsoft by default; CPersona starts the
+service with `ORT_DISABLE_TELEMETRY=1`, which turns that off.
 
 `cpersona embedding hold` stops this service and keeps it stopped, whether or not it was
 running; `cpersona embedding start` lifts that and starts it, and
@@ -133,6 +135,11 @@ downloaded.
 dimensions). On Apple Silicon, `mlx_bge_m3` and `auto_bge_m3` run bge-m3 through
 MLX at fp16, which is faster; their vectors differ from the ONNX ones, so keep
 one store on one of the two.
+
+ONNX Runtime sends usage data to Microsoft by default
+([its privacy page](https://github.com/microsoft/onnxruntime/blob/main/docs/Privacy.md)).
+To turn that off, set `ORT_DISABLE_TELEMETRY=1` in the server's environment. This
+repository's `compose.yaml` has it set.
 
 Either way you should see
 `HTTP embedding endpoint started on http://127.0.0.1:8401/embed`. Verify it

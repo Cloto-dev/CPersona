@@ -332,6 +332,7 @@ async def test_the_service_is_started_with_a_fixed_environment(home, client, mon
         "ONNX_MODEL_DIR": str(home.dir / "models" / "bge-m3-int8"),
         "EMBEDDING_INDEX_ENABLED": "false",
         "PYTHONSAFEPATH": "1",
+        "ORT_DISABLE_TELEMETRY": "1",
     }
     assert settings.items() <= env.items()
     # What the system itself adds to any process it starts.

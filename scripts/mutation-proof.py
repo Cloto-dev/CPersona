@@ -23863,6 +23863,16 @@ MUTATIONS += [
         breaks="an entry with another extra is taken for one that brings the embedding server",
         expect="test_doctor.py::test_what_comes_with_a_command_is_read_from_its_options",
     ),
+    Mutation(
+        id="M2707",
+        tests=("tests/test_embedding_service.py",),
+        target="the embedding service sends no usage data",
+        file="cpersona/embedding_service.py",
+        find='        "ORT_DISABLE_TELEMETRY": "1",\n',
+        replace="",
+        breaks="ONNX Runtime sends usage data to Microsoft from every computer the service runs on",
+        expect="test_embedding_service.py::test_the_service_is_started_with_a_fixed_environment",
+    ),
 ]
 
 

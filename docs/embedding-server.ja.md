@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/embedding-server.md@blob:e46a6423798bf7fa36e45c1c867c334d651943f2 -->
+<!-- i18n-source: docs/embedding-server.md@blob:157f110c5f4b8c8238a2ac3b97df6ff575e8b965 -->
 
 # 埋め込みサーバー { #embedding-server }
 
@@ -14,7 +14,7 @@ CPersona のベクトル検索は、各レコードと各クエリのテキス�
 - CPersona が動作する環境に、`cembedding` パッケージがインストールされていること。`embedding` extra を指定すると、CPersona とともにインストールされます (`uvx --from "cpersona[embedding]" cpersona`、または `pip install "cpersona[embedding]"`)。別の方法でインストールする場合は、ローカルサービスに対応した最初のリリースである 0.10.0 以降が必要です。あるクライアントの設定エントリを変更したあとは、そのストアのほかのクライアントの設定エントリも変更してください。変更したクライアントをすべて再起動し、`cpersona service stop` を 1 回実行してください。稼働中の CPersona サービスは起動時の環境をそのまま保持するためです。その環境へ `pip install` を行った場合は、この操作なしで認識されます。
 - モデルに対するユーザーの同意があること。`cpersona embedding install` は取得対象 (int8 ONNX 形式の bge-m3、約 0.6 GB) を提示して確認を求め、同意を得てから取得します。CPersona のほかの機能からモデルがダウンロードされることはありません。
 
-条件がそろうと、CPersona はユーザーの埋め込みサービスをバックグラウンドで検出するか起動します。タイミングは CPersona の起動時と、ベクトルが必要になった時点で稼働中のサービスが見つからないときです。1 つのサービスがそのユーザーのすべてのストアで共有されます。リクエストがない状態が 30 分続くとサービスは停止します。保存処理も recall もサービスの起動を待ちません。その間に保存されたレコードには、あとからベクトルが付与されます。recall はキーワードでランキングし、サービスが起動処理中であることを示します。起動できないサービスや、1 件も埋め込みを行わないまま毎回終了するサービスは、30 秒後に再試行され、その後は間隔が広がり最長で 5 分ごとになります。`service.log` を含むサービスのファイルは `~/.cembedding` に置かれます。
+条件がそろうと、CPersona はユーザーの埋め込みサービスをバックグラウンドで検出するか起動します。タイミングは CPersona の起動時と、ベクトルが必要になった時点で稼働中のサービスが見つからないときです。1 つのサービスがそのユーザーのすべてのストアで共有されます。リクエストがない状態が 30 分続くとサービスは停止します。保存処理も recall もサービスの起動を待ちません。その間に保存されたレコードには、あとからベクトルが付与されます。recall はキーワードでランキングし、サービスが起動処理中であることを示します。起動できないサービスや、1 件も埋め込みを行わないまま毎回終了するサービスは、30 秒後に再試行され、その後は間隔が広がり最長で 5 分ごとになります。`service.log` を含むサービスのファイルは `~/.cembedding` に置かれます。モデルの実行に使う ONNX Runtime は、既定で使用状況データを Microsoft へ送信します。CPersona が起動するサービスは `ORT_DISABLE_TELEMETRY=1` を設定して起動するため、この送信は無効です。
 
 `cpersona embedding hold` は、稼働中かどうかにかかわらずこのサービスを停止し、停止したままにします。`cpersona embedding start` は停止維持を解除してサービスを起動し、`cpersona embedding status` は停止維持の状態かどうかを表示します。いずれのコマンドもモデルをダウンロードしません。再び起動するまで、そのユーザーのすべてのストアは埋め込みサーバーがない場合と同様に動作します。recall はキーワードでランキングしたうえでユーザーがサービスを停止したことを示し、レコードはベクトルなしで保存されます。これらは失敗として数えられず、その間にサービスの起動が試みられることもありません。起動後は、稼働中の CPersona サービスが不足しているベクトルの追加を数秒以内に自動で開始します。停止維持はファイル `~/.cembedding/service.hold` で表されます。停止維持に対応していない以前のバージョンの CPersona のクライアントはサービスの起動を試みますが、起動されたサービスは処理を行わずに終了します。`cembedding` も停止維持に対応していないバージョンの場合、そのサービスは `cpersona embedding hold` を再度実行するまで稼働し続けます。
 
@@ -59,6 +59,8 @@ EMBEDDING_PROVIDER=onnx_bge_m3 uvx --from "cembedding[onnx]" cembedding
 または、`pip install "cembedding[onnx]"` で PATH に配置し、`cembedding-download-model --model bge-m3` を実行してから `EMBEDDING_PROVIDER=onnx_bge_m3 cembedding` を実行します。ソースをチェックアウトした場合は、同じ 2 つの手順が `python -m cembedding.download_model --model bge-m3` と `EMBEDDING_PROVIDER=onnx_bge_m3 python -m cembedding` になります。毎回プロバイダを指定してください。指定せずに起動したサーバーは、直前にダウンロードしたモデルとは別のモデルを提供します。
 
 `onnx_bge_m3` は、bge-m3 の int8 ONNX 変換版 ([Xenova/bge-m3](https://huggingface.co/Xenova/bge-m3)、約 550 MB、1024 次元) を読み込みます。Apple Silicon では、`mlx_bge_m3` と `auto_bge_m3` が MLX 経由で bge-m3 を fp16 で実行するため高速ですが、出力されるベクトルは ONNX のものと異なるため、1 つのストアではどちらか一方を使い続けてください。
+
+ONNX Runtime は、既定で使用状況データを Microsoft へ送信します ([ONNX Runtime のプライバシーに関するページ](https://github.com/microsoft/onnxruntime/blob/main/docs/Privacy.md))。この送信を無効にするには、サーバーの環境変数に `ORT_DISABLE_TELEMETRY=1` を設定します。このリポジトリの `compose.yaml` では設定済みです。
 
 いずれの場合も、`HTTP embedding endpoint started on http://127.0.0.1:8401/embed` と表示されるはずです。CPersona を接続する前に動作を確認してください:
 
