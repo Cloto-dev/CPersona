@@ -22,11 +22,12 @@ The read routes answer GET and HEAD only. A path that names no route answers 404
 here and never falls through to the MCP endpoint mounted beside it.
 
 Four routes write: ``batch``, and on the local service ``repair``, ``tool-surface``
-and ``recalls``. ``batch`` takes several adds, edits and deletes in one POST, each
-run by the tool a client would have called (``cpersona/batch.py``), so under the
-access check that call would meet. An HTTP server has it wherever it has this app,
-behind its bearer check as its MCP endpoint is: a caller with the credentials to
-write through the tools writes nothing here they could not.
+and ``recalls``. ``batch`` takes several adds, edits, deletes, locks and unlocks
+in one POST, each run by the tool a client would have called
+(``cpersona/batch.py``), so under the access check that call would meet. An HTTP
+server has it wherever it has this app, behind its bearer check as its MCP endpoint
+is: a caller with the credentials to write through the tools writes nothing here
+they could not.
 
 ``repair`` runs ``check_health`` with ``fix`` for the checks a POST names, or without
 it for a dry run, through the tool's own handler as ``batch`` does. Only the local

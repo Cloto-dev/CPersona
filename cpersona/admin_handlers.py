@@ -999,6 +999,8 @@ async def do_lock_memory(memory_id: int, agent_id: str = "", session_key: str = 
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
     if agent_id and rows[0][0] != agent_id:
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
+    if session.PREVIEW.get():
+        return {"ok": True, "dry_run": True, "would_lock_id": memory_id}
 
     async with transaction() as db:  # bug-042/043: serialise write+commit
         facts = await _history_facts(db, memory_id)
@@ -1029,6 +1031,8 @@ async def do_unlock_memory(memory_id: int, agent_id: str = "", session_key: str 
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
     if agent_id and rows[0][0] != agent_id:
         return _by_id_refusal(memory_id, agent_id, f"Memory {memory_id} not found")
+    if session.PREVIEW.get():
+        return {"ok": True, "dry_run": True, "would_unlock_id": memory_id}
 
     async with transaction() as db:  # bug-042/043: serialise write+commit
         facts = await _history_facts(db, memory_id)

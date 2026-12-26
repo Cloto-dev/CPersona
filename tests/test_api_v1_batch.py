@@ -208,6 +208,119 @@ async def test_an_edit_or_delete_reaches_only_the_requests_agent(db):
     assert row["content"] == "another agent's memory"
 
 
+async def _source(conn, row_id):
+    ((source,),) = await conn.execute_fetchall("SELECT source FROM memories WHERE id = ?", (row_id,))
+    return json.loads(source)
+
+
+@pytest.mark.asyncio
+async def test_an_add_is_stored_under_the_source_it_names(db):
+    response = await _send(
+        _apps()["local"],
+        _request(
+            {"op": "add", "content": "typed by a person", "source": {"type": "User", "id": "desktop", "name": "Ada"}},
+            # The store folds a legacy spelling, as it does for the tool.
+            {"op": "add", "content": "an older spelling", "source": {"type": "user", "id": "desktop"}},
+            # Empty says the producer is unknown, which is not the same as leaving it out.
+            {"op": "add", "content": "from nobody known", "source": {}},
+        ),
+    )
+    results = response.json()["results"]
+    assert [result["result"] for result in results] == ["stored"] * 3, results
+    assert [await _source(db, result["id"]) for result in results] == [
+        {"type": "User", "id": "desktop", "name": "Ada"},
+        {"type": "User", "id": "desktop"},
+        {},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_add_without_a_source_is_stored_under_the_one_the_tool_gives(db):
+    called = await server.registry._handlers["store"]({"agent_id": AGENT, "content": "through the tool"})
+    response = await _send(_apps()["local"], _request({"op": "add", "content": "through the route"}))
+    (sent,) = response.json()["results"]
+    assert await _source(db, sent["id"]) == {"type": "Agent", "id": AGENT, "name": ""}
+    assert await _source(db, sent["id"]) == await _source(db, called["id"])
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_reads_the_source_an_add_names(db):
+    held = await _seed(db, "said once")
+    ops = (
+        {"op": "add", "content": "said once"},
+        {"op": "add", "content": "said once", "source": {"type": "User", "id": "desktop"}},
+    )
+    for dry_run in (True, False):
+        response = await _send(_apps()["local"], _request(*ops, dry_run=dry_run))
+        own, other = response.json()["results"]
+        assert (own["result"], own["id"]) == ("skipped", held), dry_run
+        # One copy of a text is kept in a bucket, and this one is another producer's.
+        assert other["result"] == "rejected" and "different source id" in other["reason"], dry_run
+
+
+@pytest.mark.asyncio
+async def test_a_lock_and_an_unlock_change_the_row_they_name(db):
+    one, two = await _seed(db, "one"), await _seed(db, "two", locked=1)
+    beside = await _seed(db, "beside them")
+    app = _apps()["local"]
+    response = await _send(app, _request({"op": "lock", "memory_id": one}, {"op": "unlock", "memory_id": two}))
+    assert response.status_code == 200, response.text
+    assert response.json()["results"] == [{"ok": True, "locked_id": one}, {"ok": True, "unlocked_id": two}]
+    assert {row["id"]: row["locked"] for row in await _rows(db)} == {one: 1, two: 0, beside: 0}
+    # Asked again they are answered alike, and the rows stay as they are.
+    again = await _send(app, _request({"op": "lock", "memory_id": one}, {"op": "unlock", "memory_id": two}))
+    assert again.json()["results"] == response.json()["results"]
+    assert {row["id"]: row["locked"] for row in await _rows(db)} == {one: 1, two: 0, beside: 0}
+
+
+@pytest.mark.asyncio
+async def test_a_lock_holds_for_the_operations_after_it_until_an_unlock(db):
+    kept, gone = await _seed(db, "kept"), await _seed(db, "gone")
+    response = await _send(
+        _apps()["local"],
+        _request(
+            {"op": "lock", "memory_id": kept},
+            {"op": "delete", "memory_id": kept},
+            {"op": "update", "memory_id": kept, "content": "must not land"},
+            {"op": "lock", "memory_id": gone},
+            {"op": "delete", "memory_id": gone},
+            {"op": "unlock", "memory_id": gone},
+            {"op": "delete", "memory_id": gone},
+        ),
+    )
+    results = response.json()["results"]
+    assert [result["ok"] for result in results] == [True, False, False, True, False, True, True], results
+    assert "locked" in results[1]["error"] and "locked" in results[4]["error"]
+    assert results[6] == {"ok": True, "deleted_id": gone}
+    assert [(row["id"], row["content"], row["locked"]) for row in await _rows(db)] == [(kept, "kept", 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_lock_or_unlock_that_finds_no_row_of_the_agent_is_refused_in_its_place(db):
+    open_row = await _seed(db, "another agent's", agent="someone-else")
+    locked_row = await _seed(db, "another agent's, locked", agent="someone-else", locked=1)
+    mine = await _seed(db, "mine")
+    response = await _send(
+        _apps()["local"],
+        _request(
+            {"op": "lock", "memory_id": open_row},
+            {"op": "unlock", "memory_id": locked_row},
+            {"op": "lock", "memory_id": 999_999},
+            {"op": "unlock", "memory_id": 999_999},
+            {"op": "lock", "memory_id": mine},
+        ),
+    )
+    *refused, done = response.json()["results"]
+    # One message for a row that is not there and one that is another agent's.
+    assert refused == [
+        {"ok": False, "error": f"Memory {row} not found, not owned by agent, or locked"}
+        for row in (open_row, locked_row, 999_999, 999_999)
+    ]
+    assert done == {"ok": True, "locked_id": mine}
+    assert [row["locked"] for row in await _rows(db, "someone-else")] == [0, 1]
+    assert [row["locked"] for row in await _rows(db)] == [1]
+
+
 @pytest.mark.asyncio
 async def test_a_failing_tool_is_answered_in_its_place(db, monkeypatch):
     real = server.registry._handlers["store"]
@@ -288,6 +401,45 @@ async def test_a_dry_run_answers_from_the_writes_own_checks_and_writes_nothing(d
 
 
 @pytest.mark.asyncio
+async def test_a_dry_run_of_a_lock_and_an_unlock_changes_neither_row(db):
+    free, held = await _seed(db, "free"), await _seed(db, "held", locked=1)
+    theirs = await _seed(db, "another agent's", agent="someone-else")
+    response = await _send(
+        _apps()["local"],
+        _request(
+            {"op": "lock", "memory_id": free},
+            {"op": "unlock", "memory_id": held},
+            {"op": "lock", "memory_id": 999_999},
+            {"op": "unlock", "memory_id": 999_999},
+            {"op": "lock", "memory_id": theirs},
+            {"op": "unlock", "memory_id": theirs},
+            dry_run=True,
+        ),
+    )
+    assert response.json()["results"] == [
+        {"ok": True, "dry_run": True, "would_lock_id": free},
+        {"ok": True, "dry_run": True, "would_unlock_id": held},
+        *(
+            {"ok": False, "error": f"Memory {row} not found, not owned by agent, or locked"}
+            for row in (999_999, 999_999, theirs, theirs)
+        ),
+    ]
+    assert {row["id"]: row["locked"] for row in await _rows(db)} == {free: 0, held: 1}
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_answers_from_the_store_as_it_is(db):
+    # Nothing is written, so an operation does not meet what those before it would do.
+    held = await _seed(db, "held", locked=1)
+    ops = ({"op": "unlock", "memory_id": held}, {"op": "delete", "memory_id": held})
+    tried = (await _send(_apps()["local"], _request(*ops, dry_run=True))).json()["results"]
+    assert [result["ok"] for result in tried] == [True, False]
+    done = (await _send(_apps()["local"], _request(*ops))).json()["results"]
+    assert [result["ok"] for result in done] == [True, True]
+    assert await _rows(db) == []
+
+
+@pytest.mark.asyncio
 async def test_a_dry_run_says_when_the_text_would_be_cut(db, monkeypatch):
     row = await _seed(db, "short")
     long = "x" * (config.MAX_CONTENT_LENGTH + 10)
@@ -324,7 +476,12 @@ async def test_a_tool_called_by_its_name_is_never_a_dry_run(db):
     # No argument of the tool reaches the flag the route sets.
     out = await server.registry._handlers["store"]({"agent_id": AGENT, "content": "written", "dry_run": True})
     assert out["result"] == "stored"
-    assert [row["content"] for row in await _rows(db)] == ["written"]
+    ((row_id, content),) = [(row["id"], row["content"]) for row in await _rows(db)]
+    assert content == "written"
+    for tool, answer, locked in (("lock_memory", "locked_id", 1), ("unlock_memory", "unlocked_id", 0)):
+        out = await server.registry._handlers[tool]({"agent_id": AGENT, "memory_id": row_id, "dry_run": True})
+        assert out == {"ok": True, answer: row_id}
+        assert [row["locked"] for row in await _rows(db)] == [locked]
 
 
 # ---- Which server has the route, and who may use it
@@ -473,6 +630,14 @@ async def test_each_request_leaves_one_line_in_the_servers_log_and_no_text(db, c
     assert not any("secret" in record.getMessage() for record in caplog.records)
 
 
+def test_the_log_line_counts_the_locks_and_the_unlocks():
+    ops = [{"op": op, "memory_id": 1} for op in ("lock", "unlock", "lock", "delete")]
+    answer = {"ok": True, "dry_run": False, "results": [{"ok": True}] * 3 + [{"ok": False}]}
+    assert batch.summary({"agent_id": AGENT, "ops": ops}, 200, answer) == (
+        f"the server's token: agent {AGENT}, 4 operations (delete 1, lock 2, unlock 1); 3 answered ok, 1 not"
+    )
+
+
 def test_the_log_line_counts_only_a_true_ok_and_takes_any_answer():
     # The line is written after the writes are committed, so no answer may make it
     # raise; an operation is answered ok only when its tool said exactly that.
@@ -564,6 +729,39 @@ async def test_with_an_access_table_each_operation_is_the_local_callers_tool_cal
     assert [row["content"] for row in await _rows(db)] == ["granted"]
     assert [row["content"] for row in await _rows(db, "read-only")] == ["readable only"]
     assert await _rows(db, "no-grant") == []
+
+
+@pytest.mark.asyncio
+async def test_with_an_access_table_a_lock_needs_what_the_lock_tools_need(db, monkeypatch):
+    mine = await _seed(db, "written by the client")
+    free = await _seed(db, "readable only", agent="read-only")
+    held = await _seed(db, "readable only, locked", agent="read-only", locked=1)
+    acl.activate(
+        acl.AclConfig(
+            grants_by_client={"local": {AGENT: acl.PERM_WRITE, "read-only": acl.PERM_READ}}, token_entries=()
+        )
+    )
+    app = _apps()["local"]
+    body = {"agent_id": "read-only", "ops": [{"op": "lock", "memory_id": free}, {"op": "unlock", "memory_id": held}]}
+    for dry_run in (False, True):
+        refused = (await _send(app, {**body, "dry_run": dry_run})).json()["results"]
+        assert [(result["ok"], result["tool"], result["required"]) for result in refused] == [
+            (False, "lock_memory", "read-write"),
+            (False, "unlock_memory", "read-write"),
+        ]
+    assert [row["locked"] for row in await _rows(db, "read-only")] == [0, 1]
+    allowed = await _send(app, _request({"op": "lock", "memory_id": mine}))
+    assert allowed.json()["results"] == [{"ok": True, "locked_id": mine}]
+    # The table's row for each lock tool decides, not the one for store: a client that
+    # may store and not lock or unlock is let do the first alone.
+    for tool in ("lock_memory", "unlock_memory"):
+        monkeypatch.setitem(acl.ACL_CLASSIFICATION, tool, lambda args: [(acl.WILDCARD, acl.PERM_WRITE)])
+    response = await _send(
+        app,
+        _request({"op": "add", "content": "granted"}, {"op": "lock", "memory_id": mine}, {"op": "unlock", "memory_id": mine}),
+    )
+    assert [result["ok"] for result in response.json()["results"]] == [True, False, False]
+    assert [(row["content"], row["locked"]) for row in await _rows(db)] == [("written by the client", 1), ("granted", 0)]
 
 
 @pytest.mark.asyncio
@@ -700,6 +898,16 @@ def _good():
         {"agent_id": AGENT, "ops": [_good(), {"op": "delete"}]},
         {"agent_id": AGENT, "ops": [_good(), {"op": "delete", "memory_id": 1.5}]},
         {"agent_id": AGENT, "ops": [_good(), {"op": "delete", "memory_id": 1, "content": "x"}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "source": "user"}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "source": None}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "add", "content": "x", "source": {"type": 1}}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "update", "memory_id": 1, "content": "x", "source": {}}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "lock"}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "lock", "memory_id": "1"}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "lock", "memory_id": 1, "agent_id": "other"}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "unlock"}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "unlock", "memory_id": 1.5}]},
+        {"agent_id": AGENT, "ops": [_good(), {"op": "unlock", "memory_id": 1, "session_key": "s"}]},
         {"agent_id": AGENT, "ops": [_good()] * (batch.MAX_OPS + 1)},
     ],
 )
@@ -708,6 +916,16 @@ async def test_a_malformed_request_runs_none_of_its_operations(db, body):
     assert response.status_code == 400, response.text
     out = response.json()
     assert out["ok"] is False and "nothing was run" in out["error"]
+    assert await _rows(db) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["lock", "unlock"])
+async def test_a_lock_that_names_no_row_is_told_what_it_needs(db, op):
+    response = await _send(_apps()["local"], _request(_good(), {"op": op}))
+    assert (response.status_code, response.json()["error"]) == (400, f"ops[1] ({op}) needs memory_id; nothing was run")
+    response = await _send(_apps()["local"], _request(_good(), {"op": op, "memory_id": 1, "content": "x"}))
+    assert (response.status_code, response.json()["error"]) == (400, f"ops[1] ({op}) does not take content; nothing was run")
     assert await _rows(db) == []
 
 

@@ -531,7 +531,7 @@ _WORDS = {"result": frozenset({"stored", "skipped"}), "mode": frozenset({"copy",
 _GROUPS = {
     "associations": frozenset({"entities", "aliases", "mentions", "relations", "retracted"}),
     "counts": frozenset({"memories", "episodes", "profiles", "entities", "relations", "folders", "skipped"}),
-    "ops": frozenset({"add", "update", "delete"}),
+    "ops": frozenset({"add", "update", "delete", "lock", "unlock"}),
 }
 
 
