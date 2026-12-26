@@ -124,6 +124,14 @@ def test_a_service_another_client_started_is_used_without_the_wait(tmp_path, mon
     assert finder.state() == ("in_use", None) and not finder.unseen() and started == [1]
 
 
+def test_a_record_that_cannot_be_read_does_not_end_the_wait(tmp_path):
+    finder = _finder(tmp_path)
+    assert not finder.find()
+    (tmp_path / "svc" / "service.json").write_text("not json")
+    finder.seek()
+    assert not finder.unseen() and not finder.looking(), "every request would look again"
+
+
 def test_nothing_is_started_while_a_service_runs_that_does_not_answer(tmp_path, monkeypatch):
     monkeypatch.setattr(resident_client, "START_SECS", 0.2)
     started = []

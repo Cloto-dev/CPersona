@@ -37,10 +37,11 @@ MARKER = "marker-that-stays-in-the-environment"
 WHY_NOT = launchd.why_not
 #: A service that writes what it was given.
 REPORT = """
-import json, os, resource, sys
+import fcntl, json, os, resource, sys
 print(json.dumps({
     "pid": os.getpid(), "argv": sys.argv, "env": dict(os.environ), "cwd": os.getcwd(), "stdin": sys.stdin.read(),
     "umask": os.umask(0), "files": resource.getrlimit(resource.RLIMIT_NOFILE), "safe_path": sys.flags.safe_path,
+    "log": fcntl.fcntl(1, fcntl.F_GETFL) & (os.O_APPEND | os.O_NONBLOCK | os.O_ASYNC),
 }), flush=True)
 print("and to stderr", file=sys.stderr, flush=True)
 """
@@ -178,6 +179,19 @@ def lines(folder) -> list[str]:
     return (folder / "k.log").read_text().splitlines()
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The time as launchd.py sees it, which goes on only while it sleeps."""
+    clock = types.SimpleNamespace(now=0.0)
+
+    def sleep(seconds):
+        assert seconds >= 0, "sleep() takes no negative number"
+        clock.now += seconds
+
+    monkeypatch.setattr(launchd, "time", types.SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    return clock
+
+
 def report(folder, child) -> dict:
     until(lambda: not child.alive(), "the service to have ended")
     said = lines(folder)
@@ -302,18 +316,38 @@ def test_a_folder_that_cannot_be_entered_is_an_error_as_before(launchctl, folder
     assert os.listdir(folder) == ["k.log"] and lines(folder) == []
 
 
-def test_the_launcher_has_ten_seconds_to_come_up(folder, monkeypatch):
+def test_the_launcher_has_ten_seconds_to_come_up(folder, monkeypatch, clock):
     # As docs/LOCAL_SERVICE_DESIGN.md says. A client waits 60 s in all for its service.
-    clock = [0.0]
-
-    def sleep(seconds):
-        clock[0] += seconds
-
-    monkeypatch.setattr(launchd, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
-    monkeypatch.setattr(launchd, "_launchctl", lambda *_: 0)
+    asked = []
+    monkeypatch.setattr(launchd, "_launchctl", lambda *words: asked.append(words[0]) or 0)
     with pytest.raises(launchd.NotStarted, match="did not come up in time"):
         launchd.start([sys.executable, "-c", STAYS], str(folder), {}, str(folder / "k.log"))
-    assert 10 <= clock[0] < 10.5
+    assert 10 <= clock.now < 10.5
+    # Each question starts a program, so it is not asked at every look for the input.
+    assert 10 <= asked.count("print") <= 50
+
+
+def test_a_launcher_that_comes_up_as_it_should_is_noticed_at_once(folder, monkeypatch, clock):
+    given, asked, exists = str(folder / launchd.INPUT), [], os.path.exists
+
+    def launchctl(command, *_):
+        asked.append(command)
+        return 0
+
+    monkeypatch.setattr(launchd, "_launchctl", launchctl)
+    # It takes the input after 0.05 s, as a launcher does.
+    monkeypatch.setattr(launchd.os.path, "exists", lambda path: clock.now < 0.05 if path == given else exists(path))
+    assert launchd._offer("gui/1", "gui/1/job", "job.plist", given, 10.0) is None
+    assert clock.now < 0.1, "a client was kept waiting for a service that runs"
+    assert asked == ["bootstrap"], "launchd was asked about a launcher that was not late"
+
+
+def test_a_launcher_that_ended_is_noticed_within_a_second(folder, monkeypatch, clock):
+    given = folder / launchd.INPUT
+    given.touch()
+    monkeypatch.setattr(launchd, "_launchctl", lambda command, *_: 113 if command == "print" else 0)
+    why = launchd._offer("gui/1", "gui/1/job", "job.plist", str(given), 10.0)
+    assert why == "its launcher ended before it did anything" and clock.now < 1
 
 
 def test_a_folder_no_job_can_name_is_no_reason_to_fail(launchctl, tmp_path, caplog):
@@ -429,6 +463,15 @@ def test_a_launcher_that_cannot_empty_its_input_goes_on(tmp_path, folder):
     assert lines(folder) == ["started"]
 
 
+def test_the_service_does_not_get_what_the_launcher_could_read(tmp_path, folder):
+    handed = _handed(tmp_path / "handed", folder, "")
+    told = json.loads((handed / launchd.INPUT).read_text())
+    told["argv"][-1] = "import sys; print(repr(sys.stdin.read()))"
+    (handed / launchd.INPUT).write_text(json.dumps(told))
+    subprocess.run([sys.executable, "-I", "-S", launchd.__file__, str(handed)], input=b"of the launcher's", timeout=15)
+    assert lines(folder) == ["''"]
+
+
 def test_a_start_that_is_broken_off_leaves_neither_a_service_nor_files(launchctl, folder, monkeypatch):
     def broken_off(domain, job, plist, *_):
         assert launchd._launchctl("bootstrap", domain, plist) == 0
@@ -456,6 +499,37 @@ def test_what_a_killed_starter_left_is_removed_by_the_next(launchctl, folder, st
     assert sorted(os.listdir(folder)) == ["k.log", "other.log.start.old"]
 
 
+def test_what_cannot_be_removed_keeps_nothing_else(folder, monkeypatch):
+    # A file of that name, which is no folder, comes before what does hold settings.
+    listdir = os.listdir
+    monkeypatch.setattr(launchd.os, "listdir", lambda path: sorted(listdir(path)))
+    (folder / "k.log.start.a").touch()
+    (folder / "k.log.start.b").mkdir()
+    (folder / "k.log.start.b" / launchd.INPUT).write_text(MARKER)
+    launchd.sweep(str(folder / "k.log"))
+    assert os.listdir(folder) == ["k.log.start.a"]
+
+
+def test_a_file_made_while_the_umask_is_read_is_the_owner_s_alone(tmp_path, monkeypatch):
+    # The umask is the whole process's, and other threads of a client make files too.
+    umask, made = os.umask, []
+
+    def another_thread_makes_one(mask):
+        before = umask(mask)
+        path = tmp_path / str(len(made))
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o777))
+        made.append(path.stat().st_mode & 0o777)
+        return before
+
+    before = umask(0o022)
+    try:
+        monkeypatch.setattr(launchd.os, "umask", another_thread_makes_one)
+        assert launchd._umask() == 0o022
+    finally:
+        umask(before)
+    assert made == [0o700, 0o755]
+
+
 # --- a service folder others may write in -------------------------------------------------
 
 
@@ -477,21 +551,34 @@ def _launcher(handed, first: str = "") -> int:
     return launcher.pid
 
 
-@pytest.mark.parametrize("not_the_owner_s", ["others may write", "others may read", "another account's", "a link"])
+@pytest.mark.parametrize(
+    "not_the_owner_s",
+    ["others may write", "others may read", "others may enter", "a later account's", "an earlier account's", "a link"],
+)
 def test_a_launcher_runs_only_what_the_owner_s_own_folder_says(tmp_path, folder, not_the_owner_s):
     handed, first = _handed(tmp_path / "handed", folder, "planted"), ""
     if not_the_owner_s == "a link":
         # To a folder of the owner's which others can bring files into: that of a browser, say.
         os.rename(handed, tmp_path / "downloads")
         handed.symlink_to(tmp_path / "downloads")
-    elif not_the_owner_s == "another account's":
-        first = "os.getuid = lambda: 59999"
+    elif "account" in not_the_owner_s:
+        # The number of whoever runs the launcher is below or above the owner's.
+        first = f"os.getuid = lambda: {1 if 'later' in not_the_owner_s else 59999}"
     else:
-        handed.chmod(0o770 if "write" in not_the_owner_s else 0o705)
+        handed.chmod({"write": 0o770, "read": 0o705, "enter": 0o701}[not_the_owner_s.split()[-1]])
     _launcher(handed, first)
     assert lines(folder) == [], "a command that somebody else may have written was run"
     # Left where the starter finds it, and then starts the service itself.
     assert os.listdir(handed) == [launchd.INPUT]
+
+
+def test_only_the_launcher_becomes_what_a_folder_says(tmp_path, folder):
+    # A client loads the same file, and may have been given a folder for its argument.
+    handed = _handed(tmp_path / "handed", folder, "the service")
+    code = "import cpersona.launchd; print('still the client')"
+    done = subprocess.run([sys.executable, "-c", code, str(handed)], capture_output=True, text=True, timeout=30)
+    assert done.stdout == "still the client\n", done.stderr
+    assert lines(folder) == [] and os.listdir(handed) == [launchd.INPUT]
 
 
 def test_a_launcher_stays_in_the_folder_it_has_looked_at(tmp_path, folder):
@@ -593,6 +680,21 @@ def test_one_that_does_not_end_is_killed(launchctl, folder, start):
     assert [call["argv"][1] for call in launchctl.calls("kill")] == ["SIGTERM", "SIGKILL"]
 
 
+@pytest.mark.parametrize("takes", [0.1, 4.9, None], ids=["ends at once", "takes long", "does not end"])
+def test_it_has_as_long_to_end_as_one_started_directly(monkeypatch, clock, takes):
+    allowed = []
+    directly = types.SimpleNamespace(terminate=lambda: None, wait=allowed.append)
+    service._Child(4242, proc=directly).end()
+    told = []
+    monkeypatch.setattr(launchd, "_launchctl", lambda _, name, job: told.append((name, round(clock.now, 1))) or 0)
+    monkeypatch.setattr(service, "_alive", lambda pid: takes is None and len(told) < 2 or takes is not None and clock.now < takes)
+    service._Child(4242, job="gui/1/job").end()
+    if takes is None:
+        assert told == [("SIGTERM", 0), ("SIGKILL", allowed[0])]
+    else:
+        assert told == [("SIGTERM", 0)] and clock.now < takes + 0.1, "it was killed, or waited for when it had gone"
+
+
 @pytest.mark.parametrize("launchd_is", ["not to be asked", "too slow"])
 def test_one_that_launchd_cannot_be_asked_to_end_is_ended_all_the_same(launchctl, folder, start, monkeypatch, launchd_is):
     # Left alone it would hold the store with nobody using it.
@@ -629,6 +731,14 @@ def test_only_macos_starts_it_through_launchd(launchctl, folder, start, monkeypa
     assert start(STAYS).proc is not None and launchctl.calls() == []
     monkeypatch.undo()
     assert service.MACOS is (sys.platform == "darwin")
+    # Others that are no Windows either have no launchd, whatever their name.
+    code = (
+        "import importlib, sys\nfrom cpersona import service\n"
+        "for sys.platform in ('aix', 'darwin', 'freebsd14', 'linux'):\n"
+        "    print(sys.platform, importlib.reload(service).MACOS)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert done.stdout.splitlines() == ["aix False", "darwin True", "freebsd14 False", "linux False"], done.stderr
 
 
 def test_a_store_s_service_is_found_and_joined_as_before(launchctl, folder, tmp_path, monkeypatch):
@@ -859,7 +969,10 @@ def test_why_it_stays_with_the_app_is_said_without_the_value(account, launchctl,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("platform, code, said", [("darwin", errno.EPERM, True), ("darwin", errno.EACCES, False), ("linux", errno.EPERM, False)])
+@pytest.mark.parametrize(
+    "platform, code, said",
+    [("darwin", errno.EPERM, True), ("darwin", errno.EACCES, False), ("linux", errno.EPERM, False), ("aix", errno.EPERM, False)],
+)
 async def test_a_file_macos_refuses_to_a_tool_is_an_error_that_says_why(tmp_path, monkeypatch, platform, code, said):
     # The path comes with a call, when the service has long been started.
     def refused(*_, **__):
@@ -877,6 +990,17 @@ async def test_a_file_macos_refuses_to_a_tool_is_an_error_that_says_why(tmp_path
         assert answer["ok"] is False
         assert answer["error"].startswith(f"could not {what} {path}: [Errno {code}] {os.strerror(code)}")
         assert ("set CPERSONA_EXPORT_DIR to this one" in answer["error"]) is said
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_is_no_text_is_not_said_to_be_refused_by_macos(tmp_path, monkeypatch):
+    path = tmp_path / "backup.jsonl"
+    path.write_bytes(b"\xff\xfe")
+    monkeypatch.setattr(config, "EXPORT_DIR", "")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    answer = await admin_handlers.do_import_memories(str(path), dry_run=True)
+    assert answer["ok"] is False and answer["error"].startswith(f"could not read {path}: 'utf-8' codec")
+    assert "macOS" not in answer["error"]
 
 
 # --- the real launchd --------------------------------------------------------------------------
