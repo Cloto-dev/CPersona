@@ -112,9 +112,11 @@ def test_bug_1089_a_refused_folder_comes_with_the_command_that_gives_it_back(tmp
     monkeypatch.delenv("CPERSONA_SERVICE_DIR", raising=False)
     home = os.path.dirname(os.path.normpath(os.path.expanduser(service.DEFAULT_DIR)))
     assert f"GIVE <{home}>" in _refusal(monkeypatch, tmp_path, denied)
-    # One the user chose is all that is known to be CPersona's.
-    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path / "chosen"))
-    assert f"GIVE <{tmp_path / 'chosen'}>" in _refusal(monkeypatch, tmp_path, denied)
+    # One the user chose is all that is known to be CPersona's, wherever it is: the
+    # folder above it is not named, not even next to the usual one.
+    for chosen in (str(tmp_path / "chosen"), os.path.join(home, "a"), os.path.join(home, "z")):
+        monkeypatch.setenv("CPERSONA_SERVICE_DIR", chosen)
+        assert f"GIVE <{chosen}>" in _refusal(monkeypatch, tmp_path, denied)
     # Another failure is not mended by it.
     full = OSError(errno.ENOSPC, "No space left on device")
     assert "GIVE" not in _refusal(monkeypatch, tmp_path, full)
