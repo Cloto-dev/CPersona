@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/cli.md@blob:723d9b2b2ef0306b9557d388e50fcd64d7ca75cf -->
+<!-- i18n-source: docs/cli.md@blob:2abd5f4af90379a76f51650af0c2fd7cfc72b6f7 -->
 
 # コマンドライン { #command-line }
 
@@ -13,6 +13,7 @@
 | --- | --- |
 | `cpersona` | サーバーを起動します。既定のトランスポートである stdio では、クライアントのメッセージをストアの[ローカルサービス](local-service.md)へ中継し、起動中のものがなければそのサービスを起動します。ストアがパスで指定されていない場合、そのクライアントには専用のサービスが用意されます。このサービスはクライアントが終了すると停止します。コンテナの最初のプロセスである `cpersona` は、終了する前にストアのサービスを停止します。[HTTP トランスポート](http.md)では HTTP で応答します。 |
 | `cpersona stdio` | `CPERSONA_TRANSPORT` の値にかかわらず、stdio でサーバーを起動します。コマンドの後に引数を必要とするクライアントのためのものです。Cursor は引数のないコマンドを空白で区切るため、パスに空白を含む `cpersona` はこの形でのみ起動します。 |
+| `cpersona proxy --remote ID` | stdio で MCP を使用するクライアントを、デスクトップアプリ CPersona+ に `ID` として登録されているリモートサーバーへ中継します。アドレスとトークンは CPersona+ から取得します。詳細は [CPersona+ に登録したサーバー](http.md#a-server-registered-in-cpersona)を参照してください。 |
 | `cpersona tools` | MCP ツールの一覧を、各ツールの説明の最初の 1 文とともに表示します。`[--yes]` が付いているツールは破壊的とマークされています。 |
 | `cpersona TOOL [MAIN] [--NAME VALUE ...]` | MCP ツールを 1 つ呼び出し、その MCP 結果を JSON として出力します。詳細は[ツールの呼び出し](#calling-a-tool)を参照してください。 |
 | `cpersona --help` | コマンドの一覧を表示します。コマンドでもツールでもない単語は拒否されます。 |

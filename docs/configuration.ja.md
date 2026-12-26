@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:baad57bd18e134b24f9f5b4d6f9222970d4bed9b -->
+<!-- i18n-source: docs/configuration.md@blob:5275af350dd028fb24485bd16238d161fabf9fe5 -->
 
 # 設定リファレンス { #configuration }
 
@@ -270,7 +270,7 @@ stdio 起動時に中継先となるローカルサービスも各メッセー�
 
 ### stdio プロキシ { #the-stdio-proxy }
 
-`python -m cpersona.proxy_stdio` を使用すると、stdio のみに対応するクライアントが HTTP トランスポートを実行しているサーバーを https 経由で利用できるようになります。読み取った各メッセージをそのサーバーへ転送し、`CPERSONA_AUTH_TOKEN` を Bearer トークンとして送信します。
+`python -m cpersona.proxy_stdio` を使用すると、stdio のみに対応するクライアントが HTTP トランスポートを実行しているサーバーを https 経由で利用できるようになります。読み取った各メッセージをそのサーバーへ転送し、`CPERSONA_AUTH_TOKEN` を Bearer トークンとして送信します。[`cpersona proxy --remote ID`](http.md#a-server-registered-in-cpersona) は、デスクトップアプリ CPersona+ に登録されているサーバー用の同じプロキシです。アドレスとトークンを CPersona+ から取得し、`CPERSONA_REMOTE_URL` と `CPERSONA_AUTH_TOKEN` は読み取りません。
 
 | 変数 | 既定値 | 説明 |
 |----------|---------|-------------|

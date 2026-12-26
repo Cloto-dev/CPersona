@@ -394,6 +394,10 @@ from the episode's own `created_at` the same way.
 `python -m cpersona.proxy_stdio` lets a client that speaks only stdio use a
 server running the HTTP transport over https: it forwards each message it reads
 to that server, sending `CPERSONA_AUTH_TOKEN` as the bearer token.
+[`cpersona proxy --remote ID`](http.md#a-server-registered-in-cpersona) is the same
+proxy for a server registered in the desktop app CPersona+. It takes the address and
+the token from the app and reads neither `CPERSONA_REMOTE_URL` nor
+`CPERSONA_AUTH_TOKEN`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

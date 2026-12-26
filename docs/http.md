@@ -111,9 +111,41 @@ server on the same machine, outside a container or virtual machine, use the
 ```
 
 The proxy's settings are listed in
-[Configuration](configuration.md#the-stdio-proxy). The `cpersona` command does not
-relay to a remote server: under stdio it relays to the local service on its own
-machine.
+[Configuration](configuration.md#the-stdio-proxy). The `cpersona` command without
+arguments does not relay to a remote server: under stdio it relays to the local
+service on its own machine.
+
+### A server registered in CPersona+
+
+The desktop app CPersona+ connects the AI apps of its computer to a remote server
+without writing a token into their settings. It registers the server under an id,
+keeps the sign-in in the system's credential store, and gives an AI app this entry:
+
+```json
+{
+  "command": "/path/to/cpersona",
+  "args": ["proxy", "--remote", "r_7f3a9c2e"]
+}
+```
+
+`cpersona proxy` is the stdio proxy above, with the address and the token taken from
+CPersona+. It runs the app's program for them when the first message arrives. When
+the server answers 401, it runs the program again for a renewed token and sends the
+message once more, so a token that lasts only minutes is enough.
+
+- **Where the token goes.** Only to the https address registered for the server, and
+  only if the app gives the same address with the token. No redirect is followed. The
+  token stays in the proxy's memory: it is in no file, argument or environment
+  variable, and in no log or error message.
+- **The list of servers.** CPersona+ writes it to `~/.cpersona/remotes.json`, without
+  the tokens. The proxy uses the file only when it belongs to you and no other account
+  can read or write it (mode `0600` on macOS and Linux), because it names the program
+  that is run.
+- **When the server cannot be used.** Each request is answered with an error that says
+  what to do, such as `Remote authentication expired; sign in again in CPersona+.`
+  The local service is not used in its place, since its store is another memory. The
+  next request tries again, so the AI app does not have to be restarted after you
+  signed in.
 
 ## One token per client
 

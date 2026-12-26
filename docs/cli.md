@@ -10,6 +10,7 @@ the page that describes the command in full.
 | --- | --- |
 | `cpersona` | Starts the server. Under stdio, the default transport, it relays the client's messages to the store's [local service](local-service.md), and starts that service when none is running. A client whose store is not named by a path gets a service of its own, which stops when the client exits; a `cpersona` that is a container's first process stops the store's service before it exits. Under the [HTTP transport](http.md) it serves HTTP. |
 | `cpersona stdio` | Starts the server over stdio, whatever `CPERSONA_TRANSPORT` says. For a client that needs an argument after the command: Cursor cuts a command without arguments at each space, so it starts a `cpersona` whose path has a space only this way. |
+| `cpersona proxy --remote ID` | Relays a client that speaks MCP over stdio to the remote server registered as `ID` in the desktop app CPersona+, which gives it the address and the token: see [A server registered in CPersona+](http.md#a-server-registered-in-cpersona). |
 | `cpersona tools` | Lists the MCP tools, each with the first sentence of its description. A tool marked `[--yes]` is marked destructive. |
 | `cpersona TOOL [MAIN] [--NAME VALUE ...]` | Calls one MCP tool and prints its MCP result as JSON: see [Calling a tool](#calling-a-tool). |
 | `cpersona --help` | Lists the commands. A word that is neither a command nor a tool is refused. |
