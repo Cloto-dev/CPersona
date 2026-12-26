@@ -1425,6 +1425,19 @@ async def test_the_fill_carries_on_by_itself_soon_after_the_start(home, client, 
 
 
 @pytest.mark.asyncio
+async def test_a_fill_that_waits_alone_notices_the_start(home, client, queue, db, monkeypatch, soon_noticed):
+    monkeypatch.setattr(config, "BLOCK_BUILD_ENABLED", False)  # whose builds look for the start too
+    await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', 'x', '2026-10-01')")
+    await db.commit()
+    embedding_service.hold()
+    await vector_backfill.queue_vector_backfill("startup")
+    await soon(lambda: vector_backfill._parked is not None, "the sweep to give way")
+    os.remove(home.dir / HOLD)
+    await _until_nothing_is_queued(db)
+    assert await _vectors_of(db) == [("x", "1:fake")]
+
+
+@pytest.mark.asyncio
 async def test_a_request_cut_short_by_the_hold_is_not_held_against_its_record(home, client, queue, db, monkeypatch):
     await _in_use(client)
     monkeypatch.setattr(vector_backfill, "_schedule_resume", lambda delay: None)
@@ -1555,7 +1568,9 @@ def test_a_service_that_does_not_stop_is_told_and_stays_held(home, monkeypatch, 
     monkeypatch.setattr(embedding_service, "STOP_WAIT_SECS", 0.5)
     assert embedding_service.start() is None
     home.behave(deaf=True)
+    began = time.monotonic()
     assert embedding_model.main(["hold"]) == 1
+    assert time.monotonic() - began >= 0.5, "it was not given the time to finish its requests"
     said = capsys.readouterr().err
     assert "has not stopped within 0.5 seconds" in said and f"lsof {home.dir / 'service.alive'}" in said
     assert len(home.log("asked to stop")) == 1 and embedding_service.is_held() and _runs(home)
@@ -1732,6 +1747,10 @@ async def test_a_record_stored_as_the_hold_begins_is_measured_after_it(home, cli
     os.remove(home.dir / HOLD)
     monkeypatch.setattr(client, "count_tokens", lambda texts: asyncio.sleep(0))
     assert await nodes.runs_past_window("x") is False, "a server without the report has no nodes to build"
+    queued = []
+    monkeypatch.setattr(nodes, "queue_build", lambda *build: asyncio.sleep(0, queued.append(build)))
+    await admin_handlers._queue_derived_builds("a", [{"id": "mem:1", "text": "x"}], "")
+    assert queued == [], "nor has a copied record"
 
 
 @pytest.mark.asyncio
@@ -1830,6 +1849,102 @@ async def test_builds_run_after_the_start_with_nothing_else_to_do(home, client, 
     assert await asyncio.to_thread(embedding_service.start) is None
     await _until_nothing_is_queued(db)
     assert await _parents_with(db, "record_nodes") == [long]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meanwhile", ["held again as it is found", "the sweep for the blocks cannot be queued"])
+async def test_what_goes_wrong_at_the_start_leaves_no_build_waiting(
+    home, client, queue, db, derived, monkeypatch, soon_noticed, meanwhile
+):
+    home.behave(window=50)
+    await _in_use(client)
+    long = (await memory_handlers.do_store("a", {"content": LONG}))["id"]
+    await _until_nothing_is_queued(db)
+    await db.execute("DELETE FROM record_nodes")
+    await db.commit()
+    came = []
+    started_again = embedding_service.started_again
+
+    async def held_again():
+        await started_again()
+        if not came:
+            (home.dir / HOLD).write_text("")
+        came.append(True)
+
+    async def refused():
+        came.append(True)
+        raise RuntimeError("database is locked")
+
+    if meanwhile == "held again as it is found":
+        monkeypatch.setattr(embedding_service, "started_again", held_again)
+    else:
+        monkeypatch.setattr(blocks, "queue_backfill", refused)
+    (home.dir / HOLD).write_text("")
+    await nodes.queue_build("mem", long, "a", "")
+    await soon(lambda: vector_backfill._resume_task is not None, "the queue to pass it over")
+    os.remove(home.dir / HOLD)
+    await soon(lambda: came, meanwhile)
+    if embedding_service.is_held():
+        await asyncio.sleep(0.2)
+        assert await _queued(db) == [("build_nodes", 0)]
+        os.remove(home.dir / HOLD)
+    await _until_nothing_is_queued(db)
+    assert await _parents_with(db, "record_nodes") == [long]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_is_replaced_leaves_the_sweep_for_the_blocks_to_the_next(
+    home, client, queue, monkeypatch, soon_noticed
+):
+    await _in_use(client)
+    calls = []
+
+    async def queue_blocks():
+        calls.append(True)
+        if len(calls) == 1:
+            await asyncio.Event().wait()  # the store is busy
+
+    monkeypatch.setattr(blocks, "queue_backfill", queue_blocks)
+    (home.dir / HOLD).write_text("")
+    assert vector_backfill.awaits_start()
+    os.remove(home.dir / HOLD)
+    await soon(lambda: calls, "the sweep to be queued")
+    # A run of the fill that saw the hold gives way only now.
+    vector_backfill._park(vector_backfill._payload("mem", 0), vector_backfill._HELD)
+    await soon(lambda: len(calls) == 2, "the sweep to be queued by the wait that took over")
+
+
+@pytest.mark.asyncio
+async def test_a_service_that_fails_after_a_start_is_waited_for_from_the_first_wait(
+    home, client, queue, db, monkeypatch, soon_noticed, caplog
+):
+    caplog.set_level(logging.INFO, "cpersona.vector_backfill")
+    monkeypatch.setattr(vector_backfill, "BACKOFF_SECS", (3600.0, 7200.0, 10800.0))
+    home.behave(says="it cannot")
+    client.finder.seek()
+    looks_ended()
+    await memory_handlers.do_store("a", {"content": "stored during the failure"})
+    await soon(lambda: vector_backfill._parked_for == vector_backfill._BACKEND, "the sweep to wait")
+    embedding_service.hold()
+    await soon(lambda: vector_backfill._parked_for == vector_backfill._HELD, "the hold to be noticed")
+    home.behave(dies=True)
+    os.remove(home.dir / HOLD)
+    await soon(lambda: vector_backfill._parked_for == vector_backfill._BACKEND, "the sweep to wait again")
+    waits = [r.args[0] for r in caplog.records if "trying again in" in r.msg]
+    assert waits == [3600.0, 3600.0]
+
+
+def test_a_hold_waits_out_the_look_of_another_client(home, monkeypatch):
+    """That client may have waited a whole look for a third before its own began."""
+    waits, lock = [], resident.start_lock
+
+    def start_lock(path, seconds):
+        waits.append(seconds)
+        return lock(path, seconds)
+
+    monkeypatch.setattr(resident, "start_lock", start_lock)
+    assert embedding_service.hold() is False
+    assert waits == [2 * resident_client.START_SECS] == [120.0]
 
 
 @pytest.mark.asyncio
