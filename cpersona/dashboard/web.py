@@ -54,6 +54,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from cpersona import recall_log
 from cpersona._vendored_mcp_common import listen
 from cpersona.dashboard import graph, overall, store
 
@@ -249,6 +250,25 @@ def _viewer(db_path: str, scope) -> str:
     return db_path if scope is None else f"{db_path}#scope={scope.key}"
 
 
+def _recalls(conn: sqlite3.Connection, db_path: str, scope, q: dict) -> dict:
+    """The logged recalls; with ``kind``, a page of them and the writes by time.
+
+    A request that names no kind, or recalls from the first, is answered as it was
+    before writes were kept: the dashboard's own page asks that way.
+    """
+    kind = q.get("kind", "recall")
+    if kind not in recall_log.KINDS:
+        raise ValueError(f"kind is one of {', '.join(recall_log.KINDS)}")
+    limit, agent = int(q.get("limit", 50)), q.get("agent", "")
+    tools = tuple(tool for tool in q.get("tool", "").split(",") if tool)
+    if kind == "recall" and not q.get("before"):
+        return store.recalls(db_path, scope, q.get("q", ""), limit, int(q.get("offset", 0)), agent, tools)
+    return recall_log.history(
+        db_path, scope, lambda of, record_id: store._describe(conn, of, record_id),
+        kind=kind, agent=agent, tools=tools, query=q.get("q", ""), before=q.get("before", ""), limit=limit,
+    )
+
+
 def _answer(db_path: str, route: str, q: dict, name: str, scope=None) -> tuple[int, object]:
     """``answer``, computed."""
     key = _viewer(db_path, scope)
@@ -301,7 +321,7 @@ def _answer(db_path: str, route: str, q: dict, name: str, scope=None) -> tuple[i
             elif route == "/api/profiles":
                 out = store.profiles(conn, q.get("agent", ""))
             elif route == "/api/recalls":
-                out = store.recalls(db_path, scope, q.get("q", ""), int(q.get("limit", 50)), int(q.get("offset", 0)))
+                out = _recalls(conn, db_path, scope, q)
             elif route == "/api/recall":
                 out = store.recall(conn, db_path, scope, int(q.get("id", 0)))
                 if out is None:

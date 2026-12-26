@@ -40,6 +40,7 @@ from cpersona import nodes
 from cpersona import propagation
 from cpersona import providers
 from cpersona import scope_stats
+from cpersona import recall_log
 from cpersona import recall_trace
 from cpersona import session
 from cpersona import tool_surface
@@ -312,6 +313,16 @@ async def _unique_index_answer(
     return _store_skipped("duplicate (unique index)")
 
 
+def _answered_by(answer: dict, agent_id: str, project_id: str, channel: str) -> dict:
+    """``answer``, for a store that wrote nothing. Where it names the row already there,
+    the history is told of it: a lock or an association sent with the store lands on it."""
+    if answer.get("id"):
+        recall_log.changed(
+            agent_id, [f"mem:{answer['id']}"], project_id=project_id, channel=channel, result="skipped", duplicate=True
+        )
+    return answer
+
+
 async def do_store(
     agent_id: str,
     message: dict,
@@ -462,7 +473,7 @@ async def do_store(
     async with connection() as db:
         answer = await _store_dedup_answer(db, agent_id, project_id, channel, msg_id, content, own_source_id)
     if answer is not None:
-        return answer
+        return _answered_by(answer, agent_id, project_id, channel)
     if session.PREVIEW.get():
         # Everything above has passed, and nothing below reads the store before
         # it writes (the second probe runs under the write lock, for a writer
@@ -532,12 +543,16 @@ async def do_store(
                     db, agent_id, project_id, channel, msg_id, content, own_source_id
                 )
     if answer is not None:
-        return answer
+        return _answered_by(answer, agent_id, project_id, channel)
     # lastrowid comes from this cursor's INSERT, so a store interleaved on the
     # shared connection cannot shift it (bug-010: the previous max-id re-SELECT
     # could bind a different row's id to the remote vector entry, making recall
     # return another memory's content).
     mem_id = cursor.lastrowid
+    recall_log.changed(
+        agent_id, [f"mem:{mem_id}"], project_id=project_id, channel=channel, result="stored",
+        **({"truncated": True} if truncated else {}),
+    )
 
     # v2.5.2 additive: `embedded` reports whether any embedding surface was
     # actually populated for this row — the local blob (persisted with the
@@ -4980,6 +4995,10 @@ async def do_archive_episode(
     # connection.
     async with transaction() as db:
         episode_id = await _insert_episode_row(db, row)
+    cut = any(isinstance(text, str) and sanitize_content_with_flag(text)[1] for text in (summary, keywords))
+    recall_log.changed(
+        agent_id, [f"ep:{episode_id}"], project_id=row[1], channel=row[9], **({"truncated": True} if cut else {})
+    )
     # row[2] is the stored (capped) summary — index the text that actually landed,
     # not the caller's original, so the remote vector and the row agree (C12).
     await vector.remote_index_upsert(
@@ -5015,8 +5034,7 @@ async def do_archive_episode(
     # it still holds the CALLER's original keywords — the prepare's coercion is
     # local to the prepare. Guarding only there would move the opaque TypeError
     # from the row build to this response line, after the episode was committed.
-    keywords_truncated = isinstance(keywords, str) and sanitize_content_with_flag(keywords)[1]
-    if sanitize_content_with_flag(summary)[1] or keywords_truncated:
+    if cut:
         result["truncated"] = True
     return result
 

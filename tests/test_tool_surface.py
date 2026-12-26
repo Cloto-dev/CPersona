@@ -11,6 +11,8 @@ about what a client receives.
 
 import json
 import os
+import sqlite3
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 from starlette.datastructures import Headers
 
-from cpersona import acl, checks, config, memory_handlers, server, service, tool_surface
+from cpersona import acl, checks, config, memory_handlers, recall_log, server, service, tool_surface
 from cpersona._vendored_mcp_common import fileperms
 
 CORE = {"store", "reconstruct", "get_contents", "archive_episode", "update_memory", "delete_memory"}
@@ -965,6 +967,46 @@ def test_a_notice_that_could_not_be_recorded_is_not_given_again_by_the_same_proc
     assert _record_on_disk() == {"store": "existing"}
 
 
+def test_a_record_being_read_is_not_taken_for_one_that_is_not_there(unset, monkeypatch):
+    """The API's worker threads read it too: one that asks while another is still reading is not told there is none."""
+    tool_surface.store_was_created()
+    _in_use(unset)
+    tool_surface._reset()  # another process, which has not read it yet
+    real, meanwhile, others = tool_surface._read, [], []
+
+    def slow(path):
+        if not others:
+            others.append(threading.Thread(target=lambda: meanwhile.append(tool_surface.store_kind()), daemon=True))
+            others[0].start()
+            others[0].join(0.5)  # it may be made to wait for this one, so not for ever
+        return real(path)
+
+    monkeypatch.setattr(tool_surface, "_read", slow)
+    assert tool_surface.store_kind() == "new"
+    others[0].join(10)
+    assert meanwhile == ["new"]
+    assert _record_on_disk() == {"store": "new"}
+
+
+def test_a_record_read_while_another_is_written_does_not_replace_it(unset, monkeypatch):
+    """A thread that asks while this one records a notice is answered with the record as it was written."""
+    _in_use(unset)
+    assert tool_surface.store_kind() == "existing"
+    real, told, others = tool_surface._publish, [], []
+
+    def publish(*args, **kwargs):
+        others.append(threading.Thread(target=lambda: told.append(dict(tool_surface._record())), daemon=True))
+        others[0].start()
+        others[0].join(0.5)  # it is made to wait, so not for ever
+        told.append("written")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tool_surface, "_publish", publish)
+    assert tool_surface.notice(_NOON) is not None
+    others[0].join(10)
+    assert told == ["written", {"store": "existing", "told_at": _NOON.isoformat()}]
+
+
 def test_a_lock_that_cannot_be_opened_is_a_lock_that_is_not_held(unset):
     os.mkdir(tool_surface.record_path() + ".lock")  # a directory cannot be opened as the lock file
     tool_surface.store_was_created()
@@ -1185,7 +1227,7 @@ def _apps(stopping=lambda: False):
     return {"local": local, "remote": http}
 
 
-async def _ask(app, method="GET", body=None, *, token=_TOKEN, raw=None, more=None):
+async def _ask(app, method="GET", body=None, *, token=_TOKEN, raw=None, more=None, route="tool-surface"):
     import httpx
 
     headers = {"host": _HOST, **(more or {})}
@@ -1193,7 +1235,7 @@ async def _ask(app, method="GET", body=None, *, token=_TOKEN, raw=None, more=Non
         headers["Authorization"] = f"Bearer {token}"
     content = raw if raw is not None else (json.dumps(body).encode() if body is not None or method == "POST" else None)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{_HOST}") as client:
-        return await client.request(method, "/api/v1/tool-surface", headers=headers, content=content)
+        return await client.request(method, f"/api/v1/{route}", headers=headers, content=content)
 
 
 @pytest.fixture
@@ -1305,6 +1347,240 @@ async def test_a_choice_that_could_not_be_written_is_answered_so(api, monkeypatc
     response = await _ask(_apps()["local"], "POST", {"choice": "default"})
     assert response.status_code == 500
     assert response.json()["ok"] is False
+
+
+# The other choice of the store's owner, whether recalls are recorded, made by the same
+# POST on the route that answers them.
+
+
+@pytest.fixture
+def recalls_api(api, monkeypatch):
+    monkeypatch.setattr(config, "RECALL_LOG", None)
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 200)
+    return api
+
+
+def _recording(recalls: bool, by: str, own, held: int = 0) -> dict:
+    return {
+        "recalls": recalls, "writes": True, "decided_by": by, "store_choice": own, "recalls_kept": 200, "recalls_held": held,
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_local_services_owner_turns_the_recording_of_recalls_on_and_off(recalls_api, monkeypatch):
+    app = _apps()["local"]
+    assert tool_surface.choose("full") is True
+    for own, recalls, by in ((True, True, "store_choice"), (False, False, "store_choice"), (None, False, "default")):
+        response = await _ask(app, "POST", {"choice": own}, route="recalls")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"ok": True, "recording": _recording(recalls, by, own)}
+        assert recall_log.enabled() is recalls
+        assert _record_on_disk() == {"store": "existing", "chosen": "full", **({} if own is None else {"record_recalls": own})}
+    # While the server's setting decides, the choice is taken and changes only itself.
+    monkeypatch.setattr(config, "RECALL_LOG", False)
+    response = await _ask(app, "POST", {"choice": True}, route="recalls")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "recording": _recording(False, "server", True)}
+
+
+@pytest.mark.asyncio
+async def test_the_choice_about_recalls_is_that_of_the_store_the_api_answers_for(recalls_api, tmp_path):
+    from cpersona.dashboard import api as read_api
+
+    other = tmp_path / "other.db"
+    _in_use(other)
+
+    async def writes(_payload):
+        raise AssertionError("the write route was run")
+
+    app = read_api.make_app(str(other), read_api.caller_viewer, local=True, writes=writes)
+    response = await _ask(app, "POST", {"choice": True}, route="recalls")
+    assert response.json() == {"ok": True, "recording": _recording(True, "store_choice", True)}
+    assert recall_log.store_choice(str(other)) is True and recall_log.store_choice(str(recalls_api)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"choice": 1}', b'{"choice": 0}', b'{"choice": 1.0}', b'{"choice": "true"}', b'{"choice": ""}', b'{"choice": [true]}',
+        b'{"choice": "full"}', b"{}", b'{"recalls": true}', b'{"choice": false, "also": 1}', b"true", b"null", b"[]", b'{"choice": ', b"",
+    ],
+)
+async def test_a_body_that_is_not_the_choice_changes_nothing(recalls_api, raw):
+    assert recall_log.choose(True, str(recalls_api)) is True
+    refused = await _ask(_apps()["local"], "POST", raw=raw, route="recalls")
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["ok"] is False and refused.json()["error"].endswith("; nothing was changed.")
+    assert recall_log.store_choice(str(recalls_api)) is True
+
+
+@pytest.mark.asyncio
+async def test_a_choice_about_recalls_is_refused_where_and_as_one_of_the_tool_list_is(recalls_api, monkeypatch):
+    before = tool_surface.store_kind(), _record_on_disk()
+
+    async def both(app, method="POST", status=None, **more):
+        """The two routes' answers to one request, each with the choice it takes."""
+        out = []
+        for route, own in (("tool-surface", "default"), ("recalls", True)):
+            response = await _ask(app, method, None if "raw" in more else {"choice": own}, route=route, **more)
+            out.append((response.status_code, response.headers.get("allow"), response.json()))
+        assert out[0][0] == status, out
+        assert out[1][:2] == out[0][:2], out
+        assert (tool_surface.store_kind(), _record_on_disk()) == before
+        return out[0][2], out[1][2]
+
+    apps = _apps()
+    for method in ("PUT", "DELETE", "PATCH"):
+        for app in apps.values():
+            tools, recalls = await both(app, method, 405)
+            assert recalls == tools
+    tools, recalls = await both(apps["remote"], status=405)
+    assert recalls == tools
+    for more, status in (
+        ({"token": None}, 401),
+        ({"token": "wrong"}, 401),
+        ({"more": {"origin": "https://elsewhere.example"}}, 403),
+        ({"raw": b"{"}, 400),
+    ):
+        tools, recalls = await both(apps["local"], status=status, **more)
+        assert recalls == tools
+    tools, recalls = await both(_apps(stopping=lambda: True)["local"], status=503)
+    assert recalls == tools
+
+    acl.activate(acl.AclConfig(grants_by_client={"local": {"*": acl.PERM_WRITE}}, token_entries=()))
+    _, recalls = await both(_apps()["local"], status=403)
+    assert recalls == {"ok": False, "error": "Only the store's owner chooses whether its recalls are recorded."}
+    acl.activate(acl.AclConfig(grants_by_client={"v": {"*": acl.PERM_READ}}, token_entries=(("tok-v", "v"),)))
+    tools, recalls = await both(_apps()["local"], status=403)
+    assert recalls == tools
+    acl.activate(None)
+
+    def refused(fd):
+        raise OSError("the lock could not be taken")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fileperms, "lock_file", refused)
+        tools, recalls = await both(apps["local"], status=500)
+        assert recalls == tools and recalls["ok"] is False
+        assert recall_log.decision(str(recalls_api)) == (False, "default")
+    monkeypatch.setattr(config, "HTTP_BODY_LIMIT_MODE", "off")
+    monkeypatch.setattr(config, "HTTP_MAX_BODY_BYTES", 40)
+    tools, recalls = await both(apps["local"], status=413, raw=b'{"choice": null' + b" " * 40 + b"}")
+    assert recalls == tools
+
+
+def _keep_recalls(monkeypatch, store, *agents: str) -> None:
+    """A recall of each agent and a write of one, in the history of ``store``."""
+    with monkeypatch.context() as patched:
+        patched.setattr(config, "DB_PATH", str(store))
+        for agent in agents:
+            assert recall_log.write(
+                tool="recall", agent_id=agent, project_id="", channel="", deep=False, query="q", args={}, returned=[], ms=1.0, trace={}
+            )
+        call = recall_log._Call("mcp")
+        call.changes["a"] = recall_log._Change()
+        recall_log._write_changes("store", call, "", 0.0)
+
+
+def _history(store) -> tuple[int, int]:
+    """How many recalls and how many writes the history of ``store`` holds."""
+    conn = sqlite3.connect(recall_log.path_for(str(store)))
+    try:
+        return tuple(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("recall_log", "write_log"))
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "setting, own, recalls, by",
+    [
+        (True, None, True, "server"),
+        (False, True, False, "server"),
+        (None, True, True, "store_choice"),
+        (None, False, False, "store_choice"),
+        (None, None, False, "default"),
+    ],
+)
+async def test_the_owner_deletes_every_recall_kept_whatever_decides_the_recording(recalls_api, monkeypatch, setting, own, recalls, by):
+    app = _apps()["local"]
+    assert recall_log.choose(own, str(recalls_api)) is True
+    monkeypatch.setattr(config, "RECALL_LOG", setting)
+    before = _record_on_disk()
+    # Nothing kept: nothing deleted, and no file made.
+    response = await _ask(app, "POST", {"clear": True}, route="recalls")
+    assert (response.status_code, response.json()) == (200, {"ok": True, "cleared": 0, "recording": _recording(recalls, by, own)})
+    assert not os.path.exists(recall_log.log_path())
+    _keep_recalls(monkeypatch, recalls_api, "a", "b", "a")
+    held = await _ask(app, "POST", {"choice": own}, route="recalls")
+    assert held.json() == {"ok": True, "recording": _recording(recalls, by, own, held=3)}
+    response = await _ask(app, "POST", {"clear": True}, route="recalls")
+    assert (response.status_code, response.json()) == (200, {"ok": True, "cleared": 3, "recording": _recording(recalls, by, own)})
+    assert _history(recalls_api) == (0, 1)
+    assert _record_on_disk() == before
+
+
+@pytest.mark.asyncio
+async def test_the_recalls_deleted_are_those_of_the_store_the_api_answers_for(recalls_api, monkeypatch, tmp_path):
+    from cpersona.dashboard import api as read_api
+
+    other = tmp_path / "other.db"
+    _in_use(other)
+    for store in (recalls_api, other):
+        _keep_recalls(monkeypatch, store, "a")
+
+    async def writes(_payload):
+        raise AssertionError("the write route was run")
+
+    app = read_api.make_app(str(other), read_api.caller_viewer, local=True, writes=writes)
+    assert (await _ask(app, "POST", {"clear": True}, route="recalls")).json()["cleared"] == 1
+    assert _history(other) == (0, 1) and _history(recalls_api) == (1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"clear": false}', b'{"clear": null}', b'{"clear": 1}', b'{"clear": "true"}', b'{"clear": [true]}',
+        b'{"clear": true, "choice": false}', b'{"clear": true, "also": 1}', b'["clear"]',
+    ],
+)
+async def test_a_body_that_does_not_ask_for_it_deletes_no_recall(recalls_api, monkeypatch, raw):
+    assert recall_log.choose(True, str(recalls_api)) is True
+    _keep_recalls(monkeypatch, recalls_api, "a")
+    refused = await _ask(_apps()["local"], "POST", raw=raw, route="recalls")
+    assert refused.status_code == 400 and refused.json()["ok"] is False
+    assert refused.json()["error"].endswith("; nothing was changed.") and '{"clear": true}' in refused.json()["error"]
+    assert _history(recalls_api) == (1, 1) and recall_log.store_choice(str(recalls_api)) is True
+
+
+@pytest.mark.asyncio
+async def test_only_the_owner_deletes_the_recalls_and_only_on_their_route(recalls_api, monkeypatch):
+    _keep_recalls(monkeypatch, recalls_api, "a")
+    clear = {"clear": True}
+    assert (await _ask(_apps()["local"], "POST", clear)).status_code == 400  # the tool list has nothing to delete
+    assert (await _ask(_apps()["remote"], "POST", clear, route="recalls")).status_code == 405
+    assert (await _ask(_apps()["local"], "POST", clear, route="recalls", token=None)).status_code == 401
+    acl.activate(acl.AclConfig(grants_by_client={"local": {"*": acl.PERM_WRITE}}, token_entries=()))
+    refused = await _ask(_apps()["local"], "POST", clear, route="recalls")
+    assert (refused.status_code, refused.json()["ok"]) == (403, False)
+    assert _history(recalls_api) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_recalls_that_could_not_be_deleted_are_answered_so(recalls_api, monkeypatch):
+    monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 0.05)
+    _keep_recalls(monkeypatch, recalls_api, "a")
+    holder = sqlite3.connect(recall_log.log_path())
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        response = await _ask(_apps()["local"], "POST", {"clear": True}, route="recalls")
+    finally:
+        holder.close()
+    assert response.status_code == 500
+    assert set(response.json()) == {"ok", "error"} and response.json()["ok"] is False
+    assert _history(recalls_api) == (1, 1)
 
 
 async def _tools_listed_by_the_local_service(headers: dict) -> list[str]:

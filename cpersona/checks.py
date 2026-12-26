@@ -3937,7 +3937,7 @@ def owned_paths() -> list[OwnedPath]:
         OwnedPath(f"{db}-shm", "file", "the shared-memory index for the write-ahead log"),
         OwnedPath(sidecar, "file", "the calibrated thresholds that decide recall breadth"),
         OwnedPath(update_check.cache_path(), "file", "the cached release verdict"),
-        OwnedPath(tool_surface.record_path(), "file", "whether the store is new, which decides the tools it shows"),
+        OwnedPath(tool_surface.record_path(), "file", "whether the store is new, and what its owner chose for it"),
         OwnedPath(config.alias_ledger_path(), "file", "which memory space each caller reaches"),
     ]
     out += [
@@ -3964,11 +3964,16 @@ def owned_paths() -> list[OwnedPath]:
         OwnedPath(signed_in, "file", "the dashboard's sign-in sessions and their refresh tokens"),
         OwnedPath(f"{signed_in}-journal", "file", "the dashboard's sign-in sessions while they are written"),
     ]
-    # The recall log keeps each query's text beside the store (recall_log.py).
+    # The history beside the store: its writes, and each query's text when recalls are
+    # logged (recall_log.py).
     log = recall_log.log_path()
     if log:
         out += [
-            OwnedPath(log, "file", "the text of recent queries and the traces of their recalls"),
+            OwnedPath(
+                log, "file",
+                "which records were written and when, and of the recalls that were recorded the text of "
+                "the recent queries and their traces",
+            ),
             OwnedPath(f"{log}-wal", "file", "the recall log's write-ahead log"),
             OwnedPath(f"{log}-shm", "file", "the shared-memory index for the recall log's write-ahead log"),
         ]
@@ -4640,6 +4645,7 @@ async def run_health_checks(
     checks: list | None = None,
     embedding_cache=None,
     after_commit: bool = False,
+    noted: dict[str, list] | None = None,
 ) -> tuple[list[dict], dict]:
     """Run (a subset of) the registry; returns (issues, severity_summary).
 
@@ -4654,6 +4660,8 @@ async def run_health_checks(
     caller's second call, once that transaction has committed: ``db`` is a read
     connection, those checks repair on seams of their own, and every other check
     is only detected.
+
+    ``noted`` is given what each check recorded in ``repair_effects``, by its name.
     """
     selected = set(checks) if checks else None
     issues: list[dict] = []
@@ -4713,6 +4721,8 @@ async def run_health_checks(
                 # paths. Never the outermost one, so this never commits.
                 with contextlib.suppress(Exception):
                     await db.execute(f'RELEASE "{savepoint}"')
+        if noted is not None and effects is not None and len(effects) > effects_mark:
+            noted[check.name] = effects[effects_mark:]
         for issue in found:
             issue.setdefault("severity", check.base_severity)
             issue.setdefault("check", check.name)

@@ -273,6 +273,17 @@ def _forget_coarse_suggestion():
 
 
 @pytest.fixture(autouse=True)
+def _forget_dropped_history():
+    """Forget the history rows an earlier test made the server drop: the count is the
+    process's, and the read API answers with it."""
+    from cpersona import recall_log
+
+    recall_log.reset_dropped_for_tests()
+    yield
+    recall_log.reset_dropped_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _clear_scope_stats_cache():
     """Empty the per-scope aggregate cache around every test.
 

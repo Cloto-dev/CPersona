@@ -13376,13 +13376,14 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "cpersona/recall_log.py",
-      "pattern": "conn = sqlite3\\.connect\\(path, timeout=5\\)",
+      "pattern": "off the event loop \\(bug-876\\)",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "concurrency",
       "fix_sketch": "Run the log write off the event loop (asyncio.to_thread or a fire-and-forget task after the response is built) and use a short busy timeout, so a locked log costs the dropped row and not a stalled server.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced.",
-      "routing": "2.7"
+      "fix_note": "recall_log.keep_recall writes the row on a thread of its own and waits for the file at most one second after the call. The response is still given after the row, so that a caller finds its recall in the log. A task that outlives the response was not used: a server that ends would lose the row. test_the_event_loop_does_not_wait_for_the_file in tests/test_write_history.py holds the file's lock and measures the loop during a recall and a reconstruct.",
+      "fixed_in": "2.7.0b2"
     },
     {
       "id": "bug-877",
@@ -16442,6 +16443,22 @@
       "fix_sketch": "Choose the ids of the page first, then read only their rows, as the overview does.",
       "note": "Seen on a copy of a real store: the answers of 17 requests (pages, folders, months, searches, episodes) are the same before and after, and the pages the network view reads take 13 ms each.",
       "fix_note": "store._page chooses the ids and is used by memories, search and episodes. tests/test_270b2_list_pages.py reads the tables through a view that counts the texts it hands out, and requires a page to read only its own.",
+      "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1086",
+      "summary": "(MEDIUM) The text of a deleted query stayed readable in the recall log's files. delete_agent_data removed the agent's rows (bug-913), and each write trimmed the log to its newest rows, but SQLite leaves deleted content in the free space of the file unless secure_delete is on, and in the write-ahead log until it is truncated. The queries of a deleted agent, and those older than CPERSONA_RECALL_LOG_SIZE, could be read from the bytes of <db>.recall-log.db by whoever can read the file.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-25T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/recall_log.py",
+      "pattern": "^_OVERWRITE = \"PRAGMA secure_delete = ON\"$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "data-remanence",
+      "fix_sketch": "Have every connection that deletes rows of this file overwrite them (secure_delete), truncate the write-ahead log after each write, and write the file anew after recalls are deleted, for the copies SQLite left of them and for what an earlier version left.",
+      "note": "In every release that deletes from this file: the trim since 2.6.17, the deletion of an agent's rows since 2.6.18. Reproduced with rows of random length trimmed one at a time: most of the trimmed queries were still in the file, and with secure_delete on a few were, in copies SQLite left when it moved a row to another page (seen with SQLite 3.53.1, not with 3.55.0). The file is owner-only.",
+      "fix_note": "recall_log._connect and _delete set secure_delete; _to_write and _delete truncate the write-ahead log, which a process reading the file can hold back until the next row is written; both a trim and _delete run VACUUM (_write_anew). tests/test_recall_log.py looks for the bytes of the deleted questions in the files after a trim, the deletion of an agent and the clearing of all recalls, with another connection keeping the write-ahead log in place, after a deletion made as an earlier version made it, and after each of a run of trims that moves rows between pages.",
       "fixed_in": "2.7.0b2"
     }
   ]
