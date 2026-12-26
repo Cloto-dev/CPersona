@@ -134,11 +134,11 @@ something that used to work and stopped.
 **The one CPersona runs itself**, where neither an embedding mode nor a URL is
 configured. The hint's `runbook` says what is missing. It is the model, which
 `cpersona embedding install` fetches (about 0.6 GB: a download the user has to agree
-to), or the `cembedding[onnx]` package, which has to be installed in the environment
-cpersona runs in, in a release that has the local service. CPersona notices the model,
+to), or the `cembedding` package, which the `embedding` extra installs in the
+environment cpersona runs in (`"cpersona[embedding]"`). CPersona notices the model,
 and a package installed into the environment it already runs in, within seconds, and
 starts the service; there is no server to start and nothing to configure. It does not
-notice a changed entry (`uvx --with "cembedding[onnx]" cpersona`), because a running
+notice a changed entry (`uvx --from "cpersona[embedding]" cpersona`), because a running
 CPersona service keeps the environment it was started from: change every client's
 entry, restart the clients and run `cpersona service stop KEY` once, with
 the store's key from `cpersona doctor`.

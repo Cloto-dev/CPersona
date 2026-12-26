@@ -331,6 +331,12 @@ def _package(spec: str) -> tuple[str, str | None]:
     return name, None if match.group(3).strip() else match.group(2)
 
 
+def _with_model_package(spec: str) -> bool:
+    """Whether a requirement is cpersona with the extra that brings the cembedding package."""
+    extras = re.match(r"\s*cpersona\s*\[([^\]]*)\]", spec, re.IGNORECASE)
+    return extras is not None and "embedding" in [name.strip().casefold() for name in extras.group(1).split(",")]
+
+
 def _options(words: list[str], values: frozenset, flags: frozenset) -> tuple[list[tuple[str, str]], list[str]] | None:
     """The options before the first word that is none, each with its value, and the
     rest; None when an option is not known."""
@@ -362,7 +368,7 @@ def _through(options: list[tuple[str, str]], words: list[str], started_by: str, 
             for spec in re.split(r",(?![^\[]*\])", value):
                 package, pinned = _package(spec)
                 version = pinned if package == "cpersona" else version
-                model_package = model_package or package == "cembedding"
+                model_package = model_package or package == "cembedding" or _with_model_package(spec)
         elif name in ("--with-requirements", "--with-editable") and not model_package:
             model_package = None
     env_file = any(name == "--env-file" for name, _ in options)

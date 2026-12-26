@@ -580,8 +580,9 @@ class _Examination:
                 keys = {self.keys[id(entry)] for entry in lacking}
                 stops = [f"`{self.run} service stop {store['service_key']}`" for store in self.stores if store["key"] in keys]
                 steps.append(
-                    'Put `--with "cembedding[onnx]"` before cpersona in every uvx entry of the store'
-                    + (f", restart the apps and run {_join(stops)} once." if stops else " and restart the apps.")
+                    'Have every uvx entry of the store run `uvx --from "cpersona[embedding]" cpersona`, with a release '
+                    'that the entry names written inside the quotes, as in `"cpersona[embedding]==2.7.0"`'
+                    + (f". Restart the apps and run {_join(stops)} once." if stops else ". Restart the apps.")
                 )
             self.problem(
                 "embedding_not_set_up",

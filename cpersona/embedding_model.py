@@ -183,9 +183,9 @@ def status(verify: bool = False) -> dict:
 #: install into, so there it is the client's entry that changes. The last part is for the
 #: service that answers the clients of a store: a new entry is not seen by one that runs.
 _ADD_PACKAGE = (
-    "With uvx: put `--with \"cembedding[onnx]\"` before `cpersona` in the entry of each client, restart the "
+    "With uvx: put `--from \"cpersona[embedding]\"` before `cpersona` in the entry of each client, restart the "
     "clients, then run `uvx cpersona service stop` once (a CPersona service that is running keeps the environment it "
-    "was started from). Otherwise: run `pip install -U \"cembedding[onnx]\"` where cpersona is installed"
+    "was started from). Otherwise: run `pip install -U \"cpersona[embedding]\"` where cpersona is installed"
 )
 
 

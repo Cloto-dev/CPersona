@@ -12,10 +12,10 @@ model. Setting one up is
 **With nothing configured, CPersona runs the server itself.** This needs two
 things, and no setting:
 
-- the `cembedding` package with its `onnx` extra, installed in the environment
-  CPersona runs in (`uvx --with "cembedding[onnx]" cpersona`, or
-  `pip install "cembedding[onnx]"` beside a `pip install cpersona`). It has to be a
-  release that has the local service (`EMBEDDING_TRANSPORT=resident` in its README).
+- the `cembedding` package, which the `embedding` extra installs in the environment
+  CPersona runs in (`uvx --from "cpersona[embedding]" cpersona`, or
+  `pip install "cpersona[embedding]"`). Installed another way, it has to be 0.10.0 or
+  later, the first release that has the local service.
   After changing a client's entry, change the entries of the other clients of the
   store too, restart them, and run `cpersona service stop` once: a CPersona service
   that is running keeps the environment it was started from. A `pip install` into that

@@ -23841,6 +23841,30 @@ MUTATIONS += [
     ),
 ]
 
+# The extra that brings the embedding server (pyproject.toml).
+MUTATIONS += [
+    Mutation(
+        id="M2705",
+        tests=("tests/test_doctor.py",),
+        target="cpersona doctor — the embedding extra brings the package",
+        file="cpersona/ai_apps.py",
+        find=' or _with_model_package(spec)',
+        replace='',
+        breaks="an entry written the way the pages say is told that it lacks the package",
+        expect="test_doctor.py::test_what_comes_with_a_command_is_read_from_its_options",
+    ),
+    Mutation(
+        id="M2706",
+        tests=("tests/test_doctor.py",),
+        target="cpersona doctor — another extra does not bring the package",
+        file="cpersona/ai_apps.py",
+        find='return extras is not None and "embedding" in',
+        replace='return extras is not None or "embedding" in',
+        breaks="an entry with another extra is taken for one that brings the embedding server",
+        expect="test_doctor.py::test_what_comes_with_a_command_is_read_from_its_options",
+    ),
+]
+
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, **kw)

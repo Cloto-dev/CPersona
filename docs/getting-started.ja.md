@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:4707107ccdc4bbf790f2d9efe5fe76f55d6b0bc6 -->
+<!-- i18n-source: docs/getting-started.md@blob:013ddaf54ebfd187066ca3218dd98369af285bac -->
 
 # はじめに { #getting-started }
 
@@ -157,7 +157,7 @@ CPersona 自身が CEmbedding を起動できます。プロセスを実行し�
 uvx cpersona embedding install
 ```
 
-次に、手順 3 で記述するエントリでは、`cembedding` パッケージが CPersona とともにインストールされるよう、`uvx` に `cpersona` ではなく `--with "cembedding[onnx]" cpersona` を引数として渡し、2 つの `EMBEDDING_*` 設定を省きます。このパッケージはローカルサービスを備えたリリースである必要があります。そうでない場合、CPersona はその旨を示し、recall はキーワード検索のままになります ([詳細](embedding-server.md))。
+次に、手順 3 で記述するエントリでは、`cembedding` パッケージが CPersona とともにインストールされるよう、`uvx` に `cpersona` ではなく `--from "cpersona[embedding]" cpersona` を引数として渡し、2 つの `EMBEDDING_*` 設定を省きます。パッケージがない場合、CPersona はその旨を示し、recall はキーワード検索のままになります ([詳細](embedding-server.md))。
 
 すでに CPersona を使用している場合は、すべてのクライアントのエントリを変更してクライアントを再起動し、その後 `uvx cpersona service stop` を 1 回実行してください。同じストアを使用するクライアントは 1 つの CPersona サービスを共有しており、サービスは起動時の環境を保持します。停止するまで、サービスはパッケージがインストールされていないと示し続けます。次のリクエストで再び起動します。
 

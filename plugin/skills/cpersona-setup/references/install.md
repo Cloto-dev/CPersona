@@ -41,9 +41,9 @@ means that it names none.
 **CPersona runs it (after 2.7.0b1).** There is no setting to write and no process to keep
 alive. It needs two things:
 
-- the `cembedding` package, in a release that has the local service, installed
-  beside cpersona: `uvx --with "cembedding[onnx]" cpersona` in the app's entry,
-  with no `EMBEDDING_*` lines;
+- the `cembedding` package, which the `embedding` extra brings:
+  `uvx --from "cpersona[embedding]" cpersona` in the app's entry (a release goes
+  inside the quotes, `"cpersona[embedding]==2.7.0"`), with no `EMBEDDING_*` lines;
 - the user's agreement to the model: `RUN embedding install --yes` fetches about
   0.6 GB, so ask the user before you run it. `RUN embedding status` says whether
   it is there.
@@ -112,7 +112,7 @@ cloud service syncs.
 **Claude Code**, where CPersona runs the embedding server:
 
 ```bash
-claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["--with","cembedding[onnx]","cpersona"],"env":{"CPERSONA_DB_PATH":"/absolute/path/cpersona.db"}}' -s user
+claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["--from","cpersona[embedding]","cpersona"],"env":{"CPERSONA_DB_PATH":"/absolute/path/cpersona.db"}}' -s user
 ```
 
 and with an embedding server the user runs:
@@ -124,11 +124,11 @@ claude mcp add-json cpersona '{"type":"stdio","command":"uvx","args":["cpersona"
 **Codex:**
 
 ```bash
-codex mcp add cpersona --env CPERSONA_DB_PATH=/absolute/path/cpersona.db -- uvx --with "cembedding[onnx]" cpersona
+codex mcp add cpersona --env CPERSONA_DB_PATH=/absolute/path/cpersona.db -- uvx --from "cpersona[embedding]" cpersona
 ```
 
-(with `--env EMBEDDING_MODE=http --env EMBEDDING_HTTP_URL=…` and without `--with`
-for a server the user runs).
+(with `--env EMBEDDING_MODE=http --env EMBEDDING_HTTP_URL=…` and with plain
+`uvx cpersona` for a server the user runs).
 
 **Every other client** (Claude Desktop, Cursor, VS Code, any MCP host) — the
 per-client entries live in one place,

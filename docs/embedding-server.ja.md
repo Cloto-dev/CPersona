@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/embedding-server.md@blob:7e33f8dd4dc01876bb61689c2cd686857eb90821 -->
+<!-- i18n-source: docs/embedding-server.md@blob:e46a6423798bf7fa36e45c1c867c334d651943f2 -->
 
 # 埋め込みサーバー { #embedding-server }
 
@@ -11,7 +11,7 @@ CPersona のベクトル検索は、各レコードと各クエリのテキス�
 
 **何も設定していない場合、CPersona はサーバーを自身で実行します**。設定は不要で、必要なのは次の 2 つです。
 
-- CPersona が動作する環境に、`onnx` extra 付きの `cembedding` パッケージがインストールされていること (`uvx --with "cembedding[onnx]" cpersona`、または `pip install cpersona` と同じ環境への `pip install "cembedding[onnx]"`)。ローカルサービスに対応したリリース (README に `EMBEDDING_TRANSPORT=resident` の記載があるもの) である必要があります。あるクライアントの設定エントリを変更したあとは、そのストアのほかのクライアントの設定エントリも変更してください。変更したクライアントをすべて再起動し、`cpersona service stop` を 1 回実行してください。稼働中の CPersona サービスは起動時の環境をそのまま保持するためです。その環境へ `pip install` を行った場合は、この操作なしで認識されます。
+- CPersona が動作する環境に、`cembedding` パッケージがインストールされていること。`embedding` extra を指定すると、CPersona とともにインストールされます (`uvx --from "cpersona[embedding]" cpersona`、または `pip install "cpersona[embedding]"`)。別の方法でインストールする場合は、ローカルサービスに対応した最初のリリースである 0.10.0 以降が必要です。あるクライアントの設定エントリを変更したあとは、そのストアのほかのクライアントの設定エントリも変更してください。変更したクライアントをすべて再起動し、`cpersona service stop` を 1 回実行してください。稼働中の CPersona サービスは起動時の環境をそのまま保持するためです。その環境へ `pip install` を行った場合は、この操作なしで認識されます。
 - モデルに対するユーザーの同意があること。`cpersona embedding install` は取得対象 (int8 ONNX 形式の bge-m3、約 0.6 GB) を提示して確認を求め、同意を得てから取得します。CPersona のほかの機能からモデルがダウンロードされることはありません。
 
 条件がそろうと、CPersona はユーザーの埋め込みサービスをバックグラウンドで検出するか起動します。タイミングは CPersona の起動時と、ベクトルが必要になった時点で稼働中のサービスが見つからないときです。1 つのサービスがそのユーザーのすべてのストアで共有されます。リクエストがない状態が 30 分続くとサービスは停止します。保存処理も recall もサービスの起動を待ちません。その間に保存されたレコードには、あとからベクトルが付与されます。recall はキーワードでランキングし、サービスが起動処理中であることを示します。起動できないサービスや、1 件も埋め込みを行わないまま毎回終了するサービスは、30 秒後に再試行され、その後は間隔が広がり最長で 5 分ごとになります。`service.log` を含むサービスのファイルは `~/.cembedding` に置かれます。

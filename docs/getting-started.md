@@ -255,10 +255,9 @@ uvx cpersona embedding install
 ```
 
 Then, in the entry you write in step 3, give `uvx` the arguments
-`--with "cembedding[onnx]" cpersona` instead of `cpersona`, so that the `cembedding`
+`--from "cpersona[embedding]" cpersona` instead of `cpersona`, so that the `cembedding`
 package is installed beside CPersona, and leave out the two `EMBEDDING_*` settings.
-The package has to be a release that has the local service; where it is not, CPersona
-says so and recall stays on keywords
+Where the package is missing, CPersona says so and recall stays on keywords
 ([details](embedding-server.md)).
 
 If you already use CPersona, change the entry of every client, restart the clients, and

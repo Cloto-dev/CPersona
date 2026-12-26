@@ -188,6 +188,7 @@ def words(line, **more):
         (words("uvx --from=cpersona@2.7.0a2 --python 3.13 cpersona"), "local", "uvx", "2.7.0a2"),
         (words("uvx --from git+https://example.com/x/cpersona cpersona"), "local", "uvx", None),
         (words("uvx --with cembedding[onnx]==1.0 -p3.13 -q cpersona"), "local", "uvx", None),
+        (words("uvx --from cpersona[embedding]==2.7.0 cpersona"), "local", "uvx", "2.7.0"),
         (words("uvx --from cpersona python -m cpersona"), "local", "uvx", None),
         (words("/x/uv tool run cpersona@2.7.0b1"), "local", "uvx", "2.7.0b1"),
         (words("uv --directory /src/cpersona run --frozen cpersona"), "local", "uv", None),
@@ -306,6 +307,11 @@ def test_an_entry_that_is_not_sure_is_told_and_nothing_is_said_about_its_store(b
         ("uvx -w cembedding cpersona", False, True),
         ("uvx -wcembedding cpersona", False, True),
         ("uvx --with a,cembedding[onnx] cpersona", False, True),
+        ("uvx --from cpersona[embedding] cpersona", False, True),
+        ("uvx --from cpersona[other,Embedding]==2.7.0 cpersona", False, True),
+        # Another extra, and the extra of another package, bring something else.
+        ("uvx --from cpersona[other] cpersona", False, False),
+        ("uvx --with other[embedding] cpersona", False, False),
         # What a file names is not known, and does not unmake what is.
         ("uvx --with-requirements r.txt cpersona", False, None),
         ("uvx --with cembedding --with-requirements r.txt cpersona", False, True),
@@ -1638,14 +1644,14 @@ def test_a_release_without_an_embedding_service_of_its_own_is_not_told_to_fetch_
         assert box.codes() == ["embedding_not_set_up"]  # though the model is there
         found = box.found("embedding_not_set_up")
         assert f"CPersona {version} has no embedding service of its own" in found["says"]
-        assert "a release after 2.7.0b1" in found["next"] and "embedding install" not in found["next"] and "--with" not in found["next"]
+        assert "a release after 2.7.0b1" in found["next"] and "embedding install" not in found["next"] and "cpersona[" not in found["next"]
         assert box.entry("cursor")["embedding"] == "no_own_service"
         box.servers("cursor", {"cpersona": box.uvx(spec)})  # with a server of the user's own
         assert box.codes() == []
     box.servers("cursor", {"cpersona": box.uvx("cpersona==2.7.0", **own)})
     box.answer()
     found = box.found("embedding_not_set_up")
-    assert "is not named" not in found["says"] and found["next"].startswith("Put `--with")
+    assert "is not named" not in found["says"] and "cpersona[embedding]" in found["next"]
 
 
 def test_the_next_step_stops_only_the_service_of_the_store_concerned(box):
@@ -2149,10 +2155,14 @@ def test_sentences_embedding_not_set_up(box, told):
     key = service.service_key(box.db)
     leaves = "leaves search by meaning to CPersona's own embedding service, which is not ready"
     leave = "leave search by meaning to CPersona's own embedding service, which is not ready"
-    put = f'Put `--with "cembedding[onnx]"` before cpersona in every uvx entry of the store, restart the apps and run `cpersona service stop {key}` once.'
+    entry = (
+        'Have every uvx entry of the store run `uvx --from "cpersona[embedding]" cpersona`, with a release that the entry names '
+        'written inside the quotes, as in `"cpersona[embedding]==2.7.0"`. Restart the apps'
+    )
+    put = f"{entry} and run `cpersona service stop {key}` once."
     fetch = "Ask the user to agree to the download (about 0.6 GB), then run `cpersona embedding install --yes`."
     bare = box.uvx("cpersona==2.7.0", **OWN)
-    brings = bare | {"args": ["--with", "cembedding[onnx]", "cpersona==2.7.0"]}
+    brings = bare | {"args": ["--from", "cpersona[embedding]==2.7.0", "cpersona"]}
     # The model is there and the package is not.
     assert told("embedding_not_set_up", bare) == (
         f"Claude Code {leaves}: the entry in Claude Code does not bring the cembedding package. Search is by words only.",
@@ -2163,9 +2173,7 @@ def test_sentences_embedding_not_set_up(box, told):
         "only.",
         put,
     )
-    assert told("embedding_not_set_up", bare | {"env": {}})[1] == (
-        'Put `--with "cembedding[onnx]"` before cpersona in every uvx entry of the store and restart the apps.'
-    )
+    assert told("embedding_not_set_up", bare | {"env": {}})[1] == f"{entry}."
     # The model is not there either.
     os.remove(embedding_model.record_path())
     assert told("embedding_not_set_up", brings) == (f"Claude Code {leaves}: the model is absent. Search is by words only.", fetch)
