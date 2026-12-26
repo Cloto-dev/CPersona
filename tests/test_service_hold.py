@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 
+import httpx
 import pytest
 
 from cpersona import checks, config, entry, known_stores, proxy_stdio, server, service, tool_cli
@@ -168,6 +169,16 @@ def test_a_held_store_starts_no_service_and_its_client_is_told_why(held_env, no_
     with pytest.raises(service.ServiceHeld):
         service.ensure(held_env, any_settings=True, start=False)
     assert no_spawn == []
+
+
+def test_the_list_command_prints_the_services_as_json_and_says_when_there_are_none(monkeypatch, capsys):
+    # As the shell hands it over: equal to the literal in the code, and not the same object.
+    command = "".join(["li", "st"])
+    rows = [{"key": "k1", "running": True}]
+    monkeypatch.setattr(service, "known_services", lambda: rows)
+    assert _command(command, capsys=capsys) == (0, '[\n {\n  "key": "k1",\n  "running": true\n }\n]\n', "")
+    rows.clear()
+    assert _command(command, capsys=capsys) == (0, "No local services recorded.\n", "")
 
 
 @pytest.mark.parametrize("noted", [True, False])
@@ -387,6 +398,49 @@ def test_hold_asks_a_service_once_and_waits_no_longer_than_it_says(held_env, mon
     assert clock.now == 1060.0
     assert asked == [(1, "running-token", True)]
     assert service.is_held(key)
+
+
+def test_a_request_to_stop_that_got_no_answer_is_sent_again(held_env, monkeypatch):
+    # A process that is swapped out or just waking may never have had the first one.
+    _, alive = _record_a_running_service(held_env)
+    clock, locks, asked = _Clock(monkeypatch), [alive], []
+
+    def send(method, port, route, token, **kwargs):
+        asked.append((route, clock.now))
+        if len(asked) < 3:
+            raise httpx.ReadTimeout("not in time")
+        return httpx.Response(200)
+
+    def end_a_while_after_the_answer():
+        if asked and clock.now >= asked[-1][1] + 5 and len(asked) == 3 and locks:
+            os.close(locks.pop())
+
+    monkeypatch.setattr(service, "_send", send)
+    clock.during_nap = end_a_while_after_the_answer
+    try:
+        assert service.hold(service.store_path(held_env)) is True
+    finally:
+        for fd in locks:
+            os.close(fd)
+    # Not at every look, and not once it has answered.
+    assert [route for route, _ in asked] == ["stop"] * 3
+    assert [at for _, at in asked] == pytest.approx([1000.0, 1001.0, 1002.0], abs=0.11)
+
+
+def test_a_service_that_takes_the_place_of_one_that_answered_is_asked_too(monkeypatch):
+    # One held the lock whenever it was looked at, and never the same one for long.
+    _Clock(monkeypatch)
+    asked = []
+
+    def ask(port, token, proven):
+        asked.append(token)
+        return True
+
+    monkeypatch.setattr(service, "_ask_to_stop", ask)
+    looks = iter(["first", "first", "second", "second"])
+    held = iter([True] * 4 + [False])
+    done = service.stop_and_wait(lambda: next(held), lambda: {"port": 1, "token": next(looks)}, 1060.0)
+    assert done == (True, True) and asked == ["first", "second"]
 
 
 def test_hold_returns_within_moments_of_the_service_ending(held_env, monkeypatch):
@@ -848,6 +902,21 @@ def test_a_service_directory_that_cannot_be_used_is_reported_not_raised(held_env
     assert (code, out) == (1, "")
     assert err.startswith(f"cpersona service {command} could not use the service directory {service.service_dir()}: ")
     assert no_spawn == []
+
+
+@pytest.mark.parametrize("command", ["list", "stop"])
+def test_a_store_another_client_is_starting_for_too_long_is_reported_not_raised(held_env, monkeypatch, capsys, command):
+    # The record of a version that cannot prove itself is asked about under its start
+    # lock, which another client holds here for longer than the wait for it.
+    key = _key(held_env)
+    fileperms.makedirs_private(service.service_dir())
+    service._write_info(key, {"key": key, "port": 1, "pid": os.getpid(), "token": "t"})
+    with service._locked(key):
+        monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.1)
+        code, out, err = _command(command, capsys=capsys)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"cpersona service {command} could not use the service directory {service.service_dir()}: ")
+    assert f"{key}.lock was still locked by another process after 0.2 seconds" in err
 
 
 def test_a_hold_whose_store_is_not_known_is_lifted_by_its_key(held_env, no_spawn, capsys):

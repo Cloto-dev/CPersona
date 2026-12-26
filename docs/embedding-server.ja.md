@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/embedding-server.md@blob:2b9c539d3296806d71642bb5da8c112e9ac8d8d0 -->
+<!-- i18n-source: docs/embedding-server.md@blob:7e33f8dd4dc01876bb61689c2cd686857eb90821 -->
 
 # 埋め込みサーバー { #embedding-server }
 
@@ -15,6 +15,8 @@ CPersona のベクトル検索は、各レコードと各クエリのテキス�
 - モデルに対するユーザーの同意があること。`cpersona embedding install` は取得対象 (int8 ONNX 形式の bge-m3、約 0.6 GB) を提示して確認を求め、同意を得てから取得します。CPersona のほかの機能からモデルがダウンロードされることはありません。
 
 条件がそろうと、CPersona はユーザーの埋め込みサービスをバックグラウンドで検出するか起動します。タイミングは CPersona の起動時と、ベクトルが必要になった時点で稼働中のサービスが見つからないときです。1 つのサービスがそのユーザーのすべてのストアで共有されます。リクエストがない状態が 30 分続くとサービスは停止します。保存処理も recall もサービスの起動を待ちません。その間に保存されたレコードにはあとからベクトルが付与され、recall はキーワードでランキングしたうえでサービスが起動中であることを示します。起動できないサービスや、1 件も埋め込みを行わないまま毎回終了するサービスは、30 秒後に再試行され、その後は間隔が広がり最長で 5 分ごとになります。`service.log` を含むサービスのファイルは `~/.cembedding` に置かれます。
+
+`cpersona embedding hold` は、稼働中かどうかにかかわらずこのサービスを停止し、停止したままにします。`cpersona embedding start` は停止維持を解除してサービスを起動し、`cpersona embedding status` は停止維持の状態かどうかを表示します。いずれのコマンドもモデルをダウンロードしません。再び起動するまで、そのユーザーのすべてのストアは埋め込みサーバーがない場合と同様に動作します。recall はキーワードでランキングしたうえでユーザーがサービスを停止したことを示し、レコードはベクトルなしで保存されます。これらは失敗として数えられず、その間にサービスの起動が試みられることもありません。起動後は、稼働中の CPersona サービスが不足しているベクトルの追加を数秒以内に自動で開始します。停止維持はファイル `~/.cembedding/service.hold` で表されます。停止維持に対応していない以前のバージョンの CPersona のクライアントはサービスの起動を試みますが、起動されたサービスは処理を行わずに終了します。`cembedding` も停止維持に対応していないバージョンの場合、そのサービスは `cpersona embedding hold` を再度実行するまで稼働し続けます。
 
 `GET /api/v1/state` は `vectors` の下に、ベクトルが使用中かどうかと使用されていない理由を返します。起動に失敗した場合は即座にここへ反映されます。一方、recall の `advisory` への反映は遅れます。ほかの埋め込みサーバーと同様に、recall で最初に失敗したリクエストはまだ報告されず、2 回連続で失敗したときに報告されるためです。そのため、起動失敗後の最初の recall はキーワードでランキングされ、`advisory` が付かない場合があります。それ以降の recall はサービスが正常に動作するまで直近の失敗理由を返します。
 
@@ -75,6 +77,29 @@ CPersona に必要なのは URL のみです。ただし、**リファレンス�
 開いたままの stdin を与えてください。サービスマネージャ配下では、パイプを保持する仕組みを通して実行します: `ExecStart=/bin/sh -c 'sleep infinity | cembedding'`。ターミナル上では、ターミナル自体がすでにこれを行っています。
 
 `EMBEDDING_TRANSPORT=streamable-http` は stdin を読み取らないため、問題なく監視できます。しかし、REST の `/embed` の**代わりに** MCP エンドポイントを提供するため、`/embed` に POST する CPersona の `http` モードでは選択肢になりません。
+
+## 別のコンピューター上のサーバー { #another-machine }
+
+別のコンピューター上で動作する埋め込みサーバーを使用できます。サーバーにトークンを設定し、同じトークンを CPersona のキーに設定します:
+
+```bash
+# On the other machine. A long random token: openssl rand -hex 32
+CEMBEDDING_AUTH_TOKEN=<token> EMBEDDING_PROVIDER=onnx_bge_m3 cembedding
+
+# In CPersona's settings
+CPERSONA_EMBEDDING_MODE=http
+CPERSONA_EMBEDDING_URL=https://embed.example/embed
+CPERSONA_EMBEDDING_API_KEY=<token>
+```
+
+CPersona は、このサーバーへのすべてのリクエストでキーを `Authorization: Bearer <key>` として送信します。`CPERSONA_VECTOR_SEARCH_MODE=remote` のベクトル索引のルートも対象です。リダイレクトには従わないため、URL には最終的な宛先を指定してください。2.7.0b1 までの `http` モードはキーを送信せず、キーを要求するサーバーは `401` を返していました。
+
+- **キーは `CPERSONA_EMBEDDING_API_KEY` に設定します。** 汎用名の `EMBEDDING_API_KEY` は `http` モードでは送信されません。この変数には外部プロバイダのキーが設定されていることが多く、別のサーバーに渡してはならないためです。サーバーが `401` を返す場合は、キーが送信されていないか、キーが異なります。
+- **信頼できるネットワークの外では `https` を使用してください。** 各リクエストには、記憶と検索のテキスト、およびキーが含まれます。証明書を設定したリバースプロキシまたは暗号化されたトンネルをサーバーの前に置き、サーバー自体は `127.0.0.1` で待ち受けたままにします。このコンピューター (`localhost`、ループバックアドレス、`0.0.0.0`) 以外のホストに `http` で接続する場合も、CPersona はリクエストを送信しますが、起動時に 1 回ログに警告を出力し、`check_health` は `embedding_backend_unencrypted` を報告します。`api` モードでは、エンドポイントに加えて `CPERSONA_VECTOR_SEARCH_MODE=remote` のサーバーも対象です。判定に使うのは URL だけです。そのため、このリポジトリの `compose.yaml` のように、同じコンピューター上のコンテナを名前で指定した場合も別のホストとして扱われます。この場合の報告には対応不要です。
+- **環境変数 (`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`) またはシステムで設定されたプロキシ**は、別のコンピューター上のサーバーへの接続に使用されます。`http` の場合、プロキシはリクエストの内容を読み取れます。このコンピューター上のサーバーには、常に直接接続します。
+- **信頼できるネットワーク内でリバースプロキシを使用しない場合**は、`EMBEDDING_HTTP_HOST=0.0.0.0` を設定すると、CEmbedding が自身のコンピューターの外からの接続も受け付けます。
+
+`GET /api/v1/state` の `vectors.remote` は、埋め込みの計算が別のコンピューター上で行われるかどうかを示します。利用者自身が実行するサーバーについては、どのコンピューター上にあっても、CPersona は起動、停止、更新を行いません。
 
 ## 使用するモデル { #which-model }
 

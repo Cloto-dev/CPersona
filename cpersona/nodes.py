@@ -23,8 +23,9 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from cpersona import generation, tasks, vector
+from cpersona import embedding_service, generation, tasks, vector
 from cpersona.database import connection, hold_write_lock, transaction
+from cpersona.utils import batches
 
 logger = logging.getLogger(__name__)
 
@@ -193,21 +194,29 @@ def building_enabled() -> bool:
 
 
 async def runs_past_window(text: str) -> bool:
-    """Whether ``text`` runs past the embedding window. False when not known.
+    """Whether ``text`` runs past the embedding window, or may. False when not known.
 
     Unknown is never read as "fits" for the purpose of building (that is the
     task's own check); here it only means no build is queued, so the record is
     quoted from its start, as it is without this feature. Never raises: a write
     must not fail because the token report did.
+
+    While the user keeps the local embedding service stopped nothing can be measured,
+    for days if they choose. The answer is True then: the build waits in the queue for
+    the start (``MemoryTaskQueue._fetch_next``), and does nothing for a text that fits.
     """
     if not building_enabled():
         return False
+    if embedding_service.held():
+        return True
     try:
         infos = await vector._embedding_client.count_tokens([text])
     except Exception as e:  # the report is advisory to the write path
         logger.warning("token report failed at write time, no nodes queued: %s", e)
         return False
-    return bool(infos) and bool(infos[0].truncated)
+    if not infos:
+        return embedding_service.held()  # stopped while it was asked
+    return bool(infos[0].truncated)
 
 
 async def queue_build(kind: str, parent_id: int, agent_id: str, session_key: str) -> dict | None:
@@ -376,8 +385,11 @@ async def build_nodes(payload: dict) -> str:
 # --------------------------------------------------------------------------------------
 
 #: Texts per token-report request while scanning for records without nodes. The
-#: report runs no model, so the batch is bounded by request size, not compute.
+#: report runs no model, so the batch is bounded by request size, not compute: a
+#: character takes at most 6 bytes in JSON, and a server on aiohttp's default takes
+#: 1 MiB, past which the scan would get no report for any record.
 _COUNT_BATCH = 64
+_COUNT_CHARS = 160_000
 
 
 async def records_without_current_nodes(db, iso) -> list[tuple[str, int, str]]:
@@ -416,8 +428,7 @@ async def overflowing(records: list[tuple[str, int, str]]) -> list[tuple[str, in
     if not token_report_available():
         return None
     out = []
-    for start in range(0, len(records), _COUNT_BATCH):
-        chunk = records[start : start + _COUNT_BATCH]
+    for chunk in batches(records, lambda record: record[2], _COUNT_BATCH, _COUNT_CHARS):
         infos = await client.count_tokens([text for _, _, text in chunk])
         if not infos:
             return None

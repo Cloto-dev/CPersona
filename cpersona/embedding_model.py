@@ -11,6 +11,9 @@ agreement and the fetch.
   takes the files from a directory instead of the network.
 - ``cpersona embedding status`` says whether the model is there.
 - ``cpersona embedding remove`` deletes it, and with it the agreement.
+- ``cpersona embedding hold`` stops the service that runs it and keeps it stopped, and
+  ``cpersona embedding start`` lifts that and starts it (cpersona/embedding_service.py,
+  which these two only call). Neither fetches a model.
 
 Once it is agreed to and in place, and the ``cembedding`` package is installed beside
 cpersona, CPersona finds or starts that service by itself (cpersona/embedding_service.py).
@@ -346,7 +349,10 @@ def _agree(prompt: str) -> bool:
 
 
 def _status_command(args) -> int:
-    found = status(verify=args.verify)
+    # Imported here, as in _add_package.
+    from cpersona import embedding_service
+
+    found = {**status(verify=args.verify), "held": embedding_service.is_held()}
     if args.json:
         print(json.dumps(found))
     else:
@@ -354,6 +360,8 @@ def _status_command(args) -> int:
         for key in ("missing", "damaged"):
             if found.get(key):
                 print(f"  {key}: {', '.join(found[key])}")
+        if found["held"]:
+            print("  The service that runs it is kept stopped until `cpersona embedding start`.")
     return 0 if found["state"] == "ready" else 1
 
 
@@ -393,6 +401,37 @@ def _install_command(args) -> int:
     return 0
 
 
+def _hold_command(args) -> int:
+    from cpersona import embedding_service, service
+
+    try:
+        asked = embedding_service.hold()
+    except (service.ServiceError, OSError) as e:
+        print(f"cpersona embedding hold: {e}", file=sys.stderr)
+        return 1
+    print(
+        f"{'Stopped the local embedding service.' if asked else 'No local embedding service was running.'} "
+        "It stays stopped until `cpersona embedding start`; until then recalls rank by keyword only."
+    )
+    return 0
+
+
+def _start_command(args) -> int:
+    from cpersona import embedding_service
+
+    was_held = embedding_service.is_held()
+    try:
+        why = embedding_service.start()
+    except OSError as e:  # the hold could not be removed
+        why = str(e)
+    if why is None:
+        print("The local embedding service is running.")
+        return 0
+    lifted = " It is no longer kept stopped." if was_held and not embedding_service.is_held() else ""
+    print(f"The local embedding service was not started: {why}.{lifted}", file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="cpersona embedding", description="The embedding model a local service runs.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -407,5 +446,9 @@ def main(argv: list[str]) -> int:
     drop = commands.add_parser("remove", help="delete the model and the agreement")
     drop.add_argument("--yes", action="store_true", help="delete without being asked")
     drop.set_defaults(run=_remove_command)
+    keep = commands.add_parser("hold", help="stop the service that runs the model and keep it stopped")
+    keep.set_defaults(run=_hold_command)
+    begin = commands.add_parser("start", help="lift the hold and start the service")
+    begin.set_defaults(run=_start_command)
     args = parser.parse_args(argv)
     return args.run(args)

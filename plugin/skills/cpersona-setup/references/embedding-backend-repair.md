@@ -9,7 +9,11 @@ This file is the walkthrough for that single failure: how to tell which
 condition you are in, what to say about it, what to propose, and how to prove
 the repair worked. It is a separate file because it is only needed when
 something is actually wrong — the day-to-day store / recall / archive workflow
-in `SKILL.md` never reaches it.
+in the `cpersona-memory` skill never reaches it. The step before this one, telling a
+degraded search from a broken connection, is in [repair.md](repair.md).
+
+Where a step below names a `cpersona` command, run it with its version named,
+`uvx --from "cpersona>2.7.0b1" cpersona …`, as `SKILL.md` says why.
 
 ---
 
@@ -79,8 +83,13 @@ something that used to work and stopped.
   repairable later (§6).
 - **`check_health(agent_id, fix=true)`** — probes the backend and reports
   `embedding_backend_unreachable` (`warn`) with the failing call's own evidence
-  when a configured backend does not answer. No finding means it answered; an
-  answer to this run's own probe outranks a fault latched earlier.
+  when a configured backend does not answer, or `embedding_backend_misconfigured`
+  when its settings let no request out. Neither of the two, and no `not_probed`,
+  means it answered; an answer to this run's own probe outranks a fault latched
+  earlier. `embedding_backend_unencrypted` (`warn`) says nothing about liveness:
+  it stands beside a backend that works, on every run, while the texts go to
+  another host over plain `http`. It is ended by an `https` URL, and needs no
+  action where the network between the two is trusted.
 - **`check_health(agent_id, fix=false)`** — does not judge liveness. It may
   still contact the backend (the dimension check's probe embed, the backend's
   identity, token counts for the node scan) but reads none of those calls as
@@ -89,6 +98,11 @@ something that used to work and stopped.
   run as evidence that the backend is up. A `fix=true` run reports the same
   finding when the probe hit the embed cache instead of the endpoint; its
   `reason` field distinguishes `served_from_cache` from `no_probe_on_this_run`.
+- **`embedding_backend_held`** (`info`, in either run) — not a fault: the user
+  stopped CPersona's own embedding service with `cpersona embedding hold`, and a
+  recall's `advisory` says so too. There is nothing to repair. `cpersona embedding
+  start` starts it; run it only if the user asks. The missing vectors follow by
+  themselves.
 - **No backend configured is deliberately not a `check_health` finding.** It is
   permanent, it was never confusable with "the server is up", and a finding
   that can never be resolved teaches an operator to skim past the check. That
@@ -126,7 +140,8 @@ and a package installed into the environment it already runs in, within seconds,
 starts the service; there is no server to start and nothing to configure. It does not
 notice a changed entry (`uvx --with "cembedding[onnx]" cpersona`), because a running
 CPersona service keeps the environment it was started from: change every client's
-entry, restart the clients and run `cpersona service stop` once.
+entry, restart the clients and run `cpersona service stop KEY` once, with
+the store's key from `cpersona doctor`.
 
 **The reference backend.** Both commands run from the same directory; the first
 downloads the model once, into `./data/models`:
@@ -156,7 +171,9 @@ underperform behind it; and CPersona sends **at most 32 texts per request**.
 
 Both variables belong in the MCP client's `env` block for the `cpersona` server
 — the same block that carries the database path — and the client has to be
-restarted to pick them up:
+restarted to pick them up. Every entry of the store gets the same change, and
+[install.md](install.md#changing-an-entry) says how to make it without reading the
+other settings of the file into the conversation:
 
 - `CPERSONA_EMBEDDING_MODE=http`
 - `CPERSONA_EMBEDDING_URL=http://127.0.0.1:8401/embed`
@@ -242,8 +259,10 @@ what the outage left behind.
    still-present advisory after one would tell you about the cache, not the
    backend.
 3. **`store` a fact** — the response carries `embedded: true`.
-4. **`check_health(agent_id, fix=true)`** — no `embedding_backend` finding, and
-   the rows written during the outage are re-embedded. A `not_probed` finding
+4. **`check_health(agent_id, fix=true)`** — neither `embedding_backend_unreachable`
+   nor `embedding_backend_misconfigured`, and the rows written during the outage
+   are re-embedded. An `embedding_backend_unencrypted` finding does not count
+   against the repair (§2). A `not_probed` finding
    with `reason: served_from_cache` means step 4 asked the cache, not the
    backend; re-run it once the entry expires.
 

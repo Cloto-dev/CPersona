@@ -34,7 +34,7 @@ TOOLS = _listed()
 def test_no_tool_is_named_as_a_word_the_command_takes_for_itself():
     # A tool named `tools`, `import` or `help` would never be called: the command
     # takes the word first. A new tool or a new subcommand must not do that.
-    assert {"dashboard", "service", "embedding", "hook", "import", "tools"} <= set(entry.SUBCOMMANDS)
+    assert {"dashboard", "service", "embedding", "hook", "import", "stdio", "tools"} <= set(entry.SUBCOMMANDS)
     taken = set(entry.SUBCOMMANDS) | set(entry.HELP_WORDS)
     assert len(TOOLS) >= 30, "gate collapsed: the registry looks empty"
     assert not taken & set(TOOLS), sorted(taken & set(TOOLS))
@@ -1038,6 +1038,45 @@ def test_a_word_that_is_neither_a_command_nor_a_tool_no_longer_starts_a_server(m
         entry.run()
     assert ended.value.code == 2
     assert said in capsys.readouterr().err
+
+
+def test_stdio_serves_a_client_as_no_word_does(monkeypatch):
+    # An MCP client's entry can hold it: refused, that client has no memory.
+    relayed = []
+    monkeypatch.setattr(service, "run_relay", lambda: relayed.append(1))
+    monkeypatch.setattr(server, "serve", lambda: pytest.fail("served over HTTP"))
+    monkeypatch.setattr(tool_cli, "call_tool", lambda argv: pytest.fail("taken for a tool"))
+    monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
+    monkeypatch.setattr(sys, "argv", ["cpersona", "stdio"])
+    with pytest.raises(SystemExit) as ended:
+        entry.run()
+    assert not ended.value.code and relayed == [1]
+
+
+def test_stdio_takes_no_arguments(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["cpersona", "stdio", "--db"])
+    monkeypatch.setattr(service, "run_relay", lambda: pytest.fail("relayed"))
+    with pytest.raises(SystemExit) as ended:
+        entry.run()
+    assert ended.value.code == 2 and "'--db'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [[], ["stdio"]])
+def test_a_relay_told_to_stop_ends_at_once_with_its_code(monkeypatch, argv):
+    def told():
+        raise service.ToldToStop(143)
+
+    ended = []
+    monkeypatch.setattr(service, "run_relay", told)
+    monkeypatch.setattr(entry.os, "_exit", ended.append)
+    monkeypatch.delenv("CPERSONA_TRANSPORT", raising=False)
+    monkeypatch.setattr(sys, "argv", ["cpersona", *argv])
+    if argv:
+        with pytest.raises(SystemExit):
+            entry.run()
+    else:
+        entry.run()
+    assert ended == [143]
 
 
 def test_a_tool_word_goes_to_the_tool_command(monkeypatch):

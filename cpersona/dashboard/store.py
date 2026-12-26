@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from operator import itemgetter
 from pathlib import Path
 
+from cpersona import recall_log
 from cpersona.config import MAX_PROFILE_LENGTH
 from cpersona.database import SCHEMA_VERSION
 from cpersona.utils import _parse_timestamp_utc
@@ -582,6 +583,23 @@ def tree(conn: sqlite3.Connection, path: list[str]) -> list[dict]:
     ]
 
 
+def _page(
+    conn: sqlite3.Connection, table: str, alias: str, cols: str, clause: str, args: list, order: str, limit, offset
+) -> list[sqlite3.Row]:
+    """One page, at most MAX_LIMIT rows, of the ``table`` rows ``clause`` keeps.
+
+    bug-1085: the page's ids are chosen first, and only their rows are read. Sorting
+    whole rows carries the text of every record through the sort to keep one page."""
+    chosen = f"SELECT {alias}.id AS chosen FROM {table} {alias}{clause} ORDER BY {order} LIMIT ? OFFSET ?"
+    return conn.execute(
+        f"SELECT {cols} FROM {table} {alias} JOIN ({chosen}) ON chosen = {alias}.id ORDER BY {order}",
+        [*args, max(1, min(int(limit), MAX_LIMIT)), max(0, int(offset))],
+    ).fetchall()
+
+
+_MEMORY_COLS = "m.id, m.agent_id, m.project_id, m.channel, m.timestamp, m.content, m.recall_count, m.locked"
+
+
 def memories(
     conn: sqlite3.Connection,
     query: str = "",
@@ -595,23 +613,20 @@ def memories(
     if month:
         where.append("substr(utc_time(m.timestamp), 1, 7) = ?")
         args.append(month)
-    sql = "SELECT m.id, m.agent_id, m.project_id, m.channel, m.timestamp, m.content, m.recall_count, m.locked FROM memories m"
+    clause = ""
     query = query.strip()
     if query and len(query) >= FTS_MIN_CHARS:
-        sql += " JOIN memories_fts f ON f.rowid = m.id"
+        clause = " JOIN memories_fts f ON f.rowid = m.id"
         where.append("memories_fts MATCH ?")
         args.append('"' + query.replace('"', '""') + '"')
     elif query:
         where.append("instr(fold(m.content), fold(?)) > 0")
         args.append(query)
     if where:
-        sql += " WHERE " + " AND ".join(where)
-    total = conn.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
-    limit = max(1, min(int(limit), MAX_LIMIT))
-    rows = conn.execute(
-        sql + " ORDER BY utc_time(m.timestamp) DESC, m.id DESC LIMIT ? OFFSET ?",
-        [*args, limit, max(0, int(offset))],
-    )
+        clause += " WHERE " + " AND ".join(where)
+    total = conn.execute(f"SELECT count(*) FROM memories m{clause}", args).fetchone()[0]
+    newest = "utc_time(m.timestamp) DESC, m.id DESC"
+    rows = _page(conn, "memories", "m", _MEMORY_COLS, clause, args, newest, limit, offset)
     return {"total": total, "rows": [_memory_row(r, query) for r in rows]}
 
 
@@ -772,7 +787,6 @@ def search(
         "old": "utc_time(m.timestamp), m.id",
         "recalled": "m.recall_count DESC, utc_time(m.timestamp) DESC, m.id DESC",
     }[sort]
-    cols = "m.id, m.agent_id, m.project_id, m.channel, m.timestamp, m.content, m.recall_count, m.locked"
     clause = " WHERE " + " AND ".join(where) if where else ""
     fold = (lambda s: s) if case else (lambda s: s.lower())
 
@@ -794,14 +808,12 @@ def search(
                     ids.append(r["id"])
                 total += 1
         page = conn.execute(
-            f"SELECT {cols} FROM memories m WHERE m.id IN ({','.join('?' * len(ids))}) ORDER BY {order}", ids
+            f"SELECT {_MEMORY_COLS} FROM memories m WHERE m.id IN ({','.join('?' * len(ids))}) ORDER BY {order}", ids
         ).fetchall()
     else:
-        # bug-824: counted and paged in SQL, so only the page's text is read.
+        # bug-824: counted and paged in SQL, so only the page's text is kept.
         total = conn.execute(f"SELECT count(*) FROM memories m{clause}", args).fetchone()[0]
-        page = conn.execute(
-            f"SELECT {cols} FROM memories m{clause} ORDER BY {order} LIMIT ? OFFSET ?", [*args, limit, offset]
-        ).fetchall()
+        page = _page(conn, "memories", "m", _MEMORY_COLS, clause, args, order, limit, offset)
     needles = [fold(w) for w in words if w]
 
     def matched(content: str) -> tuple[int, list[str]]:
@@ -856,20 +868,17 @@ def episodes(conn: sqlite3.Connection, query: str = "", limit: int = 50, offset:
     their summaries and keywords."""
     if not _has_table(conn, "episodes"):
         return {"total": 0, "rows": []}
-    join, where, args = _fts_or_substring(query, "episodes_fts", "e", ("summary", "keywords"))
-    sql = (
-        "SELECT e.id, e.agent_id, e.project_id, e.channel, e.summary, e.keywords, e.start_time, "
-        "e.end_time, e.resolved, e.created_at FROM episodes e" + join
+    clause, where, args = _fts_or_substring(query, "episodes_fts", "e", ("summary", "keywords"))
+    cols = (
+        "e.id, e.agent_id, e.project_id, e.channel, e.summary, e.keywords, e.start_time, "
+        "e.end_time, e.resolved, e.created_at"
     )
     if where:
-        sql += " WHERE " + " AND ".join(where)
-    total = conn.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
-    limit = max(1, min(int(limit), MAX_LIMIT))
+        clause += " WHERE " + " AND ".join(where)
+    total = conn.execute(f"SELECT count(*) FROM episodes e{clause}", args).fetchone()[0]
     # When a conversation took place, else when it was stored.
-    rows = conn.execute(
-        sql + " ORDER BY utc_time(coalesce(e.end_time, e.start_time, e.created_at)) DESC, e.id DESC LIMIT ? OFFSET ?",
-        [*args, limit, max(0, int(offset))],
-    )
+    latest = "utc_time(coalesce(e.end_time, e.start_time, e.created_at)) DESC, e.id DESC"
+    rows = _page(conn, "episodes", "e", cols, clause, args, latest, limit, offset)
     return {"total": total, "rows": [_episode_row(r, query) for r in rows]}
 
 
@@ -1145,63 +1154,34 @@ def profiles(conn: sqlite3.Connection, agent: str = "") -> dict:
 
 
 # The recall log (cpersona/recall_log.py): the trace of each recall and reconstruct a
-# server kept beside this store, when CPERSONA_RECALL_LOG is on. Read-only, from its
+# server kept beside this store, while its recalls are recorded. Read-only, from its
 # own file; a viewer of a shared server sees only the rows of the agents they read.
-RECALL_REF = re.compile(r"^(mem|ep):\d+$")
-
-
-def _recall_log(db_path: str) -> sqlite3.Connection | None:
-    from cpersona import recall_log
-
-    path = recall_log.path_for(str(Path(db_path).expanduser()))
-    if not path or not os.path.isfile(path):
-        return None
-    conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def _readable(scope, agent_id: str) -> bool:
-    return scope is None or scope.readable(agent_id)
-
-
-def recalls(db_path: str, scope=None, query: str = "", limit: int = 50, offset: int = 0) -> dict:
+# The same file keeps the store's writes, which recall_log.history answers.
+def recalls(
+    db_path: str, scope=None, query: str = "", limit: int = 50, offset: int = 0, agent: str = "", tools: tuple = ()
+) -> dict:
     """The logged calls, newest first. ``query`` narrows them: a reference (``mem:12``)
     keeps the calls whose trace names that record, any other text the calls whose
-    query contains it."""
-    from cpersona import recall_log
+    query contains it.
 
-    log = _recall_log(db_path)
-    if log is None:
-        return {"exists": False, "rows": [], "total": 0}
-    query = query.strip()
-    by_ref = query if RECALL_REF.match(query) else ""
-    try:
-        cols = "id, at, tool, agent_id, project_id, channel, deep, query, returned, ms"
-        out = []
-        for r in log.execute(f"SELECT {cols}{', trace' if by_ref else ''} FROM recall_log ORDER BY id DESC"):
-            if not _readable(scope, r["agent_id"]):
-                continue
-            if by_ref:
-                if f'"{by_ref}"' not in json.dumps(recall_log.read_trace(r["trace"])):
-                    continue
-            elif query and query.lower() not in r["query"].lower():
-                continue
-            returned = json.loads(r["returned"])
-            out.append({
-                "id": r["id"], "at": r["at"], "tool": r["tool"], "agent_id": r["agent_id"],
-                "project_id": r["project_id"], "channel": r["channel"], "deep": bool(r["deep"]),
-                "query": r["query"], "returned": len(returned), "ms": r["ms"],
-                **({"returned_ref": by_ref in returned} if by_ref else {}),
-            })
-    finally:
-        log.close()
-    return {"exists": True, "rows": out[offset : offset + limit], "total": len(out)}
+    ``exists`` is whether there is a log of recalls to speak of: a recall in it, or a
+    server that keeps them. The file alone does not say so, as the writes are kept in it
+    whether or not recalls are."""
+    log = recall_log.open_to_read(db_path)
+    exists, out = recall_log.recalls_kept(db_path), []
+    if log is not None:
+        try:
+            exists = exists or log.execute("SELECT 1 FROM recall_log LIMIT 1").fetchone() is not None
+            out = list(recall_log.recall_rows(log, scope, query.strip(), agent, tools))
+            out.sort(key=itemgetter("id"), reverse=True)  # as written, whatever the clock did
+        finally:
+            log.close()
+    return {"exists": exists, "rows": out[offset : offset + limit], "total": len(out)}
 
 
 def _refs_in(value, found: set[str]) -> None:
     if isinstance(value, str):
-        if RECALL_REF.match(value):
+        if recall_log.RECALL_REF.match(value):
             found.add(value)
     elif isinstance(value, dict):
         for v in value.values():
@@ -1214,22 +1194,20 @@ def _refs_in(value, found: set[str]) -> None:
 def recall(conn: sqlite3.Connection, db_path: str, scope, entry_id: int) -> dict | None:
     """One logged call with its trace, and the start of each record the trace names
     that this viewer can read (``missing`` for one deleted since, or not visible)."""
-    from cpersona import recall_log
-
-    log = _recall_log(db_path)
+    log = recall_log.open_to_read(db_path)
     if log is None:
         return None
     try:
         r = log.execute("SELECT * FROM recall_log WHERE id = ?", (entry_id,)).fetchone()
     finally:
         log.close()
-    if r is None or not _readable(scope, r["agent_id"]):
+    if r is None or not (scope is None or scope.readable(r["agent_id"])):
         return None
     trace = recall_log.read_trace(r["trace"])
     names: set[str] = set()
     _refs_in(trace, names)
     returned = json.loads(r["returned"])
-    names.update(x for x in returned if isinstance(x, str) and RECALL_REF.match(x))
+    names.update(x for x in returned if isinstance(x, str) and recall_log.RECALL_REF.match(x))
     records = {}
     for ref in sorted(names)[:400]:
         kind, rid = _ref(ref)

@@ -337,9 +337,11 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   there, and the calibration file's values (the threshold and gates for every
   agent and for each; a gate stored without a value is marked). Opened by an
   agent, it adds the server's check, notes included.
-- **Recall log**: the recalls and reconstructs a server recorded with
-  `CPERSONA_RECALL_LOG=true` (off by default; see [Configuration](configuration.md)),
-  newest first. One opens on what it returned and how that was formed: the
+- **Recall log**: the recalls and reconstructs a server recorded, newest first. It
+  records them with `CPERSONA_RECALL_LOG=true`, or where that is not set by the
+  choice of the store's owner (off by default; see [Configuration](configuration.md)).
+  The owner can delete the ones kept through the local service
+  ([Recording recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)), not from this page. One opens on what it returned and how that was formed: the
   candidates each search found, the merged order, which the quality gate dropped
   and why, and what was cut at a score drop or by count, each with the start of
   the record it names. The page reads the log as recorded and never re-runs a

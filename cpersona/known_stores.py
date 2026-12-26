@@ -29,6 +29,7 @@ import contextlib
 import json
 import logging
 import os
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from cpersona._vendored_mcp_common import fileperms
@@ -136,11 +137,12 @@ def remember(db_path: str, settings: dict[str, str] | None = None) -> None:
         logger.debug("could not note the store for the dashboard: %s", e)
 
 
-def known() -> list[dict]:
+def known(is_there: Callable[[str], bool] | None = None) -> list[dict]:
     """The stores noted, the most recently used first, leaving out any whose file
-    is gone."""
+    is gone. ``is_there`` answers for a path instead of a look at the disk, for a
+    caller that does not look everywhere."""
     rows = sorted(_read(path()), key=lambda r: str(r.get("last_used", "")), reverse=True)
-    return [r for r in rows if os.path.isfile(r["path"])]
+    return [r for r in rows if (is_there or os.path.isfile)(r["path"])]
 
 
 def settings_of(db_path: str) -> dict[str, str] | None:

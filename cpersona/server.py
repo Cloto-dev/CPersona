@@ -380,6 +380,8 @@ async def do_store_boundary(
                 outcome = {}
             # A paused lock answers ok:true with its id nulled, so the id is the test.
             locked = outcome.get("ok") is True and outcome.get("locked_id") == row_id
+            if locked:
+                recall_log.changed(agent_id, n=0, lock=True)
         result["locked"] = locked
     return _oc_annotate(result, project_id, resolved, warning)
 
@@ -710,7 +712,7 @@ async def do_recall_boundary(
         **_recall_seats(),
     )
     if record and "trace" in result:
-        recall_log.write(
+        await recall_log.keep_recall(
             tool="recall", agent_id=agent_id, project_id=pid, channel=channel, deep=deep, query=query,
             args={"limit": limit, "full_content": full_content, "source_id": source_id,
                   **({"time_cue": time_cue} if time_cue is not None else {})},
@@ -738,8 +740,14 @@ def _recall_seats() -> dict:
 
 async def _vectors() -> dict:
     """What ``/api/v1/state`` says under ``vectors``: whether search by meaning is in
-    use, and how far the fill of the vectors that are missing has come."""
-    return {**embedding_service.state(), **await vector_backfill.state()}
+    use, by which model and on which side of the network, and how far the fill of the
+    vectors that are missing has come."""
+    return {
+        **embedding_service.state(),
+        "model": embedding_service.model(),
+        "remote": embedding_service.remote(),
+        **await vector_backfill.state(),
+    }
 
 
 async def _ranked_recall(agent_id: str, query: str, limit: int) -> dict:
@@ -843,7 +851,7 @@ async def do_reconstruct_boundary(
     )
     traced = result.get("trace") if trace else (sink or {}).get("trace")
     if record and traced is not None:
-        recall_log.write(
+        await recall_log.keep_recall(
             tool="reconstruct", agent_id=agent_id, project_id=pid, channel=channel, deep=deep, query=query,
             args={"count": count, "top_k": top_k, "max_hops": max_hops, "max_evidence": max_evidence,
                   "budget": budget, "lite": lite, "mode": mode, "source_id": source_id,
@@ -958,7 +966,9 @@ def server_instructions(operator_summary: str | None) -> str:
 
 
 registry = ToolRegistry(
-    "cloto-mcp-cpersona", instructions=server_instructions(operating_context.instructions_text())
+    "cloto-mcp-cpersona",
+    instructions=server_instructions(operating_context.instructions_text()),
+    version=__version__,
 )
 
 
@@ -3850,7 +3860,8 @@ def _gateway_handler(gateway: str):
             call[operation.sets[0]] = operation.sets[1]
         # The operation's own handler, as the guards below leave it: the call is
         # authorised and read exactly as a call to the tool by its own name is.
-        return await registry._handlers[operation.tool](call)
+        with recall_log.arriving("gateway"):
+            return await registry._handlers[operation.tool](call)
 
     return run
 
@@ -3875,7 +3886,9 @@ async def _tool_call(name: str, arguments: dict) -> dict:
 
 async def _batch_writes(payload) -> tuple[int, dict]:
     """The versioned API's write route (cpersona/batch.py), run by this server's tools."""
-    status, answer = await batch.run(payload, refusal=_tool_schema_refusal, call=_tool_call)
+    async with recall_log.batch() as request:
+        status, answer = await batch.run(payload, refusal=_tool_schema_refusal, call=_tool_call)
+        request.requested = len(answer.get("results", ()))
     principal = acl.current_principal()
     logger.info("write route: %s", batch.summary(payload, status, answer, principal.client_id if principal else ""))
     return status, answer
@@ -3917,7 +3930,8 @@ async def _repair(checks: list[str], dry_run: bool, continue_backfill: bool) -> 
     vector_backfill.REPAIR_CONTINUES.set(continue_backfill)  # for this run's own context
     named = f"{'dry run of ' if dry_run else ''}{', '.join(checks)}"
     try:
-        result = await _tool_call("check_health", {"checks": checks, "fix": not dry_run})
+        with recall_log.arriving("batch"):  # the history's word for the API's write routes
+            result = await _tool_call("check_health", {"checks": checks, "fix": not dry_run})
         if result.get("ok") is False:
             logger.info("repair route: %s was refused: %s", named, result.get("error"))
             return 403, result
@@ -3968,6 +3982,11 @@ registry.auto_tool(
 # Below the last registration and above the capability guard, so a call is
 # authorised before its arguments are read.
 _install_surrogate_guard(registry)
+
+
+# Between the two guards: a call whose arguments were refused leaves no row because it
+# changed nothing, and one the access guard below refuses never gets here.
+recall_log.install(registry)
 
 
 # Capability guard (docs/ACL_DESIGN.md §5.2): wrap every handler registered
@@ -5887,6 +5906,8 @@ async def main():
     # registry against the same backend configuration.
     client = vector.build_embedding_client()
     if client is not None:
+        if in_clear := embedding_service.unencrypted():  # said before anything is sent
+            logger.warning("%s; use https outside a trusted network", in_clear)
         await _use_embedding_client(client)
         # Learn what is behind /embed before anything derives a vector from it, so
         # the first node or block written in this process carries the backend's
