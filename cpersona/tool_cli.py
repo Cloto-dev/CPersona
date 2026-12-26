@@ -684,7 +684,9 @@ def _close_commands(name: str) -> list[str]:
     """The command's own words close to ``name``: a mistyped ``dashboard`` is no tool either."""
     from cpersona import entry
 
-    return difflib.get_close_matches(name, list(entry.SUBCOMMANDS), n=2)
+    # `stdio` is for a client's configuration, and near to the tool named store.
+    typed = [word for word in entry.SUBCOMMANDS if word != "stdio"]
+    return difflib.get_close_matches(name, typed, n=2)
 
 
 def _remote_asked(argv: list[str]) -> bool:
