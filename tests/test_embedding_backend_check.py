@@ -6,6 +6,7 @@ rather than fail, and nothing else here watched liveness. These tests pin the fi
 replaces the warning, and the two states that must NOT be reported as defects.
 """
 
+import importlib
 from pathlib import Path
 
 import pytest
@@ -305,6 +306,8 @@ def server_at(monkeypatch):
         ("http://[fd00::7]/embed", True),
         ("http://embed.example/embed", True),
         ("https://embed.example/embed", True),
+        # The client sends nothing by a scheme that is not HTTP's.
+        ("ftp://embed.example/embed", True),
         # Names that only look like this machine's.
         ("http://localhost.example/embed", True),
         ("http://127.0.0.1.example/embed", True),
@@ -363,6 +366,37 @@ def test_a_remote_index_of_the_api_mode_is_sent_the_texts_too(server_at, monkeyp
         both = embedding_service.unencrypted()
         assert "CPERSONA_EMBEDDING_API_URL and CPERSONA_EMBEDDING_URL are http URLs" in both
         assert "and the embedding key" in both
+
+
+@pytest.mark.parametrize(
+    "settings, named",
+    [
+        ({"MODE": "http", "URL": "http://embed.example/embed"}, "CPERSONA_EMBEDDING_URL is an http URL"),
+        ({"MODE": "api", "API_URL": "http://api.example/v1"}, "CPERSONA_EMBEDDING_API_URL is an http URL"),
+        (
+            {"MODE": "api", "API_URL": "http://api.example/v1", "URL": "http://index.example/embed"},
+            "CPERSONA_EMBEDDING_API_URL and CPERSONA_EMBEDDING_URL are http URLs",
+        ),
+    ],
+)
+def test_the_settings_of_the_environment_are_told_apart(monkeypatch, settings, named):
+    """Read as the server reads them, and not put into the module by the test."""
+    try:
+        with monkeypatch.context() as env:
+            for name in ("URL", "API_URL"):
+                env.delenv(f"CPERSONA_EMBEDDING_{name}", raising=False)
+            env.delenv("EMBEDDING_HTTP_URL", raising=False)
+            env.delenv("EMBEDDING_API_URL", raising=False)
+            for name, value in {**settings, "API_KEY": "KEY1"}.items():
+                env.setenv(f"CPERSONA_EMBEDDING_{name}", value)
+            env.setenv("CPERSONA_VECTOR_SEARCH_MODE", "remote")
+            env.setattr(vector, "_embedding_client", _Backend(up=True))
+            importlib.reload(config)
+            assert embedding_service.remote() is True
+            said = embedding_service.unencrypted()
+    finally:
+        importlib.reload(config)
+    assert said.endswith(f": {named}") and "and the embedding key" in said
 
 
 def test_the_repair_guide_does_not_take_plain_http_for_a_server_that_is_down():

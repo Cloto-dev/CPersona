@@ -344,6 +344,10 @@ def test_a_choice_belongs_to_the_store_it_was_made_for(in_use, tmp_path):
     later = str(tmp_path / "later.db")
     assert recall_log.choose(True, later) is True
     assert _beside(later) == {"store": "new", "record_recalls": True}
+    empty = tmp_path / "empty.db"
+    empty.touch()  # opened, and nothing written to it yet
+    assert recall_log.choose(True, str(empty)) is True
+    assert _beside(str(empty)) == {"store": "new", "record_recalls": True}
 
 
 @pytest.mark.parametrize("before", [None, False])
@@ -381,6 +385,12 @@ def test_a_store_held_in_memory_keeps_no_recalls(in_use, monkeypatch, tmp_path):
     said = recall_log.described(":memory:")
     assert (said["recalls"], said["writes"], said["store_choice"]) == (False, False, True)
     assert sorted(os.listdir(tmp_path)) == before
+
+
+def test_a_store_named_without_its_directory_keeps_its_choice_beside_it(in_use, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    assert recall_log.choose(True, "store.db") is True
+    assert _beside(in_use)["record_recalls"] is True and recall_log.enabled() is True
 
 
 def test_the_choice_is_read_again_only_when_the_file_changed(in_use, monkeypatch):
@@ -622,6 +632,76 @@ def test_a_process_that_is_ending_writes_the_file_anew_itself(in_use, monkeypatc
     assert caplog.records == []
 
 
+@pytest.fixture
+def left_by_an_earlier_version(held_open, monkeypatch):
+    """A full log whose file still holds the text of a question that an earlier version
+    deleted; returns the job that a recall which was just written left, to write it anew."""
+    _ask("also")
+    _ask("second", "someone-else")
+    held_open.execute("PRAGMA secure_delete = OFF")
+    with held_open:
+        held_open.execute("DELETE FROM recall_log WHERE agent_id = ?", (AGENT,))
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 1)
+    jobs = []
+    assert recall_log.write(**_asked("third"), after=jobs.append) is True
+    assert _questions() == ["third"] and _on_disk("first", "also")  # the new row took the place of one of them
+    return jobs.pop()
+
+
+def test_writing_the_file_anew_after_a_trim_waits_for_one_that_is_let_go_in_time(
+    left_by_an_earlier_version, monkeypatch, caplog
+):
+    monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 20.0)
+    holder = sqlite3.connect(recall_log.log_path(), check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    letting_go = threading.Timer(1.3, holder.rollback)  # past a wait of one second, whatever is left
+    letting_go.start()
+    try:
+        left_by_an_earlier_version()
+    finally:
+        letting_go.join()
+        holder.close()
+    assert _on_disk("first", "also", "third") == {"third"} and _questions() == ["third"]
+    assert caplog.records == []
+
+
+def test_writing_the_file_anew_after_a_trim_gives_up_on_one_that_is_not(left_by_an_earlier_version, monkeypatch, caplog):
+    monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 1.1)
+    holder = sqlite3.connect(recall_log.log_path())
+    holder.execute("BEGIN IMMEDIATE")
+    trimming = threading.Thread(target=left_by_an_earlier_version, daemon=True)
+    trimming.start()
+    trimming.join(10)
+    gave_up = not trimming.is_alive()
+    holder.close()
+    trimming.join(10)
+    assert gave_up and "not written anew after a deletion: OperationalError" in caplog.text
+    assert _questions() == ["third"]
+
+
+@pytest.mark.asyncio
+async def test_a_recall_does_not_wait_for_ever_for_a_file_that_is_held(held_open, monkeypatch, caplog):
+    monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 1.1)
+    held_open.execute("BEGIN IMMEDIATE")
+    try:
+        await asyncio.wait_for(recall_log.keep_recall(**_asked("second")), 10)
+    finally:
+        held_open.rollback()
+    assert _questions() == ["first"] and "recall log not written: OperationalError" in caplog.text
+
+
+def test_a_recall_is_written_whatever_becomes_of_the_file_before_it_is_written_anew(in_use, monkeypatch, caplog):
+    monkeypatch.setattr(config, "RECALL_LOG_SIZE", 1)
+    _ask("first")
+
+    def broken_meanwhile(job):
+        Path(recall_log.log_path()).write_bytes(b"not a database, whatever its name says" * 100)
+        job()  # as in a process that is ending, which has no other thread to give it to
+
+    assert recall_log.write(**_asked("second"), after=broken_meanwhile) is True
+    assert [r.getMessage() for r in caplog.records] == ["history file not written anew after a deletion: DatabaseError"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delete", ["agent", "clear", "trim"])
 async def test_what_an_earlier_version_deleted_goes_with_the_next_deletion(held_open, monkeypatch, delete):
@@ -788,6 +868,20 @@ async def test_a_file_that_is_held_is_not_cleared_and_says_so(held_open, monkeyp
     held_open.rollback()
     assert _questions() == ["first"] and "recalls not cleared" in caplog.text
     assert await recall_log.clear_recalls(config.DB_PATH) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_clearing_nobody_waits_for_any_more_still_says_that_it_failed(held_open, monkeypatch, caplog):
+    monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 0.3)
+    held_open.execute("BEGIN IMMEDIATE")
+    clearing = asyncio.ensure_future(recall_log.clear_recalls(config.DB_PATH))
+    await asyncio.sleep(0.05)
+    clearing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await clearing
+    await recall_log._off_loop(lambda: None, recall_log._writer)  # the clearing has ended
+    held_open.rollback()
+    assert _questions() == ["first"] and "recalls not cleared: OperationalError" in caplog.text
 
 
 @pytest.mark.asyncio
