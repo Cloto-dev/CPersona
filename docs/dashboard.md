@@ -120,9 +120,9 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
   makes when it starts, so a restart ends it; the page proves the server before
   each request, as the local one does, with a key of its own for each client of
   the server. A browser drops a Secure cookie from any other http address, so the
-  tool refuses one. Two ways sign a browser in without an agent, before 2.7.0
-  removes the tool: `cpersona dashboard --remote`, and signing in on the page
-  through an identity provider (both below).
+  tool refuses one. Two ways sign a browser in without an agent:
+  `cpersona dashboard --remote`, and signing in on the page through an identity
+  provider (both below).
   - **From the command line**: `cpersona dashboard --remote` asks the server at
     `CPERSONA_REMOTE_URL` (the stdio proxy's setting) for a link, with
     `CPERSONA_AUTH_TOKEN`, through `POST /api/v1/dashboard/link`, and opens the

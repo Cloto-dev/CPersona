@@ -27,7 +27,7 @@ Claude Code または Codex に、[ウェブサイト](https://cpersona.cloto.de
 
 このリポジトリは、Claude Code および Codex 向けのプラグインマーケットプレイスも兼ねています。このリポジトリにある唯一のプラグイン `cpersona` には、2 つのエージェントスキルと、エージェントが記憶を使い忘れがちなタイミングで注意を促す 3 つのフック (後述) が含まれています。
 
-- [cpersona-setup](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup) はお使いのコンピュータ上で CPersona がどのように接続されているかを確認し、行いたいことを尋ね、各変更内容を提示したうえで同意を得てから適用します。インストール、記憶を共有する別の AI アプリの設定、リモートの CPersona への接続、および動作しなくなった CPersona の修復に使用します。また、チャットアシスタントの記憶、`MEMORY.md`、Obsidian vault、別の記憶サーバーなど、他の場所に保持している記憶の取り込みも行えます。*「自分の記憶を CPersona に取り込んでください」* と指示すると、対象を見つけ出して計画を提示し、元のものには触れずに移動または索引化します。
+- [cpersona-setup](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup) はお使いのコンピュータ上で CPersona がどのように接続されているかを確認し、行いたいことを尋ね、各変更内容を提示したうえで同意を得てから適用します。インストール、記憶を共有する別の AI アプリの設定、リモートの CPersona への接続、および動作しなくなった CPersona の修復に使用します。また、チャットアシスタントの記憶、`MEMORY.md`、Obsidian vault、別の記憶サーバーなど、他の場所に保持している記憶の取り込みも行えます。*「自分の記憶を CPersona に取り込んでください」* と指示すると、CPersona は取り込み対象を見つけて計画を提示し、元のデータを変更せずに移動または索引化します。
 - [cpersona-memory](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory) は CPersona の接続後に、*いつ* store、recall、アーカイブすべきかをエージェントに教えます。
 
 プラグインにサーバーは含まれません。サーバーは通常どおり手順 3 で接続するため、どの方法でインストールしてもツール名は同じです。
@@ -151,7 +151,7 @@ CPersona を登録する前に、互換性のある埋め込みサーバーを�
 
 CEmbedding がリファレンスバックエンドです。[契約](embedding-server.md#the-contract) を満たす他の埋め込みサーバーも同様にサポートされます。
 
-CPersona 自身が CEmbedding を起動できます。プロセスを実行し続ける必要も、設定も不要です。モデルを 1 回取得します (コマンドは取得対象を表示し、事前に確認を求めます)。
+CPersona 自身が CEmbedding を起動できます。プロセスを実行し続ける必要はなく、設定も不要です。モデルを 1 回取得します (コマンドは取得対象を表示し、事前に確認を求めます)。
 
 ```bash
 uvx cpersona embedding install
@@ -179,7 +179,7 @@ CPersona は、意図的に選択するフォールバックとして埋め込�
 
 CPersona は埋め込みサーバーなしでも FTS5 + キーワード検索で動作します。その場合、recall は共通する語句で一致を判定するため、質問とは異なる表現の記憶は見落とされる可能性があり、CPersona は [recall のたびにその旨を示します](operations.md#detecting-a-dead-embedding-server)。これは埋め込みサーバーを実行できないマシン向けのフォールバックであり、最初に選ぶ方法ではありません。
 
-これを選択するには、手順 3 で記述するエントリに `EMBEDDING_MODE=none` を設定します。Claude Code と Codex の 1 コマンドのエントリでは `http` を `none` に変更し、JSON のエントリでも `none` と記述します。後から埋め込みを追加するには、サーバーをセットアップして 2 つの設定を元に戻すか、両方を削除して CPersona に実行させたうえで、クライアントを再起動します。その間に保存された記憶はバックグラウンドで埋め込まれます。
+これを選択するには、手順 3 で記述するエントリに `EMBEDDING_MODE=none` を設定します。Claude Code と Codex の 1 コマンドのエントリでは `http` を `none` に変更し、JSON のエントリでも `none` と記述します。後から埋め込みを追加するには、サーバーをセットアップして 2 つの設定を元に戻すか、2 つの設定を両方削除して CPersona がサーバーを実行するようにします。その後、クライアントを再起動します。その間に保存された記憶はバックグラウンドで埋め込まれます。
 
 ## 3. MCP クライアントに CPersona を登録する { #3-register-cpersona-with-your-mcp-client }
 
@@ -286,7 +286,7 @@ Codex では、サーバーごとにツールを拒否リストで制限する�
 セットアップ時の問題の多くは、次の 3 点に起因します。
 
 - **`CPERSONA_DB_PATH` には絶対パスを設定してください。** 既定の `data/cpersona.db` は *クライアントの* 作業ディレクトリからの相対パスであるため、別の場所からクライアントを起動すると別の空のデータベースが開かれます。Windows では、`C:/Users/you/.claude/cpersona.db` のようにパスを記述してください。
-- **store が `embedded: false` を返す、または recall に `advisory` が含まれる場合:** エントリが応答していない埋め込みサーバーを指しています。手順 2 の埋め込みサーバーを起動してください。CPersona が実行している場合は、起動中か起動できない状態です。起動できない理由は遅くとも 2 回目の recall 以降、`advisory` に示されます。意図的に埋め込みサーバーなしで実行する場合は、[埋め込みサーバーなしで実行する](#running-without-an-embedding-server) を参照してください。
+- **store が `embedded: false` を返す、または recall に `advisory` が含まれる場合:** エントリが応答していない埋め込みサーバーを指しています。手順 2 の埋め込みサーバーを起動してください。CPersona がサーバーを実行している場合は、サーバーが起動処理中であるか、起動できない状態です。起動できない理由は遅くとも 2 回目の recall 以降、`advisory` に示されます。意図的に埋め込みサーバーなしで実行する場合は、[埋め込みサーバーなしで実行する](#running-without-an-embedding-server) を参照してください。
 - `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` は `CPERSONA_EMBEDDING_MODE` / `CPERSONA_EMBEDDING_URL` の汎用エイリアスです。両方が設定されている場合、プレフィックス付きの方が優先されます。[設定リファレンス](configuration.md) には、サーバーが読み込むすべての変数とその既定値が一覧で記載されています。
 
 ## 4. 動作を確認する { #4-verify-it-works }
