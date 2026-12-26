@@ -12,7 +12,8 @@ Only what is on a list: names of apps, of entries and of CPersona's settings, pa
 stores and folders, versions, and words of this module's own. Never a setting's value,
 an address, a host, a header, a token, or an error's message, since a message can
 quote what it is about. A remote connection is told only as remote, and whether it
-carries credentials as yes or no. The logging of the modules used here is turned off
+carries credentials as yes or no; one to a server registered in CPersona+ also by the id
+it has there, which is neither its address nor a secret. The logging of the modules used here is turned off
 before they are imported, because their warnings name paths and values.
 
 What is left as it was
@@ -69,6 +70,7 @@ CODES = {
     "service_record_unusable": PROBLEM,
     "service_not_answering": PROBLEM,
     "relay_address_refused": PROBLEM,
+    "relay_not_ready": PROBLEM,
     "embedding_mode_unsupported": PROBLEM,
     "embedding_url_without_mode": PROBLEM,
     "embedding_not_set_up": PROBLEM,
@@ -81,6 +83,29 @@ CODES = {
     "embedding_off": NOTICE,
     "plugin_without_entry": NOTICE,
     "plugin_twice": NOTICE,
+}
+
+#: What keeps a relay from the server registered in CPersona+ that it leads to, by the word
+#: cpersona/remotes.py has for it, and the step to take.
+_NOT_READY = {
+    "not_registered": (
+        "no server is registered there under its id",
+        "Ask the user to open CPersona+ and choose again what {app} connects to. Do not give the entry a store on this computer "
+        "in its place unasked: that is another memory than the server's.",
+    ),
+    "list_not_private": (
+        "the list of those servers, {list}, is not the user's private file and so is not used",
+        "Ask the user whether the file is their own. If it is, and only its permissions were widened, propose to narrow them again "
+        "(`chmod 600 {list}` on macOS and Linux). Do not do it unasked: the file names a program that is run.",
+    ),
+    "list_unreadable": (
+        "the list of those servers, {list}, cannot be read",
+        "Ask the user to open CPersona+ and to bring it and CPersona up to date. Do not write to the file.",
+    ),
+    "app_missing": (
+        "CPersona+, which keeps the sign-in to it, is not where it was last opened",
+        "Ask the user to open CPersona+ once, or to install it again if it was removed.",
+    ),
 }
 
 _APP_NAMES = {app.id: app.name for app in ai_apps.APPS}
@@ -137,6 +162,7 @@ class _Examination:
         self.problems: list[dict] = []
         self.unlisted: dict[str, str] = {}  # keys of stores in folders not looked in
         self.stores = self._stores()
+        self.not_ready = self._look_up_registered()
 
     # --- naming ---
 
@@ -236,6 +262,25 @@ class _Examination:
         """Whether an entry names a release from before one service served a store: what
         it starts writes the store itself, and no service answers or refuses it."""
         return entry.version is not None and self.service._older(entry.version, self.service.SPELLING_KEYED_VERSION)
+
+    def _look_up_registered(self) -> dict[int, str]:
+        """What keeps each relay to a server registered in CPersona+ from it, by entry, as
+        far as the app's list says: nothing is asked of the app or of the server. The
+        server's address is noted with the entry, to tell the connections apart."""
+        from cpersona import remotes
+
+        wrong = {}
+        for entry in self.entries:
+            if entry.remote_id is None:
+                continue
+            try:
+                helper, entry.url = remotes.listed(entry.remote_id)
+            except remotes.RemoteError as e:
+                wrong[id(entry)] = e.why
+            else:
+                if not remotes.is_program(helper, lambda path: self.there(path) is not False):
+                    wrong[id(entry)] = "app_missing"
+        return wrong
 
     def _noted(self) -> list[dict]:
         from cpersona import known_stores
@@ -540,8 +585,23 @@ class _Examination:
             )
 
     def _relay_problem(self, entry, app: str) -> None:
-        from cpersona import proxy_stdio
+        from cpersona import proxy_stdio, remotes
 
+        if entry.remote_id is not None:
+            why = self.not_ready.get(id(entry))
+            relays = f"The entry in {app} relays to a remote server registered in CPersona+, but"
+            if why == "address_refused":
+                self.problem(
+                    "relay_address_refused",
+                    f"{relays} the address registered there is not an https address alone, so it sends nothing.",
+                    "Ask the user to open CPersona+ and to register the server again with its https address.",
+                    [entry],
+                )
+            elif why is not None:
+                known = ai_apps.shown_path(os.path.expanduser(remotes.REMOTES_PATH), self.places) or "a file whose path is not shown"
+                what, step = (text.format(app=app, list=known) for text in _NOT_READY[why])
+                self.problem("relay_not_ready", f"{relays} {what}. It answers each request with an error.", step, [entry])
+            return
         name = "CPERSONA_REMOTE_URL"
         url = entry.env.get(name, "").strip()  # as the relay reads it
         from_elsewhere = not url and (entry.more_settings or name in entry.names and name not in entry.env)
@@ -724,6 +784,7 @@ class _Examination:
             "settings_told": entry.settings_told,
             "embedding": self.embeddings[id(entry)] if local else None,
             "carries_credentials": entry.carries_credentials,
+            "remote_id": entry.remote_id,
         }
 
     def cannot_see(self) -> list[dict]:
@@ -859,7 +920,11 @@ def _entry_lines(entry: dict) -> list[str]:
         lines.append(f"      store: {entry['store']['path'] or _STORE_KINDS[entry['store']['kind']]}")
     else:
         kind = "relay to a remote server" if entry["connection"] == "relay" else "remote server"
+        if entry["remote_id"]:
+            kind += f" registered in CPersona+ as {entry['remote_id']}"
         lines.append(f"{head}: {kind}, carries credentials: {'yes' if entry['carries_credentials'] else 'no'}")
+        if entry["remote_id"]:
+            lines.append("      store: the server's own, not one of this computer")
     if entry["started_by"] == "cpersona_plus":
         lines.append("      made by CPersona+: leave it as it is; change it in that app")
     if entry["settings"]:

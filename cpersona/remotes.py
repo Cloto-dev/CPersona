@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 
 import httpx
 
@@ -91,46 +92,66 @@ _TOLD = {
 
 
 class RemoteError(Exception):
-    """The remote server cannot be used now; the message is what the client is told."""
+    """The remote server cannot be used now; the message is what the client is told.
+
+    ``why`` says in one word what is wrong with the list or with what it names, for
+    ``cpersona doctor``, which tells it in words of its own; empty for the rest."""
+
+    def __init__(self, message: str, why: str = "") -> None:
+        super().__init__(message)
+        self.why = why
 
 
-def _registered(remote_id: str) -> tuple[str, str]:
-    """The helper to run and the MCP address of the server registered as ``remote_id``."""
+def asked_for(args: list[str]) -> str | None:
+    """The id in ``--remote ID``, what ``cpersona proxy`` takes; None for anything else."""
+    return args[1] if len(args) == 2 and args[0] == "--remote" and _ID.fullmatch(args[1]) else None
+
+
+def listed(remote_id: str) -> tuple[object, str]:
+    """The helper as the list names it, and the MCP address of the server registered as
+    ``remote_id``."""
     path = os.path.expanduser(REMOTES_PATH)
-    unreadable = RemoteError(f"The list of remote servers at {path} cannot be read; open CPersona+ and bring it and CPersona up to date.")
+    unreadable = RemoteError(
+        f"The list of remote servers at {path} cannot be read; open CPersona+ and bring it and CPersona up to date.",
+        "list_unreadable",
+    )
     try:
         # Named: a label in it may be in any language, and Windows would not read UTF-8.
         text = fileperms.read_private(path, encoding="utf-8")
     except FileNotFoundError:
-        raise RemoteError(UNKNOWN) from None
+        raise RemoteError(UNKNOWN, "not_registered") from None
     except UnicodeDecodeError:
         raise unreadable from None
     except (OSError, ValueError):
         raise RemoteError(
             f"The list of remote servers at {path} is not this user's private file, so it is not used; "
-            f"if it is your own, `chmod 600 {path}` makes it usable again."
+            f"if it is your own, `chmod 600 {path}` makes it usable again.",
+            "list_not_private",
         ) from None
     try:
-        listed = json.loads(text)
-    except ValueError:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
         raise unreadable from None
-    if not isinstance(listed, dict) or listed.get("version") != LIST_VERSION or not isinstance(listed.get("remotes"), list):
+    if not isinstance(data, dict) or data.get("version") != LIST_VERSION or not isinstance(data.get("remotes"), list):
         raise unreadable
-    row = next((row for row in listed["remotes"] if isinstance(row, dict) and row.get("id") == remote_id), None)
+    row = next((row for row in data["remotes"] if isinstance(row, dict) and row.get("id") == remote_id), None)
     if row is None:
-        raise RemoteError(UNKNOWN)
+        raise RemoteError(UNKNOWN, "not_registered")
     url = f"{row.get('base_url')}/mcp"
     # Read as the request will read it. A user or a password in it would be sent in
     # place of the token.
     if proxy_stdio._refused_remote_url(url) is not None or any(
         (httpx.URL(url).userinfo, httpx.URL(url).query, httpx.URL(url).fragment)
     ):
-        raise RemoteError(NOT_HTTPS)
-    helper = listed.get("helper")
-    # Absolute: another path would be looked up from the folder the AI app starts in.
-    if not isinstance(helper, str) or not os.path.isabs(helper) or not os.path.isfile(helper):
-        raise RemoteError(NO_APP)
-    return helper, url
+        raise RemoteError(NOT_HTTPS, "address_refused")
+    return data.get("helper"), url
+
+
+def is_program(helper: object, is_there: Callable[[str], bool] | None = None) -> bool:
+    """Whether ``helper`` names a file by its whole path: another path would be looked up
+    from the folder the AI app starts in. ``is_there`` answers for a path instead of a
+    look at the disk, for a caller that does not look everywhere."""
+    return isinstance(helper, str) and os.path.isabs(helper) and (is_there or os.path.isfile)(helper)
 
 
 def credential(remote_id: str, refresh: bool) -> tuple[str, str]:
@@ -140,7 +161,9 @@ def credential(remote_id: str, refresh: bool) -> tuple[str, str]:
     The list is read each time, since CPersona+ may have moved, or the server have been
     removed or given another address, while the AI app stayed open.
     """
-    helper, url = _registered(remote_id)
+    helper, url = listed(remote_id)
+    if not is_program(helper):
+        raise RemoteError(NO_APP)
     try:
         ended = subprocess.run(
             [helper, "--credential-for", remote_id, *(["--refresh"] if refresh else [])],
@@ -213,7 +236,8 @@ def _recoverer(remote_id: str):
 
 def main(args: list[str]) -> int:
     """``cpersona proxy``: 0 once the client has closed its end, 2 for other arguments."""
-    if len(args) != 2 or args[0] != "--remote" or not _ID.fullmatch(args[1]):
+    remote_id = asked_for(args)
+    if remote_id is None:
         print(USAGE, file=sys.stderr)
         return 2
     # No address yet: the first message asks for it, so that whatever is wrong is the
@@ -223,7 +247,7 @@ def main(args: list[str]) -> int:
         url="",
         token="",
         headers=service.tool_surface_headers(),
-        recover=_recoverer(args[1]),
+        recover=_recoverer(remote_id),
         expired=EXPIRED,
     )
     asyncio.run(proxy_stdio.main(target))

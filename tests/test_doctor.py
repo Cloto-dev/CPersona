@@ -20,6 +20,7 @@ import itertools
 import json
 import logging
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -211,6 +212,7 @@ def words(line, **more):
         ({"command": "cmd.exe", "args": ["/d", "/c", "uvx cpersona"]}, "local", "uvx", None),
         ({"command": "cmd", "args": ["/c", "C:\\Program Files\\x\\cpersona.exe"]}, "local", "command", None),
         (words(PLUS), "local", "cpersona_plus", None),
+        (words(f"{PLUS} proxy --remote r_7f3a9c2e"), "relay", "cpersona_plus", None),
         ({"command": "C:\\Users\\me\\AppData\\Roaming\\dev.cloto.cpersona-plus\\bin\\cpersona.exe"}, "local", "cpersona_plus", None),
         # Named otherwise than its folder's end: another program's own copy.
         (words("/home/me/not-dev.cloto.cpersona-plus/bin/cpersona"), "local", "command", None),
@@ -1612,6 +1614,220 @@ def test_what_an_entry_says_about_embedding(box, env, code):
         assert box.found(code)["settings"] == ["EMBEDDING_MODE"] and "onnx" not in box.text
 
 
+# --- the relay to a server registered in CPersona+ ---------------------------------
+
+REMOTE = "r_7f3a9c2e"
+
+
+class Registered:
+    """CPersona+'s list of servers in the box's home, and the program it names. The list
+    holds the canary wherever no reader of the doctor's answer should see it."""
+
+    def __init__(self, box):
+        self.box, self.list = box, box.home / ".cpersona" / "remotes.json"
+        self.program = box.write("CPersona+.app/cpersona-plus", f"#!/bin/sh\n: > '{box.home}/was-run'\n")
+        self.program.chmod(0o700)
+        self.urls = {REMOTE: f"https://{CANARY.lower()}.example/memory", "r_00000001": "https://b.example"}
+        self.save()
+
+    def save(self, **over):
+        rows = [{"id": id, "label": CANARY, "base_url": url} for id, url in self.urls.items()]
+        self.write(json.dumps({"version": 1, "helper": str(self.program), "remotes": rows} | over))
+
+    def write(self, text):
+        self.box.write(".cpersona/remotes.json", text)
+        self.list.chmod(0o600)
+
+
+@pytest.fixture
+def registered(box, monkeypatch):
+    connected = []
+    monkeypatch.setattr(socket.socket, "connect", lambda self, address: connected.append(address))
+    registered = Registered(box)
+    yield registered
+    # It read the list, and asked neither the app nor the server.
+    assert not (box.home / "was-run").exists() and connected == []
+    assert CANARY.casefold() not in (box.text + json.dumps(box.told)).casefold() and ".example" not in box.text + json.dumps(box.told)
+
+
+@pytest.mark.parametrize("app", [app.id for app in ai_apps.APPS])
+def test_a_relay_to_a_registered_server_is_told_with_its_id_in_every_app(box, registered, app):
+    box.servers(app, {"cpersona": words(f"{PLUS} proxy --remote {REMOTE}")})
+    assert box.codes() == []
+    told = box.entry(app)
+    assert (told["connection"], told["remote_id"], told["started_by"], told["sure"]) == ("relay", REMOTE, "cpersona_plus", True)
+    assert (told["store"], told["embedding"], told["carries_credentials"]) == (None, None, False)
+    # That what is saved there is in no store of this computer is said with the entry.
+    assert (
+        f"    cpersona: relay to a remote server registered in CPersona+ as {REMOTE}, carries credentials: no\n"
+        "      store: the server's own, not one of this computer\n"
+        "      made by CPersona+: leave it as it is; change it in that app\n"
+    ) in box.text
+
+
+@pytest.mark.parametrize(
+    ("line", "started_by", "version"),
+    [
+        (f"cpersona proxy --remote {REMOTE}", "command", None),
+        (f"/opt/x/bin/cpersona proxy --remote {REMOTE}", "command", None),
+        (f"uvx cpersona@2.7.0 proxy --remote {REMOTE}", "uvx", "2.7.0"),
+        (f"uvx --from cpersona==2.7.0 cpersona proxy --remote {REMOTE}", "uvx", "2.7.0"),
+        (f"uvx --from cpersona python -m cpersona proxy --remote {REMOTE}", "uvx", None),
+        (f"uv --directory /src/cpersona run cpersona proxy --remote {REMOTE}", "uv", None),
+        (f"uv run -m cpersona proxy --remote {REMOTE}", "uv", None),
+        (f"pipx run cpersona proxy --remote {REMOTE}", "pipx", None),
+        (f"python3 -m cpersona proxy --remote {REMOTE}", "python", None),
+        (f"python -mcpersona.__main__ proxy --remote {REMOTE}", "python", None),
+        (f"python /src/cpersona/__main__.py proxy --remote {REMOTE}", "checkout", None),
+        (f"/src/cpersona/__main__.py proxy --remote {REMOTE}", "checkout", None),
+        (f"cmd /c cpersona proxy --remote {REMOTE}", "command", None),
+    ],
+)
+def test_that_relay_is_recognised_however_it_is_started(box, registered, line, started_by, version):
+    box.servers("cursor", {"memory": words(line)})
+    assert box.codes() == []
+    told = box.entry("cursor")
+    assert (told["connection"], told["remote_id"], told["started_by"], told["version"]) == ("relay", REMOTE, started_by, version)
+    # The words may also be one that cmd splits itself.
+    box.servers("cursor", {"memory": {"command": "cmd", "args": ["/c", line]}})
+    assert box.codes() == [] and box.entry("cursor")["remote_id"] == REMOTE
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cpersona proxy",
+        "cpersona proxy --remote",
+        "cpersona proxy --remote r_7F3A9C2E",
+        "cpersona proxy --remote r_7f3a9c2",
+        f"cpersona proxy --remote {REMOTE} more",
+        f"cpersona proxy --local {REMOTE}",
+        f"cpersona --remote {REMOTE}",
+        f"cpersona stdio --remote {REMOTE}",
+        f"uvx cpersona proxy {REMOTE}",
+        "python -m cpersona proxy --remote x",
+        f"python -m cpersona.server proxy --remote {REMOTE}",
+        "python /src/cpersona/__main__.py proxy --remote x",
+    ],
+)
+def test_another_form_of_it_is_not_understood(box, registered, line):
+    box.servers("cursor", {"cpersona": words(line)})
+    assert box.codes() == ["entry_not_understood"]
+    assert (box.entry("cursor")["connection"], box.entry("cursor")["remote_id"]) == ("unknown", None)
+
+
+def test_the_settings_that_relay_does_not_read_are_no_address(box, registered):
+    def relay(url):
+        return words(f"cpersona proxy --remote {REMOTE}", env={"CPERSONA_REMOTE_URL": url})
+
+    box.servers("claude-code", {"cpersona": relay("http://127.0.0.1:1/mcp")})
+    assert box.codes() == []
+    # Nor when the list does not give one: two entries for one server are not two memories.
+    registered.list.unlink()
+    two(box, relay("https://a.example/mcp"), relay("https://b.example/mcp"))
+    assert box.codes() == ["relay_not_ready", "relay_not_ready"]
+
+
+def test_a_registered_server_is_another_memory_than_a_store_here(box, registered):
+    relay = words(f"cpersona proxy --remote {REMOTE}")
+    two(box, box.uvx(), relay)
+    assert box.codes() == ["memories_apart"]
+    found = box.found("memories_apart")
+    assert "1 store on this computer and 1 connection to a remote server are in use" in found["says"]
+    assert found["entries"] == ["claude-code:user:cpersona", "codex:user:cpersona"]
+    # Two apps with one server share its memory, by its id or by its address.
+    two(box, relay, relay)
+    assert box.codes() == []
+    two(box, relay, {"url": f"{registered.urls[REMOTE]}/mcp"})
+    assert box.codes() == []
+    two(box, relay, words("cpersona proxy --remote r_00000001"))
+    assert box.codes() == ["memories_apart"] and "connections to 2 remote addresses" in box.found("memories_apart")["says"]
+    # Where the app was does not change where the servers are.
+    registered.save(helper="/gone/cpersona-plus")
+    assert box.codes() == ["relay_not_ready", "relay_not_ready", "memories_apart"]
+
+
+RELAYS = "The entry in Claude Code relays to a remote server registered in CPersona+, but"
+
+
+@pytest.mark.parametrize("how", ["no list", "another id"])
+def test_sentences_relay_not_ready_when_the_server_is_not_registered(box, registered, told, how):
+    if how == "no list":
+        registered.list.unlink()
+    else:
+        del registered.urls[REMOTE]
+        registered.save()
+    assert told("relay_not_ready", words(f"cpersona proxy --remote {REMOTE}")) == (
+        f"{RELAYS} no server is registered there under its id. It answers each request with an error.",
+        "Ask the user to open CPersona+ and choose again what Claude Code connects to. Do not give the entry a store on this computer in "
+        "its place unasked: that is another memory than the server's.",
+    )
+    found = box.found("relay_not_ready")
+    assert (found["level"], found["entries"], found["store"], found["settings"]) == ("problem", ["claude-code:user:cpersona"], None, [])
+    # The entry is changed in the app that made it.
+    assert told("relay_not_ready", words(f"{PLUS} proxy --remote {REMOTE}"))[1].endswith("it is changed in that app only.")
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"version": 2, "remotes": []}', "[" * 100_000, "\udcff"])
+def test_sentences_relay_not_ready_when_the_list_cannot_be_read(box, registered, told, text):
+    registered.write("")
+    registered.list.write_bytes(text.encode("utf-8", "surrogateescape"))
+    assert told("relay_not_ready", words(f"cpersona proxy --remote {REMOTE}")) == (
+        f"{RELAYS} the list of those servers, ~/.cpersona/remotes.json, cannot be read. It answers each request with an error.",
+        "Ask the user to open CPersona+ and to bring it and CPersona up to date. Do not write to the file.",
+    )
+
+
+@pytest.mark.skipif(not fileperms.mode_bits_are_enforced(), reason="permission bits are not the access control here")
+def test_sentences_relay_not_ready_when_others_can_reach_the_list(box, registered, told):
+    registered.list.chmod(0o644)
+    assert told("relay_not_ready", words(f"cpersona proxy --remote {REMOTE}")) == (
+        f"{RELAYS} the list of those servers, ~/.cpersona/remotes.json, is not the user's private file and so is not used. It answers "
+        "each request with an error.",
+        "Ask the user whether the file is their own. If it is, and only its permissions were widened, propose to narrow them again "
+        "(`chmod 600 ~/.cpersona/remotes.json` on macOS and Linux). Do not do it unasked: the file names a program that is run.",
+    )
+    assert stat.S_IMODE(registered.list.stat().st_mode) == 0o644
+
+
+@pytest.mark.parametrize("helper", ["/gone/cpersona-plus", "cpersona-plus", None])
+def test_sentences_relay_not_ready_when_the_app_is_not_there(box, registered, told, helper):
+    registered.save(helper=helper)
+    assert told("relay_not_ready", words(f"cpersona proxy --remote {REMOTE}")) == (
+        f"{RELAYS} CPersona+, which keeps the sign-in to it, is not where it was last opened. It answers each request with an error.",
+        "Ask the user to open CPersona+ once, or to install it again if it was removed.",
+    )
+
+
+@pytest.mark.parametrize("url", ["http://b.example", "https://me:secret@b.example", "https://b.example?key=1", None])
+def test_sentences_relay_address_refused_for_a_registered_server(box, registered, told, url):
+    registered.urls[REMOTE] = url
+    registered.save()
+    assert told("relay_address_refused", words(f"cpersona proxy --remote {REMOTE}")) == (
+        f"{RELAYS} the address registered there is not an https address alone, so it sends nothing.",
+        "Ask the user to open CPersona+ and to register the server again with its https address.",
+    )
+    assert box.found("relay_address_refused")["settings"] == [] and "secret" not in box.text
+
+
+def test_what_keeps_a_relay_from_its_server_is_told_only_of_an_entry_that_is_on(box, registered):
+    registered.list.unlink()
+    box.servers("codex", {"cpersona": words(f"cpersona proxy --remote {REMOTE}", enabled=False)})
+    assert box.codes() == ["no_entry"] and box.entry("codex")["remote_id"] == REMOTE
+
+
+def test_an_app_in_a_folder_the_system_would_ask_about_is_not_looked_for(box, registered, touched):
+    program = box.write("Downloads/CPersona+.app/cpersona-plus", "")
+    registered.save(helper=str(program))
+    box.servers("cursor", {"cpersona": words(f"cpersona proxy --remote {REMOTE}")})
+    touched.clear()
+    assert box.codes(platform="darwin") == []
+    assert touched and [path for path in touched if path.startswith(str(box.home / "Downloads"))] == []
+    # Whether it is there is not known, so nothing is said of it.
+    program.unlink()
+    assert box.codes(platform="darwin") == [] and box.codes(platform="linux") == ["relay_not_ready"]
+
+
 def test_embedding_not_set_up(box):
     own = {"EMBEDDING_MODE": None, "EMBEDDING_HTTP_URL": None}
     bare = box.uvx(**own)
@@ -2537,7 +2753,7 @@ def test_the_shape_of_the_answer(box):
     assert set(told["apps"][0]) == {"id", "name", "settings", "settings_file", "entries", "other_remote_servers", "also_starts", "plugin"}
     assert set(box.entry("cursor")) == {
         "id", "name", "settings_file", "scope", "folder", "on", "recognised_by", "sure", "connection", "started_by", "version", "store",
-        "settings", "settings_told", "embedding", "carries_credentials",
+        "settings", "settings_told", "embedding", "carries_credentials", "remote_id",
     }  # fmt: skip
     assert set(told["stores"][0]) == {"key", "path", "there", "noted", "last_used", "held", "service", "used_by"}
     assert set(told["embedding"]) == {"model", "state", "dir", "package_beside_this_command"}
