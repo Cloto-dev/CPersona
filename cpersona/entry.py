@@ -13,6 +13,9 @@ arguments and the environment alone.
   embedding service runs, once the user agrees, says whether it is there, or
   deletes it; ``hold`` stops that service and keeps it stopped, and ``start``
   lifts the hold and starts it.
+- ``cpersona doctor`` says how CPersona is connected on this computer: the AI apps'
+  entries, their stores and services, and what is wrong with them. It only reads,
+  and shows no token or address (cpersona/doctor.py).
 - ``cpersona hook session-start|prompt|compact`` runs the agent plugin's hook for
   that event with this package's Python, for a host that has no other Python to
   run the plugin's script with.
@@ -243,20 +246,20 @@ _NAMED_COMMANDS = {"stop": _stop_command, "hold": _hold_command, "start": _start
 def _service_command(args: list[str]) -> int:
     from cpersona import service
 
-    if args[:1] == ["list"] or not args:
-        rows = service.known_services()
-        print(json.dumps(rows, indent=1) if rows else "No local services recorded.")
-        return 0
-    command, names = args[0], args[1:]
-    if command not in _NAMED_COMMANDS or len(names) > 1 or any(not n or n.startswith("-") for n in names):
-        print(SERVICE_USAGE, file=sys.stderr)
-        return 2
+    command, names = args[0] if args else "list", args[1:]
     try:
-        key, store = _named(*names) if names else (None, None)
-    except ValueError as e:
-        print(e, file=sys.stderr)
-        return 2
-    try:
+        if command == "list":
+            rows = service.known_services()
+            print(json.dumps(rows, indent=1) if rows else "No local services recorded.")
+            return 0
+        if command not in _NAMED_COMMANDS or len(names) > 1 or any(not n or n.startswith("-") for n in names):
+            print(SERVICE_USAGE, file=sys.stderr)
+            return 2
+        try:
+            key, store = _named(*names) if names else (None, None)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
         return _NAMED_COMMANDS[command](key, store)
     except OSError as e:
         # As service.ensure reports it to a client: a directory that cannot be
@@ -275,6 +278,12 @@ def _embedding_command(args: list[str]) -> int:
     from cpersona.embedding_model import main as embedding_main
 
     return embedding_main(args)
+
+
+def _doctor_command(args: list[str]) -> int:
+    from cpersona.doctor import main as doctor_main
+
+    return doctor_main(args)
 
 
 def _import_command(args: list[str]) -> int:
@@ -303,6 +312,7 @@ SUBCOMMANDS = {
     "dashboard": _dashboard_command,
     "service": _service_command,
     "embedding": _embedding_command,
+    "doctor": _doctor_command,
     "hook": _hook_command,
     "import": _import_command,
     "tools": _tools_command,
@@ -320,6 +330,7 @@ commands:
   service ...            list, stop, hold or start the local services
   embedding ...          install, check or remove the embedding model; hold or
                          start the service that runs it
+  doctor                 say how CPersona is connected on this computer
   hook EVENT             run the agent plugin's hook for EVENT
   import ROOT            bring in memories another tool keeps as files
   tools                  list the MCP tools; each runs as a command

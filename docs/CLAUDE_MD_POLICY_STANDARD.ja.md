@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/CLAUDE_MD_POLICY_STANDARD.md@blob:1f372bd5e5699e33770bcf240554dbae1989caa9 -->
+<!-- i18n-source: docs/CLAUDE_MD_POLICY_STANDARD.md@blob:4dd2ceeab63d036da7017381900672b639947642 -->
 
 # 常時ロードされるポリシーブロック標準 (v1.1)
 
@@ -16,7 +16,7 @@ Claude Code / Claude Desktop なら `CLAUDE.md`、Codex と Cursor なら
 **Pilot (試行段階)。** この標準は **cpersona** で試行しています
 ([リリースライフサイクル標準](RELEASE_LIFECYCLE_STANDARD.md) と同じ pilot
 モデルです)。以下のすべての規則は、ファミリー全体への採用に先立って
-`cpersona-memory` skill で実地に運用されます。pilot が続く間、canonical な
+`cpersona-setup` skill で実地に運用されます。pilot が続く間、canonical な
 置き場所はこのリポジトリです。
 
 **v1.1 (2026-09-05)** は対象を `CLAUDE.md` から「クライアントが毎セッション読み込む
@@ -135,7 +135,7 @@ Applicable なリポジトリの skill は、ポリシーの永続化を申し�
 
 | リポジトリ | 判定 | 備考 |
 | --- | --- | --- |
-| cpersona | **Applicable** (pilot) | 記憶のトリガーが自発的に発火する必要がある。ブロックは `cpersona-memory` skill が生成する。 |
+| cpersona | **Applicable** (pilot) | 記憶のトリガーが自発的に発火する必要がある。ブロックは `cpersona-setup` skill が生成する。 |
 | CEmbedding | **Applicable** | ブロックは `cembedding` skill が生成する。埋め込みサーバーの生存確認 + 劣化した recall の runbook。 |
 | ClotoCore | N/A | カーネル自身がエージェントミドルウェアであり、エンドユーザーは instructions ファイル経由でそれを駆動しない。 |
 | mgp-spec / mgp-rs | N/A | 仕様 / ライブラリ。永続化すべきエージェント側の挙動が無い。 |

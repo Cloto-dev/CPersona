@@ -25,6 +25,7 @@ from dataclasses import dataclass
 
 from cpersona import embedding_service, generation, tasks, vector
 from cpersona.database import connection, hold_write_lock, transaction
+from cpersona.utils import batches
 
 logger = logging.getLogger(__name__)
 
@@ -384,8 +385,11 @@ async def build_nodes(payload: dict) -> str:
 # --------------------------------------------------------------------------------------
 
 #: Texts per token-report request while scanning for records without nodes. The
-#: report runs no model, so the batch is bounded by request size, not compute.
+#: report runs no model, so the batch is bounded by request size, not compute: a
+#: character takes at most 6 bytes in JSON, and a server on aiohttp's default takes
+#: 1 MiB, past which the scan would get no report for any record.
 _COUNT_BATCH = 64
+_COUNT_CHARS = 160_000
 
 
 async def records_without_current_nodes(db, iso) -> list[tuple[str, int, str]]:
@@ -424,8 +428,7 @@ async def overflowing(records: list[tuple[str, int, str]]) -> list[tuple[str, in
     if not token_report_available():
         return None
     out = []
-    for start in range(0, len(records), _COUNT_BATCH):
-        chunk = records[start : start + _COUNT_BATCH]
+    for chunk in batches(records, lambda record: record[2], _COUNT_BATCH, _COUNT_CHARS):
         infos = await client.count_tokens([text for _, _, text in chunk])
         if not infos:
             return None

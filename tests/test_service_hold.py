@@ -171,6 +171,16 @@ def test_a_held_store_starts_no_service_and_its_client_is_told_why(held_env, no_
     assert no_spawn == []
 
 
+def test_the_list_command_prints_the_services_as_json_and_says_when_there_are_none(monkeypatch, capsys):
+    # As the shell hands it over: equal to the literal in the code, and not the same object.
+    command = "".join(["li", "st"])
+    rows = [{"key": "k1", "running": True}]
+    monkeypatch.setattr(service, "known_services", lambda: rows)
+    assert _command(command, capsys=capsys) == (0, '[\n {\n  "key": "k1",\n  "running": true\n }\n]\n', "")
+    rows.clear()
+    assert _command(command, capsys=capsys) == (0, "No local services recorded.\n", "")
+
+
 @pytest.mark.parametrize("noted", [True, False])
 def test_a_tool_command_on_a_held_store_is_refused_and_says_why(held_env, no_spawn, capsys, noted):
     # With the settings its clients ran it with noted, or none: neither starts it.
@@ -892,6 +902,21 @@ def test_a_service_directory_that_cannot_be_used_is_reported_not_raised(held_env
     assert (code, out) == (1, "")
     assert err.startswith(f"cpersona service {command} could not use the service directory {service.service_dir()}: ")
     assert no_spawn == []
+
+
+@pytest.mark.parametrize("command", ["list", "stop"])
+def test_a_store_another_client_is_starting_for_too_long_is_reported_not_raised(held_env, monkeypatch, capsys, command):
+    # The record of a version that cannot prove itself is asked about under its start
+    # lock, which another client holds here for longer than the wait for it.
+    key = _key(held_env)
+    fileperms.makedirs_private(service.service_dir())
+    service._write_info(key, {"key": key, "port": 1, "pid": os.getpid(), "token": "t"})
+    with service._locked(key):
+        monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.1)
+        code, out, err = _command(command, capsys=capsys)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"cpersona service {command} could not use the service directory {service.service_dir()}: ")
+    assert f"{key}.lock was still locked by another process after 0.2 seconds" in err
 
 
 def test_a_hold_whose_store_is_not_known_is_lifted_by_its_key(held_env, no_spawn, capsys):

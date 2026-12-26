@@ -130,6 +130,14 @@ def test_tool_registry_threads_instructions_into_initialize():
     assert ToolRegistry("t").server.create_initialization_options().instructions is None
 
 
+def test_initialize_names_the_version_of_the_server_and_not_of_the_sdk():
+    from cpersona import __version__, server
+    from cpersona._vendored_mcp_common.mcp_utils import ToolRegistry
+
+    assert ToolRegistry("t", version="1.2.3").server.create_initialization_options().server_version == "1.2.3"
+    assert server.registry.server.create_initialization_options().server_version == __version__
+
+
 def test_instructions_are_frozen_at_construction_while_the_hard_layer_reloads(sidecar):
     """bug-252: reconnecting does not re-read the sidecar; only a restart does.
 

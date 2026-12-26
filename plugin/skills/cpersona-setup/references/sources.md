@@ -1,6 +1,7 @@
 # Where memories live, and how to split them
 
-Load this when Step 2 of the skill needs the location or layout of a source.
+Load this when Step 2 of [moving-memories.md](moving-memories.md) needs the
+location or layout of a source.
 Each entry says where to look, what one record is, and what to map. Tools
 change their layouts; if what you find on disk differs from an entry here,
 trust the disk, tell the user, and plan from what is actually there.
@@ -11,9 +12,9 @@ Look only inside the scope the user chose in Step 1.
 
 | Source | Where | One record is | Notes |
 | --- | --- | --- | --- |
-| Claude Code auto-memory | `~/.claude/projects/<project>/memory/`: a `MEMORY.md` index (one line per memory) and one file per memory | one memory file | Id `memory-index:<slug>`, content starts with `[<slug>] ` (see the skill's Step 4). The `MEMORY.md` line is the memory's summary; it is not a separate record. Frontmatter may carry `name`, `description` and a type. |
+| Claude Code auto-memory | `~/.claude/projects/<project>/memory/`: a `MEMORY.md` index (one line per memory) and one file per memory | one memory file | Id `memory-index:<slug>`, content starts with `[<slug>] ` (see Step 4 of moving-memories.md). The `MEMORY.md` line is the memory's summary; it is not a separate record. Frontmatter may carry `name`, `description` and a type. |
 | `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` | the project root (and subfolders); user-level copies at `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` | one heading section | These are instructions the client loads every session. Indexing them makes them searchable; it does not replace them, so leave the files in place. |
-| Cline memory bank | `memory-bank/` in the project: `projectbrief.md`, `productContext.md`, `activeContext.md`, `systemPatterns.md`, `techContext.md`, `progress.md`, plus any extra files | one heading section | `activeContext.md` and `progress.md` change often; re-run the skill to pick up additions. |
+| Cline memory bank | `memory-bank/` in the project: `projectbrief.md`, `productContext.md`, `activeContext.md`, `systemPatterns.md`, `techContext.md`, `progress.md`, plus any extra files | one heading section | `activeContext.md` and `progress.md` change often; go through the steps again to pick up additions. |
 | MUSE | the project: `memory/YYYY-MM-DD.md` (daily, short-term), `MEMORIES.md` (long-term, distilled), `USER.md` (preferences) | a daily file's heading section; one `MEMORIES.md` section | Take the date of a daily file from its name into `timestamp`. |
 | tigerless agent-memory | a Markdown tree with a `MEMORY.md` index and a rebuildable `.index/` cache | one memory file | Skip `.index/`; it is derived from the files. |
 | obsidian-mind | the vault the user names: durable topics in `brain/` (`Memories.md` indexes them), current work in `work/` | one note | Frontmatter carries `description` and, by note type, `date`, `project`, `tags`; notes link with `[[wikilinks]]`. |

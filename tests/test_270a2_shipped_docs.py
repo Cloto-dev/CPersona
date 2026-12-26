@@ -74,7 +74,8 @@ def _shipped_markdown() -> list[Path]:
     assert {
         "plugin/commands/dashboard.md",
         "plugin/skills/cpersona-memory/SKILL.md",
-        "plugin/skills/cpersona-memory/references/always-loaded-index.md",
+        "plugin/skills/cpersona-setup/SKILL.md",
+        "plugin/skills/cpersona-setup/references/always-loaded-index.md",
         "docs/operations.md",
         "docs/getting-started.md",
         "docs/upgrading-to-2.6.md",
@@ -257,7 +258,7 @@ def test_bug_978_shipped_pages_publish_on_loopback_and_put_tls_in_front():
 
 
 def test_bug_1013_join_check_uses_a_private_temporary_folder():
-    text = _read(SKILLS / "cpersona-memory" / "references" / "always-loaded-index.md")
+    text = _read(SKILLS / "cpersona-setup" / "references" / "always-loaded-index.md")
     recipe = text.split("## Keeping the two in step", 1)[1].split("\n## ", 1)[0]
     shell = "\n".join(_FENCE.findall(recipe))
     assert "comm -23" in shell and "comm -13" in shell, "the join check recipe moved"
