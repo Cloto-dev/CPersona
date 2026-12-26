@@ -368,7 +368,7 @@ def test_a_remote_index_of_the_api_mode_is_sent_the_texts_too(server_at, monkeyp
 def test_the_repair_guide_does_not_take_plain_http_for_a_server_that_is_down():
     """The finding stands beside a server that works, so a guide that waits for no
     finding of this check never ends."""
-    path = Path(__file__).parent.parent / "plugin/skills/cpersona-memory/references/embedding-backend-repair.md"
+    path = Path(__file__).parent.parent / "plugin/skills/cpersona-setup/references/embedding-backend-repair.md"
     guide = " ".join(path.read_text(encoding="utf-8").split())
     assert "No finding means it answered" not in guide and "no `embedding_backend` finding" not in guide
     step = guide.partition("4. **`check_health(agent_id, fix=true)`**")[2].partition("## 6.")[0]
