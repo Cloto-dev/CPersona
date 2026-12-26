@@ -11,6 +11,7 @@ import json
 import math
 import re
 import sqlite3
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
 
 from cpersona.config import (
@@ -49,6 +50,20 @@ def fits_sqlite_integer(value: int) -> bool:
 def _clamp_limit(limit: int, cap: int) -> int:
     """Clamp a user-supplied limit to [0, cap], preventing negative bypass."""
     return min(max(0, limit), cap)
+
+
+def batches(rows: Sequence, text_of: Callable, most: int, characters: int) -> Iterator:
+    """``rows`` in order, in runs of at most ``most`` whose texts add up to at most
+    ``characters``. A row whose text alone is longer is a run of its own."""
+    start = held = 0
+    for i, row in enumerate(rows):
+        size = len(text_of(row) or "")
+        if i > start and (i - start >= most or held + size > characters):
+            yield rows[start:i]
+            start, held = i, 0
+        held += size
+    if start < len(rows):
+        yield rows[start:]
 
 
 _MENTION_PATTERN = re.compile(r"<@!?\d+>")

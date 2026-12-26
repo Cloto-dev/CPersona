@@ -245,20 +245,20 @@ _NAMED_COMMANDS = {"stop": _stop_command, "hold": _hold_command, "start": _start
 def _service_command(args: list[str]) -> int:
     from cpersona import service
 
-    if args[:1] == ["list"] or not args:
-        rows = service.known_services()
-        print(json.dumps(rows, indent=1) if rows else "No local services recorded.")
-        return 0
-    command, names = args[0], args[1:]
-    if command not in _NAMED_COMMANDS or len(names) > 1 or any(not n or n.startswith("-") for n in names):
-        print(SERVICE_USAGE, file=sys.stderr)
-        return 2
+    command, names = args[0] if args else "list", args[1:]
     try:
-        key, store = _named(*names) if names else (None, None)
-    except ValueError as e:
-        print(e, file=sys.stderr)
-        return 2
-    try:
+        if command == "list":
+            rows = service.known_services()
+            print(json.dumps(rows, indent=1) if rows else "No local services recorded.")
+            return 0
+        if command not in _NAMED_COMMANDS or len(names) > 1 or any(not n or n.startswith("-") for n in names):
+            print(SERVICE_USAGE, file=sys.stderr)
+            return 2
+        try:
+            key, store = _named(*names) if names else (None, None)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
         return _NAMED_COMMANDS[command](key, store)
     except OSError as e:
         # As service.ensure reports it to a client: a directory that cannot be
