@@ -318,8 +318,8 @@ async def test_a_report_only_run_contacts_the_backend_and_the_docs_say_so(db, mo
         ("docs/operations.ja.md", (ROOT / "docs/operations.ja.md").read_text(encoding="utf-8"), "はネットワーク呼び出しを行わないので"),
         ("plugin/skills/cpersona-memory/SKILL.md", (ROOT / "plugin/skills/cpersona-memory/SKILL.md").read_text(encoding="utf-8"), "makes no network call"),
         (
-            "plugin/skills/cpersona-memory/references/embedding-backend-repair.md",
-            (ROOT / "plugin/skills/cpersona-memory/references/embedding-backend-repair.md").read_text(encoding="utf-8"),
+            "plugin/skills/cpersona-setup/references/embedding-backend-repair.md",
+            (ROOT / "plugin/skills/cpersona-setup/references/embedding-backend-repair.md").read_text(encoding="utf-8"),
             "makes no network call",
         ),
     ]

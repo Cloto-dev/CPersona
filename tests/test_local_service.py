@@ -8,6 +8,7 @@ one_service``); the rest drive the pieces directly.
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import hmac
 import http.server
@@ -1968,6 +1969,40 @@ def test_a_relay_holds_the_2_7_0a1_start_lock_while_it_looks_and_starts(isolated
     assert free == [False] and len(no_spawn) == 1
 
 
+@pytest.mark.parametrize("patient", [True, False])
+@pytest.mark.parametrize("held", ["this version's", "2.7.0a1's"])
+def test_a_client_that_waits_in_vain_behind_others_is_told_so(isolated, no_spawn, monkeypatch, held, patient):
+    # Nothing is wrong with the directory: others held the lock for the whole wait. The
+    # wait is a short one for a relay that asks again with every request, whose
+    # messages would otherwise each take two minutes, one behind the other.
+    monkeypatch.setattr(service, "PROBE_TIMEOUT_SECS", 0.1)
+    store = service.store_path(isolated)
+    key = service.service_key(store)
+    lock = key if held == "this version's" else _a1_key(store)
+    with service._locked(lock):
+        monkeypatch.setattr(service, "START_TIMEOUT_SECS", 0.2)
+        with pytest.raises(service.ServiceError) as caught:
+            service.ensure(isolated, patient=patient)
+    told = str(caught.value)
+    waited = "0.4" if patient else "0.1"
+    assert f"{lock}.lock was still locked by another process after {waited} seconds" in told
+    assert "other clients of this store were finding or starting it" in told and "directory" not in told
+    # Why they hold it is not known here, so the service that keeps them waiting is named too.
+    assert service._how_to_end(key) in told
+    assert no_spawn == []
+
+
+def test_a_directory_whose_file_system_times_out_is_not_taken_for_a_held_lock(isolated, no_spawn, monkeypatch):
+    # The system's own time-out is a TimeoutError too: no client holds the lock then.
+    def start_lock(path, timeout):
+        raise OSError(errno.ETIMEDOUT, "Operation timed out", path)
+
+    monkeypatch.setattr(service.resident, "start_lock", start_lock)
+    with pytest.raises(service.ServiceError, match="could not use its directory .*Operation timed out"):
+        service.ensure(isolated)
+    assert no_spawn == []
+
+
 def test_a_2_7_0a1_service_that_does_not_stop_gets_no_second_beside_it(isolated, stand_in, monkeypatch):
     use, children = stand_in
     use(_VERSIONED_STAND_IN)
@@ -2579,6 +2614,22 @@ def test_the_service_list_asks_no_unproven_port_whose_store_no_service_holds(iso
     finally:
         stranger.close()
     assert stranger.requests == []
+
+
+@pytest.mark.parametrize("proves", [True, False])
+@pytest.mark.parametrize(("state", "running"), [(service.ANSWERED, True), (service.BUSY, False), (service.ABSENT, False)])
+def test_the_service_list_calls_running_only_a_service_that_answered_within_a_second(isolated, monkeypatch, proves, state, running):
+    waited = []
+
+    def probe(port, token, timeout=None, proven=True):
+        waited.append((timeout, proven))
+        return state, None
+
+    monkeypatch.setattr(service, "_probe", probe)
+    monkeypatch.setattr(service, "_liveness_held", lambda key: True)
+    _record(isolated, 9, proves=proves)
+    assert [row["running"] for row in service.known_services()] == [running]
+    assert waited == [(1.0, proves)]
 
 
 def test_the_service_list_leaves_out_what_tells_a_service_apart(isolated):

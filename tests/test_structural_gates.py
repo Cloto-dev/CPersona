@@ -1109,6 +1109,10 @@ def test_shipped_skill_lists_every_registered_tool():
 # would leave SKILL.md pointing at nothing with every gate still green — the same defect
 # class as the bootstrap script the skill used to tell readers to run.
 #
+# Every page of a skill is read, not SKILL.md alone: a reference links to other
+# references and to their sections, and an agent follows those links as well. A page no
+# link reaches is one no agent opens.
+#
 # Checked on the source tree; that the tree is what ships is a packaging claim, held by
 # the force-include of plugin/skills/ into the wheel.
 # --------------------------------------------------------------------------------------
@@ -1118,27 +1122,68 @@ def _shipped_skill_dirs():
     skills = sorted(p.parent for p in (PKG.parent / "plugin" / "skills").glob("*/SKILL.md"))
     # Both shipped skills must be in the scan; a glob that silently matched fewer
     # would turn every check below into a pass over nothing.
-    assert {p.name for p in skills} >= {"cpersona-memory", "cpersona-onboarding"}, skills
+    assert {p.name for p in skills} >= {"cpersona-memory", "cpersona-setup"}, skills
     return skills
 
 
-def test_shipped_skill_relative_links_resolve():
+def _skill_links(page):
+    """The relative links of a skill's page, as (file, section), the file resolved from
+    the page itself and the section None when the link names none."""
     import re
 
-    targets = []
+    text = re.sub(r"^```.*?^```", "", page.read_text(encoding="utf-8"), flags=re.S | re.M)
+    links = []
+    for name, section in re.findall(r"\]\(([^)#:]*)(?:#([^)]+))?\)", text):
+        if not name.startswith(("http", "/")):
+            links.append(((page.parent / name).resolve() if name else page.resolve(), section or None))
+    return links
+
+
+def _heading_slugs(page):
+    """The anchors GitHub and an agent's own search give a page's headings."""
+    import re
+
+    text = re.sub(r"^```.*?^```", "", page.read_text(encoding="utf-8"), flags=re.S | re.M)
+    titles = re.findall(r"^#+ (.+)$", text, re.M)
+    return {re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-") for title in titles}
+
+
+def test_shipped_skill_relative_links_resolve():
+    broken, found = [], 0
     for skill_dir in _shipped_skill_dirs():
-        skill = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
-        targets += [
-            (skill_dir, m.group(1))
-            for m in re.finditer(r"\]\(([^)#:]+\.md)\)", skill)
-            if not m.group(1).startswith(("http", "/"))
-        ]
-    assert targets, "gate collapsed — no relative links found in the shipped skills"
-    broken = sorted(f"{d.name}/{t}" for d, t in targets if not (d / t).is_file())
+        for page in sorted(skill_dir.rglob("*.md")):
+            for target, section in _skill_links(page):
+                found += 1
+                where = f"{page.relative_to(skill_dir.parent)} -> {target.name}"
+                # A skill is copied by its folder, so a link that leaves it is broken there.
+                if not target.is_file() or skill_dir.resolve() not in target.parents:
+                    broken.append(where)
+                elif section and section not in _heading_slugs(target):
+                    broken.append(f"{where}#{section}")
+    assert found, "gate collapsed — no relative links found in the shipped skills"
     assert not broken, (
-        "a shipped agent skill links to files that do not exist beside it, so a reader "
-        f"following them lands nowhere: {broken}"
+        "a shipped agent skill links to files or sections that do not exist beside it, so a "
+        f"reader following them lands nowhere: {broken}"
     )
+
+
+def test_every_page_of_a_shipped_skill_is_linked_from_its_entry():
+    pages = 0
+    for skill_dir in _shipped_skill_dirs():
+        linked = {target for target, _ in _skill_links(skill_dir / "SKILL.md")}
+        for page in sorted((skill_dir / "references").glob("*")):
+            pages += 1
+            assert page.resolve() in linked, f"{page.relative_to(skill_dir.parent)}: SKILL.md never names it"
+    assert pages >= 8, "gate collapsed — the shipped skills' references were not found"
+
+
+def test_the_docs_facts_check_reads_every_page_of_the_shipped_skills():
+    """The skills name commands, settings and tools; a page the check does not read keeps
+    a stale one with every gate green."""
+    cdf = _docs_facts()
+    pages = {p.resolve() for d in _shipped_skill_dirs() for p in d.rglob("*.md")}
+    assert len(pages) >= 10, pages
+    assert not pages - {p.resolve() for p in cdf.DOC_FILES}
 
 
 # Gate 10c: every shipped skill's frontmatter stays inside the limits the skill format
@@ -2870,7 +2915,8 @@ POLICY_BLOCK_MAX_LINES = 40
 def _policy_block():
     import re
 
-    skill = (PKG.parent / "plugin" / "skills" / "cpersona-memory" / "SKILL.md").read_text(encoding="utf-8")
+    page = PKG.parent / "plugin" / "skills" / "cpersona-setup" / "references" / "policy-block.md"
+    skill = page.read_text(encoding="utf-8")
     begin = re.search(r"<!-- BEGIN cpersona-policy (v\d+)[^>]*-->", skill)
     assert begin, "the shipped skill no longer contains a cpersona-policy BEGIN marker"
     end = skill.index("<!-- END cpersona-policy -->", begin.end())

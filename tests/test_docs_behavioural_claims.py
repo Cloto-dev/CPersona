@@ -285,7 +285,8 @@ async def test_empty_agent_id_is_a_writable_bucket_not_an_impossible_value(clean
 
 
 # --------------------------------------------------------------------------------------
-# plugin/skills/cpersona-memory/SKILL.md, "Mandatory triggers" and the shipped policy block:
+# plugin/skills/cpersona-memory/SKILL.md, "Mandatory triggers", and the shipped policy block
+# (plugin/skills/cpersona-setup/references/policy-block.md):
 #
 #   "Use `deep=true` when the first pass comes back thin: it halves the quality gate,
 #    so weaker matches are admitted. It does not widen the scan window."

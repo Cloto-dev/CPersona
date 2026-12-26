@@ -12,7 +12,8 @@ import aiosqlite
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SKILL = ROOT / "plugin" / "skills" / "cpersona-memory" / "SKILL.md"
+SKILLS = ROOT / "plugin" / "skills"
+SKILL = SKILLS / "cpersona-setup" / "references" / "install.md"
 
 
 # --- bug-837: SQLite 3.34 (FTS5 trigram tokenizer) is required -----------------
@@ -94,7 +95,8 @@ _TILDE_DB_PATH = re.compile(r"CPERSONA_DB_PATH[`\"']?\s*(?:\(e\.g\.\s*`?|[=:]\s*
 
 
 def _shipped_pages():
-    pages = [ROOT / "README.md", SKILL, *sorted((SKILL.parent / "references").glob("*.md"))]
+    pages = [ROOT / "README.md", *sorted(SKILLS.rglob("*.md"))]
+    assert SKILL in pages
     pages += sorted((ROOT / "docs").glob("*.md"))
     return pages
 

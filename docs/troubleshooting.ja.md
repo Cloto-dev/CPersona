@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/troubleshooting.md@blob:dbc26cd8f4c408a11749f22f00549bbdbdde58a5 -->
+<!-- i18n-source: docs/troubleshooting.md@blob:3cb59324f6dd343029cccce17f4ab0827a939d4e -->
 
 # トラブルシューティング { #troubleshooting }
 
@@ -7,7 +7,7 @@
 > **翻訳について**: 原文は英語版です。記述が食い違う場合は英語版が優先です
 > (右上の言語切替から参照できます)。
 
-各項目は確認される現象から始まり、原因と対処方法を示したうえで、詳細を記載したページへリンクしています。
+各項目は確認される現象から始まり、原因と対処方法を示したうえで、詳細を記載したページへリンクしています。どこから確認すればよいかわからない場合は、[`cpersona doctor`](cli.md#looking-at-the-connections) を実行してください。このコンピュータ上のどの AI アプリが CPersona に接続されているかと、それらのエントリにどのような問題があるかを示し、トークンやアドレスは表示しません。
 
 ## 初回起動が `no such tokenizer: trigram` で停止する { #the-first-start-stops-with-no-such-tokenizer-trigram }
 
