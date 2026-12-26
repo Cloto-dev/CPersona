@@ -400,7 +400,10 @@ def test_hold_asks_a_service_once_and_waits_no_longer_than_it_says(held_env, mon
     assert service.is_held(key)
 
 
-def test_a_request_to_stop_that_got_no_answer_is_sent_again(held_env, monkeypatch):
+@pytest.mark.parametrize(
+    "late, at", [(0.0, [1000.0, 1001.0, 1002.0]), (0.01, [1000.0, 1001.02, 1002.04])], ids=["on time", "overslept"]
+)
+def test_a_request_to_stop_that_got_no_answer_is_sent_again(held_env, monkeypatch, late, at):
     # A process that is swapped out or just waking may never have had the first one.
     _, alive = _record_a_running_service(held_env)
     clock, locks, asked = _Clock(monkeypatch), [alive], []
@@ -412,6 +415,7 @@ def test_a_request_to_stop_that_got_no_answer_is_sent_again(held_env, monkeypatc
         return httpx.Response(200)
 
     def end_a_while_after_the_answer():
+        clock.now = round(clock.now + late, 6)  # a sleep lasts a little longer than it was asked to
         if asked and clock.now >= asked[-1][1] + 5 and len(asked) == 3 and locks:
             os.close(locks.pop())
 
@@ -424,7 +428,7 @@ def test_a_request_to_stop_that_got_no_answer_is_sent_again(held_env, monkeypatc
             os.close(fd)
     # Not at every look, and not once it has answered.
     assert [route for route, _ in asked] == ["stop"] * 3
-    assert [at for _, at in asked] == pytest.approx([1000.0, 1001.0, 1002.0], abs=0.11)
+    assert [when for _, when in asked] == at
 
 
 def test_a_service_that_takes_the_place_of_one_that_answered_is_asked_too(monkeypatch):

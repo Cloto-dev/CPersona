@@ -613,6 +613,8 @@ def test_a_mistyped_command_is_named_whether_or_not_the_tools_could_be_read(stan
     reached = tool_cli.connected
     assert tool_cli.call_tool(["dashbord"]) == 2
     assert "Did you mean dashboard, open_dashboard?" in capsys.readouterr().err
+    assert tool_cli.call_tool(["tool"]) == 2
+    assert "Did you mean tools?" in capsys.readouterr().err
 
     @contextlib.contextmanager
     def no_store(remote, environ=None):
@@ -1054,7 +1056,7 @@ def test_stdio_serves_a_client_as_no_word_does(monkeypatch):
 
 
 def test_stdio_takes_no_arguments(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["cpersona", "stdio", "--db"])
+    monkeypatch.setattr(sys, "argv", ["cpersona", "stdio", "--db", "x.db"])
     monkeypatch.setattr(service, "run_relay", lambda: pytest.fail("relayed"))
     with pytest.raises(SystemExit) as ended:
         entry.run()

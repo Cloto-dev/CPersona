@@ -8,6 +8,7 @@ that no text of any record reaches the file.
 """
 
 import asyncio
+import functools
 import hashlib
 import json
 import os
@@ -20,12 +21,13 @@ import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode
 
 import pytest
 import pytest_asyncio
 
 from cpersona import acl, checks, checkup, coarse_index, config, database, folders, recall_log, server, session, vector
-from cpersona.dashboard import web
+from cpersona.dashboard import store, web
 from cpersona.dashboard.scope import Scope
 from cpersona.database import get_db
 
@@ -63,8 +65,13 @@ async def db(monkeypatch, tmp_path):
     _forget_file()
 
 
+def _sent(arguments: dict) -> dict:
+    """``arguments`` as a client's request brings them."""
+    return json.loads(json.dumps(arguments))
+
+
 async def _call(tool: str, **arguments) -> dict:
-    return await server.registry._handlers[tool](arguments)
+    return await server.registry._handlers[tool](_sent(arguments))
 
 
 async def _store(content: str, agent: str = A, **more) -> int:
@@ -190,6 +197,17 @@ async def test_an_edit_leaves_the_lengths_on_both_sides_of_it(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_text_that_was_cut_is_said_to_have_been(db):
+    (row,) = await _left("store", agent_id=A, content="y" * (config.MAX_CONTENT_LENGTH + 5))
+    assert row["detail"] == {"result": "stored", "truncated": True}
+    (row,) = await _left("update_profile", agent_id=A, profile="y" * (config.MAX_PROFILE_LENGTH + 5))
+    assert row["detail"] == {"chars_after": config.MAX_PROFILE_LENGTH, "truncated": True}
+    long = "z" * (config.MAX_CONTENT_LENGTH + 1)
+    (row,) = await _left("archive_episode", agent_id=A, history=[], summary="an evening", keywords=long)
+    assert row["detail"] == {"truncated": True}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("agent", [A, ""], ids=["named", "unnamed"])
 async def test_a_call_by_id_is_under_the_records_owner(db, agent):
     memory = await _store("whose is it", project_id="house", channel="chat")
@@ -201,6 +219,7 @@ async def test_a_call_by_id_is_under_the_records_owner(db, agent):
         ("lock_memory", mem, {"was_locked": False}),
         ("lock_memory", mem, {"was_locked": True}),
         ("unlock_memory", mem, {"was_locked": True}),
+        ("unlock_memory", mem, {"was_locked": False}),
         ("delete_memory", mem, {}),
         ("delete_episode", ep, {}),
     ):
@@ -245,6 +264,27 @@ async def test_a_declaration_leaves_what_it_added_and_a_retraction_what_it_remov
     (row,) = await _left("declare_associations", agent_id=A, retract={"mentions": [{"entity": entity, "ref": f"mem:{one}"}]})
     assert _said(row)[2:] == ([f"mem:{one}"], 1, {"associations": {"retracted": 1}})
     assert await _left("declare_associations", agent_id=A, retract={"relations": [relation]}) == []
+
+
+@pytest.mark.asyncio
+async def test_a_removed_relation_between_records_names_both_and_its_evidence(db):
+    memory, seen_in = await _store("a record"), await _store("where it is said")
+    evening = (await _call("archive_episode", agent_id=A, history=[], summary="an evening"))["episode_id"]
+    declared = {"relations": [{"subject": f"mem:{memory}", "predicate": "came before", "object": f"ep:{evening}"}]}
+    (row,) = await _left("declare_associations", agent_id=A, anchor_ref=f"mem:{seen_in}", associations=declared)
+    named = [f"mem:{seen_in}", f"mem:{memory}", f"ep:{evening}"]
+    assert _said(row)[2:] == (named, 1, {"associations": {"relations": 1}})
+    relation = (await db.execute_fetchall("SELECT id FROM relations"))[0][0]
+    (row,) = await _left("declare_associations", agent_id=A, retract={"relations": [relation]})
+    assert _said(row)[2:] == (named[1:] + named[:1], 1, {"associations": {"retracted": 1}})
+    # A relation and a mention taken back in one call.
+    declared = {"entities": [{"name": "Ada"}], "relations": [{"subject": "Ada", "predicate": "knows", "object": "Bo"}]}
+    said = await _call("declare_associations", agent_id=A, anchor_ref=f"mem:{seen_in}", associations=declared)
+    mention = {"entity": said["entities"][0]["id"], "ref": f"mem:{seen_in}"}
+    (row,) = await _left(
+        "declare_associations", agent_id=A, retract={"relations": said["relations"], "mentions": [mention]}
+    )
+    assert _said(row)[2:] == ([f"mem:{seen_in}"], 2, {"associations": {"retracted": 2}})
 
 
 async def _seed_two_agents() -> None:
@@ -304,6 +344,37 @@ async def test_a_copy_into_another_agent_is_under_the_target_and_names_the_sourc
     )
     assert row["other_agent_id"] == A
     assert await _left("merge_memories", **pair) == []  # nothing was copied
+
+
+@pytest.mark.asyncio
+async def test_what_a_copy_or_an_import_passed_over_is_counted_whatever_kind_it_was(db, tmp_path):
+    for agent in (A, B):
+        for i in range(3):
+            await _store(f"both have {i}", agent)
+        for i in range(2):
+            await _call("archive_episode", agent_id=agent, history=[], summary=f"evening {i}")
+        await _call("update_profile", agent_id=agent, profile="likes tea")
+    file = str(tmp_path / "again.jsonl")
+    await _call("export_memories", agent_id=A, output_path=file)
+    (row,) = await _left("import_memories", input_path=file)
+    assert row["n"] == 1 and row["detail"] == {"counts": {"profiles": 1, "skipped": 5}}  # a profile is written again
+    await _store("only the source has this")
+    (row,) = await _left("merge_memories", source_agent_id=A, target_agent_id=B)
+    assert row["n"] == 1 and row["detail"] == {"mode": "copy", "counts": {"memories": 1, "skipped": 6}}
+
+
+@pytest.mark.asyncio
+async def test_the_folders_an_agent_got_are_in_its_history(db, tmp_path):
+    made = await folders.organize(A, [{"op": "create", "path": [name]} for name in ("x", "y", "z")])
+    assert len(made["applied"]) == 3
+    await folders.organize(B, [{"op": "create", "path": ["y"]}])
+    file = str(tmp_path / "folders.jsonl")
+    (row,) = await _left("export_memories", agent_id=A, output_path=file)
+    assert row["detail"] == {"counts": {"folders": 3}}
+    (row,) = await _left("merge_memories", source_agent_id=A, target_agent_id=B)
+    assert _said(row)[1:] == (B, [], 2, {"mode": "copy", "counts": {"folders": 2}})  # the third was there
+    (row,) = await _left("import_memories", input_path=file, target_agent_id="history-c")
+    assert _said(row)[1:] == ("history-c", [], 3, {"counts": {"folders": 3}})
 
 
 @pytest.mark.asyncio
@@ -433,9 +504,11 @@ async def _insert(agent: str, content: str, **columns) -> int:
 
 
 async def _needs_repair() -> dict[str, list[int]]:
-    """For A a record to rewrite, one to delete and one with a bad time; for B one to rewrite."""
+    """For A a record to rewrite, one to delete and three with a bad time; for B one to rewrite."""
+    for i in range(3):
+        await _insert(A, f"timed {i}", timestamp="nonsense")
     return {
-        A: [await _insert(A, "[Memory from bob] hello"), await _insert(A, "  "), await _insert(A, "timed", timestamp="nonsense")],
+        A: [await _insert(A, "[Memory from bob] hello"), await _insert(A, "  ")],
         B: [await _insert(B, "[Memory from bob] hello")],
     }
 
@@ -450,7 +523,7 @@ async def test_a_repair_of_every_agent_leaves_a_row_for_each_and_one_for_what_na
     rows = {row["agent_id"]: row for row in await _left("check_health", checks=CHECKS, fix=True)}
     assert _said(rows[A])[2:] == ([f"mem:{ids[A][0]}", f"mem:{ids[A][1]}"], 2, {"checks": {"memory_annotation": 1, "empty_content": 1}})
     assert _said(rows[B])[2:] == ([f"mem:{ids[B][0]}"], 1, {"checks": {"memory_annotation": 1}})
-    assert _said(rows["*"]) == ("check_health", "*", [], 1, {"checks": {"invalid_timestamp": 1}})
+    assert _said(rows["*"]) == ("check_health", "*", [], 3, {"checks": {"invalid_timestamp": 3}})
     assert len(rows) == 3
     assert await _left("check_health", checks=CHECKS, fix=True) == []  # nothing was left to repair
 
@@ -460,9 +533,24 @@ async def test_a_repair_of_one_agent_leaves_one_row(db):
     ids = await _needs_repair()
     (row,) = await _left("check_health", agent_id=A, checks=CHECKS, fix=True)
     assert _said(row)[1:] == (
-        A, [f"mem:{ids[A][0]}", f"mem:{ids[A][1]}"], 3,
-        {"checks": {"memory_annotation": 1, "empty_content": 1, "invalid_timestamp": 1}},
+        A, [f"mem:{ids[A][0]}", f"mem:{ids[A][1]}"], 5,
+        {"checks": {"memory_annotation": 1, "empty_content": 1, "invalid_timestamp": 3}},
     )
+
+
+@pytest.mark.asyncio
+async def test_what_a_repair_only_counted_is_told_after_one_of_many_records(db):
+    await _needs_repair()
+    await db.executemany(
+        "INSERT INTO memories (agent_id, content, source, timestamp) VALUES (?, ?, '{}', '2026-08-01T00:00:00+00:00')",
+        [(A, f"[Memory from bob] number {i}") for i in range(299)],
+    )
+    await db.commit()
+    (row,) = await _left("check_health", agent_id=A, checks=CHECKS, fix=True)
+    assert row["n"] == 304 and len(row["refs"]) == 100
+    assert row["detail"] == {
+        "checks": {"memory_annotation": 300, "empty_content": 1, "invalid_timestamp": 3}, "refs_dropped": 201
+    }
 
 
 @pytest.mark.asyncio
@@ -544,6 +632,18 @@ async def test_a_deep_repair_leaves_a_row(db):
 
 
 @pytest.mark.asyncio
+async def test_a_deep_repair_that_failed_is_not_counted(db, monkeypatch):
+    async def raises(*_args, **_kw):
+        raise RuntimeError("the check broke")
+
+    monkeypatch.setitem(checks.DEEP_CHECKS, "anonymous_source", raises)
+    short = await _insert(A, "ok")
+    assert await _left("deep_check", agent_id=A, checks=["anonymous_source"], fix=True) == []
+    (row,) = await _left("deep_check", agent_id=A, checks=["anonymous_source", "short_content"], fix=True)
+    assert _said(row)[2:] == ([f"mem:{short}"], 1, {"checks": {"short_content": 1}})
+
+
+@pytest.mark.asyncio
 async def test_the_checkup_command_is_named_as_the_way_in(db, monkeypatch):
     monkeypatch.setattr(database, "SKIP_BOOT_MIGRATIONS", False)  # put back after the command sets it
     await _needs_repair()
@@ -620,6 +720,17 @@ async def test_a_request_that_reached_two_projects_names_neither(db):
 
 
 @pytest.mark.asyncio
+async def test_a_request_that_broke_off_leaves_one_row_of_what_it_did(db):
+    with pytest.raises(RuntimeError, match="broke off"):
+        async with recall_log.batch():
+            for tool in ("update_memory", "delete_memory"):
+                async with recall_log.recording(tool, actor=AGENT_ACTOR):
+                    recall_log.changed(A, ["mem:1"])
+            raise RuntimeError("it broke off")  # before its operations could be counted
+    assert [_said(row) for row in _rows()] == [("batch", A, ["mem:1"], 2, {"ops": {"update": 1, "delete": 1}})]
+
+
+@pytest.mark.asyncio
 async def test_a_dry_run_and_a_request_that_changed_nothing_leave_no_row(db):
     memory = await _store("there already")
     ops = [
@@ -688,6 +799,7 @@ async def test_a_paused_session_leaves_no_row_and_the_others_do(db, tmp_path):
     # A keyless pause is the one an export meets.
     session.pause_for(*session.resolve_session_key(None), 600)
     assert await _left("export_memories", agent_id=A, output_path=str(tmp_path / "out.jsonl")) == []
+    assert len(await _left("store", agent_id=A, content="by a session of its own", session_key="loud")) == 1
     session.reset_pauses_for_tests()
     left = await _every_write(memory, episode, tmp_path)
     assert {tool for tool, n in left.items() if n != 1} == set()
@@ -719,6 +831,18 @@ async def test_a_call_that_changed_nothing_leaves_no_row(db):
     ):
         await _call(tool, **arguments)
         assert len(_rows()) == before, tool
+    _forget_file()
+    await _call("delete_memory", agent_id=A, memory_id=999)
+    assert not os.path.exists(recall_log.log_path())  # nor is a file made for it
+
+
+@pytest.mark.asyncio
+async def test_a_store_held_in_memory_has_no_history_and_loses_none(db, monkeypatch, caplog):
+    with monkeypatch.context() as patched:
+        patched.setattr(config, "DB_PATH", ":memory:")
+        async with recall_log.recording("update_memory", actor=AGENT_ACTOR):
+            recall_log.changed(A, ["mem:1"])
+    assert recall_log.dropped() == 0 and caplog.records == []
 
 
 @pytest.mark.asyncio
@@ -868,30 +992,58 @@ def test_what_is_done_to_folders_is_counted_without_their_names(everything):
 @pytest.mark.asyncio
 async def test_a_folder_operation_that_changes_nothing_is_not_counted(db):
     memory = await _store("to file")
+    # Ids of a store in use, which are not the small numbers Python holds once each.
+    await db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('folders', 1000)")
+    await db.commit()
 
     async def organised(*operations) -> list[dict]:
         before = len(_rows())
         async with recall_log.recording("organize_folders", actor=AGENT_ACTOR):
-            report = await folders.organize(A, list(operations))
+            report = await folders.organize(A, [_sent(operation) for operation in operations])
         assert len(report["applied"]) == len(operations), report
         assert not any("changed" in entry for entry in report["applied"])  # the history's word, not the answer's
         return [_said(row)[2:] for row in _rows()[before:]]
 
-    file = {"op": "file", "ref": f"mem:{memory}", "path": ["x"]}
-    assert await organised({"op": "create", "path": ["x"]}, {"op": "create", "path": ["y"]}, file) == [
+    file = {"op": "file", "ref": f"mem:{memory}", "path": ["letters"]}
+    assert await organised({"op": "create", "path": ["letters"]}, {"op": "create", "path": ["yarn"]}, file) == [
         ([f"mem:{memory}"], 3, {"ops": {"add": 2}, "filed": 1})
     ]
     same = (
-        {"op": "create", "path": ["x"]}, file, {"op": "rename", "path": ["x"], "name": "x"},
-        {"op": "move", "path": ["x"], "parent": []},
+        {"op": "create", "path": ["letters"]}, file, {"op": "rename", "path": ["letters"], "name": "letters"},
+        {"op": "move", "path": ["letters"], "parent": []},
     )
     for operation in same:
         assert await organised(operation) == [], operation
     assert await organised(*same) == []
     # Each of the same three when it does change something.
-    assert await organised(*same, {**file, "path": ["y"]}) == [([f"mem:{memory}"], 1, {"ops": {}, "filed": 1})]
-    assert await organised({"op": "rename", "path": ["x"], "name": "X"}) == [([], 1, {"ops": {"update": 1}})]
-    assert await organised({"op": "move", "path": ["X"], "parent": ["y"]}) == [([], 1, {"ops": {"update": 1}})]
+    assert await organised(*same, {**file, "path": ["yarn"]}) == [([f"mem:{memory}"], 1, {"ops": {}, "filed": 1})]
+    assert await organised(file) == [([f"mem:{memory}"], 1, {"ops": {}, "filed": 1})]  # and back again
+    assert await organised({"op": "rename", "path": ["letters"], "name": "Letters"}) == [([], 1, {"ops": {"update": 1}})]
+    assert await organised({"op": "rename", "path": ["Letters"], "name": "letters"}) == [([], 1, {"ops": {"update": 1}})]
+    assert await organised({"op": "move", "path": ["letters"], "parent": ["yarn"]}) == [([], 1, {"ops": {"update": 1}})]
+    assert await organised({"op": "move", "path": ["yarn", "letters"], "parent": ["yarn"]}) == []
+    assert await organised({"op": "move", "path": ["yarn", "letters"], "parent": []}) == [([], 1, {"ops": {"update": 1}})]
+    more = [{"op": "create", "path": [name]} for name in ("one", "two", "three")]
+    assert await organised(*more, {**file, "path": ["one"]}) == [([f"mem:{memory}"], 4, {"ops": {"add": 3}, "filed": 1})]
+    unfile = {"op": "unfile", "ref": f"mem:{memory}"}
+    assert await organised(unfile) == [([f"mem:{memory}"], 1, {"ops": {}})]
+
+
+@pytest.mark.asyncio
+async def test_a_record_filed_as_it_is_stored_is_in_the_row_of_the_store(db):
+    await folders.organize(A, [{"op": "create", "path": ["x"]}])
+
+    async def stored(content: str) -> list[dict]:
+        before = len(_rows())
+        async with recall_log.recording("store", actor=AGENT_ACTOR):  # as with declared folders on
+            answer = await server.do_store_boundary(A, None, content=content)
+            filed = await folders.file_stored(A, "", f"mem:{answer['id']}", ["x"])
+        assert filed == {"filed": True, "folder": ["x"]}
+        return _rows()[before:]
+
+    (row,) = await stored("to file")
+    assert _said(row)[1:] == (A, ["mem:1"], 1, {"result": "stored", "filed": True})
+    assert await stored("to file") == []  # it was there, and in that folder
 
 
 @pytest.mark.asyncio
@@ -915,6 +1067,7 @@ def test_a_row_keeps_only_the_named_flags_counts_and_words():
             "result": "stored", "mode": "a sentence", "lock": True, "chars_after": "seven", "text": "x", "content": 3,
             "counts": {"memories": 2, "episodes": 0, "names": 4, "profiles": "x"}, "associations": "Ada",
             "checks": {"empty_content": 1, "short_content": 2, "Ada": 3}, "ops": {"add": 1},
+            "a_group": {"empty_content": 1}, "no_group": {"empty_content": 1},
         }
     ) == {
         "result": "stored", "lock": True, "counts": {"memories": 2}, "checks": {"empty_content": 1, "short_content": 2},
@@ -929,6 +1082,10 @@ async def test_a_row_names_the_first_hundred_records_and_counts_them_all(db, tmp
     (row,) = await _left("merge_memories", source_agent_id=A, target_agent_id=B)
     assert row["refs"] == [f"mem:{i}" for i in range(104, 204)]
     assert (row["n"], row["detail"]["refs_dropped"]) == (103, 3)
+    for n, dropped in ((100, {}), (101, {"refs_dropped": 1}), (205, {"refs_dropped": 105})):
+        async with recall_log.recording("import_memories", actor=AGENT_ACTOR):
+            recall_log.changed(A, [f"mem:{i}" for i in range(n)])
+        assert _said(_rows()[-1])[2:] == ([f"mem:{i}" for i in range(100)], n, dropped)
 
 
 @pytest.mark.asyncio
@@ -1042,20 +1199,63 @@ async def test_what_is_lost_is_counted_by_rows(db, monkeypatch):
     finally:
         holder.close()
     assert recall_log.dropped() == 2
+    # Another process counts what it lost itself, from none.
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    asked = [sys.executable, "-c", "from cpersona import recall_log; print(recall_log.dropped())"]
+    assert subprocess.run(asked, env=env, capture_output=True, text=True, timeout=60).stdout == "0\n"
 
 
-def test_a_file_another_process_is_making_is_waited_for(db_path_alone):
+@pytest.mark.parametrize("table", ["recall_log", "write_log"])
+def test_a_file_another_process_is_making_is_waited_for(db_path_alone, table):
     # SQLite does not wait for the lock while it changes the journal mode of a new file.
     holder = sqlite3.connect(recall_log.log_path(), check_same_thread=False)
     holder.execute("BEGIN IMMEDIATE")
     release = threading.Timer(0.2, holder.rollback)
     release.start()
     try:
-        _log_recall(A)
+        if table == "recall_log":
+            _log_recall(A)
+        else:
+            _put("write_log", "01")
     finally:
         release.join()
         holder.close()
-    assert _recall_agents() == [A]
+    assert (_recall_agents(), len(_rows())) == (([A], 0) if table == "recall_log" else ([], 1))
+
+
+def test_a_file_another_process_is_making_is_not_waited_for_for_ever(db_path_alone):
+    holder = sqlite3.connect(recall_log.log_path(), check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    call = _update("mem:1")
+    writing = threading.Thread(
+        target=recall_log._write_changes, args=("store", call, "", time.monotonic() + 0.2), daemon=True
+    )
+    writing.start()
+    writing.join(10)
+    gave_up = not writing.is_alive()
+    holder.close()
+    writing.join(10)
+    assert gave_up and recall_log.dropped() == 1
+
+
+@pytest.mark.parametrize("failure, waited", [(sqlite3.SQLITE_BUSY, True), (sqlite3.SQLITE_BUSY_RECOVERY, True),
+                                             (sqlite3.SQLITE_IOERR, False), (sqlite3.SQLITE_ERROR, False)])
+def test_only_a_file_in_use_is_waited_for(db_path_alone, monkeypatch, failure, waited):
+    # In use has several codes: another process may be putting the write-ahead log in order.
+    failures = [failure] * (3 if waited else 1)
+
+    class Failing(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "PRAGMA journal_mode=WAL" and failures:
+                error = sqlite3.OperationalError("it could not be done")
+                error.sqlite_errorcode = failures.pop()
+                raise error
+            return super().execute(sql, *args)
+
+    monkeypatch.setattr(sqlite3, "connect", functools.partial(sqlite3.connect, factory=Failing))
+    call = _update("mem:1")
+    recall_log._write_changes("store", call, "", time.monotonic() + 1)  # tried again soon, and often
+    assert failures == [] and recall_log.dropped() == (0 if waited else 1)
 
 
 @pytest.fixture
@@ -1151,6 +1351,32 @@ async def test_a_thread_that_takes_no_more_work_fails_no_call_and_is_counted(db,
     await asyncio.get_running_loop().shutdown_default_executor()
     assert await recall_log.purge_agent(A) == 0
     assert "not purged" in caplog.text
+    assert await recall_log.clear_recalls(database.DB_PATH) is None
+    assert "recalls not cleared" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["store", "recall"])
+async def test_a_row_waits_for_a_file_that_is_let_go_in_time(db, monkeypatch, tool):
+    monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 20.0)
+    monkeypatch.setattr(config, "RECALL_LOG", True)
+    memory = await _store("the kettle is blue")
+    holder = sqlite3.connect(recall_log.log_path(), check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    letting_go = threading.Timer(0.3, holder.rollback)
+    letting_go.start()
+    try:
+        if tool == "store":
+            memory = await _store("written while it was held")
+        else:
+            assert (await _call("recall", agent_id=A, query="kettle"))["messages"]
+    finally:
+        letting_go.join()
+        holder.close()
+    if tool == "store":
+        assert _rows()[-1]["refs"] == [f"mem:{memory}"] and len(_rows()) == 2
+    else:
+        assert _recall_agents() == [A]
 
 
 @pytest.mark.asyncio
@@ -1245,7 +1471,8 @@ def _recording(recalls: bool, held: int = 0) -> dict:
 
 
 def _get(scope=None, **q):
-    code, out = web.answer(database.DB_PATH, "/api/recalls", {k: str(v) for k, v in q.items()}, "store.db", scope)
+    q = dict(parse_qsl(urlencode(q), keep_blank_values=True))  # as a request brings them
+    code, out = web.answer(database.DB_PATH, "/api/recalls", q, "store.db", scope)
     return out if code == 200 else (code, out)
 
 
@@ -1344,6 +1571,10 @@ async def test_a_page_holds_at_most_two_hundred_rows(db):
     assert len(_get(kind="write", limit=5000)["rows"]) == 200
     assert len(_get(kind="write")["rows"]) == 50
     assert len(_get(kind="write", limit=0)["rows"]) == 1
+    for _ in range(51):
+        _put("recall_log", "05")
+    assert len(_get()["rows"]) == len(store.recalls(database.DB_PATH)["rows"]) == 50  # the answer without a kind
+    assert len(recall_log.history(database.DB_PATH, None, lambda *_named: {}, kind="all")["rows"]) == 50
 
 
 @pytest.mark.asyncio
@@ -1364,6 +1595,22 @@ async def test_a_reference_finds_the_writes_that_name_it_and_the_recalls_whose_t
     # A text can only be in a question.
     assert [r["kind"] for r in _get(kind="all", q="KETTLE")["rows"]] == ["recall"]
     assert _get(kind="write", q="mem")["rows"] == _get(kind="write", q='mem:1", "ep:12')["rows"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_recall_that_is_left_out_does_not_end_the_page(db):
+    _put("recall_log", "01")
+    _put("recall_log", "02", agent_id=B)
+    _put("recall_log", "03", query="where is lunch", trace=zlib.compress(b'{"arms": []}'))
+    _put("recall_log", "04", agent_id=B, query="where is lunch", trace=zlib.compress(b'{"arms": []}'))
+
+    def ids(scope=None, **q):
+        paged, plain = _get(scope, kind="all", **q)["rows"], _get(scope, **q)["rows"]
+        assert [r["id"] for r in paged] == [r["id"] for r in plain]
+        return [r["id"] for r in plain]
+
+    assert ids(Scope({A: acl.PERM_READ})) == [3, 1]
+    assert ids(q="kettle") == ids(q="mem:12") == [2, 1]
 
 
 @pytest.mark.asyncio
@@ -1399,6 +1646,9 @@ async def test_a_viewer_reads_the_writes_of_the_agents_they_read_on_both_sides(d
     assert ids(Scope({A: acl.PERM_READ})) == [("write", 1)]
     assert ids(Scope({A: acl.PERM_READ, B: acl.PERM_READ})) == [("recall", 1), ("write", 3), ("write", 2), ("write", 1)]
     assert ids(Scope({A: acl.PERM_READ}), agent="*") == []
+    # An agent whose name sorts before the word for every agent is one agent all the same.
+    _put("write_log", "06", agent_id="#desk")
+    assert ids(Scope({"#desk": acl.PERM_READ})) == [("write", 5)] and ids(Scope({A: acl.PERM_READ})) == [("write", 1)]
     # A page that has only hidden rows after it is the last one.
     assert _get(Scope({A: acl.PERM_READ}), kind="all", limit=1)["next"] is None
     assert _get(None, kind="write")["rows"][-1]["client_id"] == "desk"
@@ -1493,6 +1743,13 @@ async def test_the_answer_without_a_kind_is_the_one_it_was(db, monkeypatch):
     assert _get()["exists"] is False
     monkeypatch.setattr(config, "RECALL_LOG", True)
     assert _get() == {"exists": True, "rows": [], "total": 0}
+
+
+@pytest.mark.asyncio
+async def test_what_a_call_returned_that_is_no_record_is_shown_and_not_described(db):
+    _put("recall_log", "01", returned='["mem:1", null, "profile"]', trace=zlib.compress(b"{}"))
+    code, out = web.answer(database.DB_PATH, "/api/recall", {"id": "1"}, "store.db", None)
+    assert code == 200 and out["returned"] == ["mem:1", None, "profile"] and list(out["records"]) == ["mem:1"]
 
 
 @pytest.mark.asyncio

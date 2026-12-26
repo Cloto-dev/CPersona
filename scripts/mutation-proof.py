@@ -18206,8 +18206,8 @@ MUTATIONS += [
         tests=('tests/test_270b1_shared_checks.py',),
         target='bug-1069: every folder the package creates is owner-only',
         file='cpersona/_vendored_mcp_common/fileperms.py',
-        find='            os.mkdir(directory, PRIVATE_DIR_MODE)\n',
-        replace='            os.mkdir(directory)\n',
+        find='    def _mkdir_private(directory: str) -> None:\n        os.mkdir(directory, PRIVATE_DIR_MODE)\n',
+        replace='    def _mkdir_private(directory: str) -> None:\n        os.mkdir(directory)\n',
         breaks='making ~/.cpersona/services on a new account leaves ~/.cpersona open to every local account',
         expect='test_270b1_shared_checks.py::test_bug_1069_every_folder_the_package_creates_is_owner_only',
     ),
@@ -23872,6 +23872,16 @@ MUTATIONS += [
         replace="",
         breaks="ONNX Runtime sends usage data to Microsoft from every computer the service runs on",
         expect="test_embedding_service.py::test_the_service_is_started_with_a_fixed_environment",
+    ),
+    Mutation(
+        id="M2708",
+        tests=("tests/test_doctor.py",),
+        target="cpersona doctor — the extra in the command itself",
+        file="cpersona/ai_apps.py",
+        find="        if _with_model_package(words[0]):\n            model_package = True\n",
+        replace="",
+        breaks='`uvx "cpersona[embedding]"` is told that it lacks the package it brings',
+        expect="test_doctor.py::test_what_comes_with_a_command_is_read_from_its_options",
     ),
 ]
 
