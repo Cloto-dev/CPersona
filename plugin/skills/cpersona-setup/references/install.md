@@ -28,8 +28,8 @@ From source (development): `git clone https://github.com/Cloto-dev/cpersona.git`
 
 **Which release an entry starts.** `uvx cpersona` and a plain `pip install` take
 the newest stable release. The service that several apps share came with 2.7, and
-the embedding service CPersona runs itself and `cpersona doctor` came after
-2.7.0b1. Where the newest stable release is older, either name a later one in the
+the embedding service CPersona runs itself and `cpersona doctor` came with
+2.7.0b2. Where the newest stable release is older, either name a later one in the
 entry (`cpersona==X` in place of `cpersona`, X being `cpersona.version` in
 `doctor`'s answer), which the user has to agree to while it is a pre-release, or use
 the stable one with an embedding server the user runs. Use the same release in every
@@ -38,15 +38,21 @@ means that it names none.
 
 ## 2. Install the embedding server
 
-**CPersona runs it (after 2.7.0b1).** There is no setting to write and no process to keep
+**CPersona runs it (from 2.7.0b2).** There is no setting to write and no process to keep
 alive. It needs two things:
 
 - the `cembedding` package, which the `embedding` extra brings:
   `uvx --from "cpersona[embedding]" cpersona` in the app's entry (a release goes
-  inside the quotes, `"cpersona[embedding]==2.7.0"`), with no `EMBEDDING_*` lines;
+  inside the quotes, `"cpersona[embedding]==X"`, X as in part 1), with no
+  `EMBEDDING_*` lines;
 - the user's agreement to the model: `RUN embedding install --yes` fetches about
   0.6 GB, so ask the user before you run it. `RUN embedding status` says whether
   it is there.
+
+On Windows it also needs the Microsoft Visual C++ libraries, which a fresh Windows
+does not have: the `advisory` then names them. Have the user install the
+Visual C++ Redistributable (https://aka.ms/vc14/vc_redist.x64.exe), or add
+`--with msvc-runtime` before `cpersona` in the entry, which needs no administrator.
 
 Where CPersona was already in use, change every app's entry, restart the apps and
 run `RUN service stop KEY` once, with the store's key from `doctor`: a running
@@ -128,7 +134,8 @@ codex mcp add cpersona --env CPERSONA_DB_PATH=/absolute/path/cpersona.db -- uvx 
 ```
 
 (with `--env EMBEDDING_MODE=http --env EMBEDDING_HTTP_URL=…` and with plain
-`uvx cpersona` for a server the user runs).
+`uvx cpersona` for a server the user runs). Where CPersona runs the server and the newest
+stable release is older than 2.7.0b2, write `cpersona[embedding]==X` in both, as in part 1.
 
 **Every other client** (Claude Desktop, Cursor, VS Code, any MCP host) — the
 per-client entries live in one place,

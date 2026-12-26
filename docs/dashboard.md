@@ -200,7 +200,7 @@ cpersona dashboard --install-shortcut              # a desktop shortcut that ope
     `429`; one asked again while the same viewer's identical request is being
     answered waits for that answer instead of computing its own. The server keeps
     up to 16 network pictures, and a picture pushes out only one that took no
-    longer to draw. After 2.7.0b1, the store's state is one of these requests too:
+    longer to draw. From 2.7.0b2, the store's state is one of these requests too:
     it reads every vector's label.
 
 - **Which database**: the one `--db` names, else `CPERSONA_DB_PATH`, else the

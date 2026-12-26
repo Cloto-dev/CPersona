@@ -103,7 +103,7 @@ run in their own terminal and ask for its answer. It holds no token and no addre
 it can be pasted here. Every other command goes the same way.
 
 uv answers that no such version is available, or uv is not there. Without uv,
-`python -m pip show cpersona` prints the installed version: later than 2.7.0b1,
+`python -m pip show cpersona` prints the installed version: from 2.7.0b2 on,
 `cpersona doctor --json` works; otherwise do not try it. Then find out like this:
 
 - **Ask the user**: which AI apps they use, in which of them CPersona worked

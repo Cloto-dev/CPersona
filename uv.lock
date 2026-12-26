@@ -245,7 +245,7 @@ wheels = [
 
 [[package]]
 name = "cembedding"
-version = "0.10.0"
+version = "0.10.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -254,9 +254,9 @@ dependencies = [
     { name = "mcp" },
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/be/43/9c8b4008527b6a2b63e338b82fb122da688baacb9aa643270da18717a491/cembedding-0.10.0.tar.gz", hash = "sha256:aa8bbada7c811727e0076fd2214b602bea9c2db209a216aee1a8853b71f33342", size = 159754, upload-time = "2026-12-26T00:42:20.882Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b2/f4/0d099fc30df158bb01c5ab3ad8513837acaab2bf0f56bb1b13e08277c188/cembedding-0.10.1.tar.gz", hash = "sha256:3c7c0a333ba90543518e5e39a3e32147844e3ee2bd93cb071fa69cb6274089cc", size = 161460, upload-time = "2026-12-26T07:18:33.464Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0c/dd/56f23d08e1638124138a005d5d8f0c67f29a954d6b4ec4bb442fa8a6fa55/cembedding-0.10.0-py3-none-any.whl", hash = "sha256:2da2681eaf87754a46ff17fc74e9f313f08257acafee18bc1a7a702beb8d9c64", size = 83589, upload-time = "2026-12-26T00:42:19.727Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/cc/4cae598751fe4ac3dc7f2d295a51491253c863c3717d8faf0d1fa12227e3/cembedding-0.10.1-py3-none-any.whl", hash = "sha256:5886666bcb442c41c115b55341f10d049a481c7eeca1d728ab90573ad01e670b", size = 84271, upload-time = "2026-12-26T07:18:32.207Z" },
 ]
 
 [package.optional-dependencies]
@@ -565,7 +565,7 @@ mutation = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20.0,<1.0" },
-    { name = "cembedding", extras = ["onnx"], marker = "extra == 'embedding'", specifier = ">=0.10.0,<1.0" },
+    { name = "cembedding", extras = ["onnx"], marker = "extra == 'embedding'", specifier = ">=0.10.1,<1.0" },
     { name = "httpx", specifier = ">=0.27.0,<1.0" },
     { name = "jsonschema", specifier = ">=4.20.0,<5" },
     { name = "mcp", specifier = ">=1.30.0,<2" },
@@ -937,7 +937,7 @@ name = "httpcore2"
 version = "2.18.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11", marker = "python_full_version < '3.12' or python_full_version >= '3.14' or sys_platform != 'emscripten'" },
+    { name = "h11" },
     { name = "truststore", marker = "python_full_version < '3.12' or python_full_version >= '3.14' or sys_platform != 'emscripten'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/b0/7d/326e14a6cefea596280dabd176cdd5c3dc81eb26e5df68105b74c6015661/httpcore2-2.18.2.tar.gz", hash = "sha256:a794e9d7aecebfa87b67cb0d1b4db07eb307ffb7775c6c95c7f9de2e7b1c791d", size = 72949, upload-time = "2026-12-23T19:01:52.039Z" }

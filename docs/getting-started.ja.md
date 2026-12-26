@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:013ddaf54ebfd187066ca3218dd98369af285bac -->
+<!-- i18n-source: docs/getting-started.md@blob:e4879c59c6106644ea5de52e25912b0124687465 -->
 
 # はじめに { #getting-started }
 
@@ -154,12 +154,14 @@ CEmbedding がリファレンスバックエンドです。[契約](embedding-se
 CPersona 自身が CEmbedding を起動できます。プロセスを実行し続ける必要はなく、設定も不要です。モデルを 1 回取得します (コマンドは取得対象を表示し、事前に確認を求めます)。
 
 ```bash
-uvx cpersona embedding install
+uvx cpersona@2.7.0b2 embedding install
 ```
 
-次に、手順 3 で記述するエントリでは、`cembedding` パッケージが CPersona とともにインストールされるよう、`uvx` に `cpersona` ではなく `--from "cpersona[embedding]" cpersona` を引数として渡し、2 つの `EMBEDDING_*` 設定を省きます。パッケージがない場合、CPersona はその旨を示し、recall はキーワード検索のままになります ([詳細](embedding-server.md))。
+この機能には 2.7.0b2 以降のバージョンが必要です。2.7 がプレリリースである間は、上のコマンドのようにバージョンを明記してください。バージョンを省くと最新の安定版 2.6 が実行され、2.6 には CPersona 自身が実行する埋め込みサーバーはありません。
 
-すでに CPersona を使用している場合は、すべてのクライアントのエントリを変更してクライアントを再起動し、その後 `uvx cpersona service stop` を 1 回実行してください。同じストアを使用するクライアントは 1 つの CPersona サービスを共有しており、サービスは起動時の環境を保持します。停止するまで、サービスはパッケージがインストールされていないと示し続けます。次のリクエストで再び起動します。
+次に、手順 3 で記述するエントリでは、`cembedding` パッケージが CPersona とともにインストールされるよう、`uvx` に `cpersona` ではなく `--from "cpersona[embedding]==2.7.0b2" cpersona` を引数として渡し、2 つの `EMBEDDING_*` 設定を省きます。パッケージがない場合、CPersona はその旨を示し、recall はキーワード検索のままになります ([詳細](embedding-server.md))。
+
+すでに CPersona を使用している場合は、すべてのクライアントのエントリを変更してからクライアントをすべて終了し、`uvx cpersona@2.7.0b2 service stop` を 1 回実行して、クライアントを再び起動してください。同じストアのクライアントは 1 つの CPersona サービスを共有しており、サービスは起動したときの環境と設定を保持します。サービスを停止するまでは、パッケージがインストールされていないという表示が続くか、設定を変更したクライアントが拒否されます。停止後は、次のリクエストでサービスが再び起動します。
 
 代わりに自身で CEmbedding を実行するには、モデルを 1 回ダウンロードし、サーバーを起動します。
 

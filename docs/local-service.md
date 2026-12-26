@@ -128,8 +128,9 @@ time, and the store keeps one writer throughout.
 still on 2.7.0a1 is refused while a later version's service runs: update every
 client of a store past 2.7.0a1.
 
-To go back to 2.6, run `cpersona service stop` first, so that no 2.7 service is
-left writing the store beside the 2.6 servers.
+To go back to 2.6, close the AI apps that use the store and run `cpersona service stop`
+first, so that no 2.7 service is left writing the store beside the 2.6 servers. An app
+left open starts one again with its next request.
 
 A store is kept stopped only by the versions that know `cpersona service hold`,
 which 2.7.0b1 does not. An AI app still on 2.7.0b1 starts a held store's service

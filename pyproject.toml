@@ -113,9 +113,10 @@ dependencies = [
 # The server for semantic search, run by CPersona itself (cpersona/embedding_service.py).
 # An extra, not a dependency: it brings ONNX Runtime, which has no wheel for every
 # system CPersona runs on, and CPersona works without it, by keywords or with a
-# server the user names. The floor is the first release that has the local service;
-# an earlier one installs and is then of no use. The ceiling is the usual bet.
-embedding = ["cembedding[onnx]>=0.10.0,<1.0"]
+# server the user names. 0.10.0 is the first release that has the local service; the
+# floor is 0.10.1, which on Windows says that the Visual C++ runtime is missing, where
+# 0.10.0 says to install what is there. The ceiling is the usual bet.
+embedding = ["cembedding[onnx]>=0.10.1,<1.0"]
 
 [project.urls]
 # Rendered in the PyPI sidebar. Issues is the one that closes the loop: a user
