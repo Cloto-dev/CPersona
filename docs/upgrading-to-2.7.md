@@ -2,8 +2,8 @@
 
 > **Applies to: CPersona {{ version_line }}.**
 
-2.7 is in pre-release. 2.7.0a1, 2.7.0a2 and 2.7.0b1 are published, and each change below
-names the pre-release that brought it.
+2.7 is in pre-release. 2.7.0a1, 2.7.0a2, 2.7.0b1 and 2.7.0b2 are published, and each
+change below names the pre-release that brought it.
 This page lists what changes for an existing 2.6 install and what to do about it.
 The [support policy](https://github.com/Cloto-dev/CPersona/blob/master/SUPPORT.md)
 lists 2.7 as Experimental: its releases are opt-in pre-releases, installed by
@@ -18,7 +18,7 @@ exact version.
    choose a pre-release:
 
    ```sh
-   pip install 'cpersona==2.7.0b1'
+   pip install 'cpersona==2.7.0b2'
    pip show cpersona | grep Version
    ```
 
@@ -48,8 +48,8 @@ store that was already in use keeps every tool, because the instructions written
 against it call tools by name, and a recall says once a day that it can switch.
 Set `CPERSONA_TOOL_SURFACE=full` to keep every tool and stop the notice, or
 `default` to switch ([Tools](tools.md), [Configuration](configuration.md)). To
-choose once for every client of the store instead, send the choice to the local
-service ([The store's tool list](LOCAL_SERVICE_DESIGN.md#the-stores-tool-list)).
+choose once for every client of the store instead (from 2.7.0b2), send the choice to
+the local service ([The store's tool list](LOCAL_SERVICE_DESIGN.md#the-stores-tool-list)).
 
 **`reconstruct` without a `mode` answers as `lite` (2.7.0a2).** Until now such a
 call received the largest response. `mode: "full"` names that response, so a
@@ -190,7 +190,8 @@ still served to a caller with the bearer token ([Dashboard](dashboard.md),
 overview, a search, a network picture and a map are computed two at a time in a
 server, for every viewer together. One that waits more than 15 seconds for a turn
 is answered `429` (ask again), and the same request asked again by the same
-viewer while it is being answered shares that answer
+viewer while it is being answered shares that answer. From 2.7.0b2 the store's
+state (`/api/v1/state`) is one of these requests
 ([Dashboard](dashboard.md)).
 
 **`store` refuses a time it cannot read (2.7.0b1).** A `timestamp` this server's
@@ -250,7 +251,7 @@ name the file. A 2.7.0a2 service started under a spelling that is not the file's
 is stopped by the first client of this version that spells the store the same
 way, and is then not started again beside the new service.
 
-**The agent skills are divided anew (after 2.7.0b1).** `cpersona-setup` connects
+**The agent skills are divided anew (2.7.0b2).** `cpersona-setup` connects
 CPersona to your AI apps, repairs it and brings memories in; it takes the place of
 `cpersona-onboarding`, which is gone, and of the setup and repair parts of
 `cpersona-memory`, which keeps the day-to-day use. With the plugin, an update is
@@ -269,7 +270,7 @@ The policy block in your always-loaded file moves to v7, whose first and last li
 name the new skill. A v6 block keeps working: its rules did not change. To replace
 it, ask the agent to update the CPersona policy block.
 
-**The server keeps a history of writes (after 2.7.0b1).** Each call that changes
+**The server keeps a history of writes (2.7.0b2).** Each call that changes
 records leaves a row in `<db>.recall-log.db`, the file the recall log uses, which
 this version therefore creates whether or not recalls are recorded. A row
 says when, through which tool, for which agent, which records (by reference) and
@@ -282,38 +283,99 @@ be written, so a missing row does not prove that nothing changed. The read API's
 In its answer to a request that names no `kind`, `exists` now says whether there is a
 logged recall or recalls are being logged, not whether the file is there.
 
-**The store's owner can turn the recording of recalls on and off (after 2.7.0b1).**
+**The store's owner can turn the recording of recalls on and off (2.7.0b2).**
 Where `CPERSONA_RECALL_LOG` is not set, the choice the owner made through the local
 service decides ([Recording recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)), and
 without one recalls are not recorded, as before. A server with the variable set keeps to
 it. A value that is neither true nor false is ignored with a warning, as if the variable
 were not set. 2.6 does not read the choice.
 
-**The recalls kept can be deleted, and a deleted question leaves the disk (after
-2.7.0b1).** The store's owner can delete every recall kept, through the local service.
-Up to 2.7.0b1 the text of a query could stay readable in `<db>.recall-log.db` and its
-write-ahead log after `delete_agent_data` had removed the agent's rows, or after the row
-had been trimmed. It is now overwritten, and the file is written anew. What an earlier
-version left there goes the next time this version deletes recalls, also when it trims the
-oldest; a 2.6 server that shares the store still leaves the text of the rows it deletes
-([Recording recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)).
+**The recalls kept can be deleted, and a deleted question leaves the disk (2.7.0b2).** The
+store's owner can delete every recall kept, through the local service. Up to 2.7.0b1 the
+text of a query could stay readable in `<db>.recall-log.db` and its write-ahead log after
+`delete_agent_data` had removed the agent's rows, or after the row had been trimmed. It is
+now overwritten, and the file is written anew. What an earlier version left there goes the
+next time this version deletes recalls, also when it trims the oldest; a 2.6 server that
+shares the store still leaves the text of the rows it deletes ([Recording
+recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)). With recalls recorded and the log
+full, the file is written anew after each recorded recall was answered, which takes longer
+the larger `CPERSONA_RECALL_LOG_SIZE` is.
 
-**The `http` embedding mode sends `CPERSONA_EMBEDDING_API_KEY` (after 2.7.0b1).** Until
+**The `http` embedding mode sends `CPERSONA_EMBEDDING_API_KEY` (2.7.0b2).** Until
 now the key was sent in the `api` mode only, so an embedding server that asks for a token
 could not be used. If that variable is set beside `CPERSONA_EMBEDDING_MODE=http` and
 holds another service's key, remove it. The generic `EMBEDDING_API_KEY` is not sent in
 the `http` mode. A server on another machine reached over plain `http` is now warned of,
 in the log and by `check_health`, which then answers `degraded`; its requests are sent as before.
-A server on this machine is no longer asked through a proxy that the environment or the system names
+The URL alone decides, so the name of a container on the same machine, as in this repository's
+`compose.yaml`, counts as another machine; there nothing needs to be done
 ([A server on another machine](embedding-server.md#another-machine)).
+
+**An embedding server on this machine is asked directly (2.7.0b2).** A proxy named by
+the environment (`HTTP_PROXY`, `ALL_PROXY`) or the system was used for it too, and
+received the text of each memory. It is now left out, in the `http` and the `api` mode. A
+server on another machine is still asked through the proxy.
+
+**A running server fills in missing vectors (2.7.0b2).** A record stored while the
+embedding server was away had no vector, and was found by keyword only until someone ran
+`check_health(fix=true)`. Such vectors are now filled in the background, a few texts at a
+time and giving way to recalls. The server looks for them when it starts, so the first
+start on a store that lacks many sends their texts to the embedding server, which in the
+`api` mode is usually an outside provider. A vector that is there is not replaced. With
+`CPERSONA_TASK_QUEUE_ENABLED=false` nothing is filled in the background; run
+`check_health(fix=true)` as before, until its `remaining` is 0.
+
+**With no embedding server configured, CPersona can run one itself (2.7.0b2).** This
+needs the `embedding` extra (`pip install 'cpersona[embedding]==2.7.0b2'`), which brings
+the server, and your agreement to its model: `cpersona embedding install` asks before it
+fetches about 0.6 GB. Until both are there, recall ranks by keyword as before, and nothing
+is downloaded or started. Write the version in these commands: the message for a missing
+package leaves it out, and without it uvx and pip take the stable 2.6, which has no such extra.
+A configured URL or mode, `none` included, works as before
+([Embedding server](embedding-server.md)).
+
+**On macOS, the local service goes on when you quit the app that started it (2.7.0b2).**
+macOS ends what an app started when you quit the app, and the service ended with it while
+other clients used it. launchd now starts the service; nothing starts at login. Where the
+service may need a permission you gave the app, it is started as before and still ends with
+the app: when the store, a file named in the settings or CPersona itself is in Desktop,
+Documents, Downloads or iCloud Drive or on another volume, or when the settings name an
+embedding server on another computer other than `api.openai.com` or a public IP address.
+If the file of an `export_memories` or `import_memories` is in such a
+folder, macOS may ask you again, naming Python, or refuse: use another folder
+([The local service](local-service.md#what-a-client-start-does)).
+
+**`cpersona` refuses a word it does not know (2.7.0b2).** A word after `cpersona` that was
+no command used to be ignored, and the server started. The word is now a command or the
+name of an MCP tool, and any other ends with exit code 2, so a client whose entry has one
+gets no memory. Remove the word from the entry. For a client that needs an argument there,
+write `cpersona stdio`, which serves over stdio whatever `CPERSONA_TRANSPORT` says
+([Command line](cli.md)).
+
+**A client waits a limited time for another client's start (2.7.0b2).** On macOS and
+Linux a client waited without limit while another held the lock to start the store's
+service. It now gives up after 120 seconds, answers with the name of the lock file, and
+tries again with its next request.
+
+**On Windows, CPersona run as administrator no longer shuts you out of its folder
+(2.7.0b2).** When it was the one to make `%USERPROFILE%\.cpersona`, only administrators
+could use the folder. A folder an earlier version made that way stays as it is until you
+[give it back to yourself](troubleshooting.md#on-windows-a-client-is-told-access-to-cpersona-is-denied).
+
+**The MCP handshake names CPersona's version (2.7.0b2).** `serverInfo.version` was the
+version of the MCP SDK.
 
 ## New commands
 
 | Command | What it does | From |
 | --- | --- | --- |
 | `cpersona service list` / `stop [KEY]` | Lists or stops the local services on this machine | 2.7.0a1 |
-| `cpersona service hold` / `start [STORE or KEY]` | Stops a store's service and keeps it stopped, or starts it again; `stop` also takes a store's path. 2.7.0b1 does not know the hold, so an AI app still on it starts a held store's service; update every client first, and restart the AI apps that were open during the update | after 2.7.0b1 |
-| `cpersona doctor` | Says how CPersona is connected on this computer and what is wrong, without showing a token or an address | after 2.7.0b1 |
+| `cpersona service hold` / `start [STORE or KEY]` | Stops a store's service and keeps it stopped, or starts it again; `stop` also takes a store's path. 2.7.0b1 does not know the hold, so an AI app still on it starts a held store's service; update every client first, and restart the AI apps that were open during the update | 2.7.0b2 |
+| `cpersona doctor` | Says how CPersona is connected on this computer and what is wrong, without showing a token or an address | 2.7.0b2 |
+| `cpersona tools` / `cpersona TOOL [--NAME VALUE ...]` | Lists the MCP tools, or calls one through the store's local service and prints its result as JSON. A tool marked destructive runs only with `--yes` | 2.7.0b2 |
+| `cpersona embedding install` / `status` / `remove` | Fetches the model of the local embedding service once you agree, says whether it is there, or deletes it | 2.7.0b2 |
+| `cpersona embedding hold` / `start` | Stops the local embedding service and keeps it stopped, or starts it again | 2.7.0b2 |
+| `cpersona stdio` | Starts the server over stdio, for a client that needs an argument after the command | 2.7.0b2 |
 | `cpersona import ROOT --profile NAME` | Reads the memories another tool keeps and reports what bringing them in would carry; `--write` sends them to the store's local service, or with `--remote` to a server | 2.7.0a2 |
 | `cpersona hook <event>` | Runs the agent plugin's hook with the package's own Python, for a host with no other Python | 2.7.0a2 |
 | `cpersona dashboard --remote` | Opens the dashboard of the remote server the stdio proxy reaches (`CPERSONA_REMOTE_URL`, `CPERSONA_AUTH_TOKEN`), without an agent | 2.7.0a2 |
@@ -322,8 +384,9 @@ The [Command line](cli.md) page lists every command.
 
 ## Going back to 2.6
 
-1. Run `cpersona service stop`, so that no 2.7 service is left writing the store
-   beside the 2.6 servers.
+1. Close the AI apps that use the store and run `cpersona service stop`, so that no 2.7
+   service is left writing the store beside the 2.6 servers. An app left open starts one
+   again with its next request.
 2. Install the newest 2.6 release:
 
    ```sh
@@ -334,6 +397,12 @@ The database needs nothing: 2.7 does not change the schema. A 2.6 server refuses
 an access table with a `dashboard_sign_in` section, so take the section out first.
 2.6 does not read the sign-in's sessions beside the store
 (`<db>.dashboard-sessions.db`).
+
+2.6 does not run the embedding server itself. If CPersona ran it for you, set up a server
+and configure `CPERSONA_EMBEDDING_MODE=http` and `CPERSONA_EMBEDDING_URL`
+([Embedding server](embedding-server.md#the-reference-server)); without one, recall ranks by
+keyword and new records get no vector. The model stays in `~/.cembedding` unless you run
+`cpersona embedding remove` before you go back.
 
 2.6 reads and writes the recall log as before and leaves the history of writes in the
 same file (`<db>.recall-log.db`) alone: what it writes to the store is not added, and

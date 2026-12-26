@@ -660,7 +660,7 @@ def test_the_dashboard_page_dates_the_states_turn_after_the_release_that_lacks_i
     listed = re.search(r"\((.*)\)", dated).group(1).split(", ")
     assert listed == list(in_b1)
     assert web.HEAVY_ROUTES == {*in_b1.values(), "/api/state"}
-    assert "After 2.7.0b1, the store's state is one of these requests too" in since
+    assert "From 2.7.0b2, the store's state is one of these requests too" in since
 
 
 @pytest.mark.asyncio

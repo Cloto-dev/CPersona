@@ -210,9 +210,12 @@ The line's first pre-release, 2.7.0a1, shipped the local service on
 2026-12-01. The second, 2.7.0a2, added the versioned read API the dashboard
 uses, the sign-in on the dashboard's page, and a write route for bringing in
 memories, which an HTTP server opens only with its own setting. The third,
-2.7.0b1, relays every stdio client to a service, removes
-`migrate_channel_axis`, and keeps the dashboard for maintenance only. None of
-the Memory Intelligence items is released yet.
+2.7.0b1, relayed every stdio client to a service, removed
+`migrate_channel_axis`, and kept the dashboard for maintenance only. The fourth,
+2.7.0b2, fills in a store's missing vectors by itself, can run the embedding
+server, says with `cpersona doctor` how CPersona is connected, and calls any MCP
+tool from the command line. None of the Memory Intelligence items is released
+yet.
 
 ### 2.8 — a candidate, not a line
 

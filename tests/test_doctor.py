@@ -129,7 +129,7 @@ def record(box, port, *, env=None, token="t", salt="s", **more):
         "token": token,
         "salt": salt,
         "settings": service.settings_digest(service.store_settings(env), salt),
-        "version": "2.7.0b1",
+        "version": __version__,  # an older one is replaced, so it refuses nobody
         "proof": service_proof.VERSION,
     }
     service._write_info(key, info | more)
@@ -645,7 +645,7 @@ def test_nothing_is_written_started_or_locked_and_the_service_is_not_used(box, m
         code, out, err = run(monkeypatch, capfd, *argv, box=box)
         assert code == 1 and err == ""
     told = {row["path"]: row for row in json.loads(out)["stores"]}
-    assert told["~/m.db"]["service"] == {"state": "running", "version": "2.7.0b1", "refuses": []}
+    assert told["~/m.db"]["service"] == {"state": "running", "version": __version__, "refuses": []}
     assert told["~/old.db"]["service"] == {"state": "unknown", "version": "2.7.0a1", "refuses": []}
     assert told["~/held.db"]["held"] is True
     assert snapshot(box.home) == before
@@ -1050,7 +1050,7 @@ def test_a_store_in_a_folder_the_system_would_ask_about_is_told_without_a_look(b
     # What can be told without a look is: the service, whom it refuses, and that it was noted.
     (store,) = box.told["stores"]
     assert store["key"] == key and store["there"] is None and store["noted"] is True
-    assert store["service"] == {"state": "running", "version": "2.7.0b1", "refuses": ["codex:user:cpersona"]}
+    assert store["service"] == {"state": "running", "version": __version__, "refuses": ["codex:user:cpersona"]}
     assert "not looked for: the system could have asked for permission" in box.text
     assert "Nor did it look at the files of 1 store for which the system could have asked" in box.text
 
@@ -1308,7 +1308,7 @@ def test_a_connected_computer_has_no_problem(box, monkeypatch, capfd, listener):
     two(box, box.uvx(), box.uvx())
     code, out, err = run(monkeypatch, capfd, box=box)
     assert code == 0 and "Problems (0)" in out and "Notices" not in out and err == ""
-    assert "service: running, version 2.7.0b1\n" in out and "used by: Claude Code, Codex\n" in out
+    assert f"service: running, version {__version__}\n" in out and "used by: Claude Code, Codex\n" in out
 
 
 def test_store_settings_differ(box, listener):
@@ -2436,7 +2436,7 @@ AI apps
 
 Stores
   ~/m.db (key {m})
-    service: running, version 2.7.0b1; refuses Codex
+    service: running, version {__version__}; refuses Codex
     used by: Claude Code, Codex; last noted 2026-12-01T00:00:00+00:00
   ~/m.dbx (key {mx}), not there
     service: not running

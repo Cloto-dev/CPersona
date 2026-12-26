@@ -1,6 +1,6 @@
 # The local service
 
-- **Status**: 2.7.0b1. Every stdio launch
+- **Status**: 2.7.0b2. Every stdio launch
   relays to a service. From 2.7.0b1 nothing serves a client in its own process:
   `CPERSONA_LOCAL_SERVICE=off`, which kept the old in-process server up to
   2.7.0a2, is not read, and the clients that cannot share their store's service
@@ -412,7 +412,7 @@ dashboard's own search does, so a client never shows another order as recall's.
 
 ### The history of recalls and writes
 
-After 2.7.0b1 a server keeps a row for each call that changed records, in the file the
+From 2.7.0b2 a server keeps a row for each call that changed records, in the file the
 recall log uses (`<db>.recall-log.db`, `cpersona/recall_log.py`), so that a person can
 see what was written, when and by which tool. It is kept whether or not
 [recalls are recorded](#recording-recalls), and no setting turns it off.

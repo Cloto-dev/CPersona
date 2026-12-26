@@ -1,6 +1,6 @@
 {
   "name": "cpersona",
-  "version": "2.7.0b1",
+  "version": "2.7.0b2",
   "description": "Hooks and agent skills that make an agent use CPersona's memory at the right moments: look before the first action and before each answer, store as it goes, and restore the task after the conversation is compacted. A setup skill connects the CPersona MCP server to your AI apps, repairs the connection and brings memories over from another memory system. The server itself is not bundled.",
   "author": {
     "name": "Cloto-dev",

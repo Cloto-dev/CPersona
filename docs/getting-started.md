@@ -251,19 +251,24 @@ CPersona can start CEmbedding itself, with nothing to keep running and nothing t
 configure. Fetch the model once (the command says what it fetches and asks first):
 
 ```bash
-uvx cpersona embedding install
+uvx cpersona@2.7.0b2 embedding install
 ```
 
+This needs 2.7.0b2 or later. While 2.7 is a pre-release, write the version as here: a
+command without one runs the newest stable release, 2.6, which has no embedding server
+of its own.
+
 Then, in the entry you write in step 3, give `uvx` the arguments
-`--from "cpersona[embedding]" cpersona` instead of `cpersona`, so that the `cembedding`
+`--from "cpersona[embedding]==2.7.0b2" cpersona` instead of `cpersona`, so that the `cembedding`
 package is installed beside CPersona, and leave out the two `EMBEDDING_*` settings.
 Where the package is missing, CPersona says so and recall stays on keywords
 ([details](embedding-server.md)).
 
-If you already use CPersona, change the entry of every client, restart the clients, and
-then run `uvx cpersona service stop` once. The clients of a store share one CPersona
-service, which keeps the environment it was started from: until it is stopped, it goes
-on saying that the package is not installed. The next request starts it again.
+If you already use CPersona, change the entry of every client, close the clients, run
+`uvx cpersona@2.7.0b2 service stop` once, and open them again. The clients of a store
+share one CPersona service, which keeps the environment and the settings it was started
+with: until it is stopped, it goes on saying that the package is not installed, or
+refuses a client whose settings have changed. The next request starts it again.
 
 To run CEmbedding yourself instead, download the model once and start the server:
 

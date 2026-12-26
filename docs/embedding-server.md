@@ -13,13 +13,15 @@ model. Setting one up is
 things, and no setting:
 
 - the `cembedding` package, which the `embedding` extra installs in the environment
-  CPersona runs in (`uvx --from "cpersona[embedding]" cpersona`, or
-  `pip install "cpersona[embedding]"`). Installed another way, it has to be 0.10.0 or
-  later, the first release that has the local service.
+  CPersona runs in (`uvx --from "cpersona[embedding]==2.7.0b2" cpersona`, or
+  `pip install "cpersona[embedding]==2.7.0b2"`). This needs 2.7.0b2 or later; while 2.7
+  is a pre-release, a command without a version gets the newest stable release, 2.6,
+  which has neither the extra nor the commands below. Installed another way, `cembedding`
+  has to be 0.10.0 or later, the first release that has the local service.
   After changing a client's entry, change the entries of the other clients of the
-  store too, restart them, and run `cpersona service stop` once: a CPersona service
-  that is running keeps the environment it was started from. A `pip install` into that
-  environment is noticed without it;
+  store too, close them, run `cpersona service stop` once, and open them again: a
+  CPersona service that is running keeps the environment and the settings it was started
+  with. A `pip install` into that environment is noticed without it;
 - the user's agreement to the model: `cpersona embedding install` says what it
   fetches (bge-m3 as int8 ONNX, about 0.6 GB), asks, and fetches it. Nothing else
   in CPersona downloads a model.
@@ -182,7 +184,7 @@ CPERSONA_EMBEDDING_API_KEY=<token>
 
 CPersona sends the key as `Authorization: Bearer <key>` with every request to that
 server, the vector index routes of `CPERSONA_VECTOR_SEARCH_MODE=remote` included. It
-follows no redirect, so the URL has to be the final one. Until 2.7.0b1 the `http` mode
+follows no redirect, so the URL has to be the final one. Up to 2.7.0b1 the `http` mode
 sent no key, and a server that asked for one answered `401`.
 
 - **The key goes in `CPERSONA_EMBEDDING_API_KEY`.** The generic `EMBEDDING_API_KEY`
