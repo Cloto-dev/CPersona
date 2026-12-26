@@ -95,8 +95,8 @@ _NOT_READY = {
     ),
     "list_not_private": (
         "the list of those servers, {list}, is not the user's private file and so is not used",
-        "Ask the user whether the file is their own. If it is, and only its permissions were widened, propose to narrow them again "
-        "(`chmod 600 {list}` on macOS and Linux). Do not do it unasked: the file names a program that is run.",
+        "Ask the user to quit CPersona+ and to open it again, which writes the list anew. Do not change the file or its permissions: "
+        "it names a program that is run, and another account may have changed which.",
     ),
     "list_unreadable": (
         "the list of those servers, {list}, cannot be read",

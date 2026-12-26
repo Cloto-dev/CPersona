@@ -136,12 +136,14 @@ after 2.7.0b2.
 
 - **Where the token goes.** Only to the https address registered for the server, and
   only if the app gives the same address with the token. No redirect is followed. The
-  token stays in the proxy's memory: it is in no file, argument or environment
-  variable, and in no log or error message.
+  token stays in the proxy's memory: the proxy puts it in no file, argument,
+  environment variable or log, and strikes it out of an error the server answers with.
 - **The list of servers.** CPersona+ writes it to `~/.cpersona/remotes.json`, without
   the tokens. The proxy uses the file only when it belongs to you and no other account
   can read or write it (mode `0600` on macOS and Linux), because it names the program
-  that is run.
+  that is run. On Windows it relies on the access control of your user folder. A server
+  that you remove there, or sign out of, gets no further message, also from an AI app
+  that is open.
 - **When the server cannot be used.** Each request is answered with an error that says
   what to do, such as `Remote authentication expired; sign in again in CPersona+.`
   The local service is not used in its place, since its store is another memory. The

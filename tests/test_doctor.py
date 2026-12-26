@@ -1799,8 +1799,8 @@ def test_sentences_relay_not_ready_when_others_can_reach_the_list(box, registere
     assert told("relay_not_ready", words(f"cpersona proxy --remote {REMOTE}")) == (
         f"{RELAYS} the list of those servers, ~/.cpersona/remotes.json, is not the user's private file and so is not used. It answers "
         "each request with an error.",
-        "Ask the user whether the file is their own. If it is, and only its permissions were widened, propose to narrow them again "
-        "(`chmod 600 ~/.cpersona/remotes.json` on macOS and Linux). Do not do it unasked: the file names a program that is run.",
+        "Ask the user to quit CPersona+ and to open it again, which writes the list anew. Do not change the file or its permissions: "
+        "it names a program that is run, and another account may have changed which.",
     )
     assert stat.S_IMODE(registered.list.stat().st_mode) == 0o644
 

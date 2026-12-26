@@ -411,10 +411,14 @@ def read_private(path: str, encoding: str | None = None) -> str:
     """
     # bug-916: O_NONBLOCK so a FIFO at the path cannot block the open.
     fd = os.open(path, os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(fd, encoding=encoding) as f:
+    try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{path} is not a regular file")
         if mode_bits_are_enforced() and (st.st_uid != os.geteuid() or st.st_mode & 0o077):
             raise ValueError(f"{path} is not owner-only")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, encoding=encoding) as f:
         return f.read()

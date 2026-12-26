@@ -9,6 +9,7 @@ the word SECRET, which may appear in nothing the command says.
 import datetime
 import http.server
 import json
+import logging
 import os
 import shlex
 import ssl
@@ -125,6 +126,7 @@ class Box:
     def run(self, handler, *lines, one_by_one=False) -> list[dict]:
         """What the client is answered when it writes ``lines`` and closes its end."""
         monkeypatch, written = self.monkeypatch, []
+        self.written = written
         waiting = list(lines)
 
         class Input:
@@ -174,7 +176,19 @@ def box(tmp_path, monkeypatch, capfd, caplog):
     monkeypatch.setattr(proxy_stdio, "AUTH_TOKEN", "SECRET-of-the-environment")
     for name in ("ensure", "start_own", "run_relay", "launch"):
         monkeypatch.setattr(service, name, lambda *a, _name=name, **k: box.local_services.append(_name))
-    return box
+    level = logging.getLogger("httpx").level  # the command sets it for its process
+    yield box
+    logging.getLogger("httpx").setLevel(level)
+
+
+async def _until(happened):
+    import asyncio
+
+    for _ in range(2000):
+        if happened():
+            return
+        await asyncio.sleep(0.005)
+    pytest.fail("did not happen")
 
 
 # --- the round trip ----------------------------------------------------------------
@@ -283,24 +297,20 @@ def test_a_message_refused_after_the_renewal_takes_the_renewed_token(box, first)
 
 
 def test_a_renewal_that_gives_the_refused_token_again_is_none(box):
-    import asyncio
-
     box.helper.answers(gives("SECRET-1"), gives("SECRET-1"), gives("SECRET-2"))
-    refused, twice = [], asyncio.Event()
 
     async def handler(asked, message):
         if asked.headers["authorization"] == "Bearer SECRET-1":
-            refused.append(message["id"])
-            if refused.count(1) == 2:
-                twice.set()
             if message["id"] == 2:  # its refusal is on the way until the other's has been renewed in vain
-                await twice.wait()
+                await _until(lambda: "sign in again" in box.caplog.text or len(box.written) == 1)
             return httpx.Response(401)
         return _wants("SECRET-2")(asked, message)
 
     answers = {a["id"]: a for a in box.run(handler, request(1), request(2))}
     assert "sign in again" in answers[1]["error"]["message"] and answers[2]["result"] == {}
     assert box.helper.refreshes == [False, True, True]
+    # The server had refused that very token: the first message did not go again with it.
+    assert [token for _, token in box.sent] == ["Bearer SECRET-1", "Bearer SECRET-1", "Bearer SECRET-2"]
 
 
 def test_a_renewed_token_that_is_refused_too_means_signing_in_again(box):
@@ -374,6 +384,9 @@ def test_a_redirect_is_not_followed(box):
         lambda token: httpx.Response(500, text="x" * 193 + token),
         lambda token: httpx.Response(200, text=f"<html>{token}</html>"),
         lambda token: httpx.Response(200, text=f"data: {token}\n\n", headers={"content-type": "text/event-stream"}),
+        lambda token: httpx.Response(200, text="<html>", headers={"content-type": f"text/{token}"}),
+        lambda token: httpx.RemoteProtocolError(f"illegal header line: {token}"),
+        lambda token: ValueError(f"unforeseen, with {token}"),
     ],
 )
 @pytest.mark.parametrize("renewed", [False, True])
@@ -382,10 +395,26 @@ def test_a_server_that_repeats_the_token_does_not_bring_it_to_the_client(box, an
 
     def handler(asked, message):
         token = asked.headers["authorization"].removeprefix("Bearer ")
-        return httpx.Response(401) if renewed and token == "SECRET-1" else answer(token)
+        given = httpx.Response(401) if renewed and token == "SECRET-1" else answer(token)
+        if isinstance(given, Exception):
+            raise given
+        return given
 
     (told,) = box.run(handler, request(1))
     assert "[token" in told["error"]["message"]
+
+
+def test_a_token_written_as_json_may_write_it_is_struck_out_too(box):
+    box.helper.answers(gives("SECRET/1/a"))
+    (told,) = box.run(lambda *_: httpx.Response(403, text='{"for": "SECRET\\/1\\/a"}'), request(1))
+    assert told["error"]["message"] == 'Remote returned HTTP 403: {"for": "[token]"}'
+
+
+def test_the_status_line_is_not_logged(box):
+    # Its text is the server's to choose, and the HTTP client logs it.
+    box.helper.answers(gives("SECRET-1"))
+    (told,) = box.run(lambda *_: httpx.Response(403, extensions={"reason_phrase": b"no rights for SECRET-1"}), request(1))
+    assert told["error"]["message"] == "Remote returned HTTP 403: "
 
 
 def test_a_line_that_is_no_message_is_logged_without_the_token(box):
@@ -443,7 +472,7 @@ def test_each_error_of_the_helper_says_what_to_do(box, error, told, renewing):
         box.helper.answers(fails(error))
         message = box.refused()
     assert told in message and "CPersona+" in message
-    assert "which is not shown here" in box.caplog.text
+    assert "ended with code 1" in box.caplog.text
 
 
 def test_a_notification_that_cannot_be_sent_is_not_answered(box):
@@ -461,8 +490,42 @@ def test_a_helper_that_hangs_is_ended_and_the_client_is_answered(box, monkeypatc
     assert time.monotonic() - began < 20
 
 
+def test_a_helper_whose_output_stays_open_is_given_up_on(box, monkeypatch):
+    # On Windows a program the helper started can hold it, and reading it has no time limit.
+    let_go = threading.Event()
+    monkeypatch.setattr(remotes, "credential", lambda *_: let_go.wait(30))
+    monkeypatch.setattr(remotes, "ASKING_TIMEOUT_SECS", 0.2)
+
+    def handler(asked, message):
+        pytest.fail("sent")
+
+    monkeypatch.setattr(remotes, "_too_slow", lambda: let_go.set() or "too slow")
+    began = time.monotonic()
+    (answer,) = box.run(handler, request(1))
+    assert answer["error"]["message"] == "too slow" and time.monotonic() - began < 20
+
+
 def test_the_helper_has_twenty_seconds():
     assert remotes.HELPER_TIMEOUT_SECS == 20.0
+    # Longer: the helper is ended first where that works, and what it said is known.
+    assert remotes.ASKING_TIMEOUT_SECS == 25.0
+
+
+def test_other_messages_are_answered_while_the_helper_runs(box):
+    box.helper.answers(gives("SECRET-1"), gives("SECRET-2", sleep=1.5))
+    answered_at = {}
+
+    async def handler(asked, message):
+        if message["id"] == 1 and asked.headers["authorization"] == "Bearer SECRET-1":
+            return httpx.Response(401)
+        if message["id"] == 2:
+            await _until(lambda: len(box.helper.calls) == 2)  # the renewal has begun
+        answered_at[message["id"]] = time.monotonic()
+        return answered(message)
+
+    answers = box.run(handler, request(1), request(2))
+    assert len(answers) == 2 and all(a.get("result") == {} for a in answers), answers
+    assert answered_at[1] - answered_at[2] > 0.5
 
 
 GOOD = {"url": f"{BASE}/mcp", "token": "SECRET-1"}
@@ -479,6 +542,7 @@ GOOD = {"url": f"{BASE}/mcp", "token": "SECRET-1"}
         step(json.dumps(GOOD, indent=1)),
         step(json.dumps(GOOD) + "\nand SECRET more"),
         step([GOOD]),
+        step("[" * 200_000),
         step({"url": GOOD["url"]}),
         step({"token": "SECRET-1"}),
         step(GOOD | {"token": ""}),
@@ -574,8 +638,12 @@ def test_a_list_that_cannot_be_read_is_told_so(box, over):
 def test_a_list_that_others_can_reach_names_no_program_to_run(box, mode):
     box.helper.answers(gives("SECRET-1"))
     box.list.chmod(mode)
-    assert "is not this user's private file" in box.refused()
-    assert box.helper.calls == []
+    told = box.refused()
+    assert "is not this user's private file" in told and box.helper.calls == []
+    # Whoever could write it may have changed the program it names, so making it private
+    # again is not the advice: CPersona+ writes it anew.
+    assert "quit CPersona+ and open it again" in told and "chmod" not in told
+    assert str(box.home) not in told and "~/.cpersona/remotes.json" in told
 
 
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege there")
@@ -607,6 +675,128 @@ def test_the_list_is_read_again_for_each_token(box):
     (answer,) = box.run(handler, request(1))
     assert answer["result"] == {}
     assert box.sent == [(f"{BASE}/mcp", "Bearer SECRET-1"), ("https://new.example.com/mcp", "Bearer SECRET-2")]
+
+
+def test_a_server_that_is_removed_gets_nothing_more_from_an_open_app(box):
+    box.helper.answers(gives("SECRET-1"))
+
+    def handler(asked, message):
+        if message["id"] == 2:
+            box.register(remotes=[])
+        return answered(message)
+
+    answers = box.run(handler, *[request(n) for n in (1, 2, 3, 4)], one_by_one=True)
+    assert [a.get("result") for a in answers] == [{}, {}, None, None]
+    assert {a["error"]["message"] for a in answers[2:]} == {remotes.UNKNOWN}
+    assert len(box.sent) == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="an open file cannot be removed there")
+def test_a_list_that_is_gone_is_noticed_by_an_open_app(box):
+    box.helper.answers(gives("SECRET-1"))
+
+    def handler(asked, message):
+        box.list.unlink()
+        return answered(message)
+
+    first, second = box.run(handler, request(1), request(2), one_by_one=True)
+    assert first["result"] == {} and second["error"]["message"] == remotes.UNKNOWN
+
+
+def test_after_signing_out_an_open_app_sends_nothing_until_the_user_signs_in(box):
+    box.helper.answers(gives("SECRET-1"), fails("auth_expired"), gives("SECRET-2"))
+
+    def handler(asked, message):
+        box.register(signed_out=True)  # CPersona+ notes it in the list
+        return answered(message)
+
+    first, second, third = box.run(handler, *[request(n) for n in (1, 2, 3)], one_by_one=True)
+    assert first["result"] == third["result"] == {} and "sign in again" in second["error"]["message"]
+    assert [token for _, token in box.sent] == ["Bearer SECRET-1", "Bearer SECRET-2"]
+    assert box.helper.refreshes == [False, False, False]
+
+
+def test_a_list_written_for_another_reason_changes_nothing(box):
+    box.helper.answers(gives("SECRET-1"))
+
+    def handler(asked, message):
+        if message["id"] == 1:
+            box.register(note="another server was added")
+        return answered(message)
+
+    answers = box.run(handler, *[request(n) for n in (1, 2, 3)], one_by_one=True)
+    assert [a.get("result") for a in answers] == [{}, {}, {}]
+    # Asked again once, and not for each message after that.
+    assert box.helper.refreshes == [False, False]
+
+
+@pytest.mark.parametrize("first", ["SECRET-1", "SECRET-9"])
+def test_a_message_refused_before_the_list_was_written_renews_nothing_again(box, first):
+    import asyncio
+
+    box.helper.answers(gives(first), gives("SECRET-2"), gives("SECRET-2"))
+    renewed = asyncio.Event()
+
+    async def handler(asked, message):
+        if asked.headers["authorization"] == f"Bearer {first}":
+            if message["id"] == 2:
+                await renewed.wait()
+            return httpx.Response(401)
+        if message["id"] == 1:
+            box.register(note="written after the renewal")
+            renewed.set()
+        return _wants("SECRET-2")(asked, message)
+
+    answers = box.run(handler, request(1), request(2))
+    assert len(answers) == 2 and all(a.get("result") == {} for a in answers), answers
+    assert box.helper.refreshes == [False, True, False]
+
+
+@pytest.mark.parametrize("asked_again", ["gives the refused token", "fails"])
+def test_a_refusal_while_the_list_is_asked_about_again(box, asked_again):
+    import asyncio
+
+    fail = asked_again == "fails"
+    box.helper.answers(
+        gives("SECRET-1"), (fails("offline") if fail else gives("SECRET-1")) | {"sleep": 0.5}, gives("SECRET-2")
+    )
+    written = asyncio.Event()
+
+    async def handler(asked, message):
+        if asked.headers["authorization"] == "Bearer SECRET-2":
+            return answered(message)
+        if message["id"] == 1:
+            await written.wait()
+            await _until(lambda: len(box.helper.calls) == 2)  # for message 3, as the list was written
+            return httpx.Response(401)
+        if message["id"] == 2:
+            box.register(note="written")
+            written.set()
+            return answered(message)
+        return httpx.Response(401)
+
+    box.monkeypatch.setenv("CPERSONA_PROXY_MAX_INFLIGHT", "2")
+    answers = {a["id"]: a for a in box.run(handler, *[request(n) for n in (1, 2, 3)])}
+    if fail:
+        assert all("could not reach the network" in answers[n]["error"]["message"] for n in (1, 3))
+        assert box.helper.refreshes == [False, False]
+    else:
+        assert all(answers[n].get("result") == {} for n in (1, 2, 3)), answers
+        assert box.helper.refreshes == [False, False, True]
+
+
+@pytest.mark.skipif(not hasattr(os, "O_DIRECTORY"), reason="a folder cannot be opened as a file there")
+def test_a_folder_in_place_of_the_list_leaves_no_file_open(box):
+    box.list.unlink()
+    box.list.mkdir(mode=0o700)
+    before = os.open(os.devnull, os.O_RDONLY)
+    os.close(before)
+    for _ in range(3):
+        with pytest.raises(remotes.RemoteError):
+            remotes.listed(ID)
+    after = os.open(os.devnull, os.O_RDONLY)
+    os.close(after)
+    assert after == before
 
 
 @pytest.mark.parametrize("how", ["missing", "folder", "relative", "no text", "not a program"])

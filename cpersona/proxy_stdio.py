@@ -21,6 +21,7 @@ import logging
 import os
 import sys
 import threading
+import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -75,8 +76,11 @@ class Target:
     (cpersona/remotes.py): what the client is told when the server refuses (401) a token
     that was just renewed. Such a server is not one to find again, so only a 401 awaits
     ``recover`` there: a 503 may come from anything in front of it, and a connection that
-    fails needs no new token. What the server answers in place of a JSON-RPC message is
-    then quoted with the token struck out, should the server repeat it.
+    fails needs no new token. What the client is told of the server is then told with the
+    token struck out, should the server repeat it.
+
+    ``stale`` is asked before each message whether ``url`` / ``token`` may no longer be
+    the ones to use; ``recover`` is then awaited with ``None`` first.
     """
 
     url: str
@@ -86,6 +90,7 @@ class Target:
     trust_env: bool = True
     prove: bool = False
     expired: str | None = None
+    stale: Callable[[], bool] = lambda: False
 
 
 #: What a client is told to do when the proxy sends nothing.
@@ -272,13 +277,17 @@ def _json_rpc_payload(text: str):
     return parsed if isinstance(parsed, (dict, list)) else None
 
 
+def _struck(text: str, secret: str) -> str:
+    """``text`` without ``secret``, also as JSON may write it: with ``\\/`` for ``/``."""
+    if secret:
+        text = text.replace(secret, "[token]").replace(secret.replace("/", "\\/"), "[token]")
+    return text
+
+
 def _quoted(text: str, secret: str = "") -> str:
     """The start of what a server answered, as an error or the log repeats it, with
-    ``secret`` struck out of it."""
-    if secret:
-        # Before the cut, which could leave a part of it.
-        text = text.replace(secret, "[token]")
-    return text.strip()[:200]
+    ``secret`` struck out of it: before the cut, which could leave a part of it."""
+    return _struck(text, secret).strip()[:200]
 
 
 def _response_messages(response: httpx.Response, secret: str = "") -> list[str]:
@@ -352,6 +361,18 @@ async def _forward(
     """
     if target is None:
         target = _default_target()
+    # The token this message is sent with: another message's recovery may point the
+    # target at a new service before this one's recovery runs.
+    sent_with = ""
+
+    def secret() -> str:
+        return "" if target.expired is None else sent_with
+
+    def owe_error(message: str) -> None:
+        # The one way out for what is said of the server's answer: its status line, its
+        # headers and an error made of them can repeat the token too.
+        out_queue.put_nowait(_ErrorFor(line, _struck(message, secret())))
+
     try:
 
         def headers_now() -> dict:
@@ -368,16 +389,14 @@ async def _forward(
                 headers["Mcp-Session-Id"] = session["id"]
             return headers
 
-        if not target.url and target.recover is not None:
+        if target.recover is not None and (not target.url or target.stale()):
             # No service yet: the relay's first attempt found none. Each message
             # asks again, and one that still finds none is answered with why.
             refusal = await target.recover(target, None)
             if refusal is not None:
-                out_queue.put_nowait(_ErrorFor(line, refusal))
+                owe_error(refusal)
                 return
         try:
-            # The token this message is sent with: another message's recovery may
-            # point the target at a new service before this one's recovery runs.
             sent_with = target.token
             unread_statuses = UNREAD_STATUSES if target.expired is None else REFUSED_TOKEN_STATUSES
             try:
@@ -399,12 +418,12 @@ async def _forward(
                 # client, which the client is told first.
                 refusal = await target.recover(target, sent_with)
                 if refusal is not None:
-                    out_queue.put_nowait(_ErrorFor(line, refusal))
+                    owe_error(refusal)
                     return
                 sent_with = target.token
                 response = await client.post(target.url, content=line, headers=headers_now())
                 if target.expired is not None and response.status_code in unread_statuses:
-                    out_queue.put_nowait(_ErrorFor(line, target.expired))
+                    owe_error(target.expired)
                     return
         except (httpx.TransportError, httpx.HTTPError) as e:
             # bug-051: catch the whole transport/HTTP hierarchy, not just
@@ -414,7 +433,7 @@ async def _forward(
             # killed main() — a single transient network blip permanently took
             # down the whole stdio bridge for the session. Report a JSON-RPC
             # error for this one request and keep the bridge alive.
-            out_queue.put_nowait(_ErrorFor(line, f"Remote request failed: {type(e).__name__}: {e}"))
+            owe_error(f"Remote request failed: {type(e).__name__}: {e}")
             return
 
         # Track session ID. The remote runs stateless and never issues one; if a
@@ -437,29 +456,23 @@ async def _forward(
         # and fell through to _write_stdout — the same stream corruption, from the
         # redirect range. Only a 2xx can carry a JSON-RPC/SSE payload; reject
         # everything else.
-        secret = "" if target.expired is None else sent_with
         if not (200 <= response.status_code < 300):
-            out_queue.put_nowait(
-                _ErrorFor(line, f"Remote returned HTTP {response.status_code}: {_quoted(response.text, secret)}")
-            )
+            owe_error(f"Remote returned HTTP {response.status_code}: {_quoted(response.text, secret())}")
             return
 
         try:
-            messages = _response_messages(response, secret)
+            messages = _response_messages(response, secret())
         except _NotJsonRpc:
             content_type = response.headers.get("content-type", "") or "no content-type"
-            out_queue.put_nowait(
-                _ErrorFor(
-                    line,
-                    f"Remote returned HTTP {response.status_code} with a body that is not "
-                    f"a JSON-RPC message ({content_type}): {_quoted(response.text, secret)}",
-                )
+            owe_error(
+                f"Remote returned HTTP {response.status_code} with a body that is not "
+                f"a JSON-RPC message ({content_type}): {_quoted(response.text, secret())}"
             )
             return
         out_queue.put_nowait(messages)
     except Exception as e:  # noqa: BLE001 - a forward must never take the bridge down
-        logger.exception("Unhandled error while forwarding a message")
-        out_queue.put_nowait(_ErrorFor(line, f"Proxy error: {type(e).__name__}: {e}"))
+        logger.error("Unhandled error while forwarding a message\n%s", _struck(traceback.format_exc(), secret()))
+        owe_error(f"Proxy error: {type(e).__name__}: {e}")
     finally:
         # Answered (or given up on): let the reader take the next line.
         if slots is not None:
