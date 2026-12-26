@@ -37,6 +37,13 @@ told only as remote, and whether it carries credentials as yes or no: yes also w
 a part of its address could be a key, as an address cannot say which it is. A name
 or a path that could be something else is told as not shown.
 
+A connection to a [server registered in
+CPersona+](http.md#a-server-registered-in-cpersona) is a relay with that server's id.
+For it the command reads the app's list of servers, and tells when the server is not
+in it, when the list cannot be used, and when the app is no longer where the list
+says. It asks neither the app nor the server, so it does not know whether you are
+still signed in.
+
 It changes, starts and stops nothing. A running service is asked only to prove
 itself, which does not count as use, so it still stops when it has been idle.
 

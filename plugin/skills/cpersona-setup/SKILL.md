@@ -80,7 +80,8 @@ Then read, in this order:
 - `apps` and their `entries`: how each AI app reaches CPersona. `scope` says where
   one holds: `user` everywhere, `local` and `project` in its `folder` only, so one app
   can have two of the same name. `connection` is
-  `local`, `relay` (to a remote one) or `remote`; `"on": false` is an entry that is
+  `local`, `relay` (to a remote one) or `remote`; a relay with a `remote_id` leads to a
+  server registered in the desktop app CPersona+. `"on": false` is an entry that is
   turned off. One with `"sure": false`, whose `connection` is `unknown`, may not be
   CPersona at all: ask the user what it is, and leave it alone. An app with other
   apps in `also_starts` starts their servers too, so it needs no entry of its own
