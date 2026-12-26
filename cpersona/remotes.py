@@ -47,7 +47,7 @@ logger = logging.getLogger("cpersona-proxy")
 
 REMOTES_PATH = "~/.cpersona/remotes.json"
 #: The one form of the list this module reads.
-LIST_VERSION = 1
+LIST_VERSIONS = (1,)
 
 #: How long the helper has to answer. It may renew a token over the network first.
 HELPER_TIMEOUT_SECS = 20.0
@@ -132,7 +132,7 @@ def listed(remote_id: str) -> tuple[object, str]:
         data = json.loads(text)
     except (ValueError, RecursionError):
         raise unreadable from None
-    if not isinstance(data, dict) or data.get("version") != LIST_VERSION or not isinstance(data.get("remotes"), list):
+    if not isinstance(data, dict) or data.get("version") not in LIST_VERSIONS or not isinstance(data.get("remotes"), list):
         raise unreadable
     row = next((row for row in data["remotes"] if isinstance(row, dict) and row.get("id") == remote_id), None)
     if row is None:
@@ -171,7 +171,7 @@ def credential(remote_id: str, refresh: bool) -> tuple[str, str]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=HELPER_TIMEOUT_SECS,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # only Windows has it
         )
     except subprocess.TimeoutExpired:
         # Not chained, here and below: the exception holds what the helper had written.
@@ -183,10 +183,11 @@ def credential(remote_id: str, refresh: bool) -> tuple[str, str]:
         logger.error("CPersona+ could not be started: %s", e.strerror)
         raise RemoteError(NO_APP) from None
     try:
-        answer = json.loads(ended.stdout.decode("utf-8"))
-    except ValueError:
+        [line] = ended.stdout.splitlines()
+        answer = json.loads(line.decode("utf-8"))
+    except ValueError:  # more lines than one or none, too
         answer = None
-    if not isinstance(answer, dict) or len(ended.stdout.splitlines()) != 1:
+    if not isinstance(answer, dict):
         answer = {}
     if ended.returncode != 0:
         logger.error(

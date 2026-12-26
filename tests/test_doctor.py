@@ -201,6 +201,10 @@ def words(line, **more):
         (words("/venv/bin/python3.13 -X utf8 -P -m cpersona"), "local", "python", None),
         (words("py -3.13 -m cpersona"), "local", "python", None),
         (words("python -mcpersona"), "local", "python", None),
+        (words("python -m cpersona.server"), "local", "python", None),
+        (words("python /src/cpersona/__main__.py"), "local", "checkout", None),
+        (words("python /src/cpersona/__main__.py stdio"), "local", "checkout", None),
+        (words("python /src/cpersona/server.py proxy --remote r_7f3a9c2e"), "local", "checkout", None),
         (words("python -X utf8 -m cpersona"), "local", "python", None),
         (words("python /src/cpersona/server.py"), "local", "checkout", None),
         (words("python /home/me/src/cpersona/server.py"), "local", "checkout", None),
@@ -1707,6 +1711,7 @@ def test_that_relay_is_recognised_however_it_is_started(box, registered, line, s
         "cpersona proxy --remote r_7f3a9c2",
         f"cpersona proxy --remote {REMOTE} more",
         f"cpersona proxy --local {REMOTE}",
+        f"cpersona doctor --remote {REMOTE}",
         f"cpersona --remote {REMOTE}",
         f"cpersona stdio --remote {REMOTE}",
         "cpersona stdio more",
@@ -1714,6 +1719,7 @@ def test_that_relay_is_recognised_however_it_is_started(box, registered, line, s
         "python -m cpersona proxy --remote x",
         f"python -m cpersona.server proxy --remote {REMOTE}",
         "python /src/cpersona/__main__.py proxy --remote x",
+        "python /src/cpersona/__main__.py dashboard",
     ],
 )
 def test_another_form_of_it_is_not_understood(box, registered, line):
@@ -1751,6 +1757,9 @@ def test_a_registered_server_is_another_memory_than_a_store_here(box, registered
     # Where the app was does not change where the servers are.
     registered.save(helper="/gone/cpersona-plus")
     assert box.codes() == ["relay_not_ready", "relay_not_ready", "memories_apart"]
+    # One that opens a store here is passed over, and those after it are looked at.
+    two(box, box.uvx(), relay)
+    assert box.codes() == ["relay_not_ready", "memories_apart"]
 
 
 RELAYS = "The entry in Claude Code relays to a remote server registered in CPersona+, but"

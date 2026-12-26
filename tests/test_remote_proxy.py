@@ -43,6 +43,9 @@ sys.stderr.write("SECRET, from the helper's standard error\\n")
 sys.stderr.flush()
 time.sleep(step.get("sleep", 0))
 sys.stdout.buffer.write(bytes.fromhex(step["out"]))
+if step["code"] < 0:  # ended by the system or by the person, after it wrote
+    sys.stdout.flush()
+    os.kill(os.getpid(), -step["code"])
 sys.exit(step["code"])
 """
 
@@ -259,14 +262,15 @@ def test_messages_refused_together_share_one_renewal(box):
     assert len(box.sent) == 6
 
 
-def test_a_message_refused_after_the_renewal_takes_the_renewed_token(box):
+@pytest.mark.parametrize("first", ["SECRET-1", "SECRET-9"])  # before and after the renewed one in the alphabet
+def test_a_message_refused_after_the_renewal_takes_the_renewed_token(box, first):
     import asyncio
 
-    box.helper.answers(gives("SECRET-1"), gives("SECRET-2"), gives("SECRET-3"))
+    box.helper.answers(gives(first), gives("SECRET-2"), gives("SECRET-3"))
     renewed = asyncio.Event()
 
     async def handler(asked, message):
-        if asked.headers["authorization"] == "Bearer SECRET-1":
+        if asked.headers["authorization"] == f"Bearer {first}":
             if message["id"] == 2:  # its refusal is on the way while the other's token is renewed
                 await renewed.wait()
             return httpx.Response(401)
@@ -276,6 +280,27 @@ def test_a_message_refused_after_the_renewal_takes_the_renewed_token(box):
     answers = box.run(handler, request(1), request(2))
     assert all(a.get("result") == {} for a in answers) and len(answers) == 2, answers
     assert box.helper.refreshes == [False, True]
+
+
+def test_a_renewal_that_gives_the_refused_token_again_is_none(box):
+    import asyncio
+
+    box.helper.answers(gives("SECRET-1"), gives("SECRET-1"), gives("SECRET-2"))
+    refused, twice = [], asyncio.Event()
+
+    async def handler(asked, message):
+        if asked.headers["authorization"] == "Bearer SECRET-1":
+            refused.append(message["id"])
+            if refused.count(1) == 2:
+                twice.set()
+            if message["id"] == 2:  # its refusal is on the way until the other's has been renewed in vain
+                await twice.wait()
+            return httpx.Response(401)
+        return _wants("SECRET-2")(asked, message)
+
+    answers = {a["id"]: a for a in box.run(handler, request(1), request(2))}
+    assert "sign in again" in answers[1]["error"]["message"] and answers[2]["result"] == {}
+    assert box.helper.refreshes == [False, True, True]
 
 
 def test_a_renewed_token_that_is_refused_too_means_signing_in_again(box):
@@ -467,6 +492,10 @@ GOOD = {"url": f"{BASE}/mcp", "token": "SECRET-1"}
         step({"error": "auth_expired", "message": ""}, code=3),
         step({"error": "SECRET", "message": ""}, code=1),
         step({"error": ["auth_expired"], "message": ""}, code=1),
+        *(
+            pytest.param(step(written, code=-15), marks=pytest.mark.skipif(os.name == "nt", reason="no signal ends a program there"))
+            for written in (GOOD, {"error": "auth_expired", "message": ""})
+        ),
     ],
 )
 def test_an_answer_that_is_not_the_one_agreed_on_is_not_used(box, said):
@@ -611,6 +640,7 @@ def test_an_app_that_is_not_where_the_list_says_is_told_so(box, how, monkeypatch
         ["--remote"],
         [ID],
         ["--local", ID],
+        ["--server", ID],
         ["--remote", ID, "more"],
         ["--remote", ""],
         ["--remote", "r_7f3a9c2"],

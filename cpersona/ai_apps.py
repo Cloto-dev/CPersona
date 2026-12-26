@@ -419,13 +419,13 @@ def _module(name: str, rest: list[str]) -> Run:
 
 def _script(path: str, args: list[str]) -> Run | None:
     """A checkout's own files, run as scripts; None for any other file."""
-    parts = [part.casefold() for part in re.split(r"[\\/]", path)]
-    if parts[-1] == "proxy_stdio.py":
-        return Run(RELAY, "checkout")
-    if parts[-2:] == ["cpersona", "__main__.py"] and args[:1] == ["proxy"]:
-        return replace(_given(args), started_by="checkout")
-    if parts[-2:] in (["cpersona", "server.py"], ["cpersona", "__main__.py"]):
-        return Run(SERVER, "checkout")
+    match [part.casefold() for part in re.split(r"[\\/]", path)]:
+        case [*_, "proxy_stdio.py"]:
+            return Run(RELAY, "checkout")
+        case [*_, "cpersona", "server.py"]:
+            return Run(SERVER, "checkout")
+        case [*_, "cpersona", "__main__.py"]:
+            return replace(_given(args), started_by="checkout")
     return None
 
 
@@ -635,6 +635,9 @@ def _entry(app: str, name: str, server: dict, file: str, scope: str, folder: str
         credentials = _carries_credentials(server, url)
     elif connection == "relay":
         credentials = bool(env.get("CPERSONA_AUTH_TOKEN")) or _in_url(env.get("CPERSONA_REMOTE_URL", ""))
+        # A relay to a registered server does not read the setting: its address is in
+        # CPersona+'s list, from where cpersona/doctor.py adds it.
+        url = None if run.remote_id else env.get("CPERSONA_REMOTE_URL")
     return Entry(
         app=app,
         name=name,
@@ -649,9 +652,7 @@ def _entry(app: str, name: str, server: dict, file: str, scope: str, folder: str
         version=shown_version(run.version),
         brings_model_package=run.brings_model_package if run.started_by == "uvx" else None,
         env=env,
-        # A relay to a registered server does not read the setting: its address is in
-        # CPersona+'s list, from where cpersona/doctor.py adds it.
-        url=url if connection != "relay" else None if run.remote_id else env.get("CPERSONA_REMOTE_URL"),
+        url=url,
         names=names,
         settings_told=told,
         more_settings=more,

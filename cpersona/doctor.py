@@ -278,7 +278,7 @@ class _Examination:
             except remotes.RemoteError as e:
                 wrong[id(entry)] = e.why
             else:
-                if not remotes.is_program(helper, lambda path: self.there(path) is not False):
+                if not remotes.is_program(helper, lambda path: self.there(path) in (True, None)):
                     wrong[id(entry)] = "app_missing"
         return wrong
 
@@ -588,19 +588,21 @@ class _Examination:
         from cpersona import proxy_stdio, remotes
 
         if entry.remote_id is not None:
-            why = self.not_ready.get(id(entry))
             relays = f"The entry in {app} relays to a remote server registered in CPersona+, but"
-            if why == "address_refused":
-                self.problem(
-                    "relay_address_refused",
-                    f"{relays} the address registered there is not an https address alone, so it sends nothing.",
-                    "Ask the user to open CPersona+ and to register the server again with its https address.",
-                    [entry],
-                )
-            elif why is not None:
-                known = ai_apps.shown_path(os.path.expanduser(remotes.REMOTES_PATH), self.places) or "a file whose path is not shown"
-                what, step = (text.format(app=app, list=known) for text in _NOT_READY[why])
-                self.problem("relay_not_ready", f"{relays} {what}. It answers each request with an error.", step, [entry])
+            match self.not_ready.get(id(entry)):
+                case None:
+                    pass
+                case "address_refused":
+                    self.problem(
+                        "relay_address_refused",
+                        f"{relays} the address registered there is not an https address alone, so it sends nothing.",
+                        "Ask the user to open CPersona+ and to register the server again with its https address.",
+                        [entry],
+                    )
+                case why:
+                    known = ai_apps.shown_path(os.path.expanduser(remotes.REMOTES_PATH), self.places) or "a file whose path is not shown"
+                    what, step = (text.format(app=app, list=known) for text in _NOT_READY[why])
+                    self.problem("relay_not_ready", f"{relays} {what}. It answers each request with an error.", step, [entry])
             return
         name = "CPERSONA_REMOTE_URL"
         url = entry.env.get(name, "").strip()  # as the relay reads it
