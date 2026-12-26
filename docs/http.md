@@ -131,7 +131,8 @@ keeps the sign-in in the system's credential store, and gives an AI app this ent
 `cpersona proxy` is the stdio proxy above, with the address and the token taken from
 CPersona+. It runs the app's program for them when the first message arrives. When
 the server answers 401, it runs the program again for a renewed token and sends the
-message once more, so a token that lasts only minutes is enough.
+message once more, so a token that lasts only minutes is enough. The command came
+after 2.7.0b2.
 
 - **Where the token goes.** Only to the https address registered for the server, and
   only if the app gives the same address with the token. No redirect is followed. The
