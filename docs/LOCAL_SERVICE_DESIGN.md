@@ -616,20 +616,35 @@ which would otherwise make one tool call for each. The first is
 {"agent_id": "notes", "project_id": "", "channel": "", "dry_run": false,
  "ops": [
    {"op": "add", "id": "notes:a.md", "content": "...",
+    "source": {"type": "User", "id": "ada", "name": "Ada"},
     "timestamp": "2026-11-07T01:02:03+00:00", "metadata": {}},
    {"op": "update", "memory_id": 12, "content": "..."},
-   {"op": "delete", "memory_id": 13}
+   {"op": "delete", "memory_id": 13},
+   {"op": "lock", "memory_id": 14},
+   {"op": "unlock", "memory_id": 15}
  ]}
 ```
 
 - **Each operation is a tool call**: `add` runs `store`, `update` runs
-  `update_memory` and `delete` runs `delete_memory`, through the handler the
-  server holds for that tool. The access table, a paused session, the content
-  rules and the duplicate checks therefore apply as they do to the tools, and
-  each operation is answered with its tool's answer, in its place in `results`.
+  `update_memory`, `delete` runs `delete_memory`, `lock` runs `lock_memory` and
+  `unlock` runs `unlock_memory`, through the handler the server holds for that
+  tool. The access table, a paused session, the content rules and the duplicate
+  checks therefore apply as they do to the tools, and each operation is answered
+  with its tool's answer, in its place in `results`.
   There is no second way to write. The agent is the request's, so one batch
   writes one agent's records. `project_id` and `channel` say where an `add`
-  lands; an edit or a delete names its row by id.
+  lands; every other operation names its row by id.
+- **An `add` can say who wrote the text** (`source`), in the form `store` takes at
+  its top level: a program that writes what a person typed names the person.
+  Without it `store` records the request's agent, and with `{}` that the producer
+  is unknown. A text the same project and channel already hold under another source
+  id is `rejected`, and `existing_id` names the row that holds it.
+- **An `add` can lock what it stores** (`"lock": true`), as `store` can, without a
+  second request. The lock follows the write, and `locked` in the answer says
+  whether it was made: a record can be `stored` with `locked` `false`. In a dry run
+  it is always `false`, since nothing is locked.
+- **`lock`, `unlock` and an `add`'s `source` and `lock` came after 2.7.0b2.** An
+  earlier server does not know them and answers `400`, having run nothing.
 - **A request that is not well formed runs nothing** (`400`): every operation is
   read and checked against its tool's argument schema before the first one runs.
   A key the request or an operation does not take is refused, not ignored. One
@@ -642,9 +657,12 @@ which would otherwise make one tool call for each. The first is
 - **`dry_run` writes nothing.** Each operation runs its tool up to the point
   where the write would start, so the answer comes from the write's own checks.
   An `add` answers `would_store`, or the `skipped` or `rejected` a write would
-  get. An `update` or a `delete` answers `would_update_id` or `would_delete_id`,
-  or says why the row cannot be changed. No embedding is computed. No tool
-  argument reaches this: a tool called by its name always writes.
+  get. An `update`, a `delete`, a `lock` or an `unlock` answers `would_update_id`,
+  `would_delete_id`, `would_lock_id` or `would_unlock_id`, or says why the row
+  cannot be changed. The answers describe the store as it is: a `delete` of a
+  locked row is refused in a dry run also when an `unlock` of it comes before.
+  No embedding is computed. No tool argument reaches this: a tool called by its
+  name always writes.
 - **An HTTP server has it when asked**: with `CPERSONA_HTTP_WRITE_ROUTE` on
   (off by default), behind the bearer check in front of its MCP endpoint, with
   the read API beside it. The remote dashboard does not open it: one request

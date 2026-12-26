@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:0c7e4f7b601186eef1e71d497777a9c0383e453b -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:fc403b0a01a11c89ac60c21e655839f60d49782f -->
 
 # ローカルサービス
 
@@ -611,19 +611,34 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
 {"agent_id": "notes", "project_id": "", "channel": "", "dry_run": false,
  "ops": [
    {"op": "add", "id": "notes:a.md", "content": "...",
+    "source": {"type": "User", "id": "ada", "name": "Ada"},
     "timestamp": "2026-11-07T01:02:03+00:00", "metadata": {}},
    {"op": "update", "memory_id": 12, "content": "..."},
-   {"op": "delete", "memory_id": 13}
+   {"op": "delete", "memory_id": 13},
+   {"op": "lock", "memory_id": 14},
+   {"op": "unlock", "memory_id": 15}
  ]}
 ```
 
 - **各操作はツールの呼び出し**: `add` は `store` を、`update` は `update_memory` を、
-  `delete` は `delete_memory` を、サーバーがそのツール用に持つハンドラーを通して
+  `delete` は `delete_memory` を、`lock` は `lock_memory` を、`unlock` は
+  `unlock_memory` を、サーバーがそのツール用に持つハンドラーを通して
   実行する。そのため、ACL の表・セッションの一時停止・内容の規則・重複の確認はツールと
   同じように働き、各操作にはそのツールの応答が `results` の対応する位置に返る。
   別の書き込み経路は無い。エージェントは要求に属するため、1 つのバッチは 1 つの
   エージェントの記録だけを書く。`project_id` と `channel` は `add` の書き込み先を示し、
-  編集や削除は id で対象の行を指す。
+  ほかの操作は id で対象の行を指す。
+- **`add` では本文の作成者を指定できる** (`source`)。形式は `store` の最上位の引数と
+  同じで、人が入力した本文を書き込むプログラムは、その人を指定する。省略した場合、`store` は
+  要求のエージェントを記録する。`{}` は、作成者が不明であることを表す。同じプロジェクトと
+  チャネルに、同じ本文が別の source id で保存されている場合は `rejected` を返し、
+  その行の id を `existing_id` に入れる。
+- **`add` では保存した記録をそのままロックできる** (`"lock": true`)。`store` と同じ引数で、
+  2 回目の要求は要らない。ロックは書き込みの後に行い、応答の `locked` はロックできたかどうかを
+  示す。`stored` で `locked` が `false` になることもある。dry run では何もロックしないため、
+  常に `false` になる。
+- **`lock`・`unlock` と、`add` の `source`・`lock` は 2.7.0b2 より後に追加された**。以前の
+  サーバーはこれらを受け付けず、何も実行せずに `400` を返す。
 - **形式が正しくない要求は何も実行しない** (`400`)。最初の操作を実行する前に、すべての
   操作を読み取り、それぞれのツールの引数スキーマに照らして確認する。要求や操作が
   受け取らないキーは、無視せず拒否する。1 回の要求に含められる操作は最大 100 件で、
@@ -634,8 +649,10 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
   並べた時に後続が止まらないのと同じ。要求全体はトランザクションではない。
 - **`dry_run` は何も書き込まない**。各操作は書き込みが始まる直前までツールを実行する
   ので、応答は書き込み自身の確認結果から来る。`add` は `would_store` を返すか、
-  実際に書いた時に返る `skipped` または `rejected` を返す。`update` と `delete` は
-  `would_update_id` または `would_delete_id` を返すか、その行を変更できない理由を返す。
+  実際に書いた時に返る `skipped` または `rejected` を返す。`update`・`delete`・`lock`・
+  `unlock` は `would_update_id`・`would_delete_id`・`would_lock_id`・`would_unlock_id` を
+  返すか、その行を変更できない理由を返す。応答は現在の記録先の状態に基づく。そのため、
+  ロックされた行の `delete` は、その前に同じ行の `unlock` があっても dry run では拒否される。
   埋め込みは計算しない。ツールの引数からこの動きには届かない。名前で呼ばれたツールは
   常に書き込む。
 - **HTTP サーバーでは明示的に有効にした場合のみ提供する**: `CPERSONA_HTTP_WRITE_ROUTE` が

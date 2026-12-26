@@ -26,7 +26,7 @@ from urllib.parse import parse_qsl, urlencode
 import pytest
 import pytest_asyncio
 
-from cpersona import acl, checks, checkup, coarse_index, config, database, folders, recall_log, server, session, vector
+from cpersona import acl, batch, checks, checkup, coarse_index, config, database, folders, recall_log, server, session, vector
 from cpersona.dashboard import store, web
 from cpersona.dashboard.scope import Scope
 from cpersona.database import get_db
@@ -713,6 +713,48 @@ async def test_a_request_of_one_operation_leaves_the_row_of_its_tool(db):
 
 
 @pytest.mark.asyncio
+async def test_a_request_of_one_lock_or_unlock_leaves_the_row_of_its_tool(db):
+    memory = await _store("to keep", project_id="p", channel="c")
+    for op, was_locked in (("lock", False), ("lock", True), ("unlock", True), ("unlock", False)):
+        (row,) = await _batch({"op": op, "memory_id": memory})
+        assert _said(row) == (f"{op}_memory", A, [f"mem:{memory}"], 1, {"was_locked": was_locked})
+        assert (row["via"], row["actor"], row["project_id"], row["channel"]) == ("batch", AGENT_ACTOR, "p", "c")
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_adds_and_locks_leaves_what_the_store_tool_leaves(db):
+    (row,) = await _batch({"op": "add", "content": "to keep", "lock": True})
+    ((memory,),) = await db.execute_fetchall("SELECT id FROM memories")
+    assert _said(row) == ("store", A, [f"mem:{memory}"], 1, {"result": "stored", "lock": True, "was_locked": False})
+    assert row["via"] == "batch"
+    # Of several, the lock is part of the add and is not counted as one of its own.
+    there = await _store("there already")
+    (row,) = await _batch(
+        {"op": "add", "content": "another to keep", "lock": True},
+        {"op": "add", "content": "there already", "lock": True},  # nothing added, and the lock is a change
+        {"op": "add", "content": "to keep", "lock": True},  # there and locked already
+    )
+    assert _said(row) == ("batch", A, [f"mem:{there + 1}", f"mem:{there}"], 2, {"ops": {"add": 2}})
+
+
+@pytest.mark.asyncio
+async def test_a_request_counts_its_locks_and_its_unlocks(db):
+    one, two = await _store("one"), await _store("two")
+    (row,) = await _batch(
+        {"op": "lock", "memory_id": one},
+        {"op": "lock", "memory_id": two},
+        {"op": "delete", "memory_id": one},  # refused
+        {"op": "unlock", "memory_id": one},
+        {"op": "lock", "memory_id": 999},  # refused
+    )
+    assert _said(row) == ("batch", A, [f"mem:{one}", f"mem:{two}"], 3, {"ops": {"lock": 2, "unlock": 1}})
+
+
+def test_a_row_can_count_every_operation_of_the_write_route():
+    assert recall_log._GROUPS["ops"] == set(batch.OPERATIONS)
+
+
+@pytest.mark.asyncio
 async def test_a_request_that_reached_two_projects_names_neither(db):
     one, two = await _store("one", project_id="p"), await _store("two", project_id="q")
     (row,) = await _batch({"op": "delete", "memory_id": one}, {"op": "delete", "memory_id": two})
@@ -736,9 +778,12 @@ async def test_a_dry_run_and_a_request_that_changed_nothing_leave_no_row(db):
     ops = [
         {"op": "add", "content": "new"}, {"op": "add", "content": "there already"},
         {"op": "update", "memory_id": memory, "content": "x"}, {"op": "delete", "memory_id": memory},
+        {"op": "lock", "memory_id": memory}, {"op": "unlock", "memory_id": memory},
+        {"op": "add", "content": "new", "lock": True}, {"op": "add", "content": "there already", "lock": True},
     ]
     assert await _batch(*ops, dry_run=True) == []
-    assert await _batch(ops[0], dry_run=True) == []
+    for op in ops:
+        assert await _batch(op, dry_run=True) == []
     assert await _batch({"op": "delete", "memory_id": 999}, {"op": "add", "content": "there already"}) == []
 
 

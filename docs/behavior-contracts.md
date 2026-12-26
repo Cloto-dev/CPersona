@@ -216,8 +216,8 @@ physical deletion — old rows sink via windows and decay*.
   under a different source id belongs to another principal, and answering with
   it would leave the caller's text unreachable from its own `source_id`-scoped
   recall. Where that copy sits in the same exact bucket, the store is
-  **rejected** (`ok: false`, no id), because the unique index keeps one copy per
-  bucket. Where it is only visible through the global pool, the caller's copy is
+  **rejected** (`ok: false`, no `id`), because the unique index keeps one copy per
+  bucket; after 2.7.0b2, `existing_id` names the row that holds it. Where it is only visible through the global pool, the caller's copy is
   written.
 
 The critical consequence: **there is no upsert.** Re-storing *changed*

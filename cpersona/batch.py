@@ -6,11 +6,16 @@ operations, and each one runs the tool a client would have called for it:
 
 - ``add`` runs ``store``,
 - ``update`` runs ``update_memory``,
-- ``delete`` runs ``delete_memory``.
+- ``delete`` runs ``delete_memory``,
+- ``lock`` runs ``lock_memory``,
+- ``unlock`` runs ``unlock_memory``.
 
 Each call goes through the tool's own handler as the server holds it, so the
 access table, a paused session, the content rules and the duplicate checks apply
 to a batch exactly as they apply to the tools. There is no second way to write.
+An ``add`` may say who wrote its text (``source``) and ask for the record to be
+locked with it (``lock``); ``store`` reads both, and settles who wrote the text
+when that is left out.
 
 A request that is not well formed runs nothing: every operation is read, and
 checked against its tool's argument schema, before the first one runs. After
@@ -22,8 +27,9 @@ calls.
 With ``dry_run`` nothing is written. Each operation runs its tool up to the point
 where the write would start (``session.PREVIEW``), so the answer is the one the
 write's own checks give: whether an added record is new, a duplicate or refused,
-and whether an updated or deleted row is there, the caller's and unlocked. No
-embedding is computed.
+whether an updated or deleted row is there, the caller's and unlocked, and whether
+a row to lock or unlock is there and the caller's. The answers describe the store
+as it is, not as the operations before would have left it. No embedding is computed.
 """
 
 from __future__ import annotations
@@ -40,9 +46,11 @@ MAX_OPS = 100
 
 #: Operation -> (the tool it runs, the keys it takes besides ``op``, the ones it must carry).
 OPERATIONS: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {
-    "add": ("store", frozenset({"id", "content", "timestamp", "metadata"}), frozenset({"content"})),
+    "add": ("store", frozenset({"id", "content", "source", "timestamp", "metadata", "lock"}), frozenset({"content"})),
     "update": ("update_memory", frozenset({"memory_id", "content"}), frozenset({"memory_id", "content"})),
     "delete": ("delete_memory", frozenset({"memory_id"}), frozenset({"memory_id"})),
+    "lock": ("lock_memory", frozenset({"memory_id"}), frozenset({"memory_id"})),
+    "unlock": ("unlock_memory", frozenset({"memory_id"}), frozenset({"memory_id"})),
 }
 
 _REQUEST_KEYS = frozenset({"agent_id", "project_id", "channel", "dry_run", "ops"})
@@ -88,7 +96,7 @@ def _calls(payload) -> tuple[list[tuple[str, dict]] | None, str]:
             return None, f"ops[{index}] ({name}) needs {', '.join(sorted(needs - given))}"
         arguments = {key: op[key] for key in given}
         # The agent is the request's, never an operation's: one batch writes one
-        # agent's records. The bucket is where a store lands; an edit or a delete
+        # agent's records. The bucket is where a store lands; every other operation
         # names its row by id, and its tool takes no bucket.
         arguments["agent_id"] = agent_id
         if name == "add":

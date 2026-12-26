@@ -162,7 +162,9 @@ remote dashboard does not open it. Each operation in it is the
 tool call the MCP endpoint would take from the same token, so a caller can write
 nothing there it could not write through the tools
 ([the write route](LOCAL_SERVICE_DESIGN.md#the-write-route)).
-`cpersona import --write --remote` uses it.
+`cpersona import --write --remote` uses it. After 2.7.0b2 a request can also lock
+and unlock memories, say who wrote a memory it adds (`source`) and lock it as it is
+added (`lock`); an earlier server refuses such a request whole.
 
 **`python server.py` starts the same way as `cpersona` (2.7.0a2).** A clone
 started with the repository's `server.py` relays to the local service under

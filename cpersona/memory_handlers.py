@@ -164,6 +164,18 @@ def _store_rejected(reason: str) -> dict:
     return {"ok": False, "result": "rejected", "reason": reason}
 
 
+def _held_for_another_source(row_id: int) -> dict:
+    """The refusal of a text its bucket already holds under a different source id.
+
+    The row that holds it is named, so that the caller can open it. It is in the
+    agent, project and channel the store was sent to, and a caller that may write an
+    agent's records may read them, so this names no row the caller could not list.
+    Not as ``id``: that is the row a store resolved to, which the lock and the
+    associations sent with it act on, and this store resolved to none.
+    """
+    return {**_store_rejected(_OTHER_SOURCE_IN_BUCKET), "existing_id": row_id}
+
+
 def _key_field_too_long(**fields: object) -> str | None:
     """The refusal for the first key field longer than MAX_KEY_FIELD_LENGTH, else None.
 
@@ -270,12 +282,13 @@ async def _store_dedup_answer(
         if _declared_source_id(row_source) == own_source_id:
             # v2.5.2 additive: same id echo as the msg_id branch above.
             return _store_skipped("duplicate content", row_id)
-    if any(row[2] == project_id and row[3] == channel for row in existing):
+    held = {(row_project, row_channel): row_id for row_id, _row_source, row_project, row_channel in existing}
+    if (project_id, channel) in held:
         # The unique index allows one copy of a text per exact bucket, so
         # this caller's copy cannot be written beside the other source's.
         # Refused, not skipped: nothing was stored under this source, and a
         # skip would have reported the write as harmlessly done.
-        return _store_rejected(_OTHER_SOURCE_IN_BUCKET)
+        return _held_for_another_source(held[project_id, channel])
     return None
 
 
@@ -304,12 +317,13 @@ async def _unique_index_answer(
         )
         if row:
             return _store_skipped("duplicate (unique index)")
-    row = await db.execute_fetchall(
-        "SELECT source FROM memories WHERE agent_id = ? AND project_id = ? AND channel = ? AND content = ? LIMIT 1",
+    held = await db.execute_fetchall(
+        "SELECT id, source FROM memories WHERE agent_id = ? AND project_id = ? AND channel = ? AND content = ? LIMIT 1",
         (agent_id, project_id, channel, content),
     )
-    if row and _declared_source_id(row[0][0]) != own_source_id:
-        return _store_rejected(_OTHER_SOURCE_IN_BUCKET)
+    for row_id, row_source in held:
+        if _declared_source_id(row_source) != own_source_id:
+            return _held_for_another_source(row_id)
     return _store_skipped("duplicate (unique index)")
 
 
