@@ -441,10 +441,10 @@ jobs:
     # exactly once (tests/test_mutation_proof_shard.py), so what a green run
     # proves is unchanged. The count of shards is the length of the
     # `shard` list below; the job name and `--shard` read it from the matrix.
-    # Eight, because with six the longest shard took about 26 minutes on a fast
-    # runner and ran past the 30-minute limit on a slow one. The per-mutation
-    # times in those runs' logs put the longest of eight shards at about 18
-    # minutes, which leaves room for a runner half again as slow.
+    # Ten, because with eight a pull request that runs the whole catalog of about
+    # 2,300 (below) had shards of 35 to 45 minutes, and one that the limit ended
+    # twice with five of its 290 mutations left. On a push to master the longest of
+    # eight took 24.
     #
     # A pull request runs only the mutations its change can have moved: those
     # whose file or test files it touched, and those it added or altered. Every
@@ -468,7 +468,7 @@ jobs:
       # mutations, and a cancelled shard hides which seams it would have shown.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # Each mutant runs its own test files first and falls back to the full suite
     # only when they stay green. The ceiling leaves room for the longest case above,
     # which ran past 30 minutes, and ends a run in which every `tests` list went stale
