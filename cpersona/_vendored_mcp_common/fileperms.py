@@ -396,7 +396,7 @@ def mode_bits_are_enforced(platform_name: str | None = None) -> bool:
     return (os.name if platform_name is None else platform_name) == "posix"
 
 
-def read_private(path: str) -> str:
+def read_private(path: str, encoding: str | None = None) -> str:
     """The text of ``path``, a regular file this user owns that no one else can reach.
 
     For a secret this package wrote with ``open_private`` and reads back by name.
@@ -405,10 +405,13 @@ def read_private(path: str) -> str:
     ``open_private`` refuses one), ``ValueError`` for anything but a regular file,
     and, where mode bits are the access control, for another owner or any group or
     other bit.
+
+    ``encoding`` is the file's, for one another program wrote; without it the text is
+    read in this system's own encoding, which on Windows is not UTF-8.
     """
     # bug-916: O_NONBLOCK so a FIFO at the path cannot block the open.
     fd = os.open(path, os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(fd) as f:
+    with os.fdopen(fd, encoding=encoding) as f:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{path} is not a regular file")

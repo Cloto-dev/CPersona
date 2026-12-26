@@ -19,6 +19,9 @@ arguments and the environment alone.
 - ``cpersona hook session-start|prompt|compact`` runs the agent plugin's hook for
   that event with this package's Python, for a host that has no other Python to
   run the plugin's script with.
+- ``cpersona proxy --remote ID`` relays an AI app's stdio client to a remote server
+  registered in CPersona+, which gives it the server's address and token
+  (cpersona/remotes.py).
 - ``cpersona import ROOT --profile NAME`` reads another system's memories and
   reports what bringing them in would carry; with ``--write`` it sends them to
   the store's local service.
@@ -321,6 +324,12 @@ def _stdio_command(args: list[str]) -> int:
     return 0
 
 
+def _proxy_command(args: list[str]) -> int:
+    from cpersona.remotes import main as proxy_main
+
+    return proxy_main(args)
+
+
 def _tools_command(args: list[str]) -> int:
     from cpersona import tool_cli
 
@@ -338,6 +347,7 @@ SUBCOMMANDS = {
     "hook": _hook_command,
     "import": _import_command,
     "stdio": _stdio_command,
+    "proxy": _proxy_command,
     "tools": _tools_command,
 }
 HELP_WORDS = ("help", "-h", "--help")
@@ -358,6 +368,8 @@ commands:
   import ROOT            bring in memories another tool keeps as files
   stdio                  the MCP server over stdio, for a client whose
                          configuration needs an argument
+  proxy --remote ID      relay a stdio client to a remote server registered in
+                         CPersona+, which keeps the token
   tools                  list the MCP tools; each runs as a command
 
   TOOL [MAIN] [--NAME VALUE ...] [--yes] [--remote]
