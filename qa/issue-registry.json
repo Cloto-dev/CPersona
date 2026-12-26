@@ -16363,6 +16363,54 @@
       "note": "The embedding server counts 21 records of 16,000 Japanese characters in one request and refuses 22.",
       "fix_note": "A token report request holds at most 64 texts and 160,000 characters, which is below 1 MiB at 6 bytes of JSON a character. Reverting the fix fails tests/test_request_sizes.py::test_the_scan_for_nodes_sends_no_more_than_a_server_takes.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1081",
+      "summary": "(MEDIUM) On macOS and Linux the wait for a local service's start lock had no limit, although each caller gives one. start_lock looked at its deadline only when taking the lock failed, and there the system call waits instead of failing. A client that hangs or is suspended while it holds the lock kept every other client of that store waiting for ever, with no message.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-23T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/_vendored_mcp_common/resident.py",
+      "pattern": "while not fileperms\\.try_lock_file\\(fd\\):",
+      "expected": "present",
+      "status": "fixed",
+      "category": "concurrency",
+      "fix_sketch": "Ask for the lock without waiting, again and again until the deadline, on every system.",
+      "note": "Windows was not affected: its lock call gives up after ten seconds.",
+      "fix_note": "start_lock polls try_lock_file every 0.05 s and raises TimeoutError, an OSError as before, once the deadline has passed. `cpersona service list` now reports it like the other service commands. A relay that asks again with every request waits 2 seconds, and a client that waited in vain is told that other clients held the lock, not that the service directory cannot be used. Reverting the fix fails tests/test_resident.py::test_the_wait_for_a_start_lock_that_is_never_let_go_ends.",
+      "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1082",
+      "summary": "(LOW) The MCP initialize response named the MCP SDK's version as the server's: a 2.7.0b1 server answered serverInfo version 1.30.0, because the tool registry builds the SDK's Server without a version and the SDK then gives its own.",
+      "severity": "LOW",
+      "discovered": "2026-12-23T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "cpersona/_vendored_mcp_common/mcp_utils.py",
+      "pattern": "Server\\(server_name, version=version, instructions=instructions\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "mcp-contract",
+      "fix_sketch": "Let the registry take the server's version and pass CPersona's.",
+      "note": "Seen by any client that shows or logs serverInfo.",
+      "fix_note": "ToolRegistry takes an optional version. Reverting the fix fails tests/test_operating_context.py::test_initialize_names_the_version_of_the_server_and_not_of_the_sdk.",
+      "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1083",
+      "summary": "(LOW) CI's test job hung now and then in test_opening_a_reader_on_one_loop_after_another_works. The test first closes the reader an earlier test left cached. A shutdown test whose event loop closed while a read was still running on that reader leaves a worker thread that ends when it cannot deliver the answer. A close() asked of it, before or after it has ended, is never answered, and the time limit on a single test stopped the run.",
+      "severity": "LOW",
+      "discovered": "2026-12-16T00:00:00Z",
+      "version": "2.7.0b1",
+      "file": "tests/test_database_event_loops.py",
+      "pattern": "conn\\.stop\\(\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "test-harness",
+      "fix_sketch": "Close the readers on the loop that used them in the shutdown tests, and end a reader an earlier test left without waiting for its worker's answer.",
+      "note": "Four runs, each on an unrelated change. Three have a report written 90 seconds into the hang, which names the close() and a reader whose thread had ended by then; whether it had ended when the close() was asked, the logs do not say. Slowing the startup calibration's read by 4 to 300 ms reproduced the hang in every run, with the worker still running the read when the close() was asked.",
+      "fix_note": "The two shutdown tests' stand-ins for close_db() close the store too, while their loop runs. The helper stops the reader's worker and waits for the thread, which is over whether or not the worker can answer. test_dropping_a_reader_a_closed_loop_left_returns requires it to return for each reader, with a worker that has ended and with one still running a call.",
+      "fixed_in": "2.7.0b2"
     }
   ]
 }
