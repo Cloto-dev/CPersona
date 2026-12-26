@@ -11,7 +11,10 @@ import asyncio
 import socket
 import struct
 import threading
+import time
+import types
 
+import httpcore
 import httpx
 import pytest
 
@@ -233,6 +236,54 @@ def test_a_port_that_never_answers_the_question_is_not_sent_the_token(servers):
     with pytest.raises(httpx.ConnectTimeout):
         _get(silent.port, timeout=0.3)
     assert TOKEN.encode() not in b"".join(silent.connections)
+
+
+def test_each_step_of_a_proof_is_given_what_is_left_of_the_limit(monkeypatch):
+    monkeypatch.setattr(service_proof, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
+    assert service_proof._deadline(3.0) == 103.0 and service_proof._left(103.0) == 3.0
+    for past in (100.0, 99.5, 90.0):
+        with pytest.raises(httpcore.ReadTimeout):
+            service_proof._left(past)
+    assert service_proof._deadline(None) is None and service_proof._left(None) is None
+
+
+@pytest.mark.parametrize("client", ["one question", "a request", "the relay"])
+def test_the_limit_is_for_the_whole_proof_and_not_for_each_read(client):
+    # A program that took the port and sends a little again and again: each read ends
+    # in time, and the question took as long as the program kept that up.
+    done = threading.Event()
+
+    def drip(sock):
+        conn, _ = sock.accept()
+        with conn:
+            for _ in range(60):  # 3 s, then it closes
+                if done.wait(0.05):
+                    return
+                try:
+                    conn.sendall(b".")
+                except OSError:
+                    return
+
+    async def relay(port):
+        async with httpx.AsyncClient(transport=service_proof.AsyncProvingTransport(TOKEN), timeout=0.3) as http:
+            await http.get(f"http://127.0.0.1:{port}/x")
+
+    asks = {
+        "one question": lambda port: service_proof.prove(port, TOKEN, 0.3),
+        "a request": lambda port: _get(port, timeout=0.3),
+        "the relay": lambda port: asyncio.run(relay(port)),
+    }
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        thread = threading.Thread(target=drip, args=(sock,), daemon=True)
+        thread.start()
+        began = time.monotonic()
+        try:
+            with pytest.raises(httpx.TimeoutException):
+                asks[client](sock.getsockname()[1])
+            assert time.monotonic() - began < 2
+        finally:
+            done.set()
+            thread.join(5)
 
 
 def test_the_question_carries_a_fresh_nonce_and_not_the_token(servers):

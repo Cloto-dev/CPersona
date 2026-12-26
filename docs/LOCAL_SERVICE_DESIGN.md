@@ -305,7 +305,9 @@ route `/api/v1/<route>` answers what the dashboard's `/api/<route>` does
   as `none`, or a server's URL without a mode) and `unknown` (a configured server not
   asked yet). `reason` says why for
   `failed`, `not_set_up` and a URL without a mode, with the home directory written `~`
-  where the local embedding service is what failed. `backfill` is
+  where the local embedding service is what failed. `model` names the model in use, and
+  is null while there is none or its name is not known, as with a configured server not
+  asked yet. `backfill` is
   the fill of missing vectors (its `state`, `done`, `total`, `remaining`, `failed` and
   `last_error`), and `repair_busy` whether a repair is running in the answering
   process: `check_health` with `fix`, over MCP or the [repair route](#the-repair-route).
@@ -723,9 +725,42 @@ The service has to survive the client that started it: closing one editor must n
 stop the memory of another. What that takes was measured on each platform before
 the design was fixed.
 
-- **macOS and Linux**: the service is started in a new session. It survives the
-  client's process group being killed, and an ssh connection that launched it over
-  stdio being closed.
+- **Linux**: the service is started in a new session. It survives the client's
+  process group being killed, and an ssh connection that launched it over stdio
+  being closed.
+- **macOS**: the service is started by launchd (`cpersona/launchd.py`). A new session
+  is not enough there: macOS keeps the processes an app starts in the app's
+  coalition, and ends what is left of it a few seconds after the person quits the app
+  from the Dock. Up to 2.7.0b1 a service that a desktop app had started ended with the
+  app, while other clients used it. A job of launchd's has a coalition of its own. The
+  job is there only while the service runs: nothing is written to
+  `~/Library/LaunchAgents`, and nothing starts at login.
+    - What a job is given can be read with `launchctl print`, and some settings are
+      secrets. So the job is a small launcher that reads the command and the
+      environment from an owner-only file in the service directory, which is removed at
+      once, and becomes the service. It reads the file only in a folder that is the
+      owner's and closed to others: where others may write in the service directory, they
+      could put a command of theirs in its place.
+    - It is started directly, in a new session, where launchd cannot start it: nobody is
+      logged in on the screen (over ssh), a sandbox does not allow it, or the launcher
+      does not come up within 10 seconds. The launcher takes the file by renaming it and
+      a client that gives up removes it; only one of the two can, and that one goes on, so
+      two services never come of it.
+    - It is also started directly where it may need a permission the person gave to the
+      app, because a job of launchd's does not have it: a path in the settings, the
+      service directory or the program itself is in a folder macOS asks about (Desktop,
+      Documents, Downloads, iCloud Drive) or on another volume, or the settings name an
+      embedding server that may be on the local network: one on another computer, unless its
+      address is on the internet for certain (`api.openai.com`, which mode `api` uses by
+      itself, or a public IP address). No name is looked up for this. A proxy on another
+      computer does not count: only the check for a newer release needs it, and starting
+      directly for that would end the service with the app for everyone behind a proxy.
+    - The path of an `export_memories` or `import_memories` call is not known at the start.
+      In such a folder macOS may ask again, in the name of a Python, or refuse, and the
+      tool's error then says so.
+    - A service started directly still ends with the app, and the next use starts it
+      again. The client's log says why it was started so, naming the setting and not its
+      value.
 - **Windows**: the service is started detached, in a process group of its own,
   outside the job the client runs in, and through an intermediate process that
   exits at once. Each part is needed. A detached process alone ended with the
@@ -756,6 +791,7 @@ the design was fixed.
 | `<key>.lock` | held while a relay finds or starts the service |
 | `<key>.alive` | held by the service for as long as it runs; whether it is held is how a relay tells that a service runs |
 | `<key>.log` | the service's output; started afresh when it passes 5 MB at a start |
+| `<key>.log.start.*` | macOS, for the moment of a start: the folder with what launchd's launcher is given. One left by a client that was killed is removed at the next start of the service, a direct one too |
 | `<key>.hold` | there while the user keeps the store stopped (`cpersona service hold`); the store's path and when it was held, for the list. Not `.json`, which every version lists as a record |
 
 The key is a hash of the store's path as the file is spelled. A service also holds
@@ -782,7 +818,8 @@ narrows it to `0700`, since only this package writes there.
   command exits, as it did for every container up to 2.7.0a2. Only a relay that
   is itself the container's first process stops the service before it exits.
 - Not planned for 2.7: registering the service with the operating system's service
-  manager. It starts when a client needs it.
+  manager. It starts when a client needs it, on macOS as well, where launchd starts it
+  but keeps no registration.
 
 ## Invariants
 

@@ -738,8 +738,8 @@ def _recall_seats() -> dict:
 
 async def _vectors() -> dict:
     """What ``/api/v1/state`` says under ``vectors``: whether search by meaning is in
-    use, and how far the fill of the vectors that are missing has come."""
-    return {**embedding_service.state(), **await vector_backfill.state()}
+    use and by which model, and how far the fill of the vectors that are missing has come."""
+    return {**embedding_service.state(), "model": embedding_service.model(), **await vector_backfill.state()}
 
 
 async def _ranked_recall(agent_id: str, query: str, limit: int) -> dict:
@@ -958,7 +958,9 @@ def server_instructions(operator_summary: str | None) -> str:
 
 
 registry = ToolRegistry(
-    "cloto-mcp-cpersona", instructions=server_instructions(operating_context.instructions_text())
+    "cloto-mcp-cpersona",
+    instructions=server_instructions(operating_context.instructions_text()),
+    version=__version__,
 )
 
 
