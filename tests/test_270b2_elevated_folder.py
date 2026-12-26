@@ -31,12 +31,15 @@ def _access(path) -> dict[str, tuple[str, str, bool]]:
         "$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value, "
         "$_.FileSystemRights, $_.AccessControlType, $_.IsInherited }"
     )
+    # PowerShell 7, which starts the tests in CI, names its own modules in this variable,
+    # and the PowerShell of Windows cannot load Get-Acl from those.
+    env = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
     said = subprocess.run(
         ["powershell", "-NoProfile", "-Command", script],
         capture_output=True,
         text=True,
         check=True,
-        env={**os.environ, "PROBED": str(path)},
+        env={**env, "PROBED": str(path)},
     )
     rows = [line.split("|") for line in said.stdout.split("\n") if line.strip()]
     return {sid: (rights, how, inherited.strip() == "True") for sid, rights, how, inherited in rows}
