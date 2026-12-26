@@ -6,10 +6,13 @@ rather than fail, and nothing else here watched liveness. These tests pin the fi
 replaces the warning, and the two states that must NOT be reported as defects.
 """
 
+import importlib
+from pathlib import Path
+
 import pytest
 import pytest_asyncio
 
-from cpersona import checks, findings, health, vector
+from cpersona import checks, config, embedding_service, findings, health, vector
 from cpersona.database import get_db
 
 
@@ -264,3 +267,167 @@ async def test_a_cache_hit_does_not_clear_a_fault_a_recall_latched(db, monkeypat
         )
     )
     assert issue["type"] == "embedding_backend_unreachable"
+
+
+# --- A server on another machine, reached over plain http --------------------------------
+
+
+@pytest.fixture
+def server_at(monkeypatch):
+    def at(mode, url, key=""):
+        monkeypatch.setattr(config, "EMBEDDING_MODE", mode)
+        monkeypatch.setattr(config, "EMBEDDING_URL", url if mode == "http" else "")
+        monkeypatch.setattr(config, "EMBEDDING_API_URL", url if mode == "api" else "https://api.openai.com/v1/embeddings")
+        monkeypatch.setattr(config, "EMBEDDING_API_KEY", key)
+        monkeypatch.setattr(config, "VECTOR_SEARCH_MODE", "local")
+        monkeypatch.setattr(vector, "_embedding_client", _Backend(up=True))
+
+    return at
+
+
+@pytest.mark.parametrize(
+    "url, elsewhere",
+    [
+        ("http://127.0.0.1:8401/embed", False),
+        ("http://127.8.9.1/embed", False),
+        ("http://LOCALHOST:8401/embed", False),
+        ("http://[::1]:8401/embed", False),
+        ("http://[::ffff:127.0.0.1]/embed", False),
+        ("https://localhost/embed", False),
+        ("http://localhost.:8401/embed", False),
+        # Other spellings of a loopback address that a connection takes.
+        ("http://127.1:8401/embed", False),
+        ("http://0x7f000001/embed", False),
+        ("http://10.1/embed", True),
+        # What a server that listens on every address reports as its own.
+        ("http://0.0.0.0:8401/embed", False),
+        ("http://[::]:8401/embed", False),
+        ("http://10.0.0.7:8401/embed", True),
+        ("http://[fd00::7]/embed", True),
+        ("http://embed.example/embed", True),
+        ("https://embed.example/embed", True),
+        # The client sends nothing by a scheme that is not HTTP's.
+        ("ftp://embed.example/embed", True),
+        # Names that only look like this machine's.
+        ("http://localhost.example/embed", True),
+        ("http://127.0.0.1.example/embed", True),
+        ("http://localhost@embed.example/embed", True),
+    ],
+)
+@pytest.mark.parametrize("mode", ["http", "api"])
+def test_which_servers_are_on_another_machine(server_at, mode, url, elsewhere):
+    server_at(mode, url)
+    assert embedding_service.remote() is elsewhere
+    assert bool(embedding_service.unencrypted()) is (elsewhere and url.startswith("http:"))
+
+
+def test_no_embeddings_are_computed_on_neither_side(server_at, monkeypatch):
+    server_at("http", "")
+    assert embedding_service.remote() is None and embedding_service.unencrypted() is None
+    server_at("http", "http://embed.example:port/embed")
+    assert embedding_service.remote() is None and embedding_service.unencrypted() is None
+    server_at("http", "http://embed.example/embed")
+    monkeypatch.setattr(vector, "_embedding_client", None)
+    assert embedding_service.remote() is None
+
+
+@pytest.mark.parametrize("key", ["", "KEY1"])
+@pytest.mark.parametrize("mode, setting", [("http", "CPERSONA_EMBEDDING_URL"), ("api", "CPERSONA_EMBEDDING_API_URL")])
+def test_what_goes_unencrypted_is_named_and_the_key_is_not_shown(server_at, mode, setting, key):
+    server_at(mode, "http://embed.example/embed", key)
+    said = embedding_service.unencrypted()
+    assert f"{setting} is an http URL" in said
+    assert ("and the embedding key" in said) is bool(key)
+    assert "KEY1" not in said and "embed.example" not in said
+
+
+@pytest.mark.parametrize(
+    "mode, search, index, named",
+    [
+        ("api", "remote", "http://index.example/embed", True),
+        ("api", "remote", "https://index.example/embed", False),
+        ("api", "remote", "http://127.0.0.1:8401/embed", False),
+        # No index route is beside this one, so nothing is sent there.
+        ("api", "remote", "http://index.example/v1", False),
+        ("api", "local", "http://index.example/embed", False),
+        ("none", "remote", "http://index.example/embed", False),
+    ],
+)
+def test_a_remote_index_of_the_api_mode_is_sent_the_texts_too(server_at, monkeypatch, mode, search, index, named):
+    server_at(mode, "https://api.example/v1", "KEY1")
+    monkeypatch.setattr(config, "VECTOR_SEARCH_MODE", search)
+    monkeypatch.setattr(config, "EMBEDDING_URL", index)
+    said = embedding_service.unencrypted()
+    assert bool(said) is named
+    if named:
+        # The key goes to the endpoint alone, over https.
+        assert "CPERSONA_EMBEDDING_URL is an http URL" in said and "key" not in said
+        monkeypatch.setattr(config, "EMBEDDING_API_URL", "http://api.example/v1")
+        both = embedding_service.unencrypted()
+        assert "CPERSONA_EMBEDDING_API_URL and CPERSONA_EMBEDDING_URL are http URLs" in both
+        assert "and the embedding key" in both
+
+
+@pytest.mark.parametrize(
+    "settings, named",
+    [
+        ({"MODE": "http", "URL": "http://embed.example/embed"}, "CPERSONA_EMBEDDING_URL is an http URL"),
+        ({"MODE": "api", "API_URL": "http://api.example/v1"}, "CPERSONA_EMBEDDING_API_URL is an http URL"),
+        (
+            {"MODE": "api", "API_URL": "http://api.example/v1", "URL": "http://index.example/embed"},
+            "CPERSONA_EMBEDDING_API_URL and CPERSONA_EMBEDDING_URL are http URLs",
+        ),
+    ],
+)
+def test_the_settings_of_the_environment_are_told_apart(monkeypatch, settings, named):
+    """Read as the server reads them, and not put into the module by the test."""
+    try:
+        with monkeypatch.context() as env:
+            for name in ("URL", "API_URL"):
+                env.delenv(f"CPERSONA_EMBEDDING_{name}", raising=False)
+            env.delenv("EMBEDDING_HTTP_URL", raising=False)
+            env.delenv("EMBEDDING_API_URL", raising=False)
+            for name, value in {**settings, "API_KEY": "KEY1"}.items():
+                env.setenv(f"CPERSONA_EMBEDDING_{name}", value)
+            env.setenv("CPERSONA_VECTOR_SEARCH_MODE", "remote")
+            env.setattr(vector, "_embedding_client", _Backend(up=True))
+            importlib.reload(config)
+            assert embedding_service.remote() is True
+            said = embedding_service.unencrypted()
+    finally:
+        importlib.reload(config)
+    assert said.endswith(f": {named}") and "and the embedding key" in said
+
+
+def test_the_repair_guide_does_not_take_plain_http_for_a_server_that_is_down():
+    """The finding stands beside a server that works, so a guide that waits for no
+    finding of this check never ends."""
+    path = Path(__file__).parent.parent / "plugin/skills/cpersona-setup/references/embedding-backend-repair.md"
+    guide = " ".join(path.read_text(encoding="utf-8").split())
+    assert "No finding means it answered" not in guide and "no `embedding_backend` finding" not in guide
+    step = guide.partition("4. **`check_health(agent_id, fix=true)`**")[2].partition("## 6.")[0]
+    for kind in ("unreachable", "misconfigured", "unencrypted"):
+        assert f"`embedding_backend_{kind}`" in step
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fix, cache, beside",
+    [
+        (True, {"expected_dim": 3, "dim_probe_reached_backend": True}, []),
+        (True, {"expected_dim": None}, ["embedding_backend_unreachable"]),
+        (False, None, ["embedding_backend_not_probed"]),
+    ],
+)
+async def test_plain_http_to_another_machine_is_a_finding_in_every_state(db, server_at, fix, cache, beside):
+    server_at("http", "https://embed.example/embed", "KEY1")
+    found = await checks.check_embedding_backend(db, "an-agent", fix, cache)
+    assert [i["type"] for i in found] == beside
+    server_at("http", "http://embed.example/embed", "KEY1")
+    first, *others = await checks.check_embedding_backend(db, "an-agent", fix, cache)
+    assert [i["type"] for i in others] == beside
+    assert (first["type"], first["severity"]) == ("embedding_backend_unencrypted", "warn")
+    assert first["detail"] == embedding_service.unencrypted()
+    assert "embed.example" not in str(first) and "KEY1" not in str(first)
+    kind = findings.finding_kind({**first, "check": "embedding_backend"})
+    assert (kind, findings.severity_for_kind(kind)) == ("embedding_backend_unencrypted", "warn")

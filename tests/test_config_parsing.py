@@ -2,7 +2,9 @@
 
 import importlib
 
-from cpersona import config
+import pytest
+
+from cpersona import config, vector
 
 
 def test_invalid_numeric_env_values_fall_back_to_defaults(monkeypatch):
@@ -169,5 +171,32 @@ def test_the_reader_can_be_switched_off_while_construction_stays_on(monkeypatch)
             reloaded = _reload_with(env, CPERSONA_BLOCK_RETRIEVAL_ENABLED="false")
             assert reloaded.BLOCK_BUILD_ENABLED is True
             assert reloaded.BLOCK_RETRIEVAL_ENABLED is False
+    finally:
+        importlib.reload(config)
+
+
+@pytest.mark.parametrize(
+    "mode, own, generic, key",
+    [
+        ("http", "own", "provider", "own"),
+        # A key kept in the environment for an outside provider is not the server's.
+        ("http", None, "provider", ""),
+        ("http", "", "provider", ""),
+        ("api", "own", "provider", "own"),
+        ("api", None, "provider", "provider"),
+    ],
+)
+@pytest.mark.parametrize("mode_name", ["CPERSONA_EMBEDDING_MODE", "EMBEDDING_MODE"])
+def test_the_embedding_key_is_the_one_meant_for_the_server_of_the_mode(monkeypatch, mode_name, mode, own, generic, key):
+    try:
+        with monkeypatch.context() as env:
+            env.delenv("CPERSONA_EMBEDDING_MODE", raising=False)
+            env.setenv(mode_name, mode)
+            env.setenv("EMBEDDING_API_KEY", generic)
+            env.delenv("CPERSONA_EMBEDDING_API_KEY", raising=False)
+            if own is not None:
+                env.setenv("CPERSONA_EMBEDDING_API_KEY", own)
+            assert importlib.reload(config).EMBEDDING_API_KEY == key
+            assert vector.build_embedding_client()._api_key == key, "the client is given another key"
     finally:
         importlib.reload(config)

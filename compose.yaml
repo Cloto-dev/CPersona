@@ -16,10 +16,11 @@
 # timeout you diagnose.
 #
 # Nothing here publishes the embedding port. CPersona reaches it over the
-# network this file creates, and that is the whole of its audience: the HTTP
-# embedding client sends no Authorization header today, so a token on that
-# surface would refuse the one caller it has. Publishing the port would leave an
-# endpoint with no way to authenticate anything reachable from the host.
+# network this file creates, and that is the whole of its audience. That network
+# stays on this machine, but the URL below names another host over plain http, so
+# check_health reports embedding_backend_unencrypted. To publish the port, set
+# CEMBEDDING_AUTH_TOKEN on the embedding service and the same value as
+# CPERSONA_EMBEDDING_API_KEY on cpersona first: without them it answers anyone.
 #
 # Both images are built here; neither is published. The revision of the
 # embedding server is pinned below, so `docker compose build` produces the same

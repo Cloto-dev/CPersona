@@ -43,7 +43,7 @@ import httpx
 
 from cpersona import config, embedding_model, generation, service
 from cpersona._vendored_mcp_common import fileperms, resident, resident_client, service_proof
-from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient
+from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient, _sibling_route, elsewhere
 from cpersona._vendored_mcp_common.resident_client import Unavailable
 
 #: The mode of an installed client of this service (:func:`mode`). It is never
@@ -368,6 +368,40 @@ def model() -> str | None:
     if client is None:
         return None
     return embedding_model.MODEL if isinstance(client, LocalClient) else generation.trace_model() or None
+
+
+def remote() -> bool | None:
+    """Whether the embeddings are computed on another machine: False on this one (the
+    local embedding service's included), None where none are computed."""
+    client = _installed()
+    if client is None:
+        return None
+    if isinstance(client, LocalClient):
+        return False
+    return elsewhere(config.EMBEDDING_API_URL if config.EMBEDDING_MODE == "api" else config.EMBEDDING_URL)
+
+
+def unencrypted() -> str | None:
+    """What a configured server on another machine is sent unencrypted, for a user to
+    read, or None. It names the settings and not the hosts, since it is told to callers
+    who may read one agent only (``check_health``)."""
+    keyed = "CPERSONA_EMBEDDING_API_URL" if config.EMBEDDING_MODE == "api" else "CPERSONA_EMBEDDING_URL"
+    asked = {}
+    if config.EMBEDDING_MODE == "api":
+        asked["CPERSONA_EMBEDDING_API_URL"] = config.EMBEDDING_API_URL
+        # A remote vector index is sent the same texts, on the routes beside the other
+        # URL. The key is not sent there.
+        if config.VECTOR_SEARCH_MODE == "remote" and _sibling_route(config.EMBEDDING_URL, "index"):
+            asked["CPERSONA_EMBEDDING_URL"] = config.EMBEDDING_URL
+    elif config.EMBEDDING_MODE == "http":
+        asked["CPERSONA_EMBEDDING_URL"] = config.EMBEDDING_URL
+    in_clear = [name for name, url in asked.items() if elsewhere(url) and httpx.URL(url).scheme == "http"]
+    if not in_clear:
+        return None
+    key = config.EMBEDDING_API_KEY and keyed in in_clear
+    what = "the text of memories and searches" + (" and the embedding key go" if key else " goes")
+    which = " and ".join(in_clear) + (" is an http URL" if len(in_clear) == 1 else " are http URLs")
+    return f"{what} to an embedding server on another machine without encryption: {which}"
 
 
 def held() -> bool:

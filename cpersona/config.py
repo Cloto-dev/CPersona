@@ -872,7 +872,12 @@ EMBEDDING_MODE = os.environ.get("CPERSONA_EMBEDDING_MODE") or os.environ.get("EM
 # problem to fail on.
 SUPPORTED_EMBEDDING_MODES = ("none", "http", "api")
 EMBEDDING_URL = os.environ.get("CPERSONA_EMBEDDING_URL") or os.environ.get("EMBEDDING_HTTP_URL", "")
-EMBEDDING_API_KEY = os.environ.get("CPERSONA_EMBEDDING_API_KEY") or os.environ.get("EMBEDDING_API_KEY", "")
+# The key goes to the server the mode names. The generic name is where a key for an
+# outside provider is commonly kept, so under `http`, where the server is one the user
+# runs, only the CPERSONA_ name counts: a provider's key must not reach that server.
+EMBEDDING_API_KEY = os.environ.get("CPERSONA_EMBEDDING_API_KEY") or (
+    "" if EMBEDDING_MODE == "http" else os.environ.get("EMBEDDING_API_KEY", "")
+)
 EMBEDDING_API_URL = os.environ.get("CPERSONA_EMBEDDING_API_URL") or os.environ.get("EMBEDDING_API_URL", "https://api.openai.com/v1/embeddings")
 
 #: Whether an embedding mode is written. A server's URL without one is not used: the mode

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:2e3575e73d2fd29baca0193deded4f653b732ec9 -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:fea7f18c1aac1a7250ce5d3c1621389d3d8c2ceb -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -93,6 +93,8 @@ rm -r ~/.claude/skills/cpersona-onboarding ~/.claude/skills/cpersona-memory
 **ストアの所有者が、recall の記録を有効または無効にできます (2.7.0b1 より後)。** `CPERSONA_RECALL_LOG` が未設定の場合は、所有者がローカルサービス経由で選択した内容に従います ([想起の記録](LOCAL_SERVICE_DESIGN.md#recording-recalls))。選択がない場合は、これまでどおり recall を記録しません。この変数を設定したサーバーは、その値に従います。true でも false でもない値は、警告を出したうえで未設定として扱います。2.6 はこの選択を読みません。
 
 **2.7.0b1 より後のバージョンでは、保存済みの recall の削除ができ、削除したクエリはディスクにも残りません。** 所有者はローカルサービス経由で保存済みの recall をすべて削除できます。2.7.0b1 以前のバージョンでは、`delete_agent_data` によるエージェントの行の削除後、または古い行の自動削除後も、`<db>.recall-log.db` とその先行書き込みログにクエリの文字列が残り、読み取れる可能性がありました。このバージョンでは削除時に文字列の上書きとファイル全体の書き直しを行うため、以前のバージョンが残した文字列は、古い行の自動削除を含め、このバージョンが次に recall を削除したときに消去されます。ただし、ストアを共有する 2.6 のサーバーが削除した行の文字列は引き続き残ります。詳しくは[想起の記録](LOCAL_SERVICE_DESIGN.md#recording-recalls)を参照してください。
+
+**埋め込みの `http` モードが `CPERSONA_EMBEDDING_API_KEY` を送信します (2.7.0b1 より後)。** これまでは `api` モードでのみキーを送信していたため、トークンを要求する埋め込みサーバーは使用できませんでした。`CPERSONA_EMBEDDING_MODE=http` とともにこの変数が設定されていて、別のサービスのキーが入っている場合は、変数を削除してください。汎用名の `EMBEDDING_API_KEY` は `http` モードでは送信されません。別のコンピューター上のサーバーに暗号化なしの `http` で接続している場合は、ログと `check_health` が警告し、`check_health` の状態は `degraded` になります。リクエストはこれまでどおり送信されます。このコンピューター上のサーバーへの接続には、環境変数またはシステムで設定されたプロキシを使用しなくなりました ([別のコンピューター上のサーバー](embedding-server.md#another-machine))。
 
 ## 新しいコマンド { #new-commands }
 

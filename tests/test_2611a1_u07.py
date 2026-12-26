@@ -13,8 +13,11 @@ kept out of every error string and log line.
 - httpx logs every request at INFO with the full URL, userinfo and query included.
 - The remote /search and /index paths logged the raw HTTPStatusError, whose message
   carries the request URL with its userinfo.
+- The key of the embedding server reaches every route of it, and nothing else.
 """
 
+import asyncio
+import importlib
 import logging
 
 import httpx
@@ -22,6 +25,7 @@ import pytest
 
 from cpersona import admin_handlers as admin
 from cpersona import checks
+from cpersona import config
 from cpersona import maintenance_handlers as maint
 from cpersona import memory_handlers as mh
 from cpersona import session
@@ -313,3 +317,219 @@ async def test_remote_index_push_failure_warning_carries_no_credential(caplog, f
     lines = [r.getMessage() for r in caplog.records if "Remote index push failed" in r.getMessage()]
     assert lines and "embed.local" in lines[0] and "500" in lines[0], caplog.text
     assert "PASSWORD8" not in caplog.text, lines
+
+
+# ==========================================================================
+# The key of the embedding server (mode http).
+# ==========================================================================
+
+
+class _KeyedServer(_FakeRemoteIndex):
+    """The index service above with the client's own routes, which notes what each
+    request authorised itself with."""
+
+    def __init__(self):
+        super().__init__()
+        self.sent: dict[str, set[str | None]] = {}
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        self.sent.setdefault(request.url.path, set()).add(request.headers.get("Authorization"))
+        if request.url.path == "/embed":
+            return httpx.Response(200, json={"embeddings": [[1.0, 0.0]]})
+        return super().respond(request)
+
+
+async def _keyed_client(server, key: str, url: str = "http://embed.local:8401/embed") -> EmbeddingClient:
+    client = EmbeddingClient(mode="http", http_url=url, api_key=key, transport=httpx.MockTransport(server.respond))
+    await client.initialize()
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key, header", [("KEY1", "Bearer KEY1"), ("", None)])
+async def test_the_key_goes_with_every_request_to_the_configured_server(monkeypatch, key, header):
+    session.reset_pauses_for_tests()
+    for module in (admin, checks, mh, vector):
+        monkeypatch.setattr(module, "VECTOR_SEARCH_MODE", "remote")
+    server = _KeyedServer()
+    client = await _keyed_client(server, key)
+    monkeypatch.setattr(vector, "_embedding_client", client)
+    agent = "u07-keyed"
+    try:
+        await client.capabilities()
+        await client.count_tokens(["x"])
+        stored = await mh.do_store(agent, {"content": "pears for the keyed index"})
+        iso = isolation_where(agent_id=agent)
+        await vector._search_vector_remote(
+            await get_db(), agent, "pears", 3, 0.0,
+            iso_fetch=iso, iso_ep_fetch=iso, src_clause="", src_params=(), src_like="", channel="",
+        )
+        await admin.do_delete_memory(stored["id"], agent)
+        await admin.do_delete_agent_data(agent)
+    finally:
+        await client.close()
+    routes = {"/embed", "/capabilities", "/count_tokens", "/index", "/search", "/remove", "/purge"}
+    assert server.sent == {route: {header} for route in routes}
+
+
+@pytest.mark.asyncio
+async def test_the_key_stands_before_a_name_in_the_url_which_still_works_alone():
+    server = _KeyedServer()
+    for key in ("KEY1", ""):
+        client = await _keyed_client(server, key, "http://svc:pw@embed.local/embed")
+        assert await client.embed(["x"])
+        await client.close()
+    assert server.sent["/embed"] == {"Bearer KEY1", "Basic c3ZjOnB3"}
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_is_a_failure_and_carries_nothing_elsewhere():
+    asked = []
+
+    def elsewhere(request):
+        asked.append(request.url.host)
+        return httpx.Response(307, headers={"Location": "https://other.example/embed"})
+
+    client = EmbeddingClient(
+        mode="http", http_url="http://embed.local/embed", api_key="KEY1", transport=httpx.MockTransport(elsewhere)
+    )
+    await client.initialize()
+    try:
+        _, outcome = await client.embed_with_outcome(["x"])
+        assert await client.capabilities() is None and await client.count_tokens(["x"]) is None
+    finally:
+        await client.close()
+    assert asked == ["embed.local"] * 3
+    assert outcome.attempted and not outcome.ok and "307" in outcome.error
+    assert "KEY1" not in outcome.error
+
+
+async def _listener(received: list[bytes]):
+    """An embedding server on 127.0.0.1 that notes what it is sent, and its port."""
+
+    async def serve(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = int(head.lower().partition(b"content-length:")[2].split(b"\r\n")[0] or 0)
+        received.append(head + await reader.readexactly(length))
+        body = b'{"embeddings": [[1.0, 0.0]], "data": [{"index": 0, "embedding": [1.0, 0.0]}]}'
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n"
+        writer.write(head % len(body) + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "api"])
+@pytest.mark.parametrize(
+    "host, through_the_proxy",
+    [
+        ("127.0.0.1", False),
+        ("localhost", False),
+        ("u:p@127.0.0.1", False),
+        ("[::1]", False),
+        # Reached through the proxy only, perhaps: that is the user's to say.
+        ("embed.invalid", True),
+    ],
+)
+async def test_a_server_on_this_machine_is_not_asked_through_a_proxy(monkeypatch, mode, host, through_the_proxy):
+    proxied, direct = [], []
+    proxy, proxy_port = await _listener(proxied)
+    server, port = await _listener(direct)
+    for name in ("HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
+    url = f"http://{host}:{port}/embed"
+    # The URL of the other mode is a server's as well: a remote index is asked beside it.
+    urls = {"http_url": url, "api_url": "https://provider.invalid/v1"} if mode == "http" else {
+        "http_url": "https://index.invalid/embed", "api_url": url}
+    client = EmbeddingClient(mode=mode, api_key="KEY1", model="m", timeout=5, **urls)
+    await client.initialize()
+    try:
+        vectors = await client.embed(["a private memory"])
+    finally:
+        await client.close()
+        proxy.close()
+        server.close()
+    assert len(proxied) == through_the_proxy, proxied
+    if host != "[::1]":  # nothing listens there: that no proxy was asked is all it shows
+        assert vectors == [[1.0, 0.0]]
+        assert len(direct) == (not through_the_proxy)
+        assert b"a private memory" in (proxied + direct)[0]
+
+
+@pytest.mark.asyncio
+async def test_the_key_set_in_the_environment_reaches_the_server_set_there(monkeypatch):
+    received = []
+    server, port = await _listener(received)
+    try:
+        with monkeypatch.context() as env:
+            env.setenv("CPERSONA_EMBEDDING_MODE", "http")
+            env.setenv("CPERSONA_EMBEDDING_URL", f"http://127.0.0.1:{port}/embed")
+            env.setenv("CPERSONA_EMBEDDING_API_KEY", "KEY1")
+            importlib.reload(config)
+            client = vector.build_embedding_client()
+        await client.initialize()
+        try:
+            assert await client.embed(["x"]) == [[1.0, 0.0]]
+        finally:
+            await client.close()
+    finally:
+        server.close()
+        importlib.reload(config)
+    [request] = received
+    assert b"\r\nAuthorization: Bearer KEY1\r\n" in request
+
+
+@pytest.mark.asyncio
+async def test_a_remote_index_on_this_machine_is_not_asked_through_a_proxy(monkeypatch):
+    """The api mode computes elsewhere; the index beside the other URL may be here."""
+    proxied, direct = [], []
+    proxy, proxy_port = await _listener(proxied)
+    server, port = await _listener(direct)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
+    monkeypatch.setattr(vector, "VECTOR_SEARCH_MODE", "remote")
+    client = EmbeddingClient(
+        mode="api", http_url=f"http://127.0.0.1:{port}/embed", api_url="https://provider.invalid/v1", api_key="KEY1"
+    )
+    await client.initialize()
+    monkeypatch.setattr(vector, "_embedding_client", client)
+    try:
+        await vector.remote_index_upsert("a", [{"id": "mem:1", "text": "a private memory"}])
+    finally:
+        await client.close()
+        proxy.close()
+        server.close()
+    assert proxied == [] and len(direct) == 1 and b"a private memory" in direct[0]
+    assert b"KEY1" not in direct[0], "the index was sent the provider's key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["http", "api"])
+@pytest.mark.parametrize("key", ["SECRET9\n", "SECRET9\nX-Other: 1", " SECRET9", "SECRET9 ", "SECRET9\u00e9"])
+async def test_a_key_no_header_can_carry_is_not_quoted(caplog, mode, key):
+    """Against a real socket: the refusal that quotes the header is made as it is written."""
+    received = []
+
+    async def serve(reader, writer):
+        received.append(await reader.read(1000))
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/embed"
+    client = EmbeddingClient(mode=mode, http_url=url, api_url=url, api_key=key, model="m")
+    await client.initialize()
+    try:
+        with caplog.at_level(logging.DEBUG):
+            _, outcome = await client.embed_with_outcome(["x"])
+    finally:
+        await client.close()
+        server.close()
+    assert not outcome.ok and "the configured key has characters" in outcome.error
+    assert "SECRET9" not in outcome.error and "SECRET9" not in caplog.text
+    assert not any(b"SECRET9" in seen for seen in received)

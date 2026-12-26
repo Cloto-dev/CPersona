@@ -740,8 +740,14 @@ def _recall_seats() -> dict:
 
 async def _vectors() -> dict:
     """What ``/api/v1/state`` says under ``vectors``: whether search by meaning is in
-    use and by which model, and how far the fill of the vectors that are missing has come."""
-    return {**embedding_service.state(), "model": embedding_service.model(), **await vector_backfill.state()}
+    use, by which model and on which side of the network, and how far the fill of the
+    vectors that are missing has come."""
+    return {
+        **embedding_service.state(),
+        "model": embedding_service.model(),
+        "remote": embedding_service.remote(),
+        **await vector_backfill.state(),
+    }
 
 
 async def _ranked_recall(agent_id: str, query: str, limit: int) -> dict:
@@ -5900,6 +5906,8 @@ async def main():
     # registry against the same backend configuration.
     client = vector.build_embedding_client()
     if client is not None:
+        if in_clear := embedding_service.unencrypted():  # said before anything is sent
+            logger.warning("%s; use https outside a trusted network", in_clear)
         await _use_embedding_client(client)
         # Learn what is behind /embed before anything derives a vector from it, so
         # the first node or block written in this process carries the backend's

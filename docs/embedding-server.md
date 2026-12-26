@@ -165,6 +165,49 @@ cembedding'`. In a terminal, the terminal already does this.
 cleanly. But it serves the MCP endpoint **instead of** REST `/embed`, so it is
 not an option for CPersona's `http` mode, which posts to `/embed`.
 
+## A server on another machine { #another-machine }
+
+CPersona can use an embedding server that runs on another machine. Give that server
+a token, and give CPersona the same token as its key:
+
+```bash
+# On the other machine. A long random token: openssl rand -hex 32
+CEMBEDDING_AUTH_TOKEN=<token> EMBEDDING_PROVIDER=onnx_bge_m3 cembedding
+
+# In CPersona's settings
+CPERSONA_EMBEDDING_MODE=http
+CPERSONA_EMBEDDING_URL=https://embed.example/embed
+CPERSONA_EMBEDDING_API_KEY=<token>
+```
+
+CPersona sends the key as `Authorization: Bearer <key>` with every request to that
+server, the vector index routes of `CPERSONA_VECTOR_SEARCH_MODE=remote` included. It
+follows no redirect, so the URL has to be the final one. Until 2.7.0b1 the `http` mode
+sent no key, and a server that asked for one answered `401`.
+
+- **The key goes in `CPERSONA_EMBEDDING_API_KEY`.** The generic `EMBEDDING_API_KEY`
+  is not sent in the `http` mode: it often holds the key of an outside provider, which
+  is not to reach another server. A server that answers `401` was sent no key or
+  another one.
+- **Use `https` outside a trusted network.** Each request carries the text of memories
+  and searches, and the key. Put a reverse proxy with a certificate, or an encrypted
+  tunnel, in front of the server and leave the server itself on its own `127.0.0.1`.
+  Over `http` to a host other than this machine (`localhost`, a loopback address,
+  `0.0.0.0`), CPersona sends its requests all the same, warns once in its log as it
+  starts, and `check_health` reports `embedding_backend_unencrypted`. In the `api` mode
+  the server of `CPERSONA_VECTOR_SEARCH_MODE=remote` counts as well as the endpoint. It
+  decides from the URL alone, so the name of a container on the same machine, as in this
+  repository's `compose.yaml`, counts as another host; there the finding needs no action.
+- **A proxy set in the environment** (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) or in
+  the system is used for a server on another machine, and over `http` it can read the
+  requests. A server on this machine is always asked directly.
+- **On a trusted network without a reverse proxy**, `EMBEDDING_HTTP_HOST=0.0.0.0` makes
+  CEmbedding listen on the network instead of on its own machine only.
+
+`GET /api/v1/state` says under `vectors.remote` whether the embeddings are computed on
+another machine. CPersona does not start, stop or update a server you run yourself, on
+this machine or another.
+
 ## Which model { #which-model }
 
 bge-m3 is the recommended model: it is MIT-licensed and multilingual. Up to

@@ -18,7 +18,7 @@
 | `CPERSONA_EMBEDDING_MODE` | *(unset)* | Embedding mode: `http` (a local embedding server), `api` (an OpenAI-compatible endpoint — `CPERSONA_EMBEDDING_API_URL` defaults to OpenAI's, so this mode bills per request), or `none`. With neither a mode nor a URL configured, CPersona runs [its own local embedding service](embedding-server.md) once the user has installed the model and the `cembedding` package; a written `none` keeps embeddings off |
 | `CPERSONA_EMBEDDING_URL` | *(unset)* | Embedding server URL, e.g. `http://127.0.0.1:8401/embed`. Used only with a mode; a URL without one leaves embeddings off |
 | `CPERSONA_EMBEDDING_API_URL` | `https://api.openai.com/v1/embeddings` | The endpoint the `api` mode posts to; any OpenAI-compatible embeddings endpoint |
-| `CPERSONA_EMBEDDING_API_KEY` | *(unset)* | The key the `api` mode sends as a bearer token |
+| `CPERSONA_EMBEDDING_API_KEY` | *(unset)* | The key sent as a bearer token to the server the mode names: in the `api` mode to the endpoint, in the `http` mode to [an embedding server that asks for one](embedding-server.md#another-machine). In the `http` mode only this name counts, not the generic `EMBEDDING_API_KEY` |
 | `CPERSONA_EMBEDDING_MODEL` | `text-embedding-3-small` | The model the `api` mode asks for. The `http` mode sends no model name — the backend chooses — so there the value is only a label for what was stored, used when the backend reports no fingerprint (see `CPERSONA_EMBEDDING_MODEL_MODE`) |
 | `CPERSONA_EMBEDDING_TIMEOUT_SECS` | `30` | Seconds one embedding request may take |
 | `CPERSONA_EMBEDDING_CACHE_SIZE` | `256` | Query embeddings kept in memory, so a repeated query text is not embedded again. Only single-text requests are cached. A negative value is treated as `0` (no caching) |
@@ -89,7 +89,8 @@
 
 The generic aliases `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` / `EMBEDDING_MODEL`
 / `EMBEDDING_API_URL` / `EMBEDDING_API_KEY` are also accepted, and the
-`CPERSONA_`-prefixed form wins when both are set.
+`CPERSONA_`-prefixed form wins when both are set. `EMBEDDING_API_KEY` is not used in
+the `http` mode, so that a provider's key is not sent to an embedding server.
 The marketplace catalog and the Quick Start use the generic names.
 
 **If you package CPersona** in an environment your program builds and updates

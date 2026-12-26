@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:282517328f2b0c06c0e5660d84031e79b6664a0f -->
+<!-- i18n-source: docs/configuration.md@blob:baad57bd18e134b24f9f5b4d6f9222970d4bed9b -->
 
 # 設定リファレンス { #configuration }
 
@@ -22,7 +22,7 @@
 | `CPERSONA_EMBEDDING_MODE` | *(未設定)* | 埋め込みモードです。`http` (ローカルの埋め込みサーバー)、`api` (OpenAI 互換エンドポイント。`CPERSONA_EMBEDDING_API_URL` の既定値は OpenAI のエンドポイントであるため、このモードではリクエストごとに課金されます)、または `none` を指定します。モードも URL も設定されていない場合、ユーザーがモデルと `cembedding` パッケージをインストールしていれば、CPersona は [独自のローカル埋め込みサービス](embedding-server.md) を実行します。`none` を明示的に記述すると、埋め込みはオフのままになります |
 | `CPERSONA_EMBEDDING_URL` | *(未設定)* | 埋め込みサーバーの URL です (例: `http://127.0.0.1:8401/embed`)。モードと併せて指定した場合にのみ使用されます。モードなしで URL のみを指定した場合、埋め込みはオフのままになります |
 | `CPERSONA_EMBEDDING_API_URL` | `https://api.openai.com/v1/embeddings` | `api` モードが POST するエンドポイントです。任意の OpenAI 互換の埋め込みエンドポイントを指定できます |
-| `CPERSONA_EMBEDDING_API_KEY` | *(未設定)* | `api` モードが bearer トークンとして送信するキーです |
+| `CPERSONA_EMBEDDING_API_KEY` | *(未設定)* | モードが指定するサーバーへ bearer トークンとして送信するキーです。`api` モードではエンドポイントに、`http` モードでは[キーを要求する埋め込みサーバー](embedding-server.md#another-machine)に送信します。`http` モードで有効なのはこの名前だけで、汎用名の `EMBEDDING_API_KEY` は使用されません |
 | `CPERSONA_EMBEDDING_MODEL` | `text-embedding-3-small` | `api` モードが要求するモデルです。`http` モードではモデル名を送信せず (バックエンドが選択します)、この値は保存されたデータに対するラベルとしてのみ扱われ、バックエンドがフィンガープリントを返さない場合に使用されます (`CPERSONA_EMBEDDING_MODEL_MODE` を参照してください) |
 | `CPERSONA_EMBEDDING_TIMEOUT_SECS` | `30` | 1 回の埋め込みリクエストに許容される秒数です |
 | `CPERSONA_EMBEDDING_CACHE_SIZE` | `256` | メモリ上に保持するクエリ埋め込みの件数です。同じクエリテキストが繰り返された際に再度埋め込みを行わないようにします。単一テキストのリクエストのみがキャッシュされます。負の値は `0` (キャッシュなし) として扱われます |
@@ -93,7 +93,8 @@
 
 汎用エイリアス `EMBEDDING_MODE` / `EMBEDDING_HTTP_URL` / `EMBEDDING_MODEL`
 / `EMBEDDING_API_URL` / `EMBEDDING_API_KEY` も受け付けられます。両方が設定されている場合は
-`CPERSONA_` 接頭辞付きの形式が優先されます。
+`CPERSONA_` 接頭辞付きの形式が優先されます。プロバイダのキーが埋め込みサーバーに送信されないように、
+`http` モードでは `EMBEDDING_API_KEY` を使用しません。
 マーケットプレイスカタログおよびクイックスタートでは汎用名が使用されています。
 
 **CPersona をパッケージングする場合**、サーバーを起動する前に、自身のプログラムが自ら構築・更新する環境のルート (Python の `sys.prefix`) に `cpersona-managed-by` というテキストファイルを作成します。1 行目には利用者に知られているプログラム名を UTF-8 かつ 80 文字以内で記述します。これにより、CPersona は `CPERSONA_UPDATE_CHECK` が設定されていない限り更新確認のリクエストを行いません。また、インストールコマンドを表示せず、`check_update(apply=true)` でもインストールを実行せず、更新を行うプログラムとしてその名前を示します。1 行目を名前として使用できないファイルであっても、同様に有効として扱われます。設定ではなくファイルにしているのは、1 つのストアを使うクライアントがすべて同じ設定で動作しなければならないためです。そのプログラムだけが設定する環境変数では、利用者の他のクライアントが締め出されてしまいます。

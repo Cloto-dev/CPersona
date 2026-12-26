@@ -108,6 +108,8 @@ _TIER_KINDS: dict[str, str] = {
     # because of the embedding settings. Recall is degraded exactly as when the
     # backend does not answer, so it is delivered at the same severity.
     "embedding_backend_misconfigured": "warn",
+    # The third: a server on another machine is sent the memories' text over plain http.
+    "embedding_backend_unencrypted": "warn",
     # folder_integrity: the registry default (warn) covers the faults in the
     # memberships and the folders past the depth limit. A folder in a cycle is
     # stamped critical (its records can be reached by no path), an empty folder
@@ -179,6 +181,8 @@ def finding_kind(issue: dict) -> str:
         # check made; read that instead of re-deriving it from a coarser field.
         reported = issue.get("type")
         if reported in ("embedding_backend_unreachable", "embedding_backend_misconfigured"):
+            return reported
+        if reported == "embedding_backend_unencrypted":
             return reported
         return "embedding_backend"
     if check == "folder_integrity":
