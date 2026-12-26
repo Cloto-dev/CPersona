@@ -286,9 +286,10 @@ def test_the_extra_the_messages_name_brings_a_cembedding_that_has_the_service():
         extras = tomllib.load(fh)["project"]["optional-dependencies"]
     named = set(re.findall(r"cpersona\[(\w+)\]", embedding_model._ADD_PACKAGE))
     assert named == set(extras) == {"embedding"}
-    # 0.10.0 is the first release with cembedding/service.py; the onnx extra brings the runtime.
+    # 0.10.0 is the first release with cembedding/service.py, 0.10.1 the first that says what
+    # is missing on a Windows without the Visual C++ runtime; the onnx extra brings the runtime.
     (needs,) = extras["embedding"]
-    assert needs.startswith("cembedding[onnx]>=0.10.0")
+    assert needs.startswith("cembedding[onnx]>=0.10.1")
 
 
 def test_the_settings_of_a_user_who_configured_nothing_name_nothing_more(home, monkeypatch):

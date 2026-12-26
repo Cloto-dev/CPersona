@@ -26,6 +26,13 @@ things, and no setting:
   fetches (bge-m3 as int8 ONNX, about 0.6 GB), asks, and fetches it. Nothing else
   in CPersona downloads a model.
 
+On Windows, ONNX Runtime also needs the libraries of Microsoft Visual C++. Many
+computers have them, but a fresh Windows does not; the service then ends as it starts,
+and the reason it gives names them. Install the
+[Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe), or, without
+administrator rights, the `msvc-runtime` package beside CPersona
+(`uvx --from "cpersona[embedding]==2.7.0b2" --with msvc-runtime cpersona`).
+
 CPersona then finds the embedding service of the user, or starts it, in the
 background: when it starts, and whenever it needs a vector and finds none running.
 One service is shared by all of the user's stores. It stops after 30 minutes

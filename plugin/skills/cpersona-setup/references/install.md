@@ -49,6 +49,11 @@ alive. It needs two things:
   0.6 GB, so ask the user before you run it. `RUN embedding status` says whether
   it is there.
 
+On Windows it also needs the Microsoft Visual C++ libraries, which a fresh Windows
+does not have: the `advisory` then names them. Have the user install the
+Visual C++ Redistributable (https://aka.ms/vc14/vc_redist.x64.exe), or add
+`--with msvc-runtime` before `cpersona` in the entry, which needs no administrator.
+
 Where CPersona was already in use, change every app's entry, restart the apps and
 run `RUN service stop KEY` once, with the store's key from `doctor`: a running
 CPersona service keeps the environment it was started from. `GET /api/v1/state` and the `advisory` say what is missing.

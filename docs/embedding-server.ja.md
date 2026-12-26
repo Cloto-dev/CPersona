@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/embedding-server.md@blob:8a87639eb115aabfdcdc54d88f17ad6df402eb93 -->
+<!-- i18n-source: docs/embedding-server.md@blob:32999d6d65d0cee5bf63a4350d0ff103efe06481 -->
 
 # 埋め込みサーバー { #embedding-server }
 
@@ -13,6 +13,8 @@ CPersona のベクトル検索は、各レコードと各クエリのテキス�
 
 - CPersona が動作する環境に、`cembedding` パッケージがインストールされていること。`embedding` extra を指定すると、CPersona とともにインストールされます (`uvx --from "cpersona[embedding]==2.7.0b2" cpersona`、または `pip install "cpersona[embedding]==2.7.0b2"`)。この機能には 2.7.0b2 以降のバージョンが必要です。2.7 がプレリリースである間、バージョンを省いたコマンドでは最新の安定版 2.6 が入ります。2.6 には `embedding` extra と、このページの下に出てくるコマンドはありません。別の方法で `cembedding` をインストールする場合は、ローカルサービスに対応した最初のリリースである 0.10.0 以降が必要です。あるクライアントのエントリを変更したあとは、そのストアのほかのクライアントのエントリも変更してからクライアントをすべて終了し、`cpersona service stop` を 1 回実行して、クライアントを再び起動してください。稼働中の CPersona サービスは、起動したときの環境と設定を保持します。その環境へ `pip install` を行った場合は、この操作なしで認識されます。
 - モデルに対するユーザーの同意があること。`cpersona embedding install` は取得対象 (int8 ONNX 形式の bge-m3、約 0.6 GB) を提示して確認を求め、同意を得てから取得します。CPersona のほかの機能からモデルがダウンロードされることはありません。
+
+Windows に限り、これらに加えて ONNX Runtime 用の Microsoft Visual C++ のライブラリが必要です。多くのコンピューターにはインストール済みですが、新規にセットアップした Windows には未インストールです。ライブラリが無い場合、サービスは起動時に終了し、終了理由にライブラリの名前を表示します。その場合は、[Visual C++ 再頒布可能パッケージ](https://aka.ms/vc14/vc_redist.x64.exe)をインストールするか、管理者権限が無い場合は `msvc-runtime` パッケージを CPersona と同じ環境にインストールしてください (`uvx --from "cpersona[embedding]==2.7.0b2" --with msvc-runtime cpersona`)。
 
 条件がそろうと、CPersona はユーザーの埋め込みサービスをバックグラウンドで検出するか起動します。タイミングは CPersona の起動時と、ベクトルが必要になった時点で稼働中のサービスが見つからないときです。1 つのサービスがそのユーザーのすべてのストアで共有されます。リクエストがない状態が 30 分続くとサービスは停止します。保存処理も recall もサービスの起動を待ちません。その間に保存されたレコードには、あとからベクトルが付与されます。recall はキーワードでランキングし、サービスが起動処理中であることを示します。起動できないサービスや、1 件も埋め込みを行わないまま毎回終了するサービスは、30 秒後に再試行され、その後は間隔が広がり最長で 5 分ごとになります。`service.log` を含むサービスのファイルは `~/.cembedding` に置かれます。モデルの実行に使う ONNX Runtime は、既定で使用状況データを Microsoft へ送信します。CPersona が起動するサービスは `ORT_DISABLE_TELEMETRY=1` を設定して起動するため、この送信は無効です。
 
