@@ -493,7 +493,7 @@ def test_a_helper_that_hangs_is_ended_and_the_client_is_answered(box, monkeypatc
 def test_a_helper_whose_output_stays_open_is_given_up_on(box, monkeypatch):
     # On Windows a program the helper started can hold it, and reading it has no time limit.
     let_go = threading.Event()
-    monkeypatch.setattr(remotes, "credential", lambda *_: let_go.wait(30))
+    monkeypatch.setattr(remotes, "credential", lambda *_: let_go.wait(5))
     monkeypatch.setattr(remotes, "ASKING_TIMEOUT_SECS", 0.2)
 
     def handler(asked, message):
@@ -502,7 +502,7 @@ def test_a_helper_whose_output_stays_open_is_given_up_on(box, monkeypatch):
     monkeypatch.setattr(remotes, "_too_slow", lambda: let_go.set() or "too slow")
     began = time.monotonic()
     (answer,) = box.run(handler, request(1))
-    assert answer["error"]["message"] == "too slow" and time.monotonic() - began < 20
+    assert answer["error"]["message"] == "too slow" and time.monotonic() - began < 4
 
 
 def test_the_helper_has_twenty_seconds():
