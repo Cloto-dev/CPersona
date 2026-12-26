@@ -434,7 +434,7 @@ async def test_a_row_is_taken_as_an_earlier_runs_only_for_the_same_folder_source
         "other-source": {"imported_from": {**origin, "source": "Another tool"}},
         "other-mode": {"imported_from": {**origin, "mode": "import"}},
         "other-folder": {"imported_from": {**origin, "root": root_mark("/another/folder")}},
-        # As an agent following the onboarding skill writes it: no folder named.
+        # As an agent following the setup skill's moving-memories steps writes it: no folder named.
         "no-folder": {"imported_from": {"source": SOURCE, "mode": "index"}},
         "no-origin": {"imported_from": "index"},
         "ours": {"imported_from": origin},

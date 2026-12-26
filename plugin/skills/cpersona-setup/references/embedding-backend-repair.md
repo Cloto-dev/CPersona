@@ -9,7 +9,11 @@ This file is the walkthrough for that single failure: how to tell which
 condition you are in, what to say about it, what to propose, and how to prove
 the repair worked. It is a separate file because it is only needed when
 something is actually wrong — the day-to-day store / recall / archive workflow
-in `SKILL.md` never reaches it.
+in the `cpersona-memory` skill never reaches it. The step before this one, telling a
+degraded search from a broken connection, is in [repair.md](repair.md).
+
+Where a step below names a `cpersona` command, run it with its version named,
+`uvx --from "cpersona>2.7.0b1" cpersona …`, as `SKILL.md` says why.
 
 ---
 
@@ -131,7 +135,8 @@ and a package installed into the environment it already runs in, within seconds,
 starts the service; there is no server to start and nothing to configure. It does not
 notice a changed entry (`uvx --with "cembedding[onnx]" cpersona`), because a running
 CPersona service keeps the environment it was started from: change every client's
-entry, restart the clients and run `cpersona service stop` once.
+entry, restart the clients and run `cpersona service stop KEY` once, with
+the store's key from `cpersona doctor`.
 
 **The reference backend.** Both commands run from the same directory; the first
 downloads the model once, into `./data/models`:
@@ -161,7 +166,9 @@ underperform behind it; and CPersona sends **at most 32 texts per request**.
 
 Both variables belong in the MCP client's `env` block for the `cpersona` server
 — the same block that carries the database path — and the client has to be
-restarted to pick them up:
+restarted to pick them up. Every entry of the store gets the same change, and
+[install.md](install.md#changing-an-entry) says how to make it without reading the
+other settings of the file into the conversation:
 
 - `CPERSONA_EMBEDDING_MODE=http`
 - `CPERSONA_EMBEDDING_URL=http://127.0.0.1:8401/embed`

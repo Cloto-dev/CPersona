@@ -112,6 +112,7 @@ from cpersona.utils import (
     _parse_timestamp_utc,
     _strip_annotations,
     _strip_mentions,
+    batches,
     canonical_source_types_sql,
     future_timestamp_boundary,
     json_dumps_finite,
@@ -144,6 +145,10 @@ REEMBED_ROW_CAP = config.REEMBED_ROW_CAP
 # anyone writing their own embedding backend — named rather than inlined so the
 # doc check reads the same value the loop uses.
 EMBED_BATCH_SIZE = 32
+# ... and the characters they may add up to: about one record at the default length
+# limit. The time a request takes grows with its text, and 32 long records in one
+# request outlast the client's timeout, which leaves all of them without a vector.
+EMBED_BATCH_CHARS = 16_000
 CALIBRATION_STALE_DAYS = 90
 
 _USERNAME_PREFIX_PATTERN = re.compile(r"^\[([^\[\]\n]{1,64})\]\s")
@@ -1030,8 +1035,7 @@ async def prefetch_null_embeddings(
         rows = await db.execute_fetchall(
             f"SELECT id, {text_col} FROM {table} WHERE embedding IS NULL{iso.and_clause} LIMIT ?", (*iso.params, caps[table])
         )
-        for start in range(0, len(rows), EMBED_BATCH_SIZE):
-            chunk = rows[start : start + EMBED_BATCH_SIZE]
+        for chunk in batches(rows, lambda row: row[1], EMBED_BATCH_SIZE, EMBED_BATCH_CHARS):
             # bug-274: bug-129 wired this loop to feed the health breaker, and that fix was
             # recorded as done. It never fired on the failure that matters most. The call
             # it watched reports an unreachable endpoint by returning no embeddings, not

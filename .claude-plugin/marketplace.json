@@ -9,7 +9,7 @@
     {
       "name": "cpersona",
       "source": "./plugin",
-      "description": "Hooks and an agent skill for CPersona's memory. The MCP server is connected separately."
+      "description": "Hooks and agent skills for CPersona's memory. The MCP server is connected separately."
     }
   ]
 }

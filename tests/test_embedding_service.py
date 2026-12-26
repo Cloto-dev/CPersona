@@ -80,8 +80,10 @@ class Home:
     def kill(self, how=signal.SIGTERM) -> None:
         """End the services this test started, and wait for them to be gone."""
         for child in list(self.children):  # not the one a client starts in its place meanwhile
-            child.proc.send_signal(how)  # nothing once it has been reaped
-            child.proc.wait(15)
+            # By its number: on macOS it may be a job of launchd's, not a child of this process.
+            if child.alive():
+                os.kill(child.pid, how)
+            wait_until(lambda child=child: not child.alive(), "a service to be gone")
 
 
 def wait_until(done, what: str, seconds: float = 15.0):

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/index.md@blob:f5d720df15f78d58d48918de03b4d9138e9996a1 -->
+<!-- i18n-source: docs/index.md@blob:19f6b9be18c994265bd21aede2e5249f4d9124f2 -->
 
 # CPersona ドキュメント { #cpersona-documentation }
 
@@ -130,7 +130,7 @@ CPersona は [MCP](https://modelcontextprotocol.io/) サーバーです。Claude
 
 ## このサイトを読む AI エージェント向け { #for-ai-agents-reading-this-site }
 
-これらのページの機械可読な索引は [`llms.txt`](llms.txt) で公開されています。同梱の [`cpersona-memory` スキル](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory)は、日々の store / recall / archive ワークフローをエージェントに教え、正式な詳細についてはこのサイトへリンクしています。
+これらのページの機械可読な索引は [`llms.txt`](llms.txt) で公開されています。同梱の [`cpersona-memory` スキル](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-memory)は、日々の store / recall / archive ワークフローをエージェントに教え、[`cpersona-setup` スキル](https://github.com/Cloto-dev/cpersona/tree/master/plugin/skills/cpersona-setup)は CPersona の接続、修復、記憶の取り込みを行います。どちらも正式な詳細についてはこのサイトへリンクしています。
 
 ## :material-gift-outline: 支援について { #sponsorship }
 
