@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import stat
@@ -273,8 +274,21 @@ def test_the_package_has_to_be_there_and_have_the_service(tmp_path, monkeypatch,
     if said is not None:
         # An environment of uvx is not one to install into, and a service that runs does
         # not see a client's new entry.
-        for do in ('`--with "cembedding[onnx]"` before `cpersona`', "`uvx cpersona service stop`", "pip install"):
+        for do in ('`--from "cpersona[embedding]"` before `cpersona`', "`uvx cpersona service stop`", "pip install"):
             assert do in found
+
+
+def test_the_extra_the_messages_name_brings_a_cembedding_that_has_the_service():
+    import tomllib
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(config.__file__)))
+    with open(os.path.join(root, "pyproject.toml"), "rb") as fh:
+        extras = tomllib.load(fh)["project"]["optional-dependencies"]
+    named = set(re.findall(r"cpersona\[(\w+)\]", embedding_model._ADD_PACKAGE))
+    assert named == set(extras) == {"embedding"}
+    # 0.10.0 is the first release with cembedding/service.py; the onnx extra brings the runtime.
+    (needs,) = extras["embedding"]
+    assert needs.startswith("cembedding[onnx]>=0.10.0")
 
 
 def test_the_settings_of_a_user_who_configured_nothing_name_nothing_more(home, monkeypatch):
@@ -318,6 +332,7 @@ async def test_the_service_is_started_with_a_fixed_environment(home, client, mon
         "ONNX_MODEL_DIR": str(home.dir / "models" / "bge-m3-int8"),
         "EMBEDDING_INDEX_ENABLED": "false",
         "PYTHONSAFEPATH": "1",
+        "ORT_DISABLE_TELEMETRY": "1",
     }
     assert settings.items() <= env.items()
     # What the system itself adds to any process it starts.

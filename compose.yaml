@@ -44,6 +44,8 @@ services:
       # not compare.
       EMBEDDING_PROVIDER: onnx_bge_m3
       EMBEDDING_INDEX_ENABLED: "false"
+      # ONNX Runtime sends usage data to Microsoft unless told not to.
+      ORT_DISABLE_TELEMETRY: "1"
     volumes:
       - embedding-model:/data
     restart: unless-stopped

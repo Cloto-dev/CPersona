@@ -140,6 +140,8 @@ def _settings() -> dict[str, str]:
         # Each store keeps its own vectors; an index here would be a second copy.
         "EMBEDDING_INDEX_ENABLED": "false",
         "PYTHONSAFEPATH": "1",
+        # ONNX Runtime sends usage data to Microsoft unless told not to.
+        "ORT_DISABLE_TELEMETRY": "1",
     }
     if os.name == "nt":
         settings["PYTHONUTF8"] = "1"
