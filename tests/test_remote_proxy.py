@@ -691,6 +691,20 @@ def test_a_server_that_is_removed_gets_nothing_more_from_an_open_app(box):
     assert len(box.sent) == 2
 
 
+def test_a_server_that_is_removed_while_the_helper_runs_gets_nothing_after_that(box, monkeypatch):
+    box.helper.answers(gives("SECRET-1"))
+    real = remotes.credential
+
+    def removed_meanwhile(*asked):
+        given = real(*asked)
+        box.register(remotes=[])
+        return given
+
+    monkeypatch.setattr(remotes, "credential", removed_meanwhile)
+    answers = box.run(lambda asked, message: answered(message), *[request(n) for n in (1, 2, 3)], one_by_one=True)
+    assert [a.get("result") for a in answers] == [{}, None, None] and len(box.sent) == 1
+
+
 @pytest.mark.skipif(os.name == "nt", reason="an open file cannot be removed there")
 def test_a_list_that_is_gone_is_noticed_by_an_open_app(box):
     box.helper.answers(gives("SECRET-1"))
@@ -783,6 +797,37 @@ def test_a_refusal_while_the_list_is_asked_about_again(box, asked_again):
     else:
         assert all(answers[n].get("result") == {} for n in (1, 2, 3)), answers
         assert box.helper.refreshes == [False, False, True]
+
+
+def test_a_failure_that_is_over_is_not_told_to_a_message_refused_later(box):
+    # The person may have signed in, or the network be back, since.
+    box.helper.answers(gives("SECRET-1"), fails("offline"), gives("SECRET-2"))
+
+    async def handler(asked, message):
+        if asked.headers["authorization"] == "Bearer SECRET-2":
+            return answered(message)
+        if message["id"] == 1:
+            box.register(note="written")
+            return answered(message)
+        await _until(lambda: len(box.written) == 2)  # message 3 was told of the failure
+        return httpx.Response(401)
+
+    import asyncio
+
+    real, sent = handler, asyncio.Event()
+
+    async def together(asked, message):
+        if message["id"] == 1:
+            await sent.wait()  # message 2 is on its way before the list is written
+        if message["id"] == 2:
+            sent.set()
+        return await real(asked, message)
+
+    box.monkeypatch.setenv("CPERSONA_PROXY_MAX_INFLIGHT", "2")
+    answers = {a["id"]: a for a in box.run(together, *[request(n) for n in (1, 2, 3)])}
+    assert "could not reach the network" in answers[3]["error"]["message"]
+    assert answers[1]["result"] == answers[2]["result"] == {}
+    assert box.helper.refreshes == [False, False, True]
 
 
 @pytest.mark.skipif(not hasattr(os, "O_DIRECTORY"), reason="a folder cannot be opened as a file there")

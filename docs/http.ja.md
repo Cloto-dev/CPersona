@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/http.md@blob:aa47e8720226dd5b2c20271b6e1bbb03bb7001ce -->
+<!-- i18n-source: docs/http.md@blob:0dc642b095a110b4535ab339b98f1fd57553b90a -->
 
 # HTTP 経由での利用 { #using-cpersona-over-http }
 

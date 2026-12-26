@@ -124,7 +124,7 @@ def _writing() -> tuple[int, ...] | None:
     """What tells one writing of the list from the next, without reading it; None while
     there is none. CPersona+ puts a new file in its place for each change."""
     try:
-        st = os.stat(os.path.expanduser(REMOTES_PATH), follow_symlinks=False)
+        st = os.lstat(os.path.expanduser(REMOTES_PATH))
     except OSError:
         return None
     return st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
@@ -228,7 +228,6 @@ class _Credential:
     def __init__(self, remote_id: str) -> None:
         self.remote_id = remote_id
         self.asking: asyncio.Task | None = None
-        self.renewing = False
         #: The writing of the list the token in use was asked for with.
         self.asked_with: tuple[int, ...] | None = None
 
@@ -236,6 +235,9 @@ class _Credential:
         """Whether the list was written since: the server may have been removed, or the
         user have signed out of it, and the token would go on being used until it ends."""
         return _writing() != self.asked_with
+
+    def under_way(self) -> bool:
+        return self.asking is not None and not self.asking.done()
 
     async def ask(self, target: proxy_stdio.Target, refresh: bool) -> str | None:
         before, writing = (target.url, target.token), _writing()
@@ -260,17 +262,17 @@ class _Credential:
         again with the new one, and one that comes after a failure asks again: the person
         may have signed in meanwhile.
         """
-        if sent_with is not None and self.asking is not None and not (self.renewing or self.asking.done()):
-            # Asked for because the list was written: that may give the refused token again.
+        if sent_with is not None and self.under_way():
+            # Asked for because the list was written, it may give the refused token again.
             refusal = await self.asking
             if refusal is not None:
                 return refusal
         if target.url and target.token != sent_with and not self.stale():
             return None
-        if self.asking is None or self.asking.done():
+        if not self.under_way():
             # Another token than the refused one is there when only the list is newer.
-            self.renewing = sent_with is not None and (not target.url or target.token == sent_with)
-            self.asking = asyncio.create_task(self.ask(target, self.renewing))
+            refresh = sent_with is not None and (not target.url or target.token == sent_with)
+            self.asking = asyncio.create_task(self.ask(target, refresh))
         return await self.asking
 
 
