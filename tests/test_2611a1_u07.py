@@ -17,6 +17,7 @@ kept out of every error string and log line.
 """
 
 import asyncio
+import importlib
 import logging
 
 import httpx
@@ -24,6 +25,7 @@ import pytest
 
 from cpersona import admin_handlers as admin
 from cpersona import checks
+from cpersona import config
 from cpersona import maintenance_handlers as maint
 from cpersona import memory_handlers as mh
 from cpersona import session
@@ -460,6 +462,29 @@ async def test_a_server_on_this_machine_is_not_asked_through_a_proxy(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_the_key_set_in_the_environment_reaches_the_server_set_there(monkeypatch):
+    received = []
+    server, port = await _listener(received)
+    try:
+        with monkeypatch.context() as env:
+            env.setenv("CPERSONA_EMBEDDING_MODE", "http")
+            env.setenv("CPERSONA_EMBEDDING_URL", f"http://127.0.0.1:{port}/embed")
+            env.setenv("CPERSONA_EMBEDDING_API_KEY", "KEY1")
+            importlib.reload(config)
+            client = vector.build_embedding_client()
+        await client.initialize()
+        try:
+            assert await client.embed(["x"]) == [[1.0, 0.0]]
+        finally:
+            await client.close()
+    finally:
+        server.close()
+        importlib.reload(config)
+    [request] = received
+    assert b"\r\nAuthorization: Bearer KEY1\r\n" in request
+
+
+@pytest.mark.asyncio
 async def test_a_remote_index_on_this_machine_is_not_asked_through_a_proxy(monkeypatch):
     """The api mode computes elsewhere; the index beside the other URL may be here."""
     proxied, direct = [], []
@@ -469,7 +494,9 @@ async def test_a_remote_index_on_this_machine_is_not_asked_through_a_proxy(monke
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
     monkeypatch.setattr(vector, "VECTOR_SEARCH_MODE", "remote")
-    client = EmbeddingClient(mode="api", http_url=f"http://127.0.0.1:{port}/embed", api_url="https://provider.invalid/v1")
+    client = EmbeddingClient(
+        mode="api", http_url=f"http://127.0.0.1:{port}/embed", api_url="https://provider.invalid/v1", api_key="KEY1"
+    )
     await client.initialize()
     monkeypatch.setattr(vector, "_embedding_client", client)
     try:
@@ -479,11 +506,12 @@ async def test_a_remote_index_on_this_machine_is_not_asked_through_a_proxy(monke
         proxy.close()
         server.close()
     assert proxied == [] and len(direct) == 1 and b"a private memory" in direct[0]
+    assert b"KEY1" not in direct[0], "the index was sent the provider's key"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["http", "api"])
-@pytest.mark.parametrize("key", ["SECRET9\n", "SECRET9\nX-Other: 1", " SECRET9", "SECRET9\u00e9"])
+@pytest.mark.parametrize("key", ["SECRET9\n", "SECRET9\nX-Other: 1", " SECRET9", "SECRET9 ", "SECRET9\u00e9"])
 async def test_a_key_no_header_can_carry_is_not_quoted(caplog, mode, key):
     """Against a real socket: the refusal that quotes the header is made as it is written."""
     received = []
