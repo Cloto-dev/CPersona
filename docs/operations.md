@@ -252,6 +252,13 @@ written against both:
   through `${CLAUDE_PLUGIN_ROOT}`; a hook registered by hand can use
   `$CLAUDE_PROJECT_DIR`, which expands to the project root.
 
+The shell that runs the command can fail as silently. On Windows, Claude Code
+runs a hook in Git Bash, or in PowerShell when Git Bash is not installed, and
+Windows PowerShell 5.1 refuses `a || b` as a syntax error. The plugin's commands
+had that form up to 2.7.0b2, so they added no note there; they now run in Git
+Bash, PowerShell and cmd.exe alike. For a hook you register by hand in Claude Code,
+give the script in `args`: it is then started with no shell.
+
 ## Japanese and CJK corpora
 
 - Set **`CPERSONA_RECALL_MODE=rsf`**. FTS5 tokenizes CJK poorly, and rsf keeps
