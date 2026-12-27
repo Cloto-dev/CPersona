@@ -11,6 +11,7 @@ The commands in hooks.json are run through a shell too, because a correct script
 command the shell cannot run is the same silence.
 """
 
+import base64
 import json
 import os
 import shutil
@@ -248,13 +249,29 @@ def test_hooks_json_wires_each_event_to_its_note_and_nothing_else():
     }
 
 
-def test_every_command_names_the_script_through_the_plugin_root():
+def test_every_command_is_one_line_that_each_shell_reads_its_own_way():
+    """The hosts pass one line to whichever shell they find: sh or Git Bash, the user's own shell
+    (Codex), Windows PowerShell 5.1 (Claude Code on Windows without Git Bash), or cmd.exe (Codex on
+    Windows). `a || b` is a syntax error in PowerShell before 7, so a line that is only that runs no
+    hook there. In this one the text between the first two quotes that match is
+
+    - in sh, zsh and fish a quoted word given to `set`, after which `python3 ... || python ...` runs;
+    - in PowerShell the string "\\", then the commands for it, then a comment to the end of the line;
+    - in cmd.exe the start of a name `set` does not find, so what follows `||` runs.
+
+    The tests below run it. This one holds the exact text where those shells are not installed."""
+    script = "/scripts/cpersona_hooks.py"
     for groups in _hooks().values():
         for group in groups:
             for handler in group["hooks"]:
                 assert handler["type"] == "command"
-                assert handler["command"].count('"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py"') == 2, handler
-                assert handler["command"].startswith("python3 ") and " || python " in handler["command"], handler
+                event = handler["command"].rsplit(" ", 1)[1]
+                own = f"$env:CLAUDE_PLUGIN_ROOT{script} {event}"
+                named = f'"${{CLAUDE_PLUGIN_ROOT}}{script}" {event}'
+                assert handler["command"] == (
+                    f'set "\\"; python {own}; if ($LASTEXITCODE -ne 0) {{ py {own} }} #\\""; '
+                    f"python3 {named} || python {named}"
+                )
     assert HOOK.is_file()
 
 
@@ -331,6 +348,88 @@ def test_the_command_falls_back_to_python_when_python3_is_missing(tmp_path):
     )
     _note(run, "SessionStart")
     assert shutil.which("python3", path=str(tmp_path)) is None
+
+
+def _given_root(command: str, root: Path) -> str:
+    """The line as a host passes it on: both put the plugin's folder in place of the variable."""
+    return command.replace("${CLAUDE_PLUGIN_ROOT}", str(root))
+
+
+@pytest.fixture
+def awkward_root(tmp_path) -> Path:
+    """The plugin in a folder whose name a shell can break on: a user's name often is one."""
+    root = tmp_path / "o'brien & co" / "plugin"
+    shutil.copytree(PLUGIN / "scripts", root / "scripts")
+    return root
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shells; Git Bash is run above")
+@pytest.mark.parametrize("shell", ["sh", "bash", "dash", "zsh", "ksh", "fish"])
+def test_the_command_runs_in_the_shell_a_user_has(shell, awkward_root):
+    if shutil.which(shell) is None:
+        pytest.skip(f"no {shell} on this runner")
+    run = subprocess.run(
+        [shell, "-c", _given_root(_command("UserPromptSubmit"), awkward_root)],
+        input=_payload(prompt=PROMPT),
+        capture_output=True,
+        env=_env(CLAUDE_PLUGIN_ROOT=str(awkward_root)),
+        timeout=30,
+    )
+    assert f'(suggested: "{PROMPT}")' in _note(run, "UserPromptSubmit")
+    # fish says that the word is no name for a variable, and goes on.
+    assert run.stderr == b"" or shell == "fish", run.stderr
+
+
+def _windows_powershell(command: str, **extra: str) -> subprocess.CompletedProcess:
+    # Encoded, so that no quoting of the test's own changes what the shell reads.
+    encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    return subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        input=_payload(prompt=PROMPT),
+        capture_output=True,
+        env=_env(**extra),
+        timeout=60,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell is part of Windows")
+def test_the_command_runs_in_windows_powershell(awkward_root):
+    root = str(awkward_root)
+    run = _windows_powershell(_given_root(_command("UserPromptSubmit"), awkward_root), CLAUDE_PLUGIN_ROOT=root)
+    assert f'(suggested: "{PROMPT}")' in _note(run, "UserPromptSubmit")
+    # The shell above is one that refuses `||`: under a newer one this test would prove nothing.
+    refused = _windows_powershell("python --version || python --version")
+    assert refused.returncode != 0 and not refused.stdout.strip()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell is part of Windows")
+@pytest.mark.parametrize("python", ["absent", "store"])
+def test_in_windows_powershell_the_launcher_stands_in_for_python(python, awkward_root, tmp_path):
+    # An installer that was not asked to change PATH leaves only `py`. Windows itself puts a
+    # `python` on PATH that names the Microsoft Store and fails.
+    (tmp_path / "py.cmd").write_text(f'@"{sys.executable}" %*\n', encoding="utf-8")
+    if python == "store":
+        (tmp_path / "python.cmd").write_text("@echo Python was not found 1>&2\n@exit /b 9009\n", encoding="utf-8")
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    run = _windows_powershell(
+        _given_root(_command("UserPromptSubmit"), awkward_root),
+        CLAUDE_PLUGIN_ROOT=str(awkward_root),
+        PATH=os.pathsep.join([str(tmp_path), str(system), str(system / "WindowsPowerShell" / "v1.0")]),
+    )
+    assert f'(suggested: "{PROMPT}")' in _note(run, "UserPromptSubmit")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe is part of Windows")
+def test_the_command_runs_in_cmd(awkward_root):
+    line = _given_root(_command("UserPromptSubmit"), awkward_root)
+    run = subprocess.run(
+        f'cmd.exe /C "{line}"',  # as Codex passes it: in one more pair of quotes, nothing escaped
+        input=_payload(prompt=PROMPT),
+        capture_output=True,
+        env=_env(CLAUDE_PLUGIN_ROOT=str(awkward_root)),
+        timeout=30,
+    )
+    assert f'(suggested: "{PROMPT}")' in _note(run, "UserPromptSubmit")
 
 
 # --- the same hooks through `cpersona hook` ----------------------------------------------

@@ -24436,6 +24436,36 @@ MUTATIONS += [
         breaks='the relay goes on telling a failure after the person mended it',
         expect="test_a_failure_that_is_over_is_not_told_to_a_message_refused_later",
     ),
+    Mutation(
+        id="M2763",
+        tests=("tests/test_agent_plugin.py",),
+        target='plugin hooks: PowerShell has commands of its own',
+        file="plugin/hooks/hooks.json",
+        find='"set \\"\\\\\\"; python $env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py session-start; if ($LASTEXITCODE -ne 0) { py $env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py session-start } #\\\\\\"\\"; python3',
+        replace='"python3',
+        breaks='Windows PowerShell 5.1 refuses the whole line at `||`, and no hook runs',
+        expect="test_every_command_is_one_line_that_each_shell_reads_its_own_way",
+    ),
+    Mutation(
+        id="M2764",
+        tests=("tests/test_agent_plugin.py",),
+        target='plugin hooks: cmd.exe sees `||` outside quotes',
+        file="plugin/hooks/hooks.json",
+        find='$env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py prompt } #\\\\\\"\\"; python3',
+        replace='$env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py prompt } #\\"; python3',
+        breaks='cmd.exe reads `||` as part of a quoted name, and the hook adds nothing in Codex on Windows',
+        expect="test_every_command_is_one_line_that_each_shell_reads_its_own_way",
+    ),
+    Mutation(
+        id="M2765",
+        tests=("tests/test_agent_plugin.py",),
+        target='plugin hooks: in PowerShell the launcher runs only when python failed',
+        file="plugin/hooks/hooks.json",
+        find='compact; if ($LASTEXITCODE -ne 0)',
+        replace='compact; if ($LASTEXITCODE -eq 0)',
+        breaks='with python on PATH the note after a compaction is added twice, and with only `py` it is not added',
+        expect="test_every_command_is_one_line_that_each_shell_reads_its_own_way",
+    ),
 ]
 
 

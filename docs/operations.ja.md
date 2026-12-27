@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/operations.md@blob:d5ccae2160934c3758bf9b6202ec8344c9813ec6 -->
+<!-- i18n-source: docs/operations.md@blob:ad78c5bd2057549f596bddb0f94c3083cacab369 -->
 
 # 運用 Runbook { #operations-runbook }
 
@@ -101,6 +101,8 @@ Windows では、2 つの誤りがエラーを出さずに失敗します。あ�
 
 - **UTF-8 の読み書きを自身で行う。** Windows 上の Python の標準ストリームはコンソールのコードページ (日本語版 Windows では cp932) を使用する一方、Claude Code は UTF-8 で送受信するため、`sys.stdin` をテキストとして読み込むフックは日本語のプロンプトで失敗し、何も追加しません。これらのフックはバイト列を読み書きし、自身で UTF-8 をデコードします。
 - **スクリプトに絶対パスを指定する。** セッションの作業ディレクトリがサブフォルダになると、相対パスは解決できなくなります。プラグインは `${CLAUDE_PLUGIN_ROOT}` を通じてスクリプトを指定します。手動で登録するフックでは、プロジェクトルートに展開される `$CLAUDE_PROJECT_DIR` を使用できます。
+
+コマンドを実行するシェルも、エラーを出さずに失敗する原因になります。Windows では、Claude Code は Git Bash で、Git Bash がインストールされていない場合は PowerShell でフックを実行し、Windows PowerShell 5.1 は `a || b` を構文エラーとして拒否します。プラグインのコマンドは 2.7.0b2 までその形式だったため、Windows PowerShell 5.1 では注記が追加されませんでした。現在は Git Bash、PowerShell、cmd.exe のいずれでも同様に動作します。Claude Code に手動で登録するフックでは、`args` にスクリプトを指定してください。そうすると、シェルを使わずに起動されます。
 
 ## 日本語および CJK コーパス { #japanese-and-cjk-corpora }
 

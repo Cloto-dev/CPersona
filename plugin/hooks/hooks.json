@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" session-start || python \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" session-start",
+            "command": "set \"\\\"; python $env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py session-start; if ($LASTEXITCODE -ne 0) { py $env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py session-start } #\\\"\"; python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" session-start || python \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" session-start",
             "timeout": 5
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" compact || python \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" compact",
+            "command": "set \"\\\"; python $env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py compact; if ($LASTEXITCODE -ne 0) { py $env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py compact } #\\\"\"; python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" compact || python \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" compact",
             "timeout": 5
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" prompt || python \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" prompt",
+            "command": "set \"\\\"; python $env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py prompt; if ($LASTEXITCODE -ne 0) { py $env:CLAUDE_PLUGIN_ROOT/scripts/cpersona_hooks.py prompt } #\\\"\"; python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" prompt || python \"${CLAUDE_PLUGIN_ROOT}/scripts/cpersona_hooks.py\" prompt",
             "timeout": 5
           }
         ]

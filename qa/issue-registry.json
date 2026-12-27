@@ -16508,6 +16508,22 @@
       "note": "Found by starting the server from Cursor on Windows 11 in a home where an earlier trial had run in an elevated session. A folder that already exists is left as it is, as on the other systems.",
       "fix_note": "_mkdir_private calls CreateDirectoryW with a protected access list of the system, the administrators and the account of the process token; when the account cannot be told it falls back to os.mkdir. A PermissionError on the service folder now ends with the icacls command, with the folder and the account filled in. tests/test_270b2_elevated_folder.py reads the access lists on Windows, where CI runs it.",
       "fixed_in": "2.7.0b2"
+    },
+    {
+      "id": "bug-1090",
+      "summary": "The agent plugin's three hooks never ran on Windows for a Claude Code user with neither Git Bash nor PowerShell 7. Each command was `python3 ... || python ...`, and Windows PowerShell 5.1, which Claude Code then uses, refuses `||` as a syntax error. The agent was never told to look in memory at the start of a session, on a prompt or after a compaction, and the error is only in the debug log.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-13T00:00:00Z",
+      "version": "2.6.12a1",
+      "file": "plugin/hooks/hooks.json",
+      "pattern": "LASTEXITCODE -ne 0.*session-start",
+      "expected": "present",
+      "status": "fixed",
+      "category": "portability",
+      "fix_sketch": "Write one line that sh, PowerShell and cmd.exe each read their own way, since a hook has one command for every system and Claude Code cannot be given another for Windows.",
+      "note": "Reproduced on Windows 11 with Claude Code 2.1.356: both hooks ended with status 1 and InvalidEndOfLine. The Codex hosts were not affected, as they run the line in cmd.exe on Windows, where `||` is valid.",
+      "fix_note": "The line starts with `set` and a quoted word that PowerShell reads as a string, its own commands and a comment. There it runs `python`, then `py` when that fails, as it does where only the launcher is installed or `python` is the Microsoft Store's. tests/test_agent_plugin.py runs the line in each shell the system has, and in Windows PowerShell and cmd.exe on the Windows job.",
+      "fixed_in": "2.7.0b3"
     }
   ]
 }
