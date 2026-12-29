@@ -42,7 +42,7 @@ behind; an HTTP server's list is its operator's setting, so there it only reads.
 ``recalls`` answers the history of recalls and writes (cpersona/recall_log.py) and
 under ``recording`` whether recalls are being recorded. The owner sets the store's own
 choice of that there, by the same POST and behind the same checks as the tool list, and
-deletes the recalls kept so far with a POST of ``{"clear": true}``.
+deletes the recalls kept so far, or those up to one of them, with a POST of ``{"clear": true}``.
 """
 
 import asyncio
@@ -169,15 +169,30 @@ async def _body(receive, limit: int) -> bytes | None:
 
 class OwnersChoice(NamedTuple):
     """A choice the store's owner makes for it, by a POST of ``{"choice": ...}``, and what
-    was kept because of it, deleted by one of ``{"clear": true}`` where there is a ``clear``."""
+    was kept because of it, deleted by one of ``{"clear": true}`` where there is a ``clear``,
+    whole or up to the id ``through``."""
 
     allowed: tuple
     not_the_owner: str
     #: What to send instead of a body that says something else.
     send: str
     choose: Callable[[object], bool]
-    #: How many were deleted, or None when they could not be.
-    clear: Callable[[], Awaitable[int | None]] | None = None
+    #: Given the ``through`` of the request, or None. How many were deleted, or None when they
+    #: could not be.
+    clear: Callable[[int | None], Awaitable[int | None]] | None = None
+
+
+#: The largest id SQLite has.
+_LAST_ID = 2**63 - 1
+
+
+def _clears(payload) -> bool:
+    """Whether the request asks for a deletion and for nothing else. A ``through`` that is no
+    id is refused, never read as none: that would delete everything."""
+    if not isinstance(payload, dict) or payload.get("clear") is not True or not payload.keys() <= {"clear", "through"}:
+        return False
+    through = payload.get("through", 0)
+    return type(through) is int and 0 <= through <= _LAST_ID
 
 
 async def _make(choice: OwnersChoice, receive, reach: Scope) -> tuple[int, dict]:
@@ -192,8 +207,8 @@ async def _make(choice: OwnersChoice, receive, reach: Scope) -> tuple[int, dict]
         payload = json.loads(raw)
     except (ValueError, RecursionError):
         return 400, {"ok": False, "error": "The request body is not JSON; nothing was changed."}
-    if choice.clear is not None and isinstance(payload, dict) and set(payload) == {"clear"} and payload["clear"] is True:
-        cleared = await choice.clear()
+    if choice.clear is not None and _clears(payload):
+        cleared = await choice.clear(payload.get("through"))
         if cleared is None:
             return 500, {"ok": False, "error": "Nothing was deleted: the file could not be written; the server's log says why."}
         return 200, {"ok": True, "cleared": cleared}
@@ -275,9 +290,9 @@ def make_app(
             (True, False),
             "Only the store's owner chooses whether its recalls are recorded.",
             'Send {"choice": true}, {"choice": false}, {"choice": null} for no choice of the store\'s own, '
-            'or {"clear": true} to delete the recalls kept',
+            'or {"clear": true} to delete the recalls kept, with "through": <id> only those up to that one',
             lambda own: recall_log.choose(own, db_path),
-            lambda: recall_log.clear_recalls(db_path),
+            lambda through: recall_log.clear_recalls(db_path, through),
         ),
     }
 

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:fc403b0a01a11c89ac60c21e655839f60d49782f -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:d1c0e9d14d038745e1c55e6a3f42a65ce8194363 -->
 
 # ローカルサービス
 
@@ -424,6 +424,8 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
   参照と、変更された件数 (`n`)。および `detail` で、編集前後の長さなど、決められた項目の
   フラグと件数だけを持つ。記録の本文、エンティティ・フォルダ・ファイルの名前、および
   それらのハッシュは持たない。
+- **時刻**: 書き込みと想起の行は、2.7.0b2 より後はマイクロ秒まで記録し、同じ秒の行も
+  実際の順に並ぶ。2.7.0b2 までは秒単位であり、同じ秒では書き込みが想起の上に並ぶ。
 - **行を残す呼び出し**: `store`、`update_memory`、`delete_memory`、`lock_memory`、
   `unlock_memory`、`archive_episode`、`delete_episode`、`update_profile`、
   `declare_associations`、`organize_folders`、`import_memories`、`merge_memories`、
@@ -483,11 +485,13 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
 
 - **読み取り**: `GET /api/v1/recalls` の応答に含まれる `recording` は、`{"recalls": bool,
   "writes": bool, "decided_by": "server" | "store_choice" | "default", "store_choice":
-  true | false | null, "recalls_kept": 200, "recalls_held": 37}` である。それぞれを残して
+  true | false | null, "recalls_kept": 200, "recalls_held": 37, "newest_recall": 52}` である。それぞれを残して
   いるか、想起についてそれを決めた要因、記録先自身の選択を表す。`recalls_kept` は最新の
   想起を何件残すか (`CPERSONA_RECALL_LOG_SIZE`) を表す。`recalls_held` は現在保存されて
   いる想起の件数を表し、すべてのエージェントを読める呼び出し元にだけ返され、ファイルを
-  読み取れない場合は省略される。
+  読み取れない場合は省略される。2.7.0b2 より後、`newest_recall` は保存されている想起の
+  うち最新のものの `id` である。1 件も無い場合の値は 0 であり、返す相手と省略の条件は
+  `recalls_held` と同じである。
 - **選択**: `POST /api/v1/recalls` に `{"choice": true}`、`{"choice": false}`、または
   記録先自身の選択を無くす `{"choice": null}` を送ると、`{"ok": true, "recording": {…}}` が
   返る。受け付ける場所、行う確認、拒否の仕方は、[ツール一覧](#the-stores-tool-list)の選択と
@@ -497,7 +501,11 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
   応答は `{"ok": true, "cleared": 37, "recording": {…}}` で、`cleared` には削除件数が入る。
   記録を決めた要因や記録の有効・無効には関係なく実行され、所有者の選択、書き込みの履歴、
   記憶は変更されない。要求より前に応答した想起は、応答したプロセスで書き込み待ちの行も
-  含めて削除され、要求より後の想起は記録が有効であれば保存される。ファイルに 1 秒以内に
+  含めて削除され、要求より後の想起は記録が有効であれば保存される。2.7.0b2 より後、
+  `{"clear": true, "through": 52}` と指定すると、`id` がその値以下の想起だけを削除し、
+  残りを保持する。以前のバージョンでは、応答は `400` となり、削除は行われない。利用者に
+  確認してから削除する画面で、表示した件数と一緒に読んだ `newest_recall` を送信すると、
+  確認中に記録された想起を保持する。ファイルに 1 秒以内に
   書き込めない場合は `500` を返し、削除は行わない。削除した想起の `id` は、後の想起に
   再利用されない。
 - **削除後にディスクに残るもの**: 想起の一括削除、`delete_agent_data` によるエージェントの

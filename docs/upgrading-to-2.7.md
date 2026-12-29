@@ -283,7 +283,9 @@ be written, so a missing row does not prove that nothing changed. The read API's
 `recalls` answers the history beside the recalls
 ([The history of recalls and writes](LOCAL_SERVICE_DESIGN.md#the-history-of-recalls-and-writes)).
 In its answer to a request that names no `kind`, `exists` now says whether there is a
-logged recall or recalls are being logged, not whether the file is there.
+logged recall or recalls are being logged, not whether the file is there. After 2.7.0b2
+the `at` of a recall and of a write has microseconds (`2026-12-30T05:52:51.123456Z`),
+where it was a whole second before.
 
 **The store's owner can turn the recording of recalls on and off (2.7.0b2).**
 Where `CPERSONA_RECALL_LOG` is not set, the choice the owner made through the local

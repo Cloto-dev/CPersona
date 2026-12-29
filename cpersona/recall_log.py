@@ -349,7 +349,11 @@ def _recalls_to_keep() -> int:
 
 
 def _now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    """The time of a row. To the microsecond, as only the time tells which of a recall and a
+    write came first: the two tables number their rows apart. Up to 2.7.0b2 it was a whole
+    second, and a row of then sorts as the last of its second."""
+    second, rest = divmod(time.time_ns(), 1_000_000_000)
+    return f"{time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(second))}.{rest // 1000:06d}Z"
 
 
 def write(
@@ -459,25 +463,29 @@ def _purge(agent_id: str) -> int:
         return 0
 
 
-async def clear_recalls(db_path: str) -> int | None:
+async def clear_recalls(db_path: str, through: int | None = None) -> int | None:
     """Delete every recall kept of the store at ``db_path``, of every agent, and return how
     many there were; None when the file could not be written in time, and then none is
     deleted. The writes and the owner's choice stay as they are.
+
+    ``through`` is the id of the last one to delete, for an owner who was told how many
+    there are up to it (``described``): those recorded since stay.
 
     It runs on the thread of the rows, after those of the recalls this process has
     answered: a row still waiting to be written is deleted too, and a recall answered later
     keeps its own. A recall another process answered just before may still be waiting there,
     and its row then stays."""
     try:
-        return await _off_loop(functools.partial(_clear, path_for(db_path)), _writer)
+        return await _off_loop(functools.partial(_clear, path_for(db_path), through), _writer)
     except Exception as exc:  # noqa: BLE001 — as in _clear
         logger.warning("recalls not cleared: %s", type(exc).__name__)
         return None
 
 
-def _clear(path: str | None) -> int | None:
+def _clear(path: str | None, through: int | None) -> int | None:
+    which, args = ("", ()) if through is None else (" WHERE id <= ?", (through,))
     try:
-        return _delete(path, time.monotonic() + LOCK_WAIT_SECONDS, ("recall_log", "DELETE FROM recall_log", ()))
+        return _delete(path, time.monotonic() + LOCK_WAIT_SECONDS, ("recall_log", f"DELETE FROM recall_log{which}", args))
     except Exception as exc:  # noqa: BLE001 — answered as a failure, also when nobody waits any more
         logger.warning("recalls not cleared: %s", type(exc).__name__)
         return None
@@ -824,13 +832,14 @@ def open_to_read(db_path: str) -> sqlite3.Connection | None:
     return None
 
 
-def _recalls_held(db_path: str) -> int:
-    """How many recalls the log of the store at ``db_path`` holds now."""
+def _recalls_held(db_path: str) -> tuple[int, int]:
+    """How many recalls the log of the store at ``db_path`` holds now, and the id of the
+    newest, 0 without one. Read as one, so that the number is of those up to that id."""
     log = open_to_read(db_path)
     if log is None:
-        return 0
+        return 0, 0
     try:
-        return log.execute("SELECT count(*) FROM recall_log").fetchone()[0]
+        return tuple(log.execute("SELECT count(*), coalesce(max(id), 0) FROM recall_log").fetchone())
     finally:
         log.close()
 
@@ -839,8 +848,9 @@ def described(db_path: str, scope=None) -> dict:
     """What the versioned API answers under ``recording``: whether recalls and writes of
     the store at ``db_path`` are kept, what decided it for the recalls, the owner's own
     choice (None for none), and how many of the newest recalls are kept. A viewer who reads
-    every agent (``scope`` as in `history`) is also told how many are held now, unless the
-    file cannot be read: a choice that was made is answered all the same."""
+    every agent (``scope`` as in `history`) is also told how many are held now and the
+    newest one's id, unless the file cannot be read: a choice that was made is answered all
+    the same."""
     # Read once: a choice made between two reads would give an answer that contradicts itself.
     own = store_choice(db_path)
     recorded, by = _decided(own)
@@ -848,7 +858,7 @@ def described(db_path: str, scope=None) -> dict:
     held = {}
     if scope is None or scope.everything:
         with contextlib.suppress(sqlite3.Error):
-            held["recalls_held"] = _recalls_held(db_path)
+            held["recalls_held"], held["newest_recall"] = _recalls_held(db_path)
     return {
         "recalls": has_a_file and recorded,
         "writes": has_a_file,
@@ -936,9 +946,9 @@ def _narrowed(kind: str, agent: str, names_agent: str, tools: Iterable[str], bef
     return f" WHERE {' AND '.join(where)}" if where else "", args
 
 
-# The time as _now writes it. Another would answer the first page again, or an empty one
+# The time as _now writes it, or did. Another would answer the first page again, or an empty one
 # that reads as the end of the history.
-_CURSOR = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\|(recall|write)\|(\d{1,18})", re.ASCII)
+_CURSOR = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?Z)\|(recall|write)\|(\d{1,18})", re.ASCII)
 
 
 def _cursor(text: str) -> tuple[str, str, int] | None:

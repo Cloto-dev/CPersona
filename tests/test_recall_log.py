@@ -259,6 +259,7 @@ def test_the_servers_setting_comes_before_the_owners_choice_and_without_either_i
     assert recall_log.described(in_use) == {
         "recalls": decided[0], "writes": True, "decided_by": decided[1], "store_choice": own, "recalls_kept": 7,
         "recalls_held": 0,
+        "newest_recall": 0,
     }
     assert _beside(in_use).get("record_recalls") is own
 
@@ -861,6 +862,19 @@ async def test_clearing_takes_the_rows_still_waiting_and_leaves_the_later_ones(i
 
 
 @pytest.mark.asyncio
+async def test_clearing_up_to_a_recall_leaves_the_later_ones(in_use):
+    for query in ("first", "second", "third"):
+        _ask(query)
+    assert await recall_log.clear_recalls(in_use, 0) == 0
+    assert await recall_log.clear_recalls(in_use, 2) == 2
+    assert _questions() == ["third"]
+    assert await recall_log.clear_recalls(in_use, 2) == 0
+    _ask("fourth")
+    assert recall_log.described(in_use)["newest_recall"] == 4
+    assert await recall_log.clear_recalls(in_use, 2**63 - 1) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_file_that_is_held_is_not_cleared_and_says_so(held_open, monkeypatch, caplog):
     monkeypatch.setattr(recall_log, "LOCK_WAIT_SECONDS", 0.05)
     held_open.execute("BEGIN IMMEDIATE")
@@ -898,7 +912,11 @@ async def test_clearing_a_store_without_a_log_makes_none(in_use):
 def test_the_recalls_held_are_the_rows_there_are_and_a_file_that_cannot_be_read_has_no_number(in_use):
     for n, agent in enumerate((AGENT, "someone-else"), 1):
         _ask("one more", agent)
-        assert recall_log.described(in_use)["recalls_held"] == n
+        said = recall_log.described(in_use)
+        assert (said["recalls_held"], said["newest_recall"]) == (n, n)
+    assert asyncio.run(recall_log.purge_agent(AGENT)) == 1
+    said = recall_log.described(in_use)
+    assert (said["recalls_held"], said["newest_recall"]) == (1, 2)
     Path(recall_log.log_path()).write_bytes(b"not a database, whatever its name says" * 100)
     said = recall_log.described(in_use)
-    assert "recalls_held" not in said and said["recalls_kept"] == 200
+    assert not {"recalls_held", "newest_recall"} & said.keys() and said["recalls_kept"] == 200

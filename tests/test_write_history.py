@@ -10,6 +10,7 @@ that no text of any record reaches the file.
 import asyncio
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode
 
@@ -129,13 +131,13 @@ async def test_a_store_leaves_one_row_for_the_record_it_made(db):
     assert _said(row) == ("store", A, [f"mem:{memory}"], 1, {"result": "stored"})
     assert (row["via"], row["actor"], row["client_id"]) == ("mcp", AGENT_ACTOR, "")
     assert (row["project_id"], row["channel"], row["other_agent_id"]) == ("house", "chat", "")
-    assert row["at"].endswith("Z") and len(row["at"]) == 20
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z", row["at"])
 
 
 @pytest.mark.asyncio
 async def test_a_row_carries_the_time_its_write_was_made(db):
     def now() -> str:
-        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
     before = now()
     await _store("the kettle is blue")
@@ -1507,11 +1509,11 @@ async def test_a_file_with_only_writes_is_one_2_6_can_read(db):
 # ---- Reading it --------------------------------------------------------------------------
 
 
-def _recording(recalls: bool, held: int = 0) -> dict:
+def _recording(recalls: bool, held: int = 0, newest: int | None = None) -> dict:
     """What a page says is kept, with the server's setting on or off."""
     return {
         "recalls": recalls, "writes": True, "decided_by": "server", "store_choice": None, "recalls_kept": 200,
-        "recalls_held": held,
+        "recalls_held": held, "newest_recall": held if newest is None else newest,
     }
 
 
@@ -1568,10 +1570,31 @@ async def test_a_page_mixes_the_two_by_time_with_what_each_says(db, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_the_calls_of_one_second_are_in_the_order_they_were_made(db, monkeypatch):
+    ticks = itertools.count(1_796_000_000_000_999_000, 1000)  # a microsecond apart
+    monkeypatch.setattr(time, "time_ns", lambda: next(ticks))
+    for i in range(3):
+        await _store(f"the kettle is blue {i}")
+        _log_recall(A)
+        _log_recall(A)
+        await _store(f"the kettle is red {i}")
+    rows = _get(kind="all")["rows"]
+    assert len({r["at"][:19] for r in rows}) == 1
+    assert [r["kind"] for r in rows] == ["write", "recall", "recall", "write"] * 3
+    paged, before = [], ""
+    while before is not None:
+        out = _get(kind="all", limit=1, **({"before": before} if before else {}))
+        paged, before = [*paged, *out["rows"]], out["next"]
+    assert paged == rows
+
+
+@pytest.mark.asyncio
 async def test_the_pages_make_up_the_whole_history_once_and_in_order(db):
-    for i in range(6):  # three of each in the same second, then one of each in the next
-        _put("write_log", "05" if i < 3 else "06", refs=f'["mem:{i}"]')
-        _put("recall_log", "05" if i < 3 else "06")
+    # Three of each in the same second as earlier versions wrote it, then one of each in the
+    # next, of which one pair says when in it.
+    for i, second in enumerate(("05", "05", "05", "06", "06", "06.250000")):
+        _put("write_log", second, refs=f'["mem:{i}"]')
+        _put("recall_log", second)
     whole = [(r["at"], r["kind"], r["id"]) for r in _get(kind="all", limit=200)["rows"]]
     assert len(set(whole)) == 12 and whole == sorted(whole, reverse=True)
     for size in (1, 2, 5, 12):
@@ -1709,7 +1732,7 @@ async def test_only_a_viewer_of_every_agent_is_told_how_many_recalls_are_held(db
             assert _get(scope, kind=kind, limit=1)["recording"] == _recording(False, held=2)
     one = _get(Scope({A: acl.PERM_WRITE}), kind="all")
     assert [r["agent_id"] for r in one["rows"]] == [A]
-    assert one["recording"] == {k: v for k, v in _recording(False).items() if k != "recalls_held"}
+    assert one["recording"] == {k: v for k, v in _recording(False).items() if k not in ("recalls_held", "newest_recall")}
 
 
 @pytest.mark.asyncio
@@ -1730,10 +1753,12 @@ async def test_a_request_that_is_not_well_formed_is_refused(db):
         assert _get(**q)[0] == 400, q
     at = "2026-12-01T00:00:01Z"
     assert _get(kind="all", before=f"{at}|write|5")["rows"] == []
+    assert _get(kind="all", before=f"{at[:-1]}.250000Z|write|5")["rows"] == []
     for before in (
         "x|write|5", "|recall|5", "2026|write|5", "\x00|write|1", f"{at}\n|write|5", f"{at[:-1]}|write|5",
         f"{at}|all|5", f"{at}||5", f"{at}|write|", f"{at}|write|one", f"{at}|write|-5", f"{at}|write|{2**63}", f"{at}|write|\u00b2",
         f"{at}|write|\u0665", f"{at}|write", f"{at}|write|5|", f"{at}|write|5|junk", f"{at}|write|5\n", "null", " ",
+        f"{at[:-1]}.25Z|write|5", f"{at[:-1]}.Z|write|5", f"{at[:-1]},250000Z|write|5",
     ):
         for kind in ("recall", "all"):
             assert _get(kind=kind, before=before)[0] == 400, before
