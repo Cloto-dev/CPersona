@@ -1529,6 +1529,9 @@ async def test_the_recalls_recorded_since_the_owner_was_told_of_them_stay(recall
     _keep_recalls(monkeypatch, recalls_api, "a", "b")
     told = (await _ask(app, "POST", {"choice": True}, route="recalls")).json()["recording"]
     assert (told["recalls_held"], told["newest_recall"]) == (2, 2)
+    # An owner who was told of none deletes none.
+    none = await _ask(app, "POST", {"clear": True, "through": 0}, route="recalls")
+    assert (none.status_code, none.json()["cleared"], _history(recalls_api)[0]) == (200, 0, 2)
     _keep_recalls(monkeypatch, recalls_api, "a")
     response = await _ask(app, "POST", {"clear": True, "through": told["newest_recall"]}, route="recalls")
     want = {"ok": True, "cleared": 2, "recording": _recording(True, "store_choice", True, held=1, newest=3)}

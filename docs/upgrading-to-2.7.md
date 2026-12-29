@@ -285,7 +285,9 @@ be written, so a missing row does not prove that nothing changed. The read API's
 In its answer to a request that names no `kind`, `exists` now says whether there is a
 logged recall or recalls are being logged, not whether the file is there. After 2.7.0b2
 the `at` of a recall and of a write has microseconds (`2026-12-30T05:52:51.123456Z`),
-where it was a whole second before.
+where it was a whole second before. 2.7.0b2 refuses to go past the first page of a
+history with such rows, with `400`: update a local service that is still at 2.7.0b2 when
+a later version writes to the same store. No row is lost.
 
 **The store's owner can turn the recording of recalls on and off (2.7.0b2).**
 Where `CPERSONA_RECALL_LOG` is not set, the choice the owner made through the local
@@ -295,7 +297,8 @@ it. A value that is neither true nor false is ignored with a warning, as if the 
 were not set. 2.6 does not read the choice.
 
 **The recalls kept can be deleted, and a deleted question leaves the disk (2.7.0b2).** The
-store's owner can delete every recall kept, through the local service. Up to 2.7.0b1 the
+store's owner can delete every recall kept, through the local service. After 2.7.0b2 the
+request can also say up to which recall, and later ones stay. Up to 2.7.0b1 the
 text of a query could stay readable in `<db>.recall-log.db` and its write-ahead log after
 `delete_agent_data` had removed the agent's rows, or after the row had been trimmed. It is
 now overwritten, and the file is written anew. What an earlier version left there goes the

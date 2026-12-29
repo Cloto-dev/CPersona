@@ -425,7 +425,9 @@ see what was written, when and by which tool. It is kept whether or not
   record, no name of an entity, a folder or a file, and no hash of any of them.
 - **Its time** is to the microsecond after 2.7.0b2, for a write and for a recall, so that
   those of one second are in the order they were made. Up to 2.7.0b2 it was a whole
-  second, and the writes of a second stand above its recalls.
+  second, and the writes of a second stand above its recalls. A row with a whole second,
+  which an earlier version on the same store still writes, stands above the others of
+  its second.
 - **Which calls leave one**: `store`, `update_memory`, `delete_memory`,
   `lock_memory`, `unlock_memory`, `archive_episode`, `delete_episode`,
   `update_profile`, `declare_associations`, `organize_folders`, `import_memories`,

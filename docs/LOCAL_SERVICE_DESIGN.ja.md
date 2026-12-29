@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:d1c0e9d14d038745e1c55e6a3f42a65ce8194363 -->
+<!-- i18n-source: docs/LOCAL_SERVICE_DESIGN.md@blob:1f0352ab82f1e376b6cfd62540789e27ae6ba84c -->
 
 # ローカルサービス
 
@@ -426,6 +426,8 @@ HTTP サーバーも同じルートに答えるので、クライアントはこ
   それらのハッシュは持たない。
 - **時刻**: 書き込みと想起の行は、2.7.0b2 より後はマイクロ秒まで記録し、同じ秒の行も
   実際の順に並ぶ。2.7.0b2 までは秒単位であり、同じ秒では書き込みが想起の上に並ぶ。
+  同じ記録先を使う以前のバージョンが書き込んだ秒単位の時刻を持つ行は、同じ秒の
+  ほかの行の上に並ぶ。
 - **行を残す呼び出し**: `store`、`update_memory`、`delete_memory`、`lock_memory`、
   `unlock_memory`、`archive_episode`、`delete_episode`、`update_profile`、
   `declare_associations`、`organize_folders`、`import_memories`、`merge_memories`、
