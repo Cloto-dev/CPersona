@@ -132,6 +132,7 @@ plugins:
             The dashboard: ダッシュボード
             Index files: 索引ファイル
             "Bringing in files and other tools' memories": ファイルとほかのツールの記憶の取り込み
+            Using CPersona with Muse: Muse で CPersona を使う
             Upgrading to 2.6: 2.6 への移行
             Configuration: 設定リファレンス
             FAQ: FAQ
@@ -309,6 +310,7 @@ nav:
       - The dashboard: dashboard.md
       - Index files: index-files.md
       - "Bringing in files and other tools' memories": importing.md
+      - Using CPersona with Muse: muse.md
       - Troubleshooting: troubleshooting.md
       - FAQ: faq.md
   # What it does, looked up while using it.
