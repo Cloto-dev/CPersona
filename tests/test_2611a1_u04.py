@@ -9,9 +9,10 @@ can rank never passed there -- not even the exact text of a stored memory at ran
 That is every recall of a small agent under ``CPERSONA_EMBEDDING_MODE=none``, every
 recall while the query cannot be embedded, and every row stored without an embedding.
 
-The fix caps the heuristic threshold at the one-vote maximum for exactly those rows,
-so a single retriever's first-ranked row is admitted and its second is not, and a row
-the vector retriever could have ranked keeps the three-vote threshold.
+The heuristic threshold is capped for exactly those rows, and a row the vector
+retriever could have ranked keeps the three-vote threshold. The cap was the one-vote
+maximum at first, which let a small pool answer with one row a query; it is now where
+the heuristic itself ends on a large pool, on every pool (bug-1093).
 
 Each scenario inserts its own rows under its own agent id, with controlled embedding
 blobs, and reads the gate decisions from the recall trace.
@@ -40,6 +41,7 @@ from tests.conftest import FakeEmbeddingClient, fake_embed_one  # noqa: E402
 
 TARGET = "the deploy pipeline uses kubernetes on the staging cluster named orchid"
 ONE_VOTE = 1.0 / (config.RRF_K + 1)
+LINE = 0.2 * config.RRF_MAX_SCALE  # what a pool of 499 rows or more is held to
 
 
 class _OutageClient(FakeEmbeddingClient):
@@ -142,7 +144,7 @@ async def test_mode_none_returns_the_exact_match_on_a_small_pool(n):
         f"pool {n}: exact-text recall returned {_contents(out)!r}; gate {d!r}"
     )
     assert d["passed"] is True and d["score"] == _approx(ONE_VOTE)
-    assert d["threshold"] == _approx(min(_heuristic(n), ONE_VOTE))
+    assert d["threshold"] == _approx(LINE)
 
 
 @pytest.mark.asyncio
@@ -155,7 +157,7 @@ async def test_query_embed_failure_returns_the_exact_match(monkeypatch):
     out = await M.do_recall(agent, TARGET, 5, trace=True)
     d = _decision(out, f"mem:{tid}")
     assert TARGET in _contents(out), f"outage recall returned {_contents(out)!r}; gate {d!r}"
-    assert d["threshold"] == _approx(ONE_VOTE)
+    assert d["threshold"] == _approx(LINE)
 
 
 @pytest.mark.asyncio
@@ -171,7 +173,7 @@ async def test_row_without_embedding_is_returned_while_the_vector_arm_runs(monke
     near = [a["ref"] for a in out["trace"]["arms"]["vector_near"]]
     assert near and f"mem:{tid}" not in near, near  # the vector arm ran and voted, not for it
     assert TARGET in _contents(out), f"null-embedding row not returned: {_contents(out)!r}; gate {d!r}"
-    assert d["threshold"] == _approx(ONE_VOTE)
+    assert d["threshold"] == _approx(LINE)
 
 
 @pytest.mark.asyncio
@@ -194,9 +196,9 @@ async def test_a_row_the_vector_arm_could_rank_keeps_the_three_vote_threshold(mo
 
 
 @pytest.mark.asyncio
-async def test_single_arm_cap_admits_the_first_rank_only():
-    """The cap is the one-vote maximum, not a rescale of the heuristic to one vote: on
-    a small pool the second-ranked keyword hit is still below the threshold."""
+async def test_a_small_pool_admits_the_lower_ranks_of_the_only_retriever():
+    """A second note on one subject comes back beside the first, as it does from a large
+    pool; a row that holds none of the query is no candidate and stays away."""
     agent = "u04.ranks"
     ids = [
         await _insert(agent, "kubernetes kubernetes kubernetes rollout notes", None),
@@ -209,20 +211,23 @@ async def test_single_arm_cap_admits_the_first_rank_only():
     first, second = _decision(out, f"mem:{ids[0]}"), _decision(out, f"mem:{ids[1]}")
     assert first["passed"] is True and first["score"] == _approx(ONE_VOTE), first
     assert second["score"] == _approx(1.0 / (config.RRF_K + 2)), second
-    assert second["passed"] is False, second
-    assert _contents(out) == ["kubernetes kubernetes kubernetes rollout notes"]
+    assert second["passed"] is True and second["threshold"] == _approx(LINE), second
+    assert sorted(_contents(out)) == [
+        "a note that mentions kubernetes once among many other words here", "kubernetes kubernetes kubernetes rollout notes",
+    ]
 
 
 @pytest.mark.asyncio
-async def test_large_pool_threshold_is_unchanged_for_single_arm_rows():
-    """Past a pool of about 31 the heuristic is already below one vote; the cap must
-    leave it there rather than raise it to the one-vote maximum."""
+async def test_every_pool_holds_single_arm_rows_to_the_large_pools_line():
+    """Between about 31 rows and 499 the heuristic is below one vote and still above
+    the line, so it would cut the only retriever's lower ranks."""
     agent = "u04.large"
     tid = await _seed(agent, 60, target_blob=None, filler_blobs=False)
     out = await M.do_recall(agent, TARGET, 5, trace=True)
     d = _decision(out, f"mem:{tid}")
-    assert _heuristic(60) < ONE_VOTE
-    assert d["threshold"] == _approx(_heuristic(60)), d
+    assert LINE < _heuristic(60) < ONE_VOTE
+    assert d["threshold"] == _approx(LINE), d
+    assert _heuristic(499) == _heuristic(100_000) == _approx(LINE)
     assert TARGET in _contents(out)
 
 
