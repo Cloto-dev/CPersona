@@ -504,3 +504,14 @@ def test_a_row_the_embeddings_could_have_ranked_keeps_its_line():
     line = M._adaptive_min_score(10)
     assert M._apply_quality_gate([dict(row)], line, 10) == []
     assert len(M._apply_quality_gate([{**row, "_rrf_single_arm": True}], line, 10)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_blank_query_with_an_alias_finds_the_alias_alone():
+    db, agent = await get_db(), "words.blank"
+    await _keep(agent, "2026-01-01", "妹の予定。")
+    await _keep(agent, "2026-01-02", "関係のない記録。")
+    for blank in ("  ", " " * 1100 + "通院"):
+        assert M._unindexed_words(blank, ["妹"]) == ["妹"]
+        found = [r["content"] for r in await M._search_memories_keyword(db, agent, blank, 5, extra_terms=["妹"])]
+        assert found == ["妹の予定。"]

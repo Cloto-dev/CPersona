@@ -4652,7 +4652,7 @@ def _unindexed_words(query: str, extra_terms: list[str] | None = None) -> list[s
     words = list(dict.fromkeys(words))[:UNINDEXED_WORDS_MAX]
     words += [term for term in extra_terms or () if term.strip() and len(term) < 3][:UNINDEXED_WORDS_MAX]
     whole = query[:FTS_QUERY_MAX_CHARS].strip()
-    if words and len(whole) <= LIKE_FALLBACK_MAX_CHARS and not _fts_recall_phrases(query):
+    if words and whole and len(whole) <= LIKE_FALLBACK_MAX_CHARS and not _fts_recall_phrases(query):
         words.insert(0, whole)
     return list(dict.fromkeys(words))
 
