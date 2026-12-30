@@ -233,20 +233,19 @@ async def test_a_record_with_one_kind_of_word_stays_under_a_normalised_fusion(mo
 
 
 @pytest.mark.asyncio
-async def test_another_process_writing_between_the_two_statements_ends_no_recall(monkeypatch):
+async def test_another_process_writing_between_the_two_statements_ends_no_recall():
     agent = "words.race"
     await _keep(agent, "2026-01-01", "予約は金曜。")
     db = await get_db()
-    read = db.execute_fetchall
 
-    async def written_between(sql, params=()):
-        rows = await read(sql, params)
-        if sql.startswith("SELECT count(*) FROM memories WHERE"):
-            return [(0,)]
-        return rows
+    class CountedBeforeTheWrite:
+        async def execute_fetchall(self, sql, params=()):
+            if sql.startswith("SELECT count(*) FROM memories WHERE"):
+                return [(0,)]
+            return await db.execute_fetchall(sql, params)
 
-    monkeypatch.setattr(db, "execute_fetchall", written_between)
-    assert [r["content"] for r in await M._search_memories_keyword(db, agent, "予約 通院", 5)] == ["予約は金曜。"]
+    found = await M._search_memories_keyword(CountedBeforeTheWrite(), agent, "予約 通院", 5)
+    assert [r["content"] for r in found] == ["予約は金曜。"]
 
 
 @pytest.mark.asyncio
@@ -294,13 +293,12 @@ async def test_an_absent_episode_index_leaves_the_short_words():
     await M.do_archive_episode(
         agent, [{"role": "user", "content": "x", "timestamp": "2026-10-05T00:00:00+00:00"}], summary="席の予約の話。", resolved=True
     )
-    read = db.execute_fetchall
 
     class NoIndex:
         async def execute_fetchall(self, sql, params=()):
             if "episodes_fts" in sql:
                 raise sqlite3.OperationalError("no such table: episodes_fts")
-            return await read(sql, params)
+            return await db.execute_fetchall(sql, params)
 
     (episode,) = await M._search_episodes_fts(NoIndex(), agent, "誕生日 予約", 5)
     assert episode["content"] == "[Episode] 席の予約の話。" and episode["_resolved"] is True
