@@ -25261,3 +25261,26 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+MUTATIONS += [
+    Mutation(
+        id="M2784",
+        tests=("tests/test_store_cli.py",),
+        target="calling a tool — a store that was moved away is not made anew",
+        file="cpersona/tool_cli.py",
+        find="        if _is_gone(store):\n",
+        replace="        if False:\n",
+        breaks="a command makes an empty store in place of the one that was moved, and the memory looks lost",
+        expect="test_store_cli.py::test_a_store_that_was_moved_away_is_not_made_anew_from_its_note",
+    ),
+    Mutation(
+        id="M2785",
+        tests=("tests/test_store_cli.py",),
+        target="cpersona backup — copies of a damaged store do not push out the good ones",
+        file="cpersona/store_cli.py",
+        find="damage = None if keep is None else _damage(tmp)",
+        replace="damage = None",
+        breaks="after a few nights of --keep every copy is of the damaged store",
+        expect="test_store_cli.py::test_a_damaged_store_is_copied_and_its_older_copies_stay",
+    ),
+]

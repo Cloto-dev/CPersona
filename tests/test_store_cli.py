@@ -313,6 +313,18 @@ def test_a_command_with_no_store_says_how_to_make_one_and_to_check_the_setting(h
 # --- cpersona backup -----------------------------------------------------------------
 
 
+def test_a_store_that_was_moved_away_is_not_made_anew_from_its_note(home, tmp_path, monkeypatch, capsys, no_service):
+    store = _make(tmp_path / "a.db", ["one"])
+    known_stores.remember(str(store), {"CPERSONA_EMBEDDING_MODE": "none"})
+    store.rename(tmp_path / "moved.db")
+    before = _everything(tmp_path)
+    for environ in ({"CPERSONA_DB_PATH": str(store)}, {"CPERSONA_DB_PATH": str(store), "CPERSONA_AGENT_ID": "a"}):
+        assert tool_cli.call_tool(["store", "two", "--agent_id", "a"], environ) == 2
+        said = capsys.readouterr()
+        assert said.out == "" and f"there is no store at {store}" in said.err and "cpersona init" in said.err
+    assert _everything(tmp_path) == before and not store.exists()
+
+
 def _backed_up(capsys, *argv, store) -> dict:
     assert store_cli.backup(list(argv), {"CPERSONA_DB_PATH": str(store)}) == 0, capsys.readouterr().err
     captured = capsys.readouterr()
@@ -534,6 +546,24 @@ def test_keep_deletes_the_oldest_copies_and_only_what_has_exactly_their_form(hom
     assert set(_names(folder)) == {*others, "a-20200102-000000.db", *links, *kept} and len(kept) == 3
     # More than there are: nothing to delete.
     assert _backed_up(capsys, "--keep", "9", store=store)["removed"] == []
+
+
+def test_a_damaged_store_is_copied_and_its_older_copies_stay(home, tmp_path, capsys):
+    store = _make(tmp_path / "a.db", [f"note {i} " + "x" * 900 for i in range(60)], wal=False)
+    with contextlib.closing(sqlite3.connect(store)) as conn:
+        conn.execute("CREATE INDEX by_text ON memories (content)")
+    good = [_backed_up(capsys, store=store)["backup"] for _ in range(2)]
+    raw = bytearray(store.read_bytes())
+    size = int.from_bytes(raw[16:18], "big")
+    last = len(raw) - size
+    raw[last : last + size] = b"\xff" * size
+    store.write_bytes(raw)
+    said = _refused(capsys, "--keep", "1", store=store, code=1)
+    assert "damaged" in said and "no older copy was deleted" in said
+    assert all(Path(path).is_file() for path in good)
+    # The copy is there, and without --keep the same store is copied without a word about it.
+    assert len(list((tmp_path / "backup").iterdir())) == 3
+    assert _backed_up(capsys, store=store)["ok"] is True
 
 
 def test_keep_never_deletes_the_copy_just_made(home, tmp_path, monkeypatch, capsys):

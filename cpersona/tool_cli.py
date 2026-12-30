@@ -296,17 +296,19 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
     store = _store(environ)
 
     def connect() -> tuple[str, str]:
+        if _is_gone(store):
+            # Also where its settings are noted: the service started with them would make
+            # an empty store in place of one that was moved or deleted.
+            raise CommandError(_unnoted(store), NOT_RUN)
         try:
             reader = client.reader_for(store, environ)
             if reader is not None:
                 # Found, or started, with the settings the store's clients ran its
                 # service with, which this terminal does not have.
                 found = reader.connect()
-            elif os.path.exists(store):
+            else:
                 # Not known here: the service that runs is used, and none is started.
                 found = service.ensure({**environ, "CPERSONA_DB_PATH": store}, any_settings=True, start=False)
-            else:
-                found = None  # nothing is looked for, or made, for a mistyped path
         except (known_stores.UnusableNote, service.ServiceError) as e:
             raise CommandError(str(e), NOT_RUN) from None
         if found is None:
@@ -322,6 +324,16 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
             yield sender
     finally:
         sender.close()
+
+
+def _is_gone(store: str) -> bool:
+    """Whether there is no file at ``store``; False when the working directory to resolve it is gone."""
+    from cpersona import service
+
+    try:
+        return not os.path.exists(service.store_path({"CPERSONA_DB_PATH": store}))
+    except OSError:
+        return False
 
 
 def _unnoted(store: str) -> str:

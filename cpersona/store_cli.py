@@ -312,6 +312,16 @@ def _copy(source: sqlite3.Connection, tmp: str) -> int:
         return _count(target)
 
 
+def _damage(path: str) -> str | None:
+    """What SQLite finds wrong in the copy at ``path``; None when it is sound."""
+    try:
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            [(found,)] = conn.execute("PRAGMA quick_check(1)")
+    except sqlite3.DatabaseError as e:
+        return str(e)
+    return None if found == "ok" else found
+
+
 def _publish(tmp: str, copy: str) -> None:
     """Give ``tmp`` the name ``copy``. Raises FileExistsError when that is taken."""
     try:
@@ -373,6 +383,8 @@ def _back_up(store: str, file: str | None, keep: int | None) -> dict:
         tmp = fileperms.temp_beside(copy or os.path.join(folder, _backup_name(store)))
         try:
             held = _copy(source, tmp)
+            # Copies made night after night of a store that is damaged would push out the last good one.
+            damage = None if keep is None else _damage(tmp)
             while True:
                 made = copy or os.path.join(folder, f"{_backup_name(store)}-{time.strftime(STAMP)}.db")
                 try:
@@ -387,6 +399,8 @@ def _back_up(store: str, file: str | None, keep: int | None) -> dict:
             for path in (tmp, *(tmp + suffix for suffix in SIDECARS)):
                 with contextlib.suppress(OSError):
                     os.unlink(path)
+    if damage is not None:
+        raise CommandError(f"{store} is damaged ({damage}). It was copied to {made} as it is, and no older copy was deleted.")
     removed = [] if keep is None else _drop_oldest(store, made, keep)
     return {"ok": True, "backup": made, "memories": held, "removed": removed}
 
