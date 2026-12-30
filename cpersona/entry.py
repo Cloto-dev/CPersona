@@ -27,6 +27,8 @@ arguments and the environment alone.
   the store's local service.
 - ``cpersona tools`` lists the MCP tools, and ``cpersona <tool> ...`` calls one
   without an MCP client (cpersona/tool_cli.py).
+- ``cpersona init`` makes a new store once the user agrees, and ``cpersona backup``
+  copies a store while it is in use (cpersona/store_cli.py).
 - ``cpersona --help`` says all of this; any other word that is neither a command
   nor a tool is refused with that answer. Up to 2.7.0b1 such a word was ignored,
   and the command started a stdio server that waited on the terminal.
@@ -336,6 +338,18 @@ def _tools_command(args: list[str]) -> int:
     return tool_cli.list_tools(args)
 
 
+def _init_command(args: list[str]) -> int:
+    from cpersona import store_cli
+
+    return store_cli.init(args)
+
+
+def _backup_command(args: list[str]) -> int:
+    from cpersona import store_cli
+
+    return store_cli.backup(args)
+
+
 #: The words the command takes for itself. A tool is called by its MCP name in
 #: the same place, so no tool may be named as one of these or as one of
 #: HELP_WORDS (tests/test_tool_cli.py checks the server's tools).
@@ -349,6 +363,8 @@ SUBCOMMANDS = {
     "stdio": _stdio_command,
     "proxy": _proxy_command,
     "tools": _tools_command,
+    "init": _init_command,
+    "backup": _backup_command,
 }
 HELP_WORDS = ("help", "-h", "--help")
 
@@ -371,6 +387,9 @@ commands:
   proxy --remote ID      relay a stdio client to a remote server registered in
                          CPersona+, which keeps the token
   tools                  list the MCP tools; each runs as a command
+  init [PATH]            create a new store; without --yes, say what it would
+                         create
+  backup [FILE]          copy the store to one file while it is in use
 
   TOOL [MAIN] [--NAME VALUE ...] [--yes] [--remote]
                          call one MCP tool and print its result as JSON;

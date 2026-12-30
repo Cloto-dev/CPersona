@@ -16556,6 +16556,54 @@
       "note": "Beside embeddings the vector retriever finds these records, so nothing changes there. A word of one or two ASCII characters is still not looked up beside others, unless it is a declared alias: it matches inside other words.",
       "fix_note": "At most eight words a query and as many declared aliases, in one scan of the scope: a recall with eight such words over 50,000 records of 600 Japanese characters took 0.36 s on an M5 Mac, and 0.06 s before. tests/test_words_only_search.py pins what is found, the order, the scope, and that no lookup runs beside embeddings.",
       "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1095",
+      "summary": "A server whose store's file was moved or deleted while it ran made an empty file in its place at the next read that opened a connection of its own, an export among them, and SQLite then threw away the -wal left there with the commits that were in it alone. Exporting the store to save it destroyed it.",
+      "severity": "HIGH",
+      "discovered": "2026-12-30T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/database.py",
+      "pattern": "^def _only_reached_through_the_writer\\(\\) -> bool:$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "data-loss",
+      "fix_sketch": "Where the file is gone, read through the connections that are open, and export from a copy taken through one of them.",
+      "note": "Reproduced on a store with 1.2 MB in its -wal: export_memories failed with 'no such table: memories', and the -wal was gone. A client that starts a server on the path afterwards still makes a new store there, as it does for any store that is not there yet.",
+      "fix_note": "tests/test_store_cli.py moves the file of a store in use away and lists, recalls and exports it; the -wal stays. The export then holds a copy of the store in memory.",
+      "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1096",
+      "summary": "cpersona TOOL made an empty store where the file of a store with noted settings was gone: it started the store's service, which created one, and the command ended with success, so that the memory looked lost.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-30T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/tool_cli.py",
+      "pattern": "reader = None if gone else client\\.reader_for\\(store, environ\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "data-loss",
+      "fix_sketch": "Start no service for a store whose file is gone; use the one that runs, if any.",
+      "note": "cpersona service start still makes a store that is not there: the desktop app's first run starts it that way.",
+      "fix_note": "tests/test_store_cli.py moves a noted store away and calls a tool: nothing is made, and the refusal names cpersona init. With the service still running, the command reaches it.",
+      "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1097",
+      "summary": "A server started where the store's file had been moved or deleted, or was empty, and its -wal was still there made a new store, and SQLite threw that -wal away with the commits that were in it alone. Putting the file back afterwards did not bring them back.",
+      "severity": "HIGH",
+      "discovered": "2026-12-30T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/database.py",
+      "pattern": "^        _refuse_to_lose_a_wal\\(DB_PATH\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "data-loss",
+      "fix_sketch": "Before anything is made, refuse to open a store whose file is missing or empty while a -wal with content lies beside it.",
+      "note": "A -journal alone does not stop the start: a process that is making the store has one while the file is still empty. cpersona init refuses both.",
+      "fix_note": "tests/test_store_file_gone.py leaves a -wal with a commit in it, with the file moved, emptied and reached through a link: the server refuses, nothing is changed, and the reason reaches the client. A store whose process was killed still opens with what its -wal holds.",
+      "fixed_in": "2.7.0b3"
     }
   ]
 }

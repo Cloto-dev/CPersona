@@ -374,6 +374,21 @@ could use the folder. A folder an earlier version made that way stays as it is u
 **The MCP handshake names CPersona's version (2.7.0b2).** `serverInfo.version` was the
 version of the MCP SDK.
 
+**A store can be created and backed up from the command line alone (after 2.7.0b2).**
+`cpersona init` creates a store once the user agrees, and creates nothing without `--yes`;
+up to 2.7.0b2 the commands refused until an MCP client had opened a store.
+`cpersona backup` copies a store that is in use
+([Command line](cli.md#a-store-from-the-command-line-alone)).
+
+**A command no longer makes an empty store where the file of a known store is gone (after
+2.7.0b2).** `cpersona TOOL` started the store's service, which made one, and the memories
+looked lost. The command is now refused, unless a service still runs for the store: it then
+reaches what that service holds. A server whose store's file was moved or deleted no longer
+makes an empty file in its place either, which also destroyed the `-wal` file left there.
+For the same reason a server does not start where a `-wal` file with content is left and the
+store's file is missing or empty: put the file back beside it, or move the `-wal` file away
+to start with an empty store.
+
 ## New commands
 
 | Command | What it does | From |

@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/upgrading-to-2.7.md@blob:6fe3c1c72a40683fa97cc5fd310787ad482fd67c -->
+<!-- i18n-source: docs/upgrading-to-2.7.md@blob:c631508104d5803841cfeaf08c015bfffdf2b741 -->
 
 # 2.6 から 2.7 への移行 { #upgrading-from-26-to-27 }
 
@@ -113,6 +113,10 @@ rm -r ~/.claude/skills/cpersona-onboarding ~/.claude/skills/cpersona-memory
 **Windows で CPersona を管理者として実行しても、利用者がフォルダーを使用できます (2.7.0b2)。** これまでは、管理者として実行した CPersona が `%USERPROFILE%\.cpersona` を作成した場合、そのフォルダーを使用できるのは管理者のみでした。以前のバージョンがそのように作成したフォルダーは自動では変更されないため、[利用者に権限を付与するコマンド](troubleshooting.md#on-windows-a-client-is-told-access-to-cpersona-is-denied)を実行する必要があります。
 
 **MCP のハンドシェイクで CPersona のバージョンを返すようになりました (2.7.0b2)。** これまでは、`serverInfo.version` の値は MCP SDK のバージョンでした。
+
+**コマンドラインだけでストアの作成とバックアップを行えるようになりました (2.7.0b2 より後)。** `cpersona init` は利用者の同意の後にストアを作成し、`--yes` なしでは作成しません。2.7.0b2 までは、MCP クライアントがストアを開くまでコマンドを拒否していました。`cpersona backup` は使用中のストアをコピーします ([コマンドライン](cli.md#a-store-from-the-command-line-alone))。
+
+**既知のストアのファイルがない場合に、コマンドが空のストアを作成しなくなりました (2.7.0b2 より後)。** 以前は `cpersona TOOL` がストアのサービスを起動し、サービスが空のストアを作成したため、記憶が失われたように見えました。現在はコマンドを拒否します。そのストアのサービスがまだ動作している場合は、サービスが保持する内容を利用できます。ストアのファイルが移動または削除されたサーバーも、その場所に空のファイルを作成しなくなりました。以前は、残っていた `-wal` ファイルも失われていました。同じ理由により、中身のある `-wal` ファイルが残存し、ストアのファイルが存在しないか空の状態である場合、サーバーは起動を拒否します。対処するにはストアのファイルを `-wal` ファイルの隣に戻すか、空のストアで開始する場合は `-wal` ファイルを別の場所へ移動してください。
 
 ## 新しいコマンド { #new-commands }
 
