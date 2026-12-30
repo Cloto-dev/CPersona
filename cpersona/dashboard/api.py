@@ -191,8 +191,10 @@ def _clears(payload) -> bool:
     id is refused, never read as none: that would delete everything."""
     if not isinstance(payload, dict) or payload.get("clear") is not True or not payload.keys() <= {"clear", "through"}:
         return False
-    through = payload.get("through", 0)
-    return type(through) is int and 0 <= through <= _LAST_ID
+    if "through" not in payload:
+        return True
+    through = payload["through"]
+    return isinstance(through, int) and not isinstance(through, bool) and 0 <= through <= _LAST_ID
 
 
 async def _make(choice: OwnersChoice, receive, reach: Scope) -> tuple[int, dict]:

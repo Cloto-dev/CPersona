@@ -1569,6 +1569,20 @@ async def test_a_page_mixes_the_two_by_time_with_what_each_says(db, monkeypatch)
     assert _get(kind="write")["recording"] == _recording(False, held=1)
 
 
+@pytest.mark.parametrize(
+    ("ns", "at"),
+    [
+        (0, "1970-01-01T00:00:00.000000Z"),
+        (1_796_000_000_000_001_000, "2026-11-30T00:53:20.000001Z"),
+        (1_796_000_000_999_999_999, "2026-11-30T00:53:20.999999Z"),
+        (1_796_000_001_000_000_000, "2026-11-30T00:53:21.000000Z"),
+    ],
+)
+def test_the_time_of_a_row_is_the_clocks_to_the_microsecond(monkeypatch, ns, at):
+    monkeypatch.setattr(time, "time_ns", lambda: ns)
+    assert recall_log._now() == at
+
+
 @pytest.mark.asyncio
 async def test_the_calls_of_one_second_are_in_the_order_they_were_made(db, monkeypatch):
     ticks = itertools.count(1_796_000_000_000_999_000, 1000)  # a microsecond apart

@@ -1536,6 +1536,9 @@ async def test_the_recalls_recorded_since_the_owner_was_told_of_them_stay(recall
     response = await _ask(app, "POST", {"clear": True, "through": told["newest_recall"]}, route="recalls")
     want = {"ok": True, "cleared": 2, "recording": _recording(True, "store_choice", True, held=1, newest=3)}
     assert (response.status_code, response.json()) == (200, want)
+    # The largest id there can be is one.
+    last = await _ask(app, "POST", {"clear": True, "through": 2**63 - 1}, route="recalls")
+    assert (last.status_code, last.json()["cleared"], _history(recalls_api)[0]) == (200, 1, 0)
 
 
 @pytest.mark.asyncio
