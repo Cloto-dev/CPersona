@@ -6,6 +6,7 @@ pin that.
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 import tempfile
@@ -19,6 +20,7 @@ from cpersona import memory_handlers as M  # noqa: E402
 from cpersona import reconstruct, scope_stats  # noqa: E402
 from cpersona import vector as V  # noqa: E402
 from cpersona.database import get_db  # noqa: E402
+from cpersona.isolation import isolation_where  # noqa: E402
 
 from tests.conftest import FakeEmbeddingClient  # noqa: E402
 
@@ -355,6 +357,127 @@ def test_which_words_are_looked_up():
     assert words("東京都 " + "月1" * 200) == []  # longer than a LIKE of the fallback may be
     assert words("歯医者の予約はいつだっけ") == words("where is it") == words("") == []
     assert len(words("東京都 " + " ".join(chr(0x4E00 + i) * 2 for i in range(40)))) == M.UNINDEXED_WORDS_MAX
+
+
+def test_where_the_bounds_on_the_words_are():
+    words = M._unindexed_words
+    kanji = [chr(0x4E00 + i) * 2 for i in range(9)]
+    assert words("東京都 " + " ".join(kanji[:8])) == kanji[:8] == words("東京都 " + " ".join(kanji))
+    assert words("東京都", kanji) == kanji[:8]
+    # A term of three characters is in the index.
+    assert words("妹", ["花子", "花子会"]) == ["妹", "花子"]
+    # A word, and the query as a whole, may be as long as the LIKE fallback's longest term.
+    assert words("東京都 " + "月1" * 128) == ["月1" * 128]
+    assert words("東京都 " + "月1" * 128 + "月") == []
+    fits, over = "予約 通院" + " " * 249 + "妹月", "予約 通院" + " " * 250 + "妹月"
+    assert (len(fits), len(over)) == (256, 257)
+    assert words(fits) == [fits, "予約", "通院", "妹月"] and words(over) == ["予約", "通院", "妹月"]
+
+
+# ---- The merge of the two rankings, on a table of its own ---------------------------------
+
+
+async def _merged(contents: list[str], query: str, words: list[str], indexed: dict[int, float], limit: int) -> list[tuple]:
+    """The merge over records 1, 2, ... of ``contents``, each newer than the one before.
+
+    ``indexed`` is what the index found, best first, with its bm25.
+    """
+    con = sqlite3.connect(":memory:")
+    try:
+        con.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, agent_id TEXT, content TEXT, created_at INTEGER)")
+        con.executemany("INSERT INTO notes VALUES (?, 'a', ?, ?)", [(i, text, i) for i, text in enumerate(contents, 1)])
+
+        class Table:
+            async def execute_fetchall(self, sql, params=()):
+                return con.execute(sql, params).fetchall()
+
+        return await M._with_unindexed_words(
+            Table(), query, words, [(i, contents[i - 1], score) for i, score in indexed.items()], limit, table="notes", key="id",
+            columns="id, content", text="content", iso=isolation_where(agent_id="a"), narrowed="", params=(),
+        )
+    finally:
+        con.close()
+
+
+def test_a_vote_is_the_reciprocal_of_the_rank():
+    assert M._rank_votes([7, 3], [3, 9]) == {7: 1 / 61, 3: 1 / 62 + 1 / 61, 9: 1 / 62}
+
+
+@pytest.mark.asyncio
+async def test_the_order_and_the_scores_of_two_rankings():
+    contents = ["予約", "妹 一", "妹 二", "件 一", "件 二", "件 三", "件 四", *["別"] * 13]
+    merged = await _merged(contents, "東京都 予約 妹 件", ["予約", "妹", "件"], {1: -4.0, 5: -3.0, 6: -2.0}, 10)
+    # By their words: 1, then 3 and 2, then 7, 6, 5 and 4.
+    assert [(row[0], row[1]) for row in merged] == [(i, contents[i - 1]) for i in (1, 5, 6, 3, 2, 7, 4)]
+    one, two, four = (math.log((20 - n + 0.5) / (n + 0.5)) for n in (1, 2, 4))
+    middle = (two - four) / (one - four)
+    assert [row[2] for row in merged] == pytest.approx([-2.0, -0.5, 0.0, -middle, -middle, 0.0, 0.0])
+
+
+@pytest.mark.asyncio
+async def test_of_two_records_with_equal_votes_the_better_one_in_the_index_stands_first():
+    merged = await _merged(["予約", "予約", "別", "別", "別"], "東京都 予約", ["予約"], {1: -2.0, 2: -1.0}, 5)
+    assert [row[0] for row in merged] == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("newer", "limit", "first"), [(199, 1, 2), (200, 1, 1), (200, 200, 1), (200, 201, 2)])
+async def test_a_ranking_is_read_to_its_two_hundredth_row_or_as_deep_as_was_asked_for(newer, limit, first):
+    # Record 2 is second in the index and has ``newer`` records before it by their words.
+    contents = ["東京都", "東京都 予約", *["予約"] * newer, *["別"] * 300]
+    merged = await _merged(contents, "東京都 予約", ["予約"], {1: -2.0, 2: -1.0}, limit)
+    assert merged[0][0] == first and len(merged) == limit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("holders", "total", "common"),
+    [(10, 20, False), (11, 22, True), (11, 21, True), (11, 23, False), (12, 12, True)],
+)
+async def test_a_word_is_common_in_half_the_scope_and_more_than_ten_records(holders, total, common):
+    contents = ["東京都", *["予約"] * holders, *["別"] * (total - holders - 1)]
+    contents = contents if holders < total else ["東京都 予約", *["予約"] * (holders - 1)]
+    merged = await _merged(contents, "東京都 予約", ["予約"], {1: -1.0}, 5)
+    assert len(contents) == total and len(merged) == (1 if common else 5)
+
+
+@pytest.mark.asyncio
+async def test_letters_of_either_case_match_beside_another_word():
+    contents = ["A社の件", "a社の件", "B社の件", "100%社", "100社"]
+    assert [row[0] for row in await _merged(contents, "a社 宇宙", ["a社", "宇宙"], {}, 5)] == [2, 1]
+    assert [row[0] for row in await _merged(contents, "A社 宇宙", ["A社", "宇宙"], {}, 5)] == [2, 1]
+    assert [row[0] for row in await _merged(contents, "0%社 宇宙", ["0%社", "宇宙"], {}, 5)] == [4]
+
+
+@pytest.mark.asyncio
+async def test_a_memory_of_either_ranking_keeps_its_own_columns():
+    db, agent = await get_db(), "words.memory-columns"
+    await _keep(agent, "2026-01-01", "誕生日の会。", by="user-1")
+    await _keep(agent, "2026-01-02", "席の予約の話。", by="user-2")
+    found = {r["content"]: r for r in await M._search_memories_keyword(db, agent, "誕生日 予約", 5)}
+    assert len(found) == 2
+    for day, text, by in (("2026-01-01", "誕生日の会。", "user-1"), ("2026-01-02", "席の予約の話。", "user-2")):
+        row = found[text]
+        assert row["msg_id"] == f"{agent}-{day}-{text}" and by in row["source"] and row["timestamp"].startswith(day)
+
+
+@pytest.mark.asyncio
+async def test_an_episode_of_either_ranking_keeps_its_own_columns():
+    db, agent = await get_db(), "words.columns"
+    for i in range(3):
+        await M.do_archive_episode(agent, [], summary=f"誕生日の会{i}。", resolved=True)
+    await M.do_archive_episode(agent, [], summary="席の予約の話。")
+    await db.execute("UPDATE episodes SET start_time = NULL, created_at = '2026-10-0' || (id % 5 + 1) || ' 08:00:00' WHERE agent_id = ?", (agent,))
+    await db.commit()
+    made = dict(await db.execute_fetchall("SELECT id, created_at FROM episodes WHERE agent_id = ?", (agent,)))
+    both = await M._search_episodes_fts(db, agent, "誕生日 予約", 5)
+    assert len(both) == 4
+    for row in both:
+        assert row["timestamp"] == M.episode_timestamp(None, made[row["id"]]) and row["timestamp"].startswith("2026-10-0")
+        assert row["_resolved"] is ("誕生日" in row["content"]) and row["_bm25"] <= 0.0
+    # Without a word to look up, no more come back than were asked for, with bm25 as it is.
+    one = await M._search_episodes_fts(db, agent, "誕生日", 1)
+    assert len(one) == 1 and one[0]["_bm25"] < 0.0
 
 
 # ---- Beside embeddings nothing changes ----------------------------------------------------

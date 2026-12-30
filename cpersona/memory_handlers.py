@@ -17,7 +17,9 @@ import math
 import re
 import sqlite3
 import time
+from collections import Counter
 from datetime import datetime, timezone
+from itertools import compress
 
 import aiosqlite
 import httpx
@@ -4655,9 +4657,18 @@ def _unindexed_words(query: str, extra_terms: list[str] | None = None) -> list[s
     return list(dict.fromkeys(words))
 
 
+def _rank_votes(*rankings) -> Counter:
+    """What each id gets of reciprocal rank fusion over ``rankings`` of ids, best first."""
+    votes: Counter = Counter()
+    for ranking in rankings:
+        for rank, row_id in enumerate(ranking):
+            votes[row_id] += 1.0 / (RRF_K + rank + 1)
+    return votes
+
+
 async def _with_unindexed_words(
-    db, query: str, words: list[str], rows: list, limit: int, *, table: str, key: str, columns: str, text: str, iso, narrowed: str,
-    params: tuple, score_at: int,
+    db, query: str, words: list[str], rows: list, limit: int, table: str, key: str, columns: str, text: str, iso, narrowed: str,
+    params: tuple,
 ) -> list:
     """``rows``, ranked by the index, merged with the rows that hold ``words``, best first.
 
@@ -4671,57 +4682,57 @@ async def _with_unindexed_words(
     the index counts its phrases over every agent's rows and this scan over the scope's,
     so their scores have no common scale. Beside rows the index found, a word that half
     the scope or more holds brings in no other row: its newest would take their places.
-    Column ``score_at`` is the score a fusion that normalises scores reads, lower better
-    as bm25 is: of two rankings, the sum of the two normalised. Rows found by their words
-    alone have none, as those of the LIKE fallback, and each counts as a full match.
+    A row is ``columns``, its id first, and then the score a fusion that normalises scores
+    reads, lower better as bm25 is: of two rankings, the sum of the two normalised. Rows
+    found by their words alone have none, as those of the LIKE fallback, and each counts
+    as a full match.
     """
-    # instr is several times faster than LIKE, and tells upper case from lower.
-    cased = [word.lower() != word.upper() for word in words]
-    hits = " + ".join(
-        f"(({text} LIKE ? ESCAPE '\\') * {1 << i})" if c else f"((instr({text}, ?) > 0) * {1 << i})" for i, c in enumerate(cased)
-    )
-    patterns = [_like_escape_contains(word) if c else word for word, c in zip(words, cased)]
+    # instr is several times faster than LIKE, and tells upper case from lower; LIKE folds
+    # the ASCII letters, and nothing else.
+    lookups = [
+        (f"({text} LIKE ? ESCAPE '\\')", _like_escape_contains(word)) if re.search("[A-Za-z]", word) else (f"(instr({text}, ?) > 0)", word)
+        for word in words
+    ]
+    # One flag a word, '1' where the row holds it, in one string: '010'.
+    row_flags = " || ".join(["''", *(lookup for lookup, _ in lookups)])
     scope = f"FROM {table} WHERE {iso.clause}{narrowed}"
     ((total,),) = await db.execute_fetchall(f"SELECT count(*) {scope}", (*iso.params, *params))
     # LIMIT -1 keeps SQLite from merging the two SELECTs, which would match each row twice.
     held = await db.execute_fetchall(
-        f"SELECT id, hits FROM (SELECT {key} AS id, created_at AS made, {hits} AS hits {scope} LIMIT -1) "
-        "WHERE hits > 0 ORDER BY made DESC, id DESC",
-        (*patterns, *iso.params, *params),
+        f"SELECT id, flags FROM (SELECT {key} AS id, created_at AS made, {row_flags} AS flags {scope} LIMIT -1) "
+        "WHERE instr(flags, '1') ORDER BY made DESC, id DESC",
+        (*(pattern for _, pattern in lookups), *iso.params, *params),
     )
     total = max(total, len(held))  # another process can write between the two statements
-    counts = [sum(1 for _, bits in held if bits >> i & 1) for i in range(len(words))]
-    weights = [max(_BM25_IDF_FLOOR, math.log((total - n + 0.5) / (n + 0.5))) for n in counts]
-    weighs = {bits: sum(w for i, w in enumerate(weights) if bits >> i & 1) for bits in {bits for _, bits in held}}
-    literal = 1 if words[0] == query.strip() else 0
-    ranked = sorted(held, key=lambda row: (-(row[1] & literal), -weighs[row[1]]))
+    alike = Counter(flags for _, flags in held)
+    holds = {flags: list(compress(words, map(int, flags))) for flags in alike}
+    counts = {word: sum(n for flags, n in alike.items() if word in holds[flags]) for word in words}
+    weights = {word: max(_BM25_IDF_FLOOR, math.log((total - n + 0.5) / (n + 0.5))) for word, n in counts.items()}
+    weighs = {flags: sum(weights[word] for word in holds[flags]) for flags in alike}
+    literal = query.strip()
+    ranked = sorted(held, key=lambda row: (literal in holds[row[1]], weighs[row[1]]), reverse=True)
+    found = {row[0]: row for row in rows}
     if rows:
-        indexed = {row[0] for row in rows}
-        common = sum(1 << i for i, n in enumerate(counts) if n > UNINDEXED_WORDS_FEW and 2 * n >= total)
-        ranked = [row for row in ranked if row[1] & ~common or row[0] in indexed]
-    ranked = ranked[: max(limit, UNINDEXED_WORDS_POOL)]
+        common = {word for word, n in counts.items() if n > UNINDEXED_WORDS_FEW and 2 * n >= total}
+        ranked = [(row_id, flags) for row_id, flags in ranked if row_id in found or not common.issuperset(holds[flags])]
     if not ranked:
         return rows[:limit]
+    by_words = {row_id: weighs[flags] for row_id, flags in ranked[: max(limit, UNINDEXED_WORDS_POOL)]}
+    votes = _rank_votes(found, by_words)
+    best = sorted(votes, key=votes.get, reverse=True)[:limit]
+    scores = dict.fromkeys(best)
     if rows:
-        votes: dict[int, float] = {}
-        for ranking in (rows, ranked):
-            for rank, row in enumerate(ranking):
-                votes[row[0]] = votes.get(row[0], 0.0) + 1.0 / (RRF_K + rank + 1)
-        best = sorted(votes, key=votes.get, reverse=True)[:limit]
-        parts = _minmax_norm({row[0]: -row[score_at] for row in rows}), _minmax_norm({i: weighs[bits] for i, bits in ranked})
+        parts = _minmax_norm({row_id: -row[-1] for row_id, row in found.items()}), _minmax_norm(by_words)
         scores = {row_id: -sum(part.get(row_id, 0.0) for part in parts) for row_id in best}
-    else:
-        best = [row_id for row_id, _ in ranked[:limit]]
-        scores = dict.fromkeys(best)
-    found = {row[0]: row for row in rows}
     missing = [row_id for row_id in best if row_id not in found]
     if missing:
         marks = ",".join("?" * len(missing))
         fetched = await db.execute_fetchall(
-            f"SELECT {columns} FROM {table} WHERE {iso.clause}{narrowed} AND {key} IN ({marks})", (*iso.params, *params, *missing)
+            f"SELECT {columns}, NULL FROM {table} WHERE {iso.clause}{narrowed} AND {key} IN ({marks})",
+            (*iso.params, *params, *missing),
         )
         found.update((row[0], row) for row in fetched)
-    return [(*(row := found[i])[:score_at], scores[i], *row[score_at + 1 :]) for i in best if i in found]
+    return [(*found[row_id][:-1], scores[row_id]) for row_id in best if row_id in found]
 
 
 async def _common_phrases(db, phrases: list[str]) -> set[str]:
@@ -4843,7 +4854,7 @@ async def _search_episodes_fts(
 
     try:
         rows = await db.execute_fetchall(
-            f"""SELECT e.id, e.summary, e.start_time, e.resolved, bm25(episodes_fts), e.created_at
+            f"""SELECT e.id, e.summary, e.start_time, e.resolved, e.created_at, bm25(episodes_fts)
                FROM episodes_fts f
                JOIN episodes e ON f.rowid = e.id
                WHERE episodes_fts MATCH ?
@@ -4863,8 +4874,8 @@ async def _search_episodes_fts(
     if words:
         rows = await _with_unindexed_words(
             db, query, words, rows, limit, table="episodes e", key="e.id",
-            columns="e.id, e.summary, e.start_time, e.resolved, NULL, e.created_at", text="(e.summary || ' ' || e.keywords)",
-            iso=iso, narrowed=in_window, params=tuple(window or ()), score_at=4,
+            columns="e.id, e.summary, e.start_time, e.resolved, e.created_at", text="(e.summary || ' ' || e.keywords)",
+            iso=iso, narrowed=in_window, params=tuple(window or ()),
         )
 
     return [
@@ -4874,10 +4885,10 @@ async def _search_episodes_fts(
             "source": {"System": "episode"},
             # bug-213: start_time is nullable; created_at is not. This is the path
             # bug-207 measured — it is what passed "" for two thirds of the episodes.
-            "timestamp": episode_timestamp(row[2], row[5]),
+            "timestamp": episode_timestamp(row[2], row[4]),
             "_rid": ("ep", row[0]),
             "_resolved": bool(row[3]),
-            "_bm25": row[4],
+            "_bm25": row[5],
         }
         for row in rows
     ]
@@ -4989,8 +5000,8 @@ async def _search_memories_keyword(
                 rows = []
         if words:
             rows = await _with_unindexed_words(
-                db, query, words, rows, limit, table="memories", key="id", columns="id, msg_id, content, source, timestamp, NULL",
-                text="content", iso=iso, narrowed=src_clause_bare, params=tuple(src_params_bare), score_at=5,
+                db, query, words, rows, limit, table="memories", key="id", columns="id, msg_id, content, source, timestamp",
+                text="content", iso=iso, narrowed=src_clause_bare, params=tuple(src_params_bare),
             )
         if rows:
             return [{"id": r[0], "msg_id": r[1], "content": r[2], "source": r[3], "timestamp": r[4], "_bm25": r[5]} for r in rows]
