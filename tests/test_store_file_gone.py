@@ -225,6 +225,8 @@ def test_the_reason_reaches_the_client(tmp_path, monkeypatch):
     monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path / "services"))
     env = {k: v for k, v in os.environ.items() if not k.startswith(service.SETTING_PREFIXES)}
     env |= {
+        # For the service that is started too: it would use the user's own folder.
+        "CPERSONA_SERVICE_DIR": str(tmp_path / "services"),
         "CPERSONA_DB_PATH": str(tmp_path / "s" / "a.db"),
         "CPERSONA_DASHBOARD_STORES_PATH": str(tmp_path / "stores.json"),
         "EMBEDDING_MODE": "none",
