@@ -83,7 +83,8 @@ Claude Code, Codex or any other MCP client **memory that survives across session
     Backup, degradation detection, the order to tune recall in, Japanese
     corpora, maintenance cadence. [The dashboard](dashboard.md),
     [the index files](index-files.md) and
-    [bringing in other tools' memories](importing.md) have pages of their own.
+    [bringing in other tools' memories](importing.md) have pages of their own, and so does
+    [using CPersona with Muse](muse.md).
 
     [:octicons-arrow-right-24: Operations Runbook](operations.md)
 

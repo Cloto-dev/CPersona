@@ -43,6 +43,7 @@ CPERSONA_MAX_MEMORIES is the vector scan window, not a storage cap.
 - [Operations Runbook](https://cloto-dev.github.io/CPersona/operations/): WAL-safe backup, degradation detection, recall tuning order, Japanese/CJK guidance, maintenance cadence
 - [The dashboard (2.7)](https://cloto-dev.github.io/CPersona/2.7/dashboard/): the read-only page over a store, opened from a terminal, a shortcut or an HTTP server
 - [Index files (2.7)](https://cloto-dev.github.io/CPersona/2.7/index-files/): building, checking and repairing the contiguous vector index and the block index file
+- [Using CPersona with Muse (2.7)](https://cloto-dev.github.io/CPersona/2.7/muse/): one message that makes Meta's personal agent install CPersona on its own cloud computer and use it, what it changes there, removing it, connecting Muse to a CPersona server on your own computer instead, and the settings entry for Muse Code
 - [Bringing in files and other tools' memories (2.7)](https://cloto-dev.github.io/CPersona/2.7/importing/): keeping a Markdown corpus in sync, and `cpersona import` for another tool's memory folder
 - [Upgrading to 2.6](https://cloto-dev.github.io/CPersona/2.6/upgrading-to-2.6/): one-pass upgrade from a 2.5.x store to the 2.6 line: backup, what the first start migrates, the node backfill, recalibration, behaviour changes, and how to go back
 - [Upgrading to 2.7](https://cloto-dev.github.io/CPersona/2.7/upgrading-to-2.7/): what changes for a 2.6 install in the 2.7 pre-releases: the local service, the defaults that changed, the new commands, and how to go back

@@ -11,7 +11,7 @@ or any other MCP client remember what you decided, why, and what happened last t
 
 [![PyPI](https://img.shields.io/pypi/v/cpersona)](https://pypi.org/project/cpersona/) [![CI](https://github.com/Cloto-dev/cpersona/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Cloto-dev/cpersona/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://github.com/Cloto-dev/cpersona/blob/master/pyproject.toml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/Cloto-dev/cpersona/blob/master/LICENSE)
 
-[Website](https://cpersona.cloto.dev/) · [Documentation](https://cloto-dev.github.io/CPersona/) · [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) · [Tools](https://cloto-dev.github.io/CPersona/tools/) · [Discussions](https://github.com/Cloto-dev/cpersona/discussions)
+[日本語](https://cloto-dev.github.io/CPersona/ja/) · [Website](https://cpersona.cloto.dev/) · [Documentation](https://cloto-dev.github.io/CPersona/) · [Getting Started](https://cloto-dev.github.io/CPersona/getting-started/) · [Tools](https://cloto-dev.github.io/CPersona/tools/) · [Discussions](https://github.com/Cloto-dev/cpersona/discussions)
 
 <img src="https://raw.githubusercontent.com/Cloto-dev/cpersona/51261bf/docs/assets/dashboard/network.png" alt="The CPersona dashboard's memory network: each point is a memory, lines join the most similar ones, grouped by agent" width="860">
 
@@ -53,6 +53,9 @@ agent to recall before it acts and to store as it goes. (Claude Code 2.1.275 or 
 If you keep memories elsewhere (ChatGPT, Gemini or Claude memory, a `MEMORY.md`, an Obsidian vault), say *"Bring my memories into CPersona."* The same setup skill finds them, shows a
 plan, and moves or indexes them without touching the originals. If your agents do not share a memory,
 or it stopped working, say so: the skill looks at how CPersona is connected and proposes the repair.
+
+**With Muse**, Meta's personal agent, paste [one message](https://cloto-dev.github.io/CPersona/2.7/muse/)
+([日本語](https://cloto-dev.github.io/CPersona/2.7/ja/muse/)): Muse installs CPersona on its own computer and uses it from then on.
 
 **By hand**, in four steps:
 

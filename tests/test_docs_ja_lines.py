@@ -46,6 +46,9 @@ def test_what_is_joined(source, joined):
     "source",
     [
         "```text\n日本語の\nコード\n```",  # inside a fence
+        "`````text\n```bash\n日本語の\nコード\n```\n日本語の\n文\n`````",  # in and after a fence that a longer one shows
+        "~~~\n```\n日本語の\nコード\n~~~",  # the other kind does not close it
+        "```\n```text\n日本語の\nコード\n```",  # nor does one with a language after it
         "## 見出し\n本文",  # after a heading
         "> 引用の\n本文",  # out of a blockquote
         "> > 二重の\n> 一重",  # into a shallower blockquote
@@ -57,6 +60,11 @@ def test_what_is_joined(source, joined):
 )
 def test_what_is_left_alone(source):
     assert _hook().join_lines(source) == source
+
+
+def test_the_text_after_a_fence_is_joined_again():
+    source = "`````text\n```\n`````\n日本語の\n文"
+    assert _hook().join_lines(source) == "`````text\n```\n`````\n日本語の文"
 
 
 def test_only_japanese_pages_are_joined():
