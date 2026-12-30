@@ -303,6 +303,13 @@ recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)). With recalls recorded and 
 full, the file is written anew after each recorded recall was answered, which takes longer
 the larger `CPERSONA_RECALL_LOG_SIZE` is.
 
+**Without embeddings a recall finds more (after 2.7.0b2).** Under the default fusion
+(`rrf`) a store of up to about thirty records answered a query with one record, so a
+changed decision stored as a record of its own never came back beside the one it replaced.
+A small store now answers as one of 500 records does, also while the embedding server is
+away. With no embedding client, words too short for the full-text index, as many Japanese
+ones are, are searched one by one. Where the embeddings work, a recall answers as before.
+
 **The `http` embedding mode sends `CPERSONA_EMBEDDING_API_KEY` (2.7.0b2).** Until
 now the key was sent in the `api` mode only, so an embedding server that asks for a token
 could not be used. If that variable is set beside `CPERSONA_EMBEDDING_MODE=http` and
