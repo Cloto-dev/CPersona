@@ -961,8 +961,8 @@ async def _mark_single_arm_rows(db, lexical: list[tuple[tuple, dict]], query_emb
     if not query_embedded:
         return
     # The local scan ran, so a row it did not rank because it has no stored vector
-    # could not have been ranked by it. Only a row a keyword list ranked first reaches
-    # the one-vote score the gate's cap admits, so only those are looked up.
+    # could not have been ranked by it. Only a row a keyword list ranked first is looked
+    # up: beside a retriever that ranks by meaning, the lower ranks keep the line they had.
     top = [(rid, r) for rid, r in lexical if r["_rrf_score"] >= 1.0 / (RRF_K + 1)]
     for kind, table in (("mem", "memories"), ("ep", "episodes")):
         by_id = {rid[1]: r for rid, r in top if rid[0] == kind}
@@ -1363,6 +1363,10 @@ def _adaptive_min_score(memory_count: int) -> float:
     return round(0.5 - t * 0.3, 4)
 
 
+# Where the curve above ends: a pool of 499 rows or more.
+_LARGE_POOL_MIN_SCORE = 0.2
+
+
 def _gate_score(row: dict) -> tuple[float | None, str | None]:
     """The (score, signal) the quality gate keys on, by the SAME branch precedence as
     ``_apply_quality_gate``: confidence > rsf > cosine > rrf. Returns (None, None) for an
@@ -1494,11 +1498,13 @@ def _apply_quality_gate(
             if r.get("_rrf_single_arm") and not (gate is not None and gate_signal == "rrf"):
                 # RRF_MAX_SCALE is three first-place votes, but only one retriever can
                 # rank this row, so its score tops out at one vote. On a small pool the
-                # heuristic sits above that, and an exact match ranked first was blocked.
-                # Capped at the one-vote maximum: that retriever's first-ranked row is
-                # admitted, and its lower ranks score under the cap, so they pass
-                # exactly where they passed before.
-                rrf_threshold = min(rrf_threshold, 1.0 / (RRF_K + 1))
+                # heuristic sits above that, or among the first few ranks: without
+                # embeddings a store of up to about thirty rows answered with one row a
+                # query, and a changed decision kept as a row of its own never came back
+                # beside the one it replaced (bug-1093). The rank of the only retriever
+                # says no more about a match on a small pool than on a large one, so
+                # the rows flagged here are held to the large pool's line on every pool.
+                rrf_threshold = min(rrf_threshold, _LARGE_POOL_MIN_SCORE * RRF_MAX_SCALE)
             if rrf >= rrf_threshold:
                 filtered.append(r)
                 stats["rrf"] += 1
@@ -4522,9 +4528,10 @@ def _build_fts_recall_query(query: str, extra_terms: list[str] | None = None) ->
     overlapping 3-grams and OR every term together, so a document is retrieved
     whenever it shares any 3-gram with the query. ASCII runs are kept whole.
     Terms shorter than 3 codepoints can never match a trigram index, so they
-    are dropped here; the memory keyword search's LIKE fallback, which matches
-    the whole query and each extra term as a substring, can still find them,
-    and episode search has no such fallback. Returns "" when no usable term can
+    are dropped here. Without embeddings both keyword searches look the Japanese
+    ones up beside the index (``_with_unindexed_words``); the memory search's LIKE
+    fallback, which matches the whole query and each extra term as a substring,
+    can still find the others, and episode search has no such fallback. Returns "" when no usable term can
     be formed.
 
     Before that, ``_fts_recall_phrases`` strips the characters
@@ -4607,6 +4614,114 @@ FTS_MAX_PHRASES = 256
 # costs up to row length x pattern length per row in scope. 256 is the longest a
 # declared term can be (associations.MAX_TEXT), so every extra term still qualifies.
 LIKE_FALLBACK_MAX_CHARS = 256
+
+
+# bug-1094: how many of a query's words are looked up beside the index, in one scan of
+# the scope, and how many rows of each ranking are merged.
+UNINDEXED_WORDS_MAX = 8
+UNINDEXED_WORDS_POOL = 200
+# Held by this few rows, a word is not common, however small the scope. A number of its
+# own and not the caller's limit: the first rows of a deep read are those of a shallow one.
+UNINDEXED_WORDS_FEW = 10
+# What separates words: white space and the marks recall reads as spaces, the middle dot
+# with them, which the index's runs hold; not 々 〆 〇, which are written inside words.
+_WORD_BREAK_RE = re.compile("[\\s,;/|\\[\\](){}\"\u3000-\u3004\u3008-\u303f\u30fb\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+")
+_CJK_WORD_RE = re.compile(f"[{_CJK_CLASS}\u3005-\u3007\uf900-\ufaff\U00020000-\U0003ffff]")
+_ONE_KANA_RE = re.compile("[\u3040-\u30ff\uff66-\uff9f]")
+
+
+def _unindexed_words(query: str, extra_terms: list[str] | None = None) -> list[str]:
+    """The words of ``query`` no trigram of which is in the index, as they are written.
+
+    '予約', '妹', 'A社', '1月8日' and '佐々木' are such words: every run in them is shorter than a
+    trigram. A word is never taken apart: '月' alone matches records that say nothing of
+    '1月8日'. A single kana is no word, and an ASCII one of two letters matches inside
+    others, so neither is looked up. An extra term too short for the index is looked up
+    whatever it is written in: it was declared. Where the index holds nothing of the
+    query, the query itself is the first word, as the LIKE fallback has it.
+    """
+    words = []
+    for word in _WORD_BREAK_RE.split(query[:FTS_QUERY_MAX_CHARS]):
+        word = word.strip("\"'`.,;:!?()[]{}")
+        if not _CJK_WORD_RE.search(word) or _ONE_KANA_RE.fullmatch(word) or len(word) > LIKE_FALLBACK_MAX_CHARS:
+            continue
+        if not _fts_recall_phrases(word):
+            words.append(word)
+    words = list(dict.fromkeys(words))[:UNINDEXED_WORDS_MAX]
+    words += [term for term in extra_terms or () if term.strip() and len(term) < 3][:UNINDEXED_WORDS_MAX]
+    whole = query[:FTS_QUERY_MAX_CHARS].strip()
+    if words and len(whole) <= LIKE_FALLBACK_MAX_CHARS and not _fts_recall_phrases(query):
+        words.insert(0, whole)
+    return list(dict.fromkeys(words))
+
+
+async def _with_unindexed_words(
+    db, query: str, words: list[str], rows: list, limit: int, *, table: str, key: str, columns: str, text: str, iso, narrowed: str,
+    params: tuple, score_at: int,
+) -> list:
+    """``rows``, ranked by the index, merged with the rows that hold ``words``, best first.
+
+    Only where no recall ranks by meaning (no embedding client): beside embeddings the
+    vector retriever finds what these words mean. '通院 予約' answered nothing where a row
+    said '予約', and in '誕生日 予約' the second word was dropped (bug-1094).
+
+    Among the rows that hold a word, one that holds the query as it is written stands
+    first, then the sum of what its words weigh decides, rarer more, then the newest.
+    The two rankings are merged by rank, as every other pair of rankings in a recall is:
+    the index counts its phrases over every agent's rows and this scan over the scope's,
+    so their scores have no common scale. Beside rows the index found, a word that half
+    the scope or more holds brings in no other row: its newest would take their places.
+    Column ``score_at`` is the score a fusion that normalises scores reads, lower better
+    as bm25 is: of two rankings, the sum of the two normalised. Rows found by their words
+    alone have none, as those of the LIKE fallback, and each counts as a full match.
+    """
+    # instr is several times faster than LIKE, and tells upper case from lower.
+    cased = [word.lower() != word.upper() for word in words]
+    hits = " + ".join(
+        f"(({text} LIKE ? ESCAPE '\\') * {1 << i})" if c else f"((instr({text}, ?) > 0) * {1 << i})" for i, c in enumerate(cased)
+    )
+    patterns = [_like_escape_contains(word) if c else word for word, c in zip(words, cased)]
+    scope = f"FROM {table} WHERE {iso.clause}{narrowed}"
+    ((total,),) = await db.execute_fetchall(f"SELECT count(*) {scope}", (*iso.params, *params))
+    # LIMIT -1 keeps SQLite from merging the two SELECTs, which would match each row twice.
+    held = await db.execute_fetchall(
+        f"SELECT id, hits FROM (SELECT {key} AS id, created_at AS made, {hits} AS hits {scope} LIMIT -1) "
+        "WHERE hits > 0 ORDER BY made DESC, id DESC",
+        (*patterns, *iso.params, *params),
+    )
+    total = max(total, len(held))  # another process can write between the two statements
+    counts = [sum(1 for _, bits in held if bits >> i & 1) for i in range(len(words))]
+    weights = [max(_BM25_IDF_FLOOR, math.log((total - n + 0.5) / (n + 0.5))) for n in counts]
+    weighs = {bits: sum(w for i, w in enumerate(weights) if bits >> i & 1) for bits in {bits for _, bits in held}}
+    literal = 1 if words[0] == query.strip() else 0
+    ranked = sorted(held, key=lambda row: (-(row[1] & literal), -weighs[row[1]]))
+    if rows:
+        indexed = {row[0] for row in rows}
+        common = sum(1 << i for i, n in enumerate(counts) if n > UNINDEXED_WORDS_FEW and 2 * n >= total)
+        ranked = [row for row in ranked if row[1] & ~common or row[0] in indexed]
+    ranked = ranked[: max(limit, UNINDEXED_WORDS_POOL)]
+    if not ranked:
+        return rows[:limit]
+    if rows:
+        votes: dict[int, float] = {}
+        for ranking in (rows, ranked):
+            for rank, row in enumerate(ranking):
+                votes[row[0]] = votes.get(row[0], 0.0) + 1.0 / (RRF_K + rank + 1)
+        best = sorted(votes, key=votes.get, reverse=True)[:limit]
+        parts = _minmax_norm({row[0]: -row[score_at] for row in rows}), _minmax_norm({i: weighs[bits] for i, bits in ranked})
+        scores = {row_id: -sum(part.get(row_id, 0.0) for part in parts) for row_id in best}
+    else:
+        best = [row_id for row_id, _ in ranked[:limit]]
+        scores = dict.fromkeys(best)
+    found = {row[0]: row for row in rows}
+    missing = [row_id for row_id in best if row_id not in found]
+    if missing:
+        marks = ",".join("?" * len(missing))
+        fetched = await db.execute_fetchall(
+            f"SELECT {columns} FROM {table} WHERE {iso.clause}{narrowed} AND {key} IN ({marks})", (*iso.params, *params, *missing)
+        )
+        found.update((row[0], row) for row in fetched)
+    return [(*(row := found[i])[:score_at], scores[i], *row[score_at + 1 :]) for i in best if i in found]
 
 
 async def _common_phrases(db, phrases: list[str]) -> set[str]:
@@ -4716,13 +4831,15 @@ async def _search_episodes_fts(
     filter (all channels), mirroring the memory search paths.
     """
     fts_query = _build_fts_recall_query(query, extra_terms)
-    if not fts_query:
+    words = [] if vector._embedding_client else _unindexed_words(query, extra_terms)
+    if not fts_query and not words:
         return []
     # isolation_where composes all three axes: exact agent, γ project,
     # and the knob2 v2 channel contract — an episode stored under channel '' is
     # global and surfaces in every channel-scoped recall, so old (pre-per-channel)
     # episodes are never orphaned once recall starts filtering by concrete channel.
     iso = isolation_where(agent_id=agent_id, project_id=project_id, channel=channel, alias="e")
+    in_window = _EPISODE_IN_WINDOW if window is not None else ""
 
     try:
         rows = await db.execute_fetchall(
@@ -4730,11 +4847,11 @@ async def _search_episodes_fts(
                FROM episodes_fts f
                JOIN episodes e ON f.rowid = e.id
                WHERE episodes_fts MATCH ?
-               AND {iso.clause}{_EPISODE_IN_WINDOW if window is not None else ""}
+               AND {iso.clause}{in_window}
                ORDER BY rank
                LIMIT ?""",
-            (fts_query, *iso.params, *(window or ()), limit),
-        )
+            (fts_query, *iso.params, *(window or ()), max(limit, UNINDEXED_WORDS_POOL) if words else limit),
+        ) if fts_query else []
     except sqlite3.OperationalError as e:
         # The memory keyword arm's guard (bug-326), for the episode index: an absent
         # episodes_fts (its triggers survive the table, so FTS_ENABLED stays true) or
@@ -4742,7 +4859,13 @@ async def _search_episodes_fts(
         # phrase early -- took the whole recall down. Episodes have no LIKE fallback,
         # so the arm answers nothing, as it does with FTS disabled.
         logger.warning("Episode FTS search unavailable, searching no episodes by keyword (episodes_fts): %s", e)
-        return []
+        rows = []
+    if words:
+        rows = await _with_unindexed_words(
+            db, query, words, rows, limit, table="episodes e", key="e.id",
+            columns="e.id, e.summary, e.start_time, e.resolved, NULL, e.created_at", text="(e.summary || ' ' || e.keywords)",
+            iso=iso, narrowed=in_window, params=tuple(window or ()), score_at=4,
+        )
 
     return [
         {
@@ -4824,6 +4947,9 @@ async def _search_memories_keyword(
         return [{"id": r[0], "msg_id": r[1], "content": r[2], "source": r[3], "timestamp": r[4], "_bm25": None} for r in rows]
 
     if FTS_ENABLED:
+        rows = []
+        words = [] if vector._embedding_client else _unindexed_words(query, extra_terms)
+        depth = max(limit, UNINDEXED_WORDS_POOL) if words else limit
         fts_query = _build_fts_recall_query(query, extra_terms)
         if fts_query:
             keyword_sql = f"""SELECT m.id, m.msg_id, m.content, m.source, m.timestamp, bm25(memories_fts)
@@ -4838,7 +4964,7 @@ async def _search_memories_keyword(
                 if rank_only:
                     try:
                         rows, report = await _rank_on_rare_phrases(
-                            db, _fts_recall_phrases(query, extra_terms), keyword_sql, (*iso_m.params, *src_params_m), limit
+                            db, _fts_recall_phrases(query, extra_terms), keyword_sql, (*iso_m.params, *src_params_m), depth
                         )
                     except Exception as e:
                         # The shortcut failing is no reason to lose the whole expression,
@@ -4851,7 +4977,7 @@ async def _search_memories_keyword(
                     if rec is not None and report is not None:
                         rec.keyword_ranking(report)
                 if rows is None:
-                    rows = await db.execute_fetchall(keyword_sql, (fts_query, *iso_m.params, *src_params_m, limit))
+                    rows = await db.execute_fetchall(keyword_sql, (fts_query, *iso_m.params, *src_params_m, depth))
             except sqlite3.OperationalError as e:
                 # bug-326: FTS_ENABLED says the build supports FTS5, not that this
                 # database still holds the index table — dropping it leaves the
@@ -4861,8 +4987,13 @@ async def _search_memories_keyword(
                 # whole recall down with it. Repair is check_fts_integrity's job.
                 logger.warning("Keyword FTS search unavailable, falling back to LIKE: %s", e)
                 rows = []
-            if rows:
-                return [{"id": r[0], "msg_id": r[1], "content": r[2], "source": r[3], "timestamp": r[4], "_bm25": r[5]} for r in rows]
+        if words:
+            rows = await _with_unindexed_words(
+                db, query, words, rows, limit, table="memories", key="id", columns="id, msg_id, content, source, timestamp, NULL",
+                text="content", iso=iso, narrowed=src_clause_bare, params=tuple(src_params_bare), score_at=5,
+            )
+        if rows:
+            return [{"id": r[0], "msg_id": r[1], "content": r[2], "source": r[3], "timestamp": r[4], "_bm25": r[5]} for r in rows]
 
     # Note (bug-085 analysis): unlike vector._search_vector, this LIMIT is NOT a
     # recency scan window — the LIKE predicate filters BEFORE the LIMIT applies,

@@ -7562,7 +7562,7 @@
       "discovered": "2026-10-13T10:00:00Z",
       "version": "2.6.10",
       "file": "cpersona/memory_handlers.py",
-      "pattern": "rrf_threshold = min\\(rrf_threshold, 1\\.0 / \\(RRF_K \\+ 1\\)\\)",
+      "pattern": "rrf_threshold = min\\(rrf_threshold, _LARGE_POOL_MIN_SCORE \\* RRF_MAX_SCALE\\)",
       "expected": "present",
       "status": "fixed",
       "category": "silent-failure",
@@ -16523,6 +16523,38 @@
       "fix_sketch": "Write one line that sh, PowerShell and cmd.exe each read their own way, since a hook has one command for every system and Claude Code cannot be given another for Windows.",
       "note": "Reproduced on Windows 11 with Claude Code 2.1.356: both hooks ended with status 1 and InvalidEndOfLine. The Codex hosts were not affected, as they run the line in cmd.exe on Windows, where `||` is valid.",
       "fix_note": "The line starts with `set` and a quoted word that PowerShell reads as a string, its own commands and a comment. There it runs `python`, then `py` when that fails, as it does where only the launcher is installed or `python` is the Microsoft Store's. tests/test_agent_plugin.py runs the line in each shell the system has, and in Windows PowerShell and cmd.exe on the Windows job.",
+      "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1093",
+      "summary": "Without embeddings a small store answered a query with one record under the default fusion. The heuristic gate's line for a row only one retriever can rank was one first-place vote, so on a store of up to about thirty records only the first-ranked one passed, and up to 499 the lower ranks were cut. A changed decision kept as a record of its own never came back beside the one it replaced, and an agent answered with the old one.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-30T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/memory_handlers.py",
+      "pattern": "^_LARGE_POOL_MIN_SCORE = 0\\.2$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "correctness",
+      "fix_sketch": "Hold the rows of the only retriever to the line a large store holds them to, whatever the size of the store.",
+      "note": "One of the causes of the public report on a stale decision (issue 750). Where the embeddings work, and on a store of 499 records or more, a recall answers as before. Which of two records is the newer is not decided by the ranking: both come back with their dates.",
+      "fix_note": "The rank of the only retriever says no more about a match on a small store than on a large one. tests/test_words_only_search.py keeps two decisions weeks apart and reads both back; tests/test_2611a1_u04.py pins the line on each size.",
+      "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1094",
+      "summary": "Without embeddings, words too short for the trigram index, as many Japanese ones are, were not searched unless one was the whole query. The fallback looks for the query as a whole, so two such words together found nothing where each alone found a record, and beside a longer word they were dropped. Episodes were never found by them.",
+      "severity": "MEDIUM",
+      "discovered": "2026-12-30T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/memory_handlers.py",
+      "pattern": "^async def _with_unindexed_words\\($",
+      "expected": "present",
+      "status": "fixed",
+      "category": "correctness",
+      "fix_sketch": "Look each such word up beside the index, whole and as it is written, and merge the two rankings by rank, only where there is no embedding client.",
+      "note": "Beside embeddings the vector retriever finds these records, so nothing changes there. A word of one or two ASCII characters is still not looked up beside others, unless it is a declared alias: it matches inside other words.",
+      "fix_note": "At most eight words a query and as many declared aliases, in one scan of the scope: a recall with eight such words over 50,000 records of 600 Japanese characters took 0.36 s on an M5 Mac, and 0.06 s before. tests/test_words_only_search.py pins what is found, the order, the scope, and that no lookup runs beside embeddings.",
       "fixed_in": "2.7.0b3"
     }
   ]
