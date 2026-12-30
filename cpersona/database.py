@@ -1254,9 +1254,11 @@ async def _get_read_db() -> aiosqlite.Connection:
                 await stale.close()
         if _only_reached_through_the_writer():
             # A second connection to it would open a different, empty DB;
-            # fall back to shared-connection semantics for in-memory use.
-            _read_db, _read_db_owner = write_db, write_db
-            return _read_db
+            # fall back to shared-connection semantics. Kept only for in-memory use:
+            # a file that is gone can be put back, and its reads get this again.
+            if DB_PATH == ":memory:":
+                _read_db, _read_db_owner = write_db, write_db
+            return write_db
         _read_db, _read_db_owner = await _open_reader(), write_db
     return _read_db
 
@@ -1281,8 +1283,9 @@ async def _get_background_read_db() -> aiosqlite.Connection:
             with contextlib.suppress(Exception):
                 await stale.close()
         if _only_reached_through_the_writer():
-            _bg_read_db, _bg_read_db_owner = write_db, write_db
-            return _bg_read_db
+            if DB_PATH == ":memory:":
+                _bg_read_db, _bg_read_db_owner = write_db, write_db
+            return write_db
         _bg_read_db, _bg_read_db_owner = await _open_reader(), write_db
     return _bg_read_db
 
@@ -1308,8 +1311,9 @@ async def _get_side_read_db() -> aiosqlite.Connection:
             with contextlib.suppress(Exception):
                 await stale.close()
         if _only_reached_through_the_writer():
-            _side_read_db, _side_read_db_owner = write_db, write_db
-            return _side_read_db
+            if DB_PATH == ":memory:":
+                _side_read_db, _side_read_db_owner = write_db, write_db
+            return write_db
         _side_read_db, _side_read_db_owner = await _open_reader(), write_db
     return _side_read_db
 
@@ -1412,6 +1416,7 @@ async def get_db() -> aiosqlite.Connection:
             raise FileNotFoundError(
                 f"database not found: {DB_PATH} (report-only mode does not create databases)"
             )
+        _refuse_to_lose_a_wal(DB_PATH)
         db_dir = os.path.dirname(DB_PATH)
         if db_dir:
             fileperms.makedirs_private(db_dir)
@@ -1446,6 +1451,35 @@ async def get_db() -> aiosqlite.Connection:
         # miss.
         _write_generation += 1
     return _db
+
+
+def _size(path: str) -> int:
+    """The size of the file at ``path``; 0 where there is none."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _refuse_to_lose_a_wal(path: str) -> None:
+    """Raise where a new database at ``path`` would destroy what is left of another.
+
+    bug-1097: SQLite throws away a -wal it finds beside an empty database, with the
+    commits in it that were not yet written into the file it belongs to. The -wal is
+    looked at first: a process that is making the store now has written the file's
+    first page before its -wal, so its store is never refused. A -journal is not
+    looked at, as that process has one while the file is still empty.
+    """
+    if path == ":memory:":
+        return
+    left = os.path.realpath(path) + "-wal"
+    if _size(left) and not _size(path):
+        raise RuntimeError(
+            f"{left} is there, but {path} is {'an empty file' if os.path.exists(path) else 'not there'}. It is left "
+            "from a store that was moved or deleted, and can hold memories that are nowhere else. A new store here "
+            "would destroy it, so none was made. Put the store's file back beside it, or move the -wal file away to "
+            "start with an empty store."
+        )
 
 
 def _warn_if_corpus_is_readable(path: str) -> None:

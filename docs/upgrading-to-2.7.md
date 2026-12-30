@@ -378,6 +378,9 @@ up to 2.7.0b2 the commands refused until an MCP client had opened a store.
 looked lost. The command is now refused, unless a service still runs for the store: it then
 reaches what that service holds. A server whose store's file was moved or deleted no longer
 makes an empty file in its place either, which also destroyed the `-wal` file left there.
+For the same reason a server does not start where a `-wal` file with content is left and the
+store's file is missing or empty: put the file back beside it, or move the `-wal` file away
+to start with an empty store.
 
 ## New commands
 

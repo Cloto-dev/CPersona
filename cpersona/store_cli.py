@@ -179,36 +179,33 @@ def _preview(store: str) -> str:
     return "\n".join(lines)
 
 
-def _still_held(store: str) -> str:
-    return (
-        f"the CPersona service for {store} is running, but the file is not there: it was moved or deleted while the "
-        "service had it open. That service still holds the memories, until it stops. Look for the moved file and put it "
-        f"back, or, with CPERSONA_DB_PATH set to {store}, write every agent's memories to a file with "
-        "`cpersona export_memories FILE --agent_id \"\" --yes`, before you stop it."
-    )
+def _service_of_a_store_that_is_gone(store: str, environ: dict[str, str]):
+    """The service that still runs for ``store``, whose file is not there; None when none does."""
+    from cpersona import service
+
+    if not tool_cli._was_served(store):
+        return None
+    try:
+        return service.ensure({**environ, "CPERSONA_DB_PATH": store}, any_settings=True, start=False)
+    except service.ServiceHeld:
+        return None  # kept stopped, so none runs
+    except service.ServiceError as e:
+        raise CommandError(str(e), NOT_RUN) from None
 
 
 def _refuse_what_is_left(store: str, environ: dict[str, str]) -> None:
     """Raises CommandError where something of a store that was at ``store`` is still there to be lost."""
-    from cpersona import service
-
-    if tool_cli._was_served(store):
-        try:
-            running = service.ensure({**environ, "CPERSONA_DB_PATH": store}, any_settings=True, start=False)
-        except service.ServiceHeld:
-            running = None  # kept stopped, so none runs
-        except service.ServiceError as e:
-            raise CommandError(str(e), NOT_RUN) from None
-        if running is not None:
-            raise CommandError(_still_held(store), NOT_RUN)
+    if _service_of_a_store_that_is_gone(store, environ) is not None:
+        raise CommandError(tool_cli._still_held(store), NOT_RUN)
     beside = os.path.realpath(store)
     for left in (beside + "-wal", beside + "-journal"):
-        if os.path.lexists(left):
+        if _has_content(left):
             # SQLite throws it away when a new database takes the name.
             raise CommandError(
                 f"there is no store at {store}, but {left} is there. It is left from a store that was moved or deleted, "
                 "and may hold memories not yet written into that store's file. A new store there would destroy it, so "
-                "nothing was created. Put the store's file back beside it, or name another place.",
+                "nothing was created. Put the store's file back beside it, or name another place. If you deleted that "
+                f"store on purpose, delete {left} as well, and run this again.",
                 NOT_RUN,
             )
 
@@ -224,7 +221,7 @@ def _create(store: str, environ: dict[str, str]) -> None:
     # As a tool's command does where it is a container's first process (tool_cli._local_sender).
     with service._stop_on_exit(found, found.key):
         if not _has_content(store):
-            raise CommandError(_still_held(store))
+            raise CommandError(tool_cli._still_held(store))
 
 
 def _noted(store: str) -> bool:
@@ -296,8 +293,11 @@ def _source(environ: dict[str, str]) -> str:
         store = service.store_path({"CPERSONA_DB_PATH": named})
     except OSError as e:
         raise CommandError(f"the working directory cannot be read, so {named} names no file: {e}", NOT_RUN) from None
+    if not os.path.exists(store):
+        held = _service_of_a_store_that_is_gone(store, environ) is not None
+        raise CommandError(tool_cli._still_held(store) if held else tool_cli._unnoted(store), NOT_RUN)
     if not os.path.isfile(store):
-        raise CommandError(tool_cli._unnoted(store) if not os.path.exists(store) else f"{store} is not a file.", NOT_RUN)
+        raise CommandError(f"{store} is not a file.", NOT_RUN)
     return store
 
 
@@ -346,14 +346,16 @@ def _open_source(store: str) -> Iterator[sqlite3.Connection]:
             conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
             readable = True
         except sqlite3.DatabaseError as e:
-            if _code(e) not in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CORRUPT):
-                raise
             readable = _code(e) == sqlite3.SQLITE_CORRUPT  # copied as it is
+            # What SQLite says of a folder it cannot write to, and of a read-only volume.
+            shut = _code(e) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN) and os.access(store, os.R_OK)
+            if not (readable or shut):
+                raise
         if readable:
             yield conn
             return
-    # In a folder this user cannot write to, SQLite cannot make those files. The file is
-    # then read as it is, with nothing to keep another user's service from writing to it.
+    # There SQLite cannot make those files. The store's file is then read as it is, with
+    # nothing to keep another user's service from writing to it.
     before = _state(store)
     with _untouched(store) as conn:
         yield conn

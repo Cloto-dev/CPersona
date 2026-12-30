@@ -16556,6 +16556,22 @@
       "note": "cpersona service start still makes a store that is not there: the desktop app's first run starts it that way.",
       "fix_note": "tests/test_store_cli.py moves a noted store away and calls a tool: nothing is made, and the refusal names cpersona init. With the service still running, the command reaches it.",
       "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1097",
+      "summary": "A server started where the store's file had been moved or deleted, or was empty, and its -wal was still there made a new store, and SQLite threw that -wal away with the commits that were in it alone. Putting the file back afterwards did not bring them back.",
+      "severity": "HIGH",
+      "discovered": "2026-12-30T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/database.py",
+      "pattern": "^        _refuse_to_lose_a_wal\\(DB_PATH\\)$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "data-loss",
+      "fix_sketch": "Before anything is made, refuse to open a store whose file is missing or empty while a -wal with content lies beside it.",
+      "note": "A -journal alone does not stop the start: a process that is making the store has one while the file is still empty. cpersona init refuses both.",
+      "fix_note": "tests/test_store_file_gone.py leaves a -wal with a commit in it, with the file moved, emptied and reached through a link: the server refuses, nothing is changed, and the reason reaches the client. A store whose process was killed still opens with what its -wal holds.",
+      "fixed_in": "2.7.0b3"
     }
   ]
 }

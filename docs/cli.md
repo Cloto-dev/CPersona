@@ -137,7 +137,8 @@ With a second one, each command needs `CPERSONA_DB_PATH`.
 command is refused instead of starting an empty one in its place. While a service still
 runs for it, the commands reach what it holds, with `CPERSONA_DB_PATH` set to the store's
 path: `cpersona export_memories FILE --agent_id "" --yes` writes it to a file. It is lost
-when that service stops.
+when that service stops, which it also does by itself when nothing uses it for a while.
+Each command says so on standard error meanwhile.
 
 ### Backing up
 
@@ -158,8 +159,10 @@ Each copy is checked. That of a damaged store is kept as it is, for what can sti
 read from it: the command then deletes no older copy, says so on standard error, and
 exits 1.
 
-To put a copy back, stop the store's service and keep it stopped, replace the file, and
-remove what SQLite kept beside the old one, which would otherwise be read into the copy:
+Before you put a copy back over a store that is there, run `cpersona backup`: the older
+copy does not have what was stored since. Then stop the store's service and keep it
+stopped, replace the file, and remove what SQLite kept beside the old one, which would
+otherwise be read into the copy:
 
 ```sh
 cpersona service hold /path/to/memory.db &&

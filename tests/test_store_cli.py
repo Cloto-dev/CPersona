@@ -347,7 +347,25 @@ def test_no_store_is_made_beside_what_is_left_of_another(home, tmp_path, capsys,
     captured = capsys.readouterr()
     assert captured.out == "" and f"{store.resolve()}{suffix} is there" in captured.err
     assert "may hold memories" in captured.err and "Put the store's file back beside it, or name another place" in captured.err
+    assert f"If you deleted that store on purpose, delete {store.resolve()}{suffix} as well" in captured.err
     assert _everything(tmp_path) == before
+
+
+def test_a_wal_of_no_bytes_holds_nothing_to_lose(home, tmp_path, capsys, starts):
+    # A reader leaves one beside a store that no service has open.
+    (tmp_path / "a.db-wal").touch()
+    assert store_cli.init([str(tmp_path / "a.db")], {}) == 2
+    assert "nothing was created yet" in capsys.readouterr().err
+    assert store_cli.init([str(tmp_path / "a.db"), "--yes"], {}) == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+def test_what_is_left_is_looked_for_where_a_link_leads(home, tmp_path, capsys, no_service):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "a.db-wal").write_bytes(b"commits")
+    (tmp_path / "link.db").symlink_to(tmp_path / "real" / "a.db")
+    assert store_cli.init([str(tmp_path / "link.db"), "--yes"], {}) == 2
+    assert f"{(tmp_path / 'real').resolve() / 'a.db-wal'} is there" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
@@ -440,12 +458,70 @@ def test_a_store_in_a_folder_that_is_read_only_is_copied_elsewhere(home, tmp_pat
             copy(source, tmp)
             os.utime(store)
 
-        monkeypatch.setattr(store_cli, "_copy", written_meanwhile)
-        assert "was written to while it was copied" in _refused(capsys, str(tmp_path / "torn.db"), store=store, code=1)
+        def opened_meanwhile(source, tmp):
+            copy(source, tmp)
+            os.chmod(store.parent, 0o700)
+            Path(f"{store}-wal").write_bytes(b"commits")
+            os.chmod(store.parent, 0o500)
+
+        # Written to, or only opened to be, its new memories in the -wal.
+        for meanwhile in (written_meanwhile, opened_meanwhile):
+            monkeypatch.setattr(store_cli, "_copy", meanwhile)
+            assert "was written to while it was copied" in _refused(capsys, str(tmp_path / "torn.db"), store=store, code=1)
+        os.chmod(store.parent, 0o700)
+        Path(f"{store}-wal").unlink()
     finally:
         os.chmod(store.parent, 0o700)
     assert _texts(tmp_path / "copy.db") == ["one"] and _names(store.parent) == ["a.db"]
     assert _names(tmp_path) == ["copy.db", "home", "s"]
+
+
+def _error(code: int, message: str) -> sqlite3.OperationalError:
+    error = sqlite3.OperationalError(message)
+    error.sqlite_errorcode = code
+    return error
+
+
+@pytest.mark.parametrize("can_be_read", [True, False])
+def test_a_store_on_a_read_only_volume_is_copied_when_its_file_can_be_read(home, tmp_path, monkeypatch, capsys, can_be_read):
+    # There SQLite says that it cannot open a file: the -shm it cannot make.
+    store = _make(tmp_path / "s" / "a.db", ["one"])
+    connect, access = sqlite3.connect, os.access
+
+    class ReadOnlyVolume:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, sql):
+            if "sqlite_master" in sql:
+                raise _error(sqlite3.SQLITE_CANTOPEN, "unable to open database file")
+            return self.conn.execute(sql)
+
+        def close(self):
+            self.conn.close()
+
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda name, **more: ReadOnlyVolume(connect(name, **more)) if "mode=rw" in str(name) else connect(name, **more)
+    )
+    monkeypatch.setattr(os, "access", lambda path, mode, **more: can_be_read if str(path) == str(store) else access(path, mode, **more))
+    if can_be_read:
+        assert _backed_up(capsys, str(tmp_path / "copy.db"), store=store)["memories"] == 1
+        assert _texts(tmp_path / "copy.db") == ["one"]
+    else:
+        assert "unable to open database file" in _refused(capsys, str(tmp_path / "copy.db"), store=store, code=1)
+        assert _names(tmp_path) == ["home", "s"]
+
+
+def test_a_copy_that_could_not_be_checked_is_not_told_as_damaged(home, tmp_path, monkeypatch, capsys):
+    store = _make(tmp_path / "a.db", ["one"])
+
+    def fail(_conn):
+        raise _error(sqlite3.SQLITE_IOERR, "disk I/O error")
+
+    monkeypatch.setattr(store_cli, "_count", fail)
+    err = _refused(capsys, str(tmp_path / "copy.db"), store=store, code=1)
+    assert "was not copied: disk I/O error" in err and "damaged" not in err
+    assert _names(tmp_path) == ["a.db", "home"]
 
 
 def test_the_store_is_the_one_the_tools_work_on(home, tmp_path, capsys):
@@ -822,9 +898,20 @@ def test_what_a_deleted_store_held_is_read_and_exported_from_the_service_that_ru
     capsys.readouterr()
 
     # No store is made, with or without --yes, and stopping the service is not the advice.
-    for yes in ([], ["--yes"]):
-        assert store_cli.init([str(store), *yes], env | {"CPERSONA_MAX_MEMORIES": "7"}) == 2
-        err = capsys.readouterr().err
+    # Nor is `cpersona init` offered in its place to a backup or a command that names no store.
+    unnamed = {name: value for name, value in env.items() if name != "CPERSONA_DB_PATH"}
+    for refuse in (
+        lambda: store_cli.init([str(store)], env | {"CPERSONA_MAX_MEMORIES": "7"}),
+        lambda: store_cli.init([str(store), "--yes"], env | {"CPERSONA_MAX_MEMORIES": "7"}),
+        lambda: store_cli.backup([], env),
+        lambda: store_cli.backup([], unnamed),
+        lambda: tool_cli.call_tool(["list_memories", "--agent_id", "a"], unnamed),
+    ):
+        assert refuse() == 2
+        captured = capsys.readouterr()
+        err = captured.err
+        assert captured.out == "" and str(store) in err and "cpersona init`" not in err
+        assert "stops by itself when nothing uses it" in err
         assert "still holds the memories" in err and "before you stop it" in err
         assert '`cpersona export_memories FILE --agent_id "" --yes`' in err
         assert "service stop" not in err
@@ -837,7 +924,10 @@ def test_what_a_deleted_store_held_is_read_and_exported_from_the_service_that_ru
     for command in (["reconstruct", "held service"], ["list_memories"]):
         capsys.readouterr()
         assert tool_cli.call_tool([*command, "--agent_id", "a"], env) == 0
-        assert "held by the service alone" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "held by the service alone" in captured.out
+        # Every command says so, in one line, beside its answer.
+        assert captured.err == f"cpersona: {tool_cli._still_held(str(store))}\n"
     assert {path.name for path in store.parent.iterdir()} == left and (f"{store.name}-wal" in left) is (sidecars == "left")
     assert not store.exists() and [row["pid"] for row in service.known_services()] == [pid]
 

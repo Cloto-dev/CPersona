@@ -255,6 +255,9 @@ def _store(environ: dict[str, str]) -> str:
     if len(seen) == 1:
         [only] = seen
         return only
+    held = [] if seen else _held_by_a_service_alone()
+    if held:
+        raise CommandError("\n".join(map(_still_held, held)), NOT_RUN)
     listed = "".join(f"\n  {path}" for path in seen) or " none. `cpersona init` creates one, once the user agrees."
     raise CommandError(
         f"which store? Set CPERSONA_DB_PATH to the store's database file. Stores CPersona servers have opened:{listed}",
@@ -294,8 +297,10 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
                 holder["own"].end()
         return
     store = _store(environ)
+    told = False
 
     def connect() -> tuple[str, str]:
+        nonlocal told
         gone = _is_gone(store)
         try:
             # None is started for a store that was moved or deleted, also where its settings
@@ -315,6 +320,9 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
             raise CommandError(str(e), NOT_RUN) from None
         if found is None:
             raise CommandError(_unnoted(store), NOT_RUN)
+        if gone and not told:
+            told = True
+            _write(f"cpersona: {_still_held(store)}", sys.stderr)
         return found.url, found.token
 
     sender = _Sender(connect, headers, local=True)
@@ -345,6 +353,26 @@ def _was_served(store: str) -> bool:
 
     key = _key(store)
     return bool(key) and os.path.exists(service.alive_path(key))
+
+
+def _held_by_a_service_alone() -> list[str]:
+    """The stores whose file is gone and whose service still runs. Such a store is not
+    among the known ones, which are those whose file is there."""
+    from cpersona import service
+
+    rows = service.known_services(count_as_use=False)
+    return [r["store"] for r in rows if r["running"] and isinstance(r.get("store"), str) and _is_gone(r["store"])]
+
+
+def _still_held(store: str) -> str:
+    """What to do about a store whose file is gone while its service runs."""
+    return (
+        f"the CPersona service for {store} is running, but the file is not there: it was moved or deleted while the "
+        "service had it open. That service still holds the memories, until it stops; it also stops by itself when "
+        "nothing uses it for a while. Look for the moved file and put it back, or, with CPERSONA_DB_PATH set to "
+        f"{store}, write every agent's memories to a file with `cpersona export_memories FILE --agent_id \"\" --yes`, "
+        "before you stop it."
+    )
 
 
 def _unnoted(store: str) -> str:
