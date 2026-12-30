@@ -133,7 +133,7 @@ settings of the terminal, which later commands and AI apps have to share. While 
 is the only store known on this computer, the commands find it with nothing to set.
 With a second one, each command needs `CPERSONA_DB_PATH`.
 
-No command but `init` makes a store. Where the file of a store known here is gone, a
+`cpersona TOOL` never makes a store. Where the file of a store known here is gone, the
 command is refused instead of starting an empty one in its place. While a service still
 runs for it, the commands reach what it holds, with `CPERSONA_DB_PATH` set to the store's
 path: `cpersona export_memories FILE --agent_id "" --yes` writes it to a file. It is lost
@@ -143,9 +143,9 @@ when that service stops.
 
 `cpersona backup` copies the store of `CPERSONA_DB_PATH`, else the only one known, to
 `FILE`, or to the folder `backup` beside it, as `memory.db-20260105-090000.db` for a store
-named `memory.db`. The store may be in use. The copy is one owner-only file and holds every agent's memories, but not the [files kept
-beside the store](operations.md#backup-and-restore). An existing file is never
-overwritten. It prints
+named `memory.db`. The store may be in use. The copy is one owner-only file and holds
+every agent's memories, but not the [files kept beside the
+store](operations.md#backup-and-restore). An existing file is never overwritten. It prints
 `{"ok": true, "backup": "...", "memories": 12, "removed": []}`.
 
 `--keep N` then deletes the oldest copies in that `backup` folder beyond the newest

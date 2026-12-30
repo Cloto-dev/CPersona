@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/operations.md@blob:ad78c5bd2057549f596bddb0f94c3083cacab369 -->
+<!-- i18n-source: docs/operations.md@blob:82498a613cfd85226caafef2704efd132621fa40 -->
 
 # 運用 Runbook { #operations-runbook }
 
@@ -24,7 +24,9 @@
 
 推奨順:
 
-1. **オンライン物理バックアップ** (第一選択。サーバーの稼働中でも安全です):
+1. **オンライン物理バックアップ** (第一選択。サーバーの稼働中でも安全です)。2.7.0b2 より後のバージョンでは、
+   [`cpersona backup`](cli.md#backing-up) で作成できます。所有者だけが読める新しいファイルを作成して検査し、
+   既存のファイルは上書きしません。それ以前のバージョンの場合や、`sqlite3` を使う場合:
 
    ```bash
    (umask 077; rm -f "$HOME/cpersona-backup.db" &&
