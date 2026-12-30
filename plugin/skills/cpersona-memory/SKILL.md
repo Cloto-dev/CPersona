@@ -346,6 +346,14 @@ cpersona reconstruct "what we decided about the release" --agent_id my-agent
 cpersona get_contents mem:12 mem:15 --agent_id my-agent
 ```
 
+Two commands work on the store itself (after 2.7.0b2):
+
+- `cpersona init` creates a store where there is none. Without `--yes` it creates
+  nothing and lists the stores already there. Show the user what it says, and add
+  `--yes` only after they agree.
+- `cpersona backup [--keep N]` copies the store while it is in use. `--keep` deletes
+  older copies, so agree on `N` with the user.
+
 The main argument (the query, the content, the refs) may be given without its
 name; every other one is `--name value`, and a yes-or-no one `--name` or
 `--no-name`. The output is the tool's MCP result as JSON, and the exit code

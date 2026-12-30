@@ -255,7 +255,7 @@ def _store(environ: dict[str, str]) -> str:
     if len(seen) == 1:
         [only] = seen
         return only
-    listed = "".join(f"\n  {path}" for path in seen) or " none"
+    listed = "".join(f"\n  {path}" for path in seen) or " none. `cpersona init` creates one, once the user agrees."
     raise CommandError(
         f"which store? Set CPERSONA_DB_PATH to the store's database file. Stores CPersona servers have opened:{listed}",
         NOT_RUN,
@@ -328,7 +328,10 @@ def _unnoted(store: str) -> str:
     """Why a store whose settings are not noted, and whose service does not run, is not reached."""
     if not os.path.exists(store):
         # Most often a mistyped CPERSONA_DB_PATH: nothing is created for it.
-        return f"there is no store at {store}. Check CPERSONA_DB_PATH; a store is created by the client that uses it."
+        return (
+            f"there is no store at {store}. Check CPERSONA_DB_PATH. If there is no memory yet, `cpersona init` "
+            "creates one, once the user agrees."
+        )
     return (
         f"no local service this command can use is running for {store}, and the settings its clients run one with "
         "are not known here: no client has opened the store through a local service yet (a server that serves "

@@ -367,6 +367,12 @@ could use the folder. A folder an earlier version made that way stays as it is u
 **The MCP handshake names CPersona's version (2.7.0b2).** `serverInfo.version` was the
 version of the MCP SDK.
 
+**A store can be created and backed up from the command line alone (after 2.7.0b2).**
+`cpersona init` creates a store once the user agrees, and creates nothing without `--yes`;
+up to 2.7.0b2 the commands refused until an MCP client had opened a store.
+`cpersona backup` copies a store that is in use
+([Command line](cli.md#a-store-from-the-command-line-alone)).
+
 ## New commands
 
 | Command | What it does | From |
