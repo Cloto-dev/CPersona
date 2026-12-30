@@ -2741,7 +2741,11 @@ async def do_recall(
         **({"count_as_recall": False} if not count_as_recall else {}),
     )
     if not trace:
-        return await _recall_reading_keywords_once(agent_id, query, limit, **kwargs)
+        scope_tok = health.begin_call_scope()
+        try:
+            return await _recall_reading_keywords_once(agent_id, query, limit, **kwargs)
+        finally:
+            health.end_call_scope(scope_tok)
     from cpersona import __version__
     from cpersona import acl
     from cpersona import utils as _utils
@@ -2782,11 +2786,13 @@ async def do_recall(
         "vector_reach": config.VECTOR_REACH, "vector_far_limit": config.VECTOR_FAR_LIMIT,
         "fused_gate_enabled": config.FUSED_GATE_ENABLED, "autocut_enabled": AUTOCUT_ENABLED,
     })
+    scope_tok = health.begin_call_scope()
     token = rec.activate()
     try:
         result = await _recall_reading_keywords_once(agent_id, query, limit, **kwargs)
     finally:
         rec.deactivate(token)
+        health.end_call_scope(scope_tok)
     # The coverage ledger (docs/RECALL_PROCESS_DESIGN.md §1.5): which parts of the
     # question the returned records hold. Computed after the answer is final, over
     # each returned record's full stored text. The trace is an instrument, so a
