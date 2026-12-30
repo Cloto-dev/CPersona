@@ -109,6 +109,29 @@ def _parse_float(env_key: str, default: float) -> float:
         return default
 
 
+def _parse_finite_float(
+    env_key: str,
+    default: float,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+) -> float:
+    """Parse a finite float env var (rejecting NaN/Inf and out-of-range values)."""
+    import math as _math
+
+    val = _parse_float(env_key, default)
+    if not _math.isfinite(val):
+        logger.warning("invalid non-finite float for %s=%r; using default %r", env_key, val, default)
+        return default
+    if min_value is not None and val < min_value:
+        logger.warning("out-of-range float for %s=%r (< %r); clamping to %r", env_key, val, min_value, min_value)
+        return min_value
+    if max_value is not None and val > max_value:
+        logger.warning("out-of-range float for %s=%r (> %r); clamping to %r", env_key, val, max_value, max_value)
+        return max_value
+    return val
+
+
 # C10: public wrappers so entrypoint env reads that live outside config.py
 # (server.py's HTTP port and embedding timeout) can route through the same
 # bug-133 warn-and-fall-back-to-default path instead of a bare int()/float()
@@ -1351,12 +1374,32 @@ RECONSTRUCT_DEFAULT_BUDGET = _parse_int(
 # this long, and the trace says it stopped at the limit. Milliseconds.
 RECALL_CUE_TIME_LIMIT_MS = max(0, _parse_int("CPERSONA_RECALL_CUE_TIME_LIMIT_MS", 1000))
 RRF_K = max(1, _parse_int("CPERSONA_RRF_K", 60))
+RRF_VECTOR_WEIGHT = _parse_finite_float("CPERSONA_RRF_VECTOR_WEIGHT", 1.0, min_value=0.0)
+RRF_KEYWORD_WEIGHT = _parse_finite_float("CPERSONA_RRF_KEYWORD_WEIGHT", 1.0, min_value=0.0)
 RRF_THRESHOLD_FACTOR = _parse_float("CPERSONA_RRF_THRESHOLD_FACTOR", 0.5)
-# v2.4.12: Max theoretical _rrf_score ≈ num_retrievers / (RRF_K + 1), with 3
-# retrievers (vector, FTS episodes, FTS memories) at rank 0 each. Used by
-# _apply_quality_gate to map cosine-scale min_score (0.2–1.0) into the RRF
-# score's tight range (0–~0.05).
-RRF_MAX_SCALE = 3.0 / (RRF_K + 1)
+# v2.4.12: Max theoretical _rrf_score ≈ weighted retrievers / (RRF_K + 1).
+# At default weights (1.0, 1.0) this equals 3.0 / (RRF_K + 1), identical to prior releases.
+# Guard both all-zero weights and derived overflow/underflow so scoring and the heuristic
+# quality gate remain finite and scale-invariant.
+import math as _rrf_math
+
+_rrf_max_scale = (RRF_VECTOR_WEIGHT + 2.0 * RRF_KEYWORD_WEIGHT) / (RRF_K + 1)
+_rrf_vec_ok = RRF_VECTOR_WEIGHT == 0.0 or (
+    _rrf_math.isfinite(RRF_VECTOR_WEIGHT / (RRF_K + 1)) and RRF_VECTOR_WEIGHT / (RRF_K + 1) > 0.0
+)
+_rrf_kw_ok = RRF_KEYWORD_WEIGHT == 0.0 or (
+    _rrf_math.isfinite(RRF_KEYWORD_WEIGHT / (RRF_K + 1)) and RRF_KEYWORD_WEIGHT / (RRF_K + 1) > 0.0
+)
+if not _rrf_math.isfinite(_rrf_max_scale) or _rrf_max_scale <= 0.0 or not (_rrf_vec_ok and _rrf_kw_ok):
+    logger.warning(
+        "invalid or out-of-range RRF weights (vector=%r, keyword=%r); resetting both to 1.0",
+        RRF_VECTOR_WEIGHT,
+        RRF_KEYWORD_WEIGHT,
+    )
+    RRF_VECTOR_WEIGHT = 1.0
+    RRF_KEYWORD_WEIGHT = 1.0
+    _rrf_max_scale = 3.0 / (RRF_K + 1)
+RRF_MAX_SCALE = _rrf_max_scale
 
 # OAuth 2.0 as a protected resource: discovery (RFC 9728,
 # docs/OAUTH_DESIGN.md §7) and token verification (§8). The metadata document

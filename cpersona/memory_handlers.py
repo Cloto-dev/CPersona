@@ -70,8 +70,10 @@ from cpersona.config import (
     RECALL_MODE,
     REMOTE_INDEX_TIMEOUT_SECS,
     RRF_K,
+    RRF_KEYWORD_WEIGHT,
     RRF_MAX_SCALE,
     RRF_THRESHOLD_FACTOR,
+    RRF_VECTOR_WEIGHT,
     STORE_BLOB,
     local_blobs_stored,
     VECTOR_SEARCH_MODE,
@@ -963,7 +965,8 @@ async def _mark_single_arm_rows(db, lexical: list[tuple[tuple, dict]], query_emb
     # The local scan ran, so a row it did not rank because it has no stored vector
     # could not have been ranked by it. Only a row a keyword list ranked first reaches
     # the one-vote score the gate's cap admits, so only those are looked up.
-    top = [(rid, r) for rid, r in lexical if r["_rrf_score"] >= 1.0 / (RRF_K + 1)]
+    one_kw_vote = (RRF_KEYWORD_WEIGHT if RRF_KEYWORD_WEIGHT > 0 else 1.0) / (RRF_K + 1)
+    top = [(rid, r) for rid, r in lexical if r["_rrf_score"] >= one_kw_vote]
     for kind, table in (("mem", "memories"), ("ep", "episodes")):
         by_id = {rid[1]: r for rid, r in top if rid[0] == kind}
         if not by_id:
@@ -1016,7 +1019,7 @@ async def _recall_rrf(
     # vector retriever could vote at all in this recall.
     query_vec_seen = query_vec_out if query_vec_out is not None else []
     vecs_before = len(query_vec_seen)
-    if vector._embedding_client:
+    if vector._embedding_client and RRF_VECTOR_WEIGHT > 0:
         # One call to the vector retriever, as always. `far_out` collects the
         # second ranked list it produces when CPERSONA_VECTOR_REACH is set above
         # the scan window, and stays empty otherwise.
@@ -1025,7 +1028,7 @@ async def _recall_rrf(
         # asked for. Asked for and weighted by 0, its rows still entered the
         # fusion at a score of 0, the gate here reads their cosine and let them
         # through, and they filled the tail of any answer the near and lexical
-        # lists left short of `limit`.
+        # lists left short of `limit`. Same rule applies when RRF_VECTOR_WEIGHT == 0.
         try:
             vector_results = await _search_vector(
                 db, agent_id, query, depth, min_similarity=rrf_min_sim,
@@ -1042,9 +1045,9 @@ async def _recall_rrf(
             rid = row.get("_rid", ("mem", row["id"]))
             if rid not in doc_map:
                 doc_map[rid] = row
-            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.0 / (k + rank + 1)
+            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + RRF_VECTOR_WEIGHT / (k + rank + 1)
             if votes is not None:
-                votes.setdefault(f"{rid[0]}:{rid[1]}", {})["vector_near"] = 1.0 / (k + rank + 1)
+                votes.setdefault(f"{rid[0]}:{rid[1]}", {})["vector_near"] = RRF_VECTOR_WEIGHT / (k + rank + 1)
 
         # The far list (CPERSONA_VECTOR_REACH, empty unless it is set above the
         # scan window) is one more ranked list, fused exactly like the others: a
@@ -1058,42 +1061,45 @@ async def _recall_rrf(
         # 2.6.0a7 (docs/PRIOR_FUNCTION_DESIGN.md §2): a far vote is worth
         # CPERSONA_PRIOR_FAR_WEIGHT of a near one. At the default of 1 this is
         # the unpriced far vote above; at 0 a far row contributes nothing.
-        for rank, row in enumerate(far_results):
-            if _content_excluded(row.get("content", ""), _excl):
-                continue
-            rid = row.get("_rid", ("mem", row["id"]))
-            if rid not in doc_map:
-                doc_map[rid] = row
-            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + PRIOR_FAR_WEIGHT / (k + rank + 1)
-            if votes is not None:
-                votes.setdefault(f"{rid[0]}:{rid[1]}", {})["vector_far"] = PRIOR_FAR_WEIGHT / (k + rank + 1)
+        far_weight = RRF_VECTOR_WEIGHT * PRIOR_FAR_WEIGHT
+        if far_weight > 0:
+            for rank, row in enumerate(far_results):
+                if _content_excluded(row.get("content", ""), _excl):
+                    continue
+                rid = row.get("_rid", ("mem", row["id"]))
+                if rid not in doc_map:
+                    doc_map[rid] = row
+                rrf_scores[rid] = rrf_scores.get(rid, 0.0) + far_weight / (k + rank + 1)
+                if votes is not None:
+                    votes.setdefault(f"{rid[0]}:{rid[1]}", {})["vector_far"] = far_weight / (k + rank + 1)
 
     # The FTS arms ran beside the vector arm (_lexical_arms); they are fused in the
     # order they always were, after it.
     fts_ep_results, fts_mem_results = await lexical.outcome()
-    if fts_ep_results:
-        for rank, row in enumerate(fts_ep_results):
-            # Excluded as the vector arm excludes it, so an excluded episode the
-            # vector arm skipped cannot come back on this arm's vote alone.
-            if _content_excluded(row.get("content", ""), _excl):
-                continue
-            rid = ("ep", row["id"])
-            if rid not in doc_map:
-                doc_map[rid] = row
-            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.0 / (k + rank + 1)
-            if votes is not None:
-                votes.setdefault(f"ep:{row['id']}", {})["episode_fts"] = 1.0 / (k + rank + 1)
+    if RRF_KEYWORD_WEIGHT > 0:
+        if fts_ep_results:
+            for rank, row in enumerate(fts_ep_results):
+                # Excluded as the vector arm excludes it, so an excluded episode the
+                # vector arm skipped cannot come back on this arm's vote alone.
+                if _content_excluded(row.get("content", ""), _excl):
+                    continue
+                rid = ("ep", row["id"])
+                if rid not in doc_map:
+                    doc_map[rid] = row
+                rrf_scores[rid] = rrf_scores.get(rid, 0.0) + RRF_KEYWORD_WEIGHT / (k + rank + 1)
+                if votes is not None:
+                    votes.setdefault(f"ep:{row['id']}", {})["episode_fts"] = RRF_KEYWORD_WEIGHT / (k + rank + 1)
 
-    if fts_mem_results:
-        for rank, row in enumerate(fts_mem_results):
-            if _content_excluded(row.get("content", ""), _excl):
-                continue
-            rid = ("mem", row["id"])
-            if rid not in doc_map:
-                doc_map[rid] = row
-            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.0 / (k + rank + 1)
-            if votes is not None:
-                votes.setdefault(f"mem:{row['id']}", {})["memory_keyword"] = 1.0 / (k + rank + 1)
+        if fts_mem_results:
+            for rank, row in enumerate(fts_mem_results):
+                if _content_excluded(row.get("content", ""), _excl):
+                    continue
+                rid = ("mem", row["id"])
+                if rid not in doc_map:
+                    doc_map[rid] = row
+                rrf_scores[rid] = rrf_scores.get(rid, 0.0) + RRF_KEYWORD_WEIGHT / (k + rank + 1)
+                if votes is not None:
+                    votes.setdefault(f"mem:{row['id']}", {})["memory_keyword"] = RRF_KEYWORD_WEIGHT / (k + rank + 1)
 
     sorted_rids = sorted(rrf_scores, key=rrf_scores.get, reverse=True)
     vector_rids = {row.get("_rid", ("mem", row["id"])) for row in (*vector_results, *far_results)}
@@ -1498,7 +1504,10 @@ def _apply_quality_gate(
                 # Capped at the one-vote maximum: that retriever's first-ranked row is
                 # admitted, and its lower ranks score under the cap, so they pass
                 # exactly where they passed before.
-                rrf_threshold = min(rrf_threshold, 1.0 / (RRF_K + 1))
+                if RRF_KEYWORD_WEIGHT == 1.0 or RRF_KEYWORD_WEIGHT <= 0:
+                    rrf_threshold = min(rrf_threshold, 1.0 / (RRF_K + 1))
+                else:
+                    rrf_threshold = min(rrf_threshold, RRF_KEYWORD_WEIGHT / (RRF_K + 1))
             if rrf >= rrf_threshold:
                 filtered.append(r)
                 stats["rrf"] += 1
@@ -1555,6 +1564,10 @@ def calibration_fingerprint() -> str:
     parts = [SCORING_VERSION]
     if PRIOR_FAR_WEIGHT != 1.0:
         parts.append(f"far_weight={PRIOR_FAR_WEIGHT:g}")
+    if RRF_VECTOR_WEIGHT != 1.0:
+        parts.append(f"vec_weight={RRF_VECTOR_WEIGHT!r}")
+    if RRF_KEYWORD_WEIGHT != 1.0:
+        parts.append(f"kw_weight={RRF_KEYWORD_WEIGHT!r}")
     if RECALL_MODE != "rrf":  # bug-1015: the default mode
         parts.append(f"mode={RECALL_MODE}")
     if _confidence_orders():  # bug-1015
