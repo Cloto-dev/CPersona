@@ -226,8 +226,8 @@ async def read_snapshot():
     for the whole scope — for long streaming reads (bug-073 export) that must
     see a stable row set across a COUNT header + the streamed body.
 
-    An in-memory database gets the same guarantee a different way; see
-    ``_in_memory_snapshot``.
+    An in-memory database, and one whose file is gone, gets the same guarantee a
+    different way; see ``_in_memory_snapshot``.
 
     Why not connection(): that yields the shared _read_db singleton. A long
     explicit transaction there (a) is rolled back by any other read scope's exit
@@ -238,7 +238,7 @@ async def read_snapshot():
     boundary; the DEFERRED snapshot is established at the first read (the COUNT)
     and held until rollback. Read-only, so exit always rolls back. The connection
     is closed on exit so its worker thread is joined (bug-124)."""
-    if DB_PATH == ":memory:":
+    if _only_reached_through_the_writer():
         async with _in_memory_snapshot() as snap:
             yield snap
         return
@@ -292,8 +292,13 @@ async def _in_memory_snapshot():
     is joined (bug-124)."""
     snap = await aiosqlite.connect(":memory:", check_same_thread=False)
     try:
-        async with transaction(scope_stats_neutral=True) as db:
-            await _copy_database(db, snap)
+        if DB_PATH == ":memory:":
+            async with transaction(scope_stats_neutral=True) as db:
+                await _copy_database(db, snap)
+        else:
+            # The file is gone. The read connection still has it open, and in WAL mode it
+            # reads the last commit whatever the writer is doing.
+            await _copy_database(await _get_read_db(), snap)
         yield snap
     finally:
         await snap.close()
@@ -1219,6 +1224,14 @@ def _serving(conn: aiosqlite.Connection) -> bool:
     return thread is None or thread.is_alive()
 
 
+def _only_reached_through_the_writer() -> bool:
+    """Whether a connection opened now would not be to this database: it is in memory,
+    or its file was moved or deleted since the write connection opened it. SQLite would
+    then make an empty file under the name, and throw away the -wal left beside it with
+    the commits that are in it alone."""
+    return DB_PATH == ":memory:" or not (DB_PATH.startswith("file:") or os.path.exists(DB_PATH))
+
+
 async def _get_read_db() -> aiosqlite.Connection:
     """Get or create the dedicated read-only connection (bug-086).
 
@@ -1239,11 +1252,11 @@ async def _get_read_db() -> aiosqlite.Connection:
         if stale is not None and stale is not write_db and _serving(stale):
             with contextlib.suppress(Exception):
                 await stale.close()
-        if DB_PATH == ":memory:":
-            # A second connection to :memory: would open a different, empty DB;
-            # fall back to shared-connection semantics for in-memory use.
-            _read_db, _read_db_owner = write_db, write_db
-            return _read_db
+        if _only_reached_through_the_writer():
+            # A second connection to it would open a different, empty DB; fall back
+            # to shared-connection semantics. Asked again on every read: a file that
+            # is gone can be put back, and its reads then get their own connection.
+            return write_db
         _read_db, _read_db_owner = await _open_reader(), write_db
     return _read_db
 
@@ -1267,9 +1280,8 @@ async def _get_background_read_db() -> aiosqlite.Connection:
         if stale is not None and stale is not write_db and _serving(stale):
             with contextlib.suppress(Exception):
                 await stale.close()
-        if DB_PATH == ":memory:":
-            _bg_read_db, _bg_read_db_owner = write_db, write_db
-            return _bg_read_db
+        if _only_reached_through_the_writer():
+            return write_db
         _bg_read_db, _bg_read_db_owner = await _open_reader(), write_db
     return _bg_read_db
 
@@ -1294,9 +1306,8 @@ async def _get_side_read_db() -> aiosqlite.Connection:
         if stale is not None and stale is not write_db and _serving(stale):
             with contextlib.suppress(Exception):
                 await stale.close()
-        if DB_PATH == ":memory:":
-            _side_read_db, _side_read_db_owner = write_db, write_db
-            return _side_read_db
+        if _only_reached_through_the_writer():
+            return write_db
         _side_read_db, _side_read_db_owner = await _open_reader(), write_db
     return _side_read_db
 
@@ -1399,6 +1410,7 @@ async def get_db() -> aiosqlite.Connection:
             raise FileNotFoundError(
                 f"database not found: {DB_PATH} (report-only mode does not create databases)"
             )
+        _refuse_to_lose_a_wal(DB_PATH)
         db_dir = os.path.dirname(DB_PATH)
         if db_dir:
             fileperms.makedirs_private(db_dir)
@@ -1433,6 +1445,35 @@ async def get_db() -> aiosqlite.Connection:
         # miss.
         _write_generation += 1
     return _db
+
+
+def _size(path: str) -> int:
+    """The size of the file at ``path``; 0 where there is none."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _refuse_to_lose_a_wal(path: str) -> None:
+    """Raise where a new database at ``path`` would destroy what is left of another.
+
+    bug-1097: SQLite throws away a -wal it finds beside an empty database, with the
+    commits in it that were not yet written into the file it belongs to. The -wal is
+    looked at first: a process that is making the store now has written the file's
+    first page before its -wal, so its store is never refused. A -journal is not
+    looked at, as that process has one while the file is still empty.
+    """
+    if path == ":memory:":
+        return
+    left = os.path.realpath(path) + "-wal"
+    if _size(left) and not _size(path):
+        raise RuntimeError(
+            f"{left} is there, but {path} is {'an empty file' if os.path.exists(path) else 'not there'}. It is left "
+            "from a store that was moved or deleted, and can hold memories that are nowhere else. A new store here "
+            "would destroy it, so none was made. Put the store's file back beside it, or move the -wal file away to "
+            "start with an empty store."
+        )
 
 
 def _warn_if_corpus_is_readable(path: str) -> None:

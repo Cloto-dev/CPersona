@@ -20,7 +20,9 @@ corrupt copy**, so do not script one.
 
 Recommended, in order:
 
-1. **Online physical backup** (first choice — safe while the server runs):
+1. **Online physical backup** (first choice — safe while the server runs). After
+   2.7.0b2, [`cpersona backup`](cli.md#backing-up) makes one: a new owner-only file
+   that is checked, never over another. With an earlier version, or `sqlite3` at hand:
 
    ```bash
    (umask 077; rm -f "$HOME/cpersona-backup.db" &&

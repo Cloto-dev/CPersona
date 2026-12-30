@@ -423,6 +423,11 @@ see what was written, when and by which tool. It is kept whether or not
   records changed and how many things changed (`n`); and `detail`, a closed list of
   flags and counts such as the length before and after an edit. It holds no text of a
   record, no name of an entity, a folder or a file, and no hash of any of them.
+- **Its time** is to the microsecond after 2.7.0b2, for a write and for a recall, so that
+  those of one second are in the order they were made. Up to 2.7.0b2 it was a whole
+  second, and the writes of a second stand above its recalls. A row with a whole second,
+  which an earlier version on the same store still writes, stands above the others of
+  its second.
 - **Which calls leave one**: `store`, `update_memory`, `delete_memory`,
   `lock_memory`, `unlock_memory`, `archive_episode`, `delete_episode`,
   `update_profile`, `declare_associations`, `organize_folders`, `import_memories`,
@@ -485,11 +490,11 @@ entry: clients whose variable differs cannot share one service.
 - **Reading it**: `recording`, in every answer of `GET /api/v1/recalls` that carries it, is
   `{"recalls": bool, "writes": bool, "decided_by": "server" | "store_choice" |
   "default", "store_choice": true | false | null, "recalls_kept": 200,
-  "recalls_held": 37}`: whether each is being kept, what decided it for the recalls, the
-  store's own choice, how many of the newest recalls are kept
-  (`CPERSONA_RECALL_LOG_SIZE`), and how many are held now.
-  `recalls_held` is told only to a caller who reads every agent, and is left out when
-  the file cannot be read.
+  "recalls_held": 37, "newest_recall": 52}`: whether each is being kept, what decided it
+  for the recalls, the store's own choice, how many of the newest recalls are kept
+  (`CPERSONA_RECALL_LOG_SIZE`), how many are held now, and the `id` of the newest of those
+  (after 2.7.0b2; 0 when none is held). The last two are told only to a caller who reads
+  every agent, and are left out when the file cannot be read.
 - **Choosing**: `POST /api/v1/recalls` with `{"choice": true}`, `{"choice": false}`, or
   `{"choice": null}` for no choice of the store's own, answered
   `{"ok": true, "recording": {…}}`. It is taken only where
@@ -502,9 +507,13 @@ entry: clients whose variable differs cannot share one service.
   the recording and whether it is on do not matter, and the choice, the history of
   writes and the memories stay as they are. A recall answered before the request is
   deleted too, also when its row was still waiting to be written by the answering
-  process; later ones are recorded if recording is on. When the file cannot be written
-  within a second the answer is `500` and nothing is deleted. The `id` of a deleted recall
-  is never given to a later one.
+  process; later ones are recorded if recording is on. After 2.7.0b2 the request can also
+  say up to which recall: `{"clear": true, "through": 52}` deletes those whose `id` is at
+  most that one and leaves the rest. A page that asks its user first sends the
+  `newest_recall` it read with the number it showed, so that a recall recorded meanwhile
+  stays. An earlier version refuses that request with `400` and deletes nothing. When the
+  file cannot be written within a second the answer is `500` and nothing is deleted. The
+  `id` of a deleted recall is never given to a later one.
 - **What a deletion leaves on the disk**: when recalls are cleared, when
   `delete_agent_data` removes an agent's rows, and when the oldest rows are trimmed, the
   deleted text is overwritten, the file is written anew from the rows that remain, and the

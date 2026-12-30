@@ -283,7 +283,11 @@ be written, so a missing row does not prove that nothing changed. The read API's
 `recalls` answers the history beside the recalls
 ([The history of recalls and writes](LOCAL_SERVICE_DESIGN.md#the-history-of-recalls-and-writes)).
 In its answer to a request that names no `kind`, `exists` now says whether there is a
-logged recall or recalls are being logged, not whether the file is there.
+logged recall or recalls are being logged, not whether the file is there. After 2.7.0b2
+the `at` of a recall and of a write has microseconds (`2026-12-30T05:52:51.123456Z`),
+where it was a whole second before. 2.7.0b2 refuses to go past the first page of a
+history with such rows, with `400`: update a local service that is still at 2.7.0b2 when
+a later version writes to the same store. No row is lost.
 
 **The store's owner can turn the recording of recalls on and off (2.7.0b2).**
 Where `CPERSONA_RECALL_LOG` is not set, the choice the owner made through the local
@@ -293,7 +297,8 @@ it. A value that is neither true nor false is ignored with a warning, as if the 
 were not set. 2.6 does not read the choice.
 
 **The recalls kept can be deleted, and a deleted question leaves the disk (2.7.0b2).** The
-store's owner can delete every recall kept, through the local service. Up to 2.7.0b1 the
+store's owner can delete every recall kept, through the local service. After 2.7.0b2 the
+request can also say up to which recall, and later ones stay. Up to 2.7.0b1 the
 text of a query could stay readable in `<db>.recall-log.db` and its write-ahead log after
 `delete_agent_data` had removed the agent's rows, or after the row had been trimmed. It is
 now overwritten, and the file is written anew. What an earlier version left there goes the
@@ -302,6 +307,13 @@ shares the store still leaves the text of the rows it deletes ([Recording
 recalls](LOCAL_SERVICE_DESIGN.md#recording-recalls)). With recalls recorded and the log
 full, the file is written anew after each recorded recall was answered, which takes longer
 the larger `CPERSONA_RECALL_LOG_SIZE` is.
+
+**Without embeddings a recall finds more (after 2.7.0b2).** Under the default fusion
+(`rrf`) a store of up to about thirty records answered a query with one record, so a
+changed decision stored as a record of its own never came back beside the one it replaced.
+A small store now answers as one of 500 records does, also while the embedding server is
+away. With no embedding client, words too short for the full-text index, as many Japanese
+ones are, are searched one by one. Where the embeddings work, a recall answers as before.
 
 **The `http` embedding mode sends `CPERSONA_EMBEDDING_API_KEY` (2.7.0b2).** Until
 now the key was sent in the `api` mode only, so an embedding server that asks for a token
@@ -366,6 +378,21 @@ could use the folder. A folder an earlier version made that way stays as it is u
 
 **The MCP handshake names CPersona's version (2.7.0b2).** `serverInfo.version` was the
 version of the MCP SDK.
+
+**A store can be created and backed up from the command line alone (after 2.7.0b2).**
+`cpersona init` creates a store once the user agrees, and creates nothing without `--yes`;
+up to 2.7.0b2 the commands refused until an MCP client had opened a store.
+`cpersona backup` copies a store that is in use
+([Command line](cli.md#a-store-from-the-command-line-alone)).
+
+**A command no longer makes an empty store where the file of a known store is gone (after
+2.7.0b2).** `cpersona TOOL` started the store's service, which made one, and the memories
+looked lost. The command is now refused, unless a service still runs for the store: it then
+reaches what that service holds. A server whose store's file was moved or deleted no longer
+makes an empty file in its place either, which also destroyed the `-wal` file left there.
+For the same reason a server does not start where a `-wal` file with content is left and the
+store's file is missing or empty: put the file back beside it, or move the `-wal` file away
+to start with an empty store.
 
 ## New commands
 

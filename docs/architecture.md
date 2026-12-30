@@ -96,6 +96,14 @@ memories channel as a fallback, and runs only when FTS is disabled or its
 `MATCH` returns nothing. It never merges alongside the FTS memories retriever
 — it stands in for it.
 
+**Without an embedding client** nothing ranks by meaning, so after 2.7.0b2 the two FTS5
+retrievers also look up the words of a query that are too short for the trigram index:
+up to eight, such as `予約`, `妹`, `A社` or `1月8日`, each as it is written. `通院 予約` finds a
+memory that says `予約`. A query with such a word reads every row in scope
+once more. A question is still
+matched by the words it shares with a memory, so several words for the same thing,
+separated by spaces, find more than one sentence does.
+
 The keyword work one query can ask for is bounded, because the query is the
 caller's and every recall's lexical arms share one connection. The full-text
 expression is built from the first 1,024 characters of the query and ORs at
