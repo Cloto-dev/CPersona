@@ -1360,9 +1360,10 @@ def recalls_api(api, monkeypatch):
     return api
 
 
-def _recording(recalls: bool, by: str, own, held: int = 0) -> dict:
+def _recording(recalls: bool, by: str, own, held: int = 0, newest: int | None = None) -> dict:
     return {
         "recalls": recalls, "writes": True, "decided_by": by, "store_choice": own, "recalls_kept": 200, "recalls_held": held,
+        "newest_recall": held if newest is None else newest,
     }
 
 
@@ -1522,6 +1523,25 @@ async def test_the_owner_deletes_every_recall_kept_whatever_decides_the_recordin
 
 
 @pytest.mark.asyncio
+async def test_the_recalls_recorded_since_the_owner_was_told_of_them_stay(recalls_api, monkeypatch):
+    app = _apps()["local"]
+    assert recall_log.choose(True, str(recalls_api)) is True
+    _keep_recalls(monkeypatch, recalls_api, "a", "b")
+    told = (await _ask(app, "POST", {"choice": True}, route="recalls")).json()["recording"]
+    assert (told["recalls_held"], told["newest_recall"]) == (2, 2)
+    # An owner who was told of none deletes none.
+    none = await _ask(app, "POST", {"clear": True, "through": 0}, route="recalls")
+    assert (none.status_code, none.json()["cleared"], _history(recalls_api)[0]) == (200, 0, 2)
+    _keep_recalls(monkeypatch, recalls_api, "a")
+    response = await _ask(app, "POST", {"clear": True, "through": told["newest_recall"]}, route="recalls")
+    want = {"ok": True, "cleared": 2, "recording": _recording(True, "store_choice", True, held=1, newest=3)}
+    assert (response.status_code, response.json()) == (200, want)
+    # The largest id there can be is one.
+    last = await _ask(app, "POST", {"clear": True, "through": 2**63 - 1}, route="recalls")
+    assert (last.status_code, last.json()["cleared"], _history(recalls_api)[0]) == (200, 1, 0)
+
+
+@pytest.mark.asyncio
 async def test_the_recalls_deleted_are_those_of_the_store_the_api_answers_for(recalls_api, monkeypatch, tmp_path):
     from cpersona.dashboard import api as read_api
 
@@ -1544,6 +1564,9 @@ async def test_the_recalls_deleted_are_those_of_the_store_the_api_answers_for(re
     [
         b'{"clear": false}', b'{"clear": null}', b'{"clear": 1}', b'{"clear": "true"}', b'{"clear": [true]}',
         b'{"clear": true, "choice": false}', b'{"clear": true, "also": 1}', b'["clear"]',
+        b'{"clear": true, "through": null}', b'{"clear": true, "through": "1"}', b'{"clear": true, "through": true}',
+        b'{"clear": true, "through": 1.0}', b'{"clear": true, "through": -1}', b'{"clear": true, "through": 9223372036854775808}',
+        b'{"clear": false, "through": 1}', b'{"through": 1}', b'{"clear": true, "through": 1, "choice": null}',
     ],
 )
 async def test_a_body_that_does_not_ask_for_it_deletes_no_recall(recalls_api, monkeypatch, raw):

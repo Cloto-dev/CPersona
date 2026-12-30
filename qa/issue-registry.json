@@ -16526,6 +16526,38 @@
       "fixed_in": "2.7.0b3"
     },
     {
+      "id": "bug-1091",
+      "summary": "In the history of recalls and writes, every write of a second stood above every recall of that second, whichever came first. The rows carried a whole second and the two tables number their rows apart, so nothing told their order: a recall made right after a store stood below it, as if it had come first.",
+      "severity": "LOW",
+      "discovered": "2026-12-30T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/recall_log.py",
+      "pattern": "rest // 1000:06d",
+      "expected": "present",
+      "status": "fixed",
+      "category": "correctness",
+      "fix_sketch": "Write the time of a row to the microsecond. Both tables are written on one thread, in the order the calls were answered.",
+      "note": "The pages were stable and complete; only the order within a second was wrong. A row of an earlier version still has a whole second and sorts as the last of it.",
+      "fix_note": "The cursor of a page takes both forms of the time. tests/test_write_history.py makes stores and recalls a microsecond apart and reads them back in order, whole and page by page.",
+      "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1092",
+      "summary": "Deleting the recorded recalls also deleted those recorded while the owner was reading the question whether to delete. The request had no way to say which recalls the owner had been told of, so more questions could go than the number that was shown.",
+      "severity": "LOW",
+      "discovered": "2026-12-30T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/recall_log.py",
+      "pattern": "WHERE id <= \\?\", \\(through,\\)",
+      "expected": "present",
+      "status": "fixed",
+      "category": "correctness",
+      "fix_sketch": "Tell the id of the newest recall with the number held, and take the last id to delete in the request.",
+      "note": "A request without it deletes every recall, as before. An earlier version refuses a request that has it and deletes nothing.",
+      "fix_note": "The number and the id are read by one statement. A `through` that is not an id is refused rather than taken as none, which would delete everything.",
+      "fixed_in": "2.7.0b3"
+    },
+    {
       "id": "bug-1093",
       "summary": "Without embeddings a small store answered a query with one record under the default fusion. The heuristic gate's line for a row only one retriever can rank was one first-place vote, so on a store of up to about thirty records only the first-ranked one passed, and up to 499 the lower ranks were cut. A changed decision kept as a record of its own never came back beside the one it replaced, and an agent answered with the old one.",
       "severity": "MEDIUM",
