@@ -60,14 +60,15 @@ def _is_store(conn: sqlite3.Connection) -> bool:
     return {"memories", "schema_version"} <= names
 
 
-def _code(e: BaseException) -> int:
-    """The primary result code of SQLite's error ``e``; 0 for another error."""
-    return (getattr(e, "sqlite_errorcode", None) or 0) & 0xFF
+def _says(e: BaseException, *codes: int) -> bool:
+    """Whether ``e`` is SQLite's error and its primary result code is one of ``codes``."""
+    return hasattr(e, "sqlite_errorcode") and e.sqlite_errorcode & 0xFF in codes
 
 
 def _count(conn: sqlite3.Connection) -> int:
     everyone = isolation_where(agent_id=None)
-    return conn.execute(f"SELECT count(*) FROM memories{everyone.where}", everyone.params).fetchone()[0]
+    (count,) = conn.execute(f"SELECT count(*) FROM memories{everyone.where}", everyone.params).fetchone()
+    return count
 
 
 @contextlib.contextmanager
@@ -99,7 +100,7 @@ def _is_another_file(path: str) -> bool:
         with _untouched(path) as conn:
             return not _is_store(conn)
     except sqlite3.DatabaseError as e:
-        return _code(e) == sqlite3.SQLITE_NOTADB
+        return _says(e, sqlite3.SQLITE_NOTADB)
     except OSError:
         return False
 
@@ -107,9 +108,10 @@ def _is_another_file(path: str) -> bool:
 def _has_content(path: str) -> bool:
     # SQLite reads a file of no bytes as a database nothing was written to yet.
     try:
-        return os.path.isfile(path) and os.path.getsize(path) > 0
-    except OSError:
+        found = os.stat(path)
+    except (OSError, ValueError):
         return False
+    return stat.S_ISREG(found.st_mode) and bool(found.st_size)
 
 
 # --- cpersona init -------------------------------------------------------------------
@@ -149,7 +151,7 @@ def _how_named(store: str, environ: dict[str, str]) -> str:
 
     named = environ.get("CPERSONA_DB_PATH")
     seen = [row["path"] for row in known_stores.known()]
-    if len(seen) == 1 and is_it(seen[0]) and (not named or is_it(named)):
+    if len(seen) == 1 and all(map(is_it, seen)) and (not named or is_it(named)):
         return "The next commands find it with nothing to set: it is the only store known on this computer."
     return "Set CPERSONA_DB_PATH to that path for each command that is to use it."
 
@@ -346,9 +348,9 @@ def _open_source(store: str) -> Iterator[sqlite3.Connection]:
             conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
             readable = True
         except sqlite3.DatabaseError as e:
-            readable = _code(e) == sqlite3.SQLITE_CORRUPT  # copied as it is
+            readable = _says(e, sqlite3.SQLITE_CORRUPT)  # copied as it is
             # What SQLite says of a folder it cannot write to, and of a read-only volume.
-            shut = _code(e) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN) and os.access(store, os.R_OK)
+            shut = _says(e, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN) and os.access(store, os.R_OK)
             if not (readable or shut):
                 raise
         if readable:
@@ -390,23 +392,23 @@ def _copy(source: sqlite3.Connection, tmp: str) -> None:
         try:
             [(mode,)] = target.execute("PRAGMA journal_mode = DELETE")
         except sqlite3.DatabaseError as e:
-            if _code(e) != sqlite3.SQLITE_CORRUPT:
+            if not _says(e, sqlite3.SQLITE_CORRUPT):
                 raise
             return  # as damaged as the store is, which _looked_over tells
         if mode != "delete":
             raise sqlite3.OperationalError(f"the copy stayed in {mode} mode")
 
 
-def _looked_over(copy: str) -> tuple[int, str | None]:
-    """How many memories ``copy`` holds, and what SQLite finds wrong in it, None when it is sound."""
+def _looked_over(copy: str) -> tuple[int | None, str | None]:
+    """How many memories ``copy`` holds, and what SQLite finds wrong in it: one of the two is None."""
     try:
         with contextlib.closing(sqlite3.connect(copy)) as conn:
             (found,) = conn.execute("PRAGMA quick_check(1)").fetchone()
-            return (_count(conn), None) if found == "ok" else (0, found)
+            return (_count(conn), None) if found == "ok" else (None, found)
     except sqlite3.DatabaseError as e:
-        if _code(e) not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        if not _says(e, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
             raise
-        return 0, str(e)
+        return None, str(e)
 
 
 def _publish(tmp: str, copy: str) -> None:
@@ -466,7 +468,7 @@ def _drop_oldest(store: str, made: str, keep: int) -> list[str]:
             except FileNotFoundError:
                 continue
             except OSError as e:
-                tool_cli._fail("cpersona backup", f"the copy was made, but an older one could not be deleted: {e}", 0)
+                tool_cli._write(f"cpersona backup: the copy was made, but an older one could not be deleted: {e}", sys.stderr)
                 continue
             removed.append(path)
     return removed
@@ -484,7 +486,7 @@ def _back_up(store: str, file: str | None, keep: int | None) -> dict:
             try:
                 known = _is_store(source)
             except sqlite3.DatabaseError as e:
-                known = _code(e) == sqlite3.SQLITE_CORRUPT
+                known = _says(e, sqlite3.SQLITE_CORRUPT)
                 if not known:
                     raise
             if not known:
@@ -547,10 +549,9 @@ def backup(argv: list[str], environ: dict[str, str] | None = None) -> int:
         try:
             answer = _back_up(store, args.file, args.keep)
         except (OSError, sqlite3.Error) as e:
-            code = _code(e)
-            if code == sqlite3.SQLITE_NOTADB:
+            if _says(e, sqlite3.SQLITE_NOTADB):
                 raise CommandError(f"{store} is not a CPersona store.", NOT_RUN) from None
-            if isinstance(e, TimeoutError) or code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            if isinstance(e, TimeoutError) or _says(e, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise CommandError(
                     f"{store} was locked by another program for {LOCK_WAIT_SECS:g} seconds, so it was not copied. Try again."
                 ) from None

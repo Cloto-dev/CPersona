@@ -5,6 +5,7 @@ SQLite throws away a -wal it finds beside an empty database. The commits that we
 yet written into the store's file are in that -wal alone.
 """
 
+import asyncio
 import contextlib
 import os
 import sqlite3
@@ -42,6 +43,11 @@ async def _add(content: str) -> None:
         await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', ?, '2026-01-01')", (content,))
 
 
+def _spelled(name: str) -> str:
+    """``name`` as an environment gives it: equal to the name in the code, and another object."""
+    return "".join(list(name))
+
+
 def _everything(folder) -> dict:
     return {path.name: path.read_bytes() for path in folder.iterdir() if not path.name.endswith("-shm")}
 
@@ -68,7 +74,39 @@ async def test_a_reader_opened_once_the_file_is_gone_reads_the_store_and_makes_n
 
 @moves_open_files
 @pytest.mark.asyncio
-async def test_a_file_that_is_put_back_gets_its_own_readers_again(store, tmp_path):
+@pytest.mark.parametrize("relative", [False, True])
+async def test_a_snapshot_is_the_last_commit_whatever_the_writer_is_doing(store, tmp_path, monkeypatch, relative):
+    if relative:
+        monkeypatch.chdir(store.parent)
+        monkeypatch.setattr(database, "DB_PATH", store.name)
+    try:
+        await database.get_db()
+        await _add("one")
+        async with database.connection() as db:  # open when the file goes
+            assert await _count(db) == 1
+        store.rename(tmp_path / "moved.db")
+        async with database.read_snapshot() as snap:
+            assert await _count(snap) == 1
+        async with database.transaction() as writer:
+            await writer.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', 'open', '2026-01-02')")
+
+            async def copied() -> int:
+                async with database.read_snapshot() as snap:
+                    return await _count(snap)
+
+            assert await asyncio.wait_for(copied(), 10) == 1
+        assert not store.exists()
+    finally:
+        await database.close_db()
+
+
+@moves_open_files
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative", [False, True])
+async def test_a_file_that_is_put_back_gets_its_own_readers_again(store, tmp_path, monkeypatch, relative):
+    if relative:
+        monkeypatch.chdir(store.parent)
+        monkeypatch.setattr(database, "DB_PATH", store.name)
     try:
         await database.get_db()
         await _add("one")
@@ -97,7 +135,10 @@ def test_a_name_that_is_no_path_is_not_taken_for_a_file_that_is_gone(monkeypatch
     assert database._only_reached_through_the_writer() is False
     monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "a.db"))
     assert database._only_reached_through_the_writer() is True
-    monkeypatch.setattr(database, "DB_PATH", ":memory:")
+    monkeypatch.setattr(database, "DB_PATH", _spelled(":memory:"))
+    assert database._only_reached_through_the_writer() is True
+    # And in memory whatever files there are.
+    monkeypatch.setattr(database.os.path, "exists", lambda _path: True)
     assert database._only_reached_through_the_writer() is True
 
 
@@ -145,6 +186,16 @@ async def test_no_store_is_made_beside_a_wal_with_commits_in_it(store, tmp_path,
     (tmp_path / "moved.db").replace(store)
     with contextlib.closing(sqlite3.connect(store)) as conn:
         assert conn.execute("SELECT content FROM kept").fetchall() == [("only in the -wal",)]
+
+
+def test_what_is_left_is_looked_for_by_a_relative_name_and_not_for_a_store_in_memory(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.db-wal").write_bytes(b"commits")
+    with pytest.raises(RuntimeError, match="a.db is not there"):
+        database._refuse_to_lose_a_wal("a.db")
+    # Nothing on the disk is that store's.
+    monkeypatch.setattr(database, "_size", lambda path: 7 if path.endswith("-wal") else 0)
+    database._refuse_to_lose_a_wal(_spelled(":memory:"))
 
 
 @pytest.mark.asyncio

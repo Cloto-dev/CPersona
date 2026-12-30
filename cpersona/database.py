@@ -1253,11 +1253,9 @@ async def _get_read_db() -> aiosqlite.Connection:
             with contextlib.suppress(Exception):
                 await stale.close()
         if _only_reached_through_the_writer():
-            # A second connection to it would open a different, empty DB;
-            # fall back to shared-connection semantics. Kept only for in-memory use:
-            # a file that is gone can be put back, and its reads get this again.
-            if DB_PATH == ":memory:":
-                _read_db, _read_db_owner = write_db, write_db
+            # A second connection to it would open a different, empty DB; fall back
+            # to shared-connection semantics. Asked again on every read: a file that
+            # is gone can be put back, and its reads then get their own connection.
             return write_db
         _read_db, _read_db_owner = await _open_reader(), write_db
     return _read_db
@@ -1283,8 +1281,6 @@ async def _get_background_read_db() -> aiosqlite.Connection:
             with contextlib.suppress(Exception):
                 await stale.close()
         if _only_reached_through_the_writer():
-            if DB_PATH == ":memory:":
-                _bg_read_db, _bg_read_db_owner = write_db, write_db
             return write_db
         _bg_read_db, _bg_read_db_owner = await _open_reader(), write_db
     return _bg_read_db
@@ -1311,8 +1307,6 @@ async def _get_side_read_db() -> aiosqlite.Connection:
             with contextlib.suppress(Exception):
                 await stale.close()
         if _only_reached_through_the_writer():
-            if DB_PATH == ":memory:":
-                _side_read_db, _side_read_db_owner = write_db, write_db
             return write_db
         _side_read_db, _side_read_db_owner = await _open_reader(), write_db
     return _side_read_db

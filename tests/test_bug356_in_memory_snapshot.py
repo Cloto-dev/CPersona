@@ -72,6 +72,16 @@ async def test_the_snapshot_reads_the_live_corpus_not_an_empty_database(in_memor
         assert await _count(snap, "snap") == 1
 
 
+@pytest.mark.asyncio
+async def test_a_copy_counts_as_no_write(in_memory_db):
+    # What is counted per scope is kept until a write; a copy writes nothing.
+    await _store("snap", "row")
+    before = database._write_generation
+    async with read_snapshot():
+        pass
+    assert database._write_generation == before
+
+
 class _CountingLock(asyncio.Lock):
     """The write lock, counting how many times it has been asked for."""
 

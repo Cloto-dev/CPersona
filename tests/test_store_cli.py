@@ -121,6 +121,7 @@ def test_without_yes_nothing_at_all_is_made_and_the_text_says_what_would_be(home
 def test_without_yes_the_stores_already_there_are_listed_and_left_as_they_are(home, tmp_path, capsys, no_service):
     closed = _make(tmp_path / "s" / "closed.db", ["one"])
     in_use = _make(tmp_path / "s" / "in use #1.db", ["one", "two"])
+    holds_none = _make(tmp_path / "s" / "holds none.db")
     unreadable = tmp_path / "s" / "unreadable.db"
     unreadable.write_bytes(b"SQLite format 3\0" + b"\xff" * 5000)
     # Left by a service that was killed, its -shm lost: to be read it needs a new one.
@@ -128,7 +129,7 @@ def test_without_yes_the_stores_already_there_are_listed_and_left_as_they_are(ho
     killed.with_name("killed.db-wal").write_bytes(b"\0" * 40)
     empty, gone = tmp_path / "s" / "empty.db", _make(tmp_path / "s" / "gone.db")
     empty.touch()
-    rows = [closed, in_use, unreadable, killed, empty, gone]
+    rows = [closed, in_use, holds_none, unreadable, killed, empty, gone]
     listing = home / ".cpersona" / "stores.json"
     listing.parent.mkdir()
     listing.write_text(json.dumps({"stores": [{"path": str(p), "last_used": f"2026-01-0{9 - n}"} for n, p in enumerate(rows)]}))
@@ -147,6 +148,7 @@ def test_without_yes_the_stores_already_there_are_listed_and_left_as_they_are(ho
         "Stores already on this computer:",
         f"  {closed} (1 memory)",
         f"  {in_use} (3 memories)",
+        f"  {holds_none} (0 memories)",
         f"  {unreadable}",
         f"  {killed}",
         "To use one of them instead, set CPERSONA_DB_PATH to its path. Once there is one more store, every command "
@@ -189,6 +191,80 @@ def test_a_store_that_exists_and_is_not_known_here_is_told_with_how_to_start_it(
     assert store_cli.init([str(store), "--yes"]) == 0
     out = capsys.readouterr().out
     assert "Set CPERSONA_DB_PATH to that path" in out and "`cpersona service start`" in out
+
+
+@pytest.mark.parametrize("yes", [[], ["--yes"]])
+@pytest.mark.parametrize("why", ["damaged", "its -shm is lost"])
+def test_a_store_that_cannot_be_read_now_is_not_told_as_another_file(home, tmp_path, capsys, no_service, yes, why):
+    # Told that it is no store, its user would name another place and leave the memories.
+    if why == "damaged":
+        store = _damaged(tmp_path / "a.db", "tables")
+    else:
+        store = _make(tmp_path / "a.db", ["one"])
+        Path(f"{store}-wal").write_bytes(b"\0" * 40)
+    before = _everything(tmp_path)
+    assert store_cli.init([str(store), *yes]) == 0
+    assert f"There is already a store at {store}. Nothing was changed." in capsys.readouterr().out
+    assert _everything(tmp_path) == before
+
+
+def test_a_store_listed_under_two_names_is_not_found_with_nothing_set(home, tmp_path, capsys, no_service):
+    store = _make(tmp_path / "a.db", ["one"])
+    listing = home / ".cpersona" / "stores.json"
+    listing.parent.mkdir()
+    listing.write_text(json.dumps({"stores": [{"path": str(store)}, {"path": os.path.join(str(tmp_path), ".", "a.db")}]}))
+    assert store_cli.init([str(store)]) == 0
+    assert "Set CPERSONA_DB_PATH to that path" in capsys.readouterr().out
+    # As the next command answers when nothing is set.
+    assert tool_cli.call_tool(["list_memories", "--agent_id", "a"], {}) == 2
+    assert "which store?" in capsys.readouterr().err
+
+
+def test_a_list_of_stores_that_is_not_private_notes_nothing(home, tmp_path, monkeypatch, capsys, no_service):
+    store = _make(tmp_path / "a.db", ["one"])
+
+    def unusable(_path):
+        raise known_stores.UnusableNote("not this user's private file")
+
+    monkeypatch.setattr(known_stores, "settings_of", unusable)
+    assert store_cli.init([str(store)]) == 0
+    assert "No settings are noted for it on this computer" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("word", sorted(COMMANDS))
+def test_help_is_an_answer_and_no_failure(home, tmp_path, capsys, no_service, word):
+    assert COMMANDS[word](["--help"], {}) == 0
+    assert f"usage: cpersona {word}" in capsys.readouterr().out and _everything(tmp_path) == {"home": None}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps a working directory in use, and resolves a name without this call")
+@pytest.mark.parametrize("word", sorted(COMMANDS))
+def test_a_working_directory_that_is_gone_is_told(home, tmp_path, monkeypatch, capsys, no_service, word):
+    def gone():
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(os, "getcwd", gone)
+    assert COMMANDS[word]([], {"CPERSONA_DB_PATH": "rel.db"}) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "the working directory cannot be read, so rel.db names no file" in captured.err
+
+
+def test_one_byte_is_something_to_lose_and_a_name_that_cannot_be_is_nothing(tmp_path):
+    (tmp_path / "one").write_bytes(b"x")
+    (tmp_path / "none").touch()
+    assert store_cli._has_content(str(tmp_path / "one")) is True
+    for name in ("none", "missing", "", "a\0b"):
+        assert store_cli._has_content(str(tmp_path / name)) is False
+
+
+def test_an_error_is_known_by_its_primary_code():
+    longer = _error(sqlite3.SQLITE_IOERR_READ, "disk I/O error")
+    assert longer.sqlite_errorcode != sqlite3.SQLITE_IOERR
+    assert store_cli._says(longer, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_IOERR)
+    assert not store_cli._says(longer, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    # The driver's own errors, and those of the system, have no code.
+    assert not store_cli._says(sqlite3.ProgrammingError("closed"), sqlite3.SQLITE_OK, sqlite3.SQLITE_ERROR)
+    assert not store_cli._says(OSError(sqlite3.SQLITE_BUSY, "x"), sqlite3.SQLITE_BUSY)
 
 
 @pytest.mark.parametrize("yes", [[], ["--yes"]])
@@ -326,6 +402,45 @@ def test_a_store_that_was_moved_away_is_not_made_anew_from_its_note(home, tmp_pa
     assert _everything(tmp_path) == before and not store.exists()
 
 
+def test_only_a_service_that_runs_for_a_file_that_is_gone_is_named(home, tmp_path, monkeypatch, capsys):
+    there, gone = _make(tmp_path / "there.db"), str(tmp_path / "gone.db")
+    asked = []
+
+    def known_services(**options):
+        asked.append(options)
+        return [
+            {"store": str(there), "running": True},
+            {"store": str(tmp_path / "stopped.db"), "running": False},
+            {"store": None, "running": True},
+            {"running": True},
+            {"store": gone, "running": True},
+        ]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "known_services", known_services)
+        assert tool_cli.call_tool(["list_memories", "--agent_id", "a"], {}) == 2
+    err = capsys.readouterr().err
+    assert err.count("is running, but the file is not there") == 1 and tool_cli._still_held(gone) in err
+    # To be asked must not keep a service running that nothing uses.
+    assert asked == [{"count_as_use": False}]
+
+
+def test_a_command_says_once_that_the_file_is_gone(home, tmp_path, monkeypatch, capsys):
+    asked = []
+
+    def ensure(_environ, **options):
+        asked.append(options)
+        return types.SimpleNamespace(key="k", url="http://127.0.0.1:1/mcp", token="t")
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    monkeypatch.setattr(tool_cli, "_was_served", lambda _store: True)
+    store = str(tmp_path / "gone.db")
+    assert tool_cli.call_tool(["list_memories", "--agent_id", "a"], {"CPERSONA_DB_PATH": store}) != 0
+    # Nothing answered, so the service was looked for again, and never started.
+    assert len(asked) >= 2 and all(options == {"any_settings": True, "start": False} for options in asked)
+    assert capsys.readouterr().err.count(f"cpersona: {tool_cli._still_held(store)}\n") == 1
+
+
 @pytest.mark.parametrize("yes", [[], ["--yes"]])
 @pytest.mark.parametrize("suffix", ["-wal", "-journal"])
 @pytest.mark.parametrize("emptied", [False, True])
@@ -349,6 +464,28 @@ def test_no_store_is_made_beside_what_is_left_of_another(home, tmp_path, capsys,
     assert "may hold memories" in captured.err and "Put the store's file back beside it, or name another place" in captured.err
     assert f"If you deleted that store on purpose, delete {store.resolve()}{suffix} as well" in captured.err
     assert _everything(tmp_path) == before
+
+
+@pytest.mark.parametrize("asked", ["none runs", "kept stopped", "cannot be told"])
+def test_a_service_of_a_store_that_is_gone_is_looked_for_and_never_started(home, tmp_path, monkeypatch, capsys, asked):
+    store, looked = str(tmp_path / "a.db"), []
+
+    def ensure(environ, **options):
+        looked.append((environ["CPERSONA_DB_PATH"], options))
+        if asked == "kept stopped":
+            raise service.ServiceHeld("kept stopped")
+        if asked == "cannot be told":
+            raise service.ServiceError("the service directory cannot be used")
+
+    monkeypatch.setattr(service, "ensure", ensure)
+    monkeypatch.setattr(tool_cli, "_was_served", lambda _store: True)
+    assert store_cli.init([store], {}) == 2
+    err = capsys.readouterr().err
+    assert ("the service directory cannot be used" if asked == "cannot be told" else "nothing was created yet") in err
+    assert store_cli.backup([], {"CPERSONA_DB_PATH": store}) == 2
+    err = capsys.readouterr().err
+    assert ("the service directory cannot be used" if asked == "cannot be told" else f"there is no store at {store}") in err
+    assert looked == [(store, {"any_settings": True, "start": False})] * 2 and _everything(tmp_path) == {"home": None}
 
 
 def test_a_wal_of_no_bytes_holds_nothing_to_lose(home, tmp_path, capsys, starts):
@@ -464,8 +601,12 @@ def test_a_store_in_a_folder_that_is_read_only_is_copied_elsewhere(home, tmp_pat
             Path(f"{store}-wal").write_bytes(b"commits")
             os.chmod(store.parent, 0o500)
 
+        def replaced_meanwhile(source, tmp):
+            copy(source, tmp)
+            os.utime(store, ns=(10**18, 10**18))  # an older file has taken its place
+
         # Written to, or only opened to be, its new memories in the -wal.
-        for meanwhile in (written_meanwhile, opened_meanwhile):
+        for meanwhile in (written_meanwhile, replaced_meanwhile, opened_meanwhile):
             monkeypatch.setattr(store_cli, "_copy", meanwhile)
             assert "was written to while it was copied" in _refused(capsys, str(tmp_path / "torn.db"), store=store, code=1)
         os.chmod(store.parent, 0o700)
@@ -474,6 +615,27 @@ def test_a_store_in_a_folder_that_is_read_only_is_copied_elsewhere(home, tmp_pat
         os.chmod(store.parent, 0o700)
     assert _texts(tmp_path / "copy.db") == ["one"] and _names(store.parent) == ["a.db"]
     assert _names(tmp_path) == ["copy.db", "home", "s"]
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="the folder can be written to")
+@pytest.mark.parametrize("shut", ["the folder of FILE, before", "the folder of FILE, after", "backup alone"])
+def test_the_store_s_folder_is_not_blamed_for_another_one(home, tmp_path, capsys, shut):
+    store = _make(tmp_path / "s" / "a.db", ["one"])
+    if shut == "backup alone":
+        folder, argv, closed = store.parent / "backup", [], []
+    else:
+        # By name, before and after the store's own folder, which is read-only as well.
+        folder = tmp_path / ("a" if shut.endswith("before") else "z") / "shut"
+        argv, closed = [str(folder / "copy.db")], [store.parent]
+    folder.mkdir(parents=True)
+    for each in (folder, *closed):
+        os.chmod(each, 0o500)
+    try:
+        err = _refused(capsys, *argv, store=store, code=1)
+    finally:
+        for each in (folder, *closed):
+            os.chmod(each, 0o700)
+    assert "was not copied: " in err and "Permission denied" in err and "Name a FILE in another folder" not in err
 
 
 def _error(code: int, message: str) -> sqlite3.OperationalError:
@@ -524,6 +686,58 @@ def test_a_copy_that_could_not_be_checked_is_not_told_as_damaged(home, tmp_path,
     assert _names(tmp_path) == ["a.db", "home"]
 
 
+@pytest.mark.parametrize(
+    ("asked", "answered", "said", "code"),
+    [
+        # Any other mode, whatever its name: one file would not be the whole copy.
+        ("journal_mode = DELETE", "wal", "was not copied: the copy stayed in wal mode", 1),
+        ("journal_mode = DELETE", "another", "was not copied: the copy stayed in another mode", 1),
+        ("journal_mode = DELETE", None, "was not copied: disk I/O error", 1),
+        ("quick_check", "row 1 missing from index by_text", "is damaged (row 1 missing from index by_text)", 1),
+        ("quick_check", "*** in database main ***", "is damaged (*** in database main ***)", 1),
+    ],
+)
+def test_what_sqlite_answers_about_the_copy_is_taken_as_it_is(home, tmp_path, monkeypatch, capsys, asked, answered, said, code):
+    store, connect = _make(tmp_path / "a.db", ["one"]), sqlite3.connect
+
+    class Copy(sqlite3.Connection):
+        def execute(self, sql, *more):
+            if asked not in sql:
+                return super().execute(sql, *more)
+            if answered is None:
+                raise _error(sqlite3.SQLITE_IOERR, "disk I/O error")
+            return super().execute("SELECT ?", (answered,))
+
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda name, **more: connect(name, **more, **({} if "?mode=" in str(name) else {"factory": Copy}))
+    )
+    assert said in _refused(capsys, str(tmp_path / "copy.db"), store=store, code=code)
+    # Damaged, the copy is kept; one that may not be whole is not.
+    assert _names(tmp_path) == (["a.db", "copy.db", "home"] if "damaged" in said else ["a.db", "home"])
+
+
+def test_how_long_a_locked_store_is_waited_for(home, tmp_path, monkeypatch, capsys, no_service):
+    store, connect, waits = _make(tmp_path / "a.db", ["one"]), sqlite3.connect, {}
+
+    def noted(name, **more):
+        if "?mode=" in str(name):
+            waits[str(name).partition("?")[2]] = more["timeout"]
+        return connect(name, **more)
+
+    monkeypatch.setattr(sqlite3, "connect", noted)
+    assert store_cli.init([str(store)]) == 0
+    _backed_up_from(capsys, store)
+    # Half a minute to copy it, and a second only to say what is there.
+    assert waits == {"mode=ro&immutable=1": 1.0, "mode=rw": 30.0}
+
+
+def test_the_answer_names_a_folder_as_it_is_written(home, tmp_path, capsys):
+    store = _make(tmp_path / "記憶" / "é.db", ["one"])
+    assert store_cli.backup([], {"CPERSONA_DB_PATH": str(store)}) == 0
+    out = capsys.readouterr().out
+    assert str(store.parent) in out and json.loads(out)["memories"] == 1
+
+
 def test_the_store_is_the_one_the_tools_work_on(home, tmp_path, capsys):
     store = _make(tmp_path / "s" / "a.db", ["one"])
     _note(store)
@@ -566,7 +780,7 @@ def test_two_copies_in_one_second_are_two_files(home, tmp_path, monkeypatch, cap
     second = Path(_backed_up(capsys, store=store)["backup"])
     assert [first.name, second.name] == ["a.db-20260101-000000.db", "a.db-20260101-000001.db"] == _names(first.parent)
     assert first.read_bytes() == kept and _texts(second) == ["one", "two"]
-    assert len(waited) == 2
+    assert waited == [0.1, 0.1]
 
 
 @pytest.mark.parametrize("links", [True, False])
@@ -626,6 +840,9 @@ def test_a_copy_does_not_take_a_name_sqlite_reads_with_another_file(home, tmp_pa
         assert "SQLite uses for the store itself" in _refused(capsys, str(way / "a.db-wal"), store=store)
         way.unlink()
     assert "copy.db-wal is there" in _refused(capsys, str(tmp_path / "copy.db"), store=store)
+    (tmp_path / "copy.db-journal").touch()
+    assert "copy.db-wal is there" in _refused(capsys, str(tmp_path / "copy.db"), store=store)
+    (tmp_path / "copy.db-journal").unlink()
     assert "there is no folder" in _refused(capsys, str(tmp_path / "unmounted" / "copy.db"), store=store)
     assert _everything(tmp_path) == before
 
@@ -807,6 +1024,21 @@ def test_an_older_copy_that_cannot_be_deleted_does_not_fail_the_backup(home, tmp
     captured = capsys.readouterr()
     assert json.loads(captured.out)["removed"] == [str(old[1])] and old[0].exists()
     assert "could not be deleted" in captured.err and str(old[0]) in captured.err
+
+
+def test_an_older_copy_another_command_deleted_first_is_passed_over(home, tmp_path, monkeypatch, capsys):
+    store = _make(tmp_path / "a.db", ["one"])
+    old = [_make(tmp_path / "backup" / f"a.db-2020010{n}-000000.db") for n in (1, 2)]
+    unlink = os.unlink
+
+    def deleted_first(path):
+        unlink(path)
+        if str(path) == str(old[0]):
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+
+    monkeypatch.setattr(os, "unlink", deleted_first)
+    assert _backed_up(capsys, "--keep", "1", store=store)["removed"] == [str(old[1])]
+    assert not any(path.exists() for path in old)
 
 
 @pytest.mark.parametrize("argv", [["--keep", "0"], ["--keep", "-1"], ["--keep", "x"], ["--keep"], ["copy.db", "--keep", "1"], ["--kee", "1"]])
