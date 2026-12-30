@@ -514,13 +514,13 @@ MUTATIONS: list[Mutation] = [
         tests=("tests/test_reconstruct.py",),
         target="reconstruct invariant 1 — stored rows are never modified",
         file="cpersona/reconstruct.py",
-        find="    uf = p.reconstructor.bundle(candidates, spans, links)",
+        find="    uf = p.reconstructor.bundle(candidates, spans, links, adjacency_seconds=adjacency_seconds)",
         replace="""    async with connection() as _mutant_db:
         await _mutant_db.execute(
             "UPDATE memories SET content = content || ' (touched)' WHERE agent_id = ?", (agent_id,)
         )
         await _mutant_db.commit()
-    uf = p.reconstructor.bundle(candidates, spans, links)""",
+    uf = p.reconstructor.bundle(candidates, spans, links, adjacency_seconds=adjacency_seconds)""",
         breaks="the read path writes to the rows it read — an injected defect, because an invariant of absence cannot be broken by deletion",
         expect="test_reconstruct.py::test_1_stored_rows_are_not_modified",
     ),

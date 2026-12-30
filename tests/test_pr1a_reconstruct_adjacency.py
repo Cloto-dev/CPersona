@@ -1,0 +1,87 @@
+"""Tests for per-call ``reconstruct(..., adjacency_seconds=...)`` override."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+
+from cpersona import builtin_providers, config, database, memory_handlers, reconstruct, server, vector
+
+
+def test_bundle_respects_adjacency_seconds_override_and_zero():
+    t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 1, 1, 0, 0, 5, tzinfo=timezone.utc)
+    c0 = reconstruct._Candidate(
+        {"ref": "mem:1", "content": "alpha port 5432", "timestamp": t0.isoformat(), "source": {"type": "chat", "id": "u1"}},
+        rank=0,
+    )
+    c1 = reconstruct._Candidate(
+        {"ref": "mem:2", "content": "alpha cache 300s", "timestamp": t1.isoformat(), "source": {"type": "chat", "id": "u1"}},
+        rank=1,
+    )
+    c0.context = ("", "active")
+    c1.context = ("", "active")
+    uf60 = builtin_providers.Reconstructor().bundle([c0, c1], {}, [], adjacency_seconds=60)
+    assert uf60.find(0) == uf60.find(1)
+
+    uf0 = builtin_providers.Reconstructor().bundle([c0, c1], {}, [], adjacency_seconds=0)
+    assert uf0.find(0) != uf0.find(1)
+
+
+def test_reconstruct_schema_and_validation_for_adjacency_seconds():
+    tool = next(t for t in server.registry._tools if t.name == "reconstruct")
+    prop = tool.inputSchema["properties"]["adjacency_seconds"]
+    assert prop["type"] == "integer"
+    assert prop["minimum"] == 0
+    assert prop["maximum"] == reconstruct.MAX_ADJACENCY_SECONDS
+
+    async def run():
+        for bad in (-1, True, False, reconstruct.MAX_ADJACENCY_SECONDS + 1):
+            res = await reconstruct.do_reconstruct("a1", "alpha", adjacency_seconds=bad)
+            assert "error" in res and res["returned_count"] == 0
+
+    asyncio.run(run())
+
+
+def test_reconstruct_e2e_adjacency_override_and_bounds(tmp_path: Path, monkeypatch):
+    db_path = tmp_path / "adj.db"
+    monkeypatch.setattr(config, "DB_PATH", str(db_path))
+    monkeypatch.setattr(database, "DB_PATH", str(db_path))
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "none")
+    monkeypatch.setattr(vector, "_embedding_client", None)
+
+    async def run():
+        await database.close_db()
+        await database.init_db()
+        try:
+            src = {"type": "chat", "id": "user:1"}
+            for txt in (
+                "Alpha service database port 5432",
+                "Alpha service cache TTL 300 seconds",
+                "Alpha service backup keeps 7 snapshots",
+            ):
+                await memory_handlers.do_store("a1", {"content": txt, "source": src}, channel="active")
+
+            r60 = await reconstruct.do_reconstruct(
+                "a1", "Alpha service", count=5, channel="active", adjacency_seconds=60
+            )
+            r0 = await reconstruct.do_reconstruct(
+                "a1", "Alpha service", count=5, channel="active", adjacency_seconds=0
+            )
+            rmax = await reconstruct.do_reconstruct(
+                "a1",
+                "Alpha service",
+                count=5,
+                channel="active",
+                adjacency_seconds=reconstruct.MAX_ADJACENCY_SECONDS,
+            )
+            assert r60["returned_count"] == 1
+            assert r0["returned_count"] >= 2
+            assert r0["returned_count"] > r60["returned_count"]
+            assert "error" not in rmax
+            assert rmax["returned_count"] == 1
+        finally:
+            await database.close_db()
+
+    asyncio.run(run())

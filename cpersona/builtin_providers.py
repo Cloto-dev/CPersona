@@ -196,10 +196,10 @@ class Reconstructor:
 
     manifest = _manifest("reconstructor")
 
-    def bundle(self, candidates, spans, links):
+    def bundle(self, candidates, spans, links, *, adjacency_seconds: int | None = None):
         from . import reconstruct
 
-        return reconstruct.bundle(candidates, spans, links)
+        return reconstruct.bundle(candidates, spans, links, adjacency_seconds=adjacency_seconds)
 
     def walk(self, chosen, candidates, graph, max_hops):
         from . import reconstruct

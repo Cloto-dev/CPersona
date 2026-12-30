@@ -39,6 +39,12 @@ A few reserved items (`reserved_count`) may follow the window: records that the
 [block arm](#long-records), a [time cue](architecture.md#reaching-past-the-scan-window)
 or the far seats held a place for.
 
+`adjacency_seconds` overrides `CPERSONA_RECONSTRUCT_ADJACENCY_SECONDS` for a
+single call (`0` to `86400`). Records from the same source stored within that
+window bundle into one item; passing `0` disables time-adjacency bundling for
+that call without changing the server default, which is useful when querying
+batch-imported records stored seconds apart.
+
 ## Modes
 
 `mode` names an answer size. `lite` and `pro` keep the returned JSON under a cap

@@ -133,7 +133,7 @@ from cpersona.memory_handlers import (
     do_recall_with_context,
     do_store,
 )
-from cpersona.reconstruct import MODE_LITE, do_reconstruct
+from cpersona.reconstruct import MAX_ADJACENCY_SECONDS, MODE_LITE, do_reconstruct
 from cpersona import checks as checks_module
 from cpersona.checks import HEALTH_CHECK_NAMES
 from cpersona.utils import CANONICAL_SOURCE_TYPES, error_response, lone_surrogate_in, source_type_alias_summary
@@ -808,6 +808,7 @@ async def do_reconstruct_boundary(
     time_cue: dict | None = None,
     lite: bool | None = None,
     mode: str | None = None,
+    adjacency_seconds: int | None = None,
 ) -> dict:
     pid, warning, error = operating_context.check_project_id(project_id, agent_id, write=False)
     if error:
@@ -840,6 +841,7 @@ async def do_reconstruct_boundary(
         session_key=session_key,
         trace=trace,
         budget=budget,
+        adjacency_seconds=adjacency_seconds,
         lite=lite,
         mode=mode,
         # What _oc_annotate adds below, and what the ACL guard adds after this
@@ -855,6 +857,7 @@ async def do_reconstruct_boundary(
             tool="reconstruct", agent_id=agent_id, project_id=pid, channel=channel, deep=deep, query=query,
             args={"count": count, "top_k": top_k, "max_hops": max_hops, "max_evidence": max_evidence,
                   "budget": budget, "lite": lite, "mode": mode, "source_id": source_id,
+                  **({"adjacency_seconds": adjacency_seconds} if adjacency_seconds is not None else {}),
                   **({"time_cue": time_cue} if time_cue else {})},
             returned=[i.get("head_ref") for i in result.get("items") or [] if isinstance(i, dict)],
             ms=(time.perf_counter() - started) * 1000,
@@ -2065,6 +2068,16 @@ registry.auto_tool(
                     "Not together with `mode`."
                 ),
             },
+            "adjacency_seconds": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": MAX_ADJACENCY_SECONDS,
+                "description": (
+                    "Conversational burst adjacency window in seconds (same source within this "
+                    f"window bundles into one item), at most {MAX_ADJACENCY_SECONDS}. "
+                    "Pass 0 to disable time-adjacency bundling for this call; omit for the server default."
+                ),
+            },
         },
         "required": ["agent_id", "query"],
     },
@@ -2088,6 +2101,7 @@ registry.auto_tool(
         # passes false, which asks for the response without a cap.
         ("lite", bool, None),
         ("mode", str, None),
+        ("adjacency_seconds", int, None),
     ],
     annotations=ToolAnnotations(readOnlyHint=True),
 )
