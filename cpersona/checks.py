@@ -1072,8 +1072,8 @@ async def prefetch_null_embeddings(
             failure: str | None = None
             embeddings = None
             try:
-                embeddings, outcome = await vector._embedding_client.embed_with_outcome(
-                    [text for _, text in chunk]
+                embeddings, outcome = await vector.call_embed_with_outcome(
+                    vector._embedding_client, [text for _, text in chunk], input_type="document"
                 )
                 # `error` is set for a failed request and for a misconfigured mode, and is
                 # absent when there is simply no backend to call — which is a standing
@@ -1151,7 +1151,7 @@ async def _reembed_null_rows(db, table: str, text_col: str, iso, embedding_cache
                 continue  # bug-083: no live embeds while the write lock is held
             else:
                 label = await generation.record_label()
-                emb = await vector._embedding_client.embed([text])
+                emb = await vector.call_embed(vector._embedding_client, [text], input_type="document")
                 blob = vector.pack_for_storage(emb[0]) if emb else None
             if blob is not None:
                 cur = await db.execute(
@@ -1197,21 +1197,31 @@ async def check_embedding_model(db, agent_id: str, fix: bool) -> list[dict]:
     if config.EMBEDDING_MODEL_MODE == "off":
         return []
     accepted = generation.accepted_labels()
-    if accepted is None:
-        return []
     iso = isolation_where(agent_id=agent_id or None)
-    label_in = ",".join("?" * len(accepted))
     per_table: dict[str, int] = {}
     labels: dict[str, int] = {}
-    for table in ("memories", "episodes"):
-        rows = await db.execute_fetchall(
-            f"SELECT embedding_model, COUNT(*) FROM {table} WHERE embedding IS NOT NULL"
-            f" AND embedding_model NOT IN ({label_in}){iso.and_clause} GROUP BY embedding_model",
-            (*accepted, *iso.params),
-        )
-        per_table[table] = sum(n for _, n in rows)
-        for label, n in rows:
-            labels[label] = labels.get(label, 0) + n
+    if accepted is None:
+        for table in ("memories", "episodes"):
+            rows = await db.execute_fetchall(
+                f"SELECT embedding_model, COUNT(*) FROM {table} WHERE embedding IS NOT NULL"
+                f" AND embedding_model LIKE '%+asym:%'{iso.and_clause} GROUP BY embedding_model",
+                iso.params,
+            )
+            matched = [(label, n) for label, n in rows if generation.has_asymmetric_tag(label)]
+            per_table[table] = sum(n for _, n in matched)
+            for label, n in matched:
+                labels[label] = labels.get(label, 0) + n
+    else:
+        label_in = ",".join("?" * len(accepted))
+        for table in ("memories", "episodes"):
+            rows = await db.execute_fetchall(
+                f"SELECT embedding_model, COUNT(*) FROM {table} WHERE embedding IS NOT NULL"
+                f" AND embedding_model NOT IN ({label_in}){iso.and_clause} GROUP BY embedding_model",
+                (*accepted, *iso.params),
+            )
+            per_table[table] = sum(n for _, n in rows)
+            for label, n in rows:
+                labels[label] = labels.get(label, 0) + n
     total = sum(per_table.values())
     if total == 0:
         return []

@@ -888,7 +888,7 @@ async def do_update_memory(
     if vector._embedding_client and local_blobs_stored(VECTOR_SEARCH_MODE, STORE_BLOB):
         try:
             label = await generation.record_label()
-            embeddings = await vector._embedding_client.embed([content])
+            embeddings = await vector.call_embed(vector._embedding_client, [content], input_type="document")
             if embeddings:
                 embedding_blob = vector.pack_for_storage(embeddings[0])
                 embedding_label = label

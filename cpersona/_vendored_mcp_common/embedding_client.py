@@ -456,12 +456,18 @@ class EmbeddingClient:
         max_dimension: int = DEFAULT_MAX_DIMENSION,
         max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
         transport: httpx.AsyncBaseTransport | None = None,
+        query_prefix: str = "",
+        document_prefix: str = "",
+        send_input_type: bool = False,
     ):
         self.mode = mode
         self._http_url = http_url
         self._api_key = api_key
         self._api_url = api_url
         self._model = model
+        self._query_prefix = query_prefix or ""
+        self._document_prefix = document_prefix or ""
+        self._send_input_type = bool(send_input_type)
         self._client = None
         # How requests are sent, when not to the host the URL names: a resident
         # service is found through its record (resident_client.ResidentTransport).
@@ -528,12 +534,36 @@ class EmbeddingClient:
             await self._client.aclose()
             self._client = None
 
-    def _cache_key(self, text: str) -> str:
-        return hashlib.sha256(text.encode()).hexdigest()[:16]
+    def _effective_cache_scope(self, input_type: str | None) -> str:
+        """Cache namespace for ``input_type``.
 
-    def _cache_get(self, text: str) -> list[float] | None:
+        - Returns ``""`` when ``input_type`` is ``None``, or under default symmetric
+          settings (both prefixes empty and ``send_input_type=False``), keeping
+          default-mode cache hit behavior 100% identical to prior releases.
+        - Returns ``"typed"`` when query and document share the same non-empty prefix
+          with ``send_input_type=False``, so query/document share a cache slot while
+          never colliding with untyped (``input_type=None``) unprefixed calls.
+        - Returns ``input_type`` otherwise.
+        """
+        if not input_type:
+            return ""
+        if not self._query_prefix and not self._document_prefix and not self._send_input_type:
+            return ""
+        if self._query_prefix == self._document_prefix and not self._send_input_type:
+            return "typed"
+        return input_type
+
+    def _cache_key(self, text: str, input_type: str | None = None) -> str:
+        digest = hashlib.sha256(text.encode()).hexdigest()[:16]
+        scope = self._effective_cache_scope(input_type)
+        if not scope:
+            return digest
+        # Structured prefix with colon cannot collide with bare 16-hex unscoped keys.
+        return f"{scope}:{digest}"
+
+    def _cache_get(self, text: str, input_type: str | None = None) -> list[float] | None:
         """Look up a single text in cache. Returns embedding or None."""
-        key = self._cache_key(text)
+        key = self._cache_key(text, input_type)
         entry = self._cache.get(key)
         if entry is None:
             return None
@@ -545,15 +575,27 @@ class EmbeddingClient:
         self._cache.move_to_end(key)
         return embedding
 
-    def _cache_put(self, text: str, embedding: list[float]) -> None:
+    def _cache_put(self, text: str, embedding: list[float], input_type: str | None = None) -> None:
         """Store a single text→embedding in cache."""
-        key = self._cache_key(text)
+        key = self._cache_key(text, input_type)
         self._cache[key] = (embedding, time.monotonic())
         self._cache.move_to_end(key)
         while len(self._cache) > self._cache_size:
             self._cache.popitem(last=False)
 
-    async def embed(self, texts: list[str]) -> list[list[float]] | None:
+    def _apply_input_type(self, texts: list[str], input_type: str | None) -> list[str]:
+        if input_type is None:
+            return texts
+        if input_type not in ("query", "document"):
+            raise ValueError(f"unsupported input_type: {input_type!r}")
+        prefix = self._query_prefix if input_type == "query" else self._document_prefix
+        if not prefix:
+            return texts
+        return [prefix + t for t in texts]
+
+    async def embed(
+        self, texts: list[str], *, input_type: str | None = None
+    ) -> list[list[float]] | None:
         """Compute embeddings with LRU cache for single-text queries.
 
         Cache is used only for single-text calls (the common recall path).
@@ -564,7 +606,10 @@ class EmbeddingClient:
         :meth:`embed_with_outcome` instead — this method delegates to it and
         discards the second value.
         """
-        result, _ = await self.embed_with_outcome(texts)
+        if input_type is not None and _accepts_input_type(self.embed_with_outcome):
+            result, _ = await self.embed_with_outcome(texts, input_type=input_type)
+        else:
+            result, _ = await self.embed_with_outcome(texts)
         return result
 
     async def capabilities(self) -> BackendIdentity | None:
@@ -623,7 +668,9 @@ class EmbeddingClient:
             logger.warning("Capability request failed: %s", evidence)
             return None, EmbedOutcome(attempted=True, ok=False, error=evidence)
 
-    async def count_tokens(self, texts: list[str]) -> list[TokenInfo] | None:
+    async def count_tokens(
+        self, texts: list[str], *, input_type: str | None = None
+    ) -> list[TokenInfo] | None:
         """How much of each text the backend's embedding window covers.
 
         Returns one :class:`TokenInfo` per text, or ``None`` when that is not known:
@@ -631,11 +678,11 @@ class EmbeddingClient:
         the report, or a failed request. ``None`` means unknown and must never be read
         as "the text fits". :meth:`count_tokens_with_outcome` says which case it was.
         """
-        result, _ = await self.count_tokens_with_outcome(texts)
+        result, _ = await self.count_tokens_with_outcome(texts, input_type=input_type)
         return result
 
     async def count_tokens_with_outcome(
-        self, texts: list[str]
+        self, texts: list[str], *, input_type: str | None = None
     ) -> tuple[list[TokenInfo] | None, EmbedOutcome]:
         """:meth:`count_tokens`, plus what happened.
 
@@ -644,6 +691,8 @@ class EmbeddingClient:
         ``mode=http`` has one. It runs no model, so a caller can ask before deciding
         how to store a long text without paying for an embedding.
         """
+        if input_type is not None and input_type not in ("query", "document"):
+            raise ValueError(f"unsupported input_type: {input_type!r}")
         if self.mode != "http" or not self._client:
             unsupported = self.mode != "none" and self._client
             error = f"mode={self.mode} has no token report" if unsupported else None
@@ -656,8 +705,17 @@ class EmbeddingClient:
                 error=f"mode=http / {_safe_endpoint(self._http_url)} does not end in /embed, "
                 "so the token report route cannot be derived from it",
             )
+        prefix = ""
+        if input_type == "query":
+            prefix = self._query_prefix
+        elif input_type == "document":
+            prefix = self._document_prefix
+        prepared = [prefix + t for t in texts] if prefix else texts
+        payload: dict[str, object] = {"texts": prepared}
+        if self._send_input_type and input_type is not None:
+            payload["input_type"] = input_type
         try:
-            response = await self._client.post(url, json={"texts": texts})
+            response = await self._client.post(url, json=payload)
             response.raise_for_status()
             data = self._parse_within_budget(response)
             if not isinstance(data, dict):
@@ -674,7 +732,19 @@ class EmbeddingClient:
                         "cannot see its tokens"
                     ),
                 )
-            return _validate_token_info(raw, texts), EmbedOutcome(attempted=True, ok=True)
+            validated = _validate_token_info(raw, prepared)
+            if prefix:
+                plen = len(prefix)
+                validated = [
+                    TokenInfo(
+                        count=ti.count,
+                        window=ti.window,
+                        truncated=ti.truncated,
+                        window_end_char=max(0, ti.window_end_char - plen),
+                    )
+                    for ti in validated
+                ]
+            return validated, EmbedOutcome(attempted=True, ok=True)
         except _REQUEST_FAILURES as e:
             safe = _safe_endpoint(url)
             # Either configured form of the URL can appear in the exception text, and
@@ -690,7 +760,7 @@ class EmbeddingClient:
             return None, EmbedOutcome(attempted=True, ok=False, error=evidence)
 
     async def embed_with_outcome(
-        self, texts: list[str]
+        self, texts: list[str], *, input_type: str | None = None
     ) -> tuple[list[list[float]] | None, EmbedOutcome]:
         """:meth:`embed`, plus what happened — see :class:`EmbedOutcome`.
 
@@ -699,28 +769,36 @@ class EmbeddingClient:
         result, and a caller never has to re-issue a request to find out why the
         first one failed.
         """
-        result, outcome = await self._embed(texts)
+        if input_type is not None and _accepts_input_type(self._embed):
+            result, outcome = await self._embed(texts, input_type=input_type)
+        else:
+            result, outcome = await self._embed(texts)
         if outcome.attempted:
             self.last_outcome = outcome
         return result, outcome
 
-    async def _embed(self, texts: list[str]) -> tuple[list[list[float]] | None, EmbedOutcome]:
+    async def _embed(
+        self, texts: list[str], *, input_type: str | None = None
+    ) -> tuple[list[list[float]] | None, EmbedOutcome]:
+        if input_type is not None and input_type not in ("query", "document"):
+            raise ValueError(f"unsupported input_type: {input_type!r}")
         if self.mode == "none" or not self._client:
             return None, EmbedOutcome(attempted=False, ok=False)
 
-        # Single-text cache path
+        # Single-text cache path (scoped by effective input_type)
         if len(texts) == 1:
-            cached = self._cache_get(texts[0])
+            cached = self._cache_get(texts[0], input_type)
             if cached is not None:
                 self.cache_hits += 1
                 return [cached], EmbedOutcome(attempted=False, ok=True)
             self.cache_misses += 1
 
+        prepared = self._apply_input_type(texts, input_type)
         try:
             if self.mode == "http":
-                result = await self._embed_via_http(texts)
+                result = await self._embed_via_http(prepared, input_type=input_type)
             elif self.mode == "api":
-                result = await self._embed_via_api(texts)
+                result = await self._embed_via_api(prepared)
             else:
                 logger.warning("Unknown embedding mode: %s", self.mode)
                 return None, EmbedOutcome(
@@ -760,7 +838,7 @@ class EmbeddingClient:
 
         # Cache single-text results
         if len(texts) == 1 and len(result) == 1:
-            self._cache_put(texts[0], result[0])
+            self._cache_put(texts[0], result[0], input_type)
 
         return result, EmbedOutcome(attempted=True, ok=True)
 
@@ -936,11 +1014,16 @@ class EmbeddingClient:
         detail = redact_urls(str(exc), raw)
         return f"mode={self.mode} / POST {safe} failed: {type(exc).__name__}: {detail}"
 
-    async def _embed_via_http(self, texts: list[str]) -> list[list[float]] | None:
+    async def _embed_via_http(
+        self, texts: list[str], *, input_type: str | None = None
+    ) -> list[list[float]] | None:
         """Call the embedding server's HTTP endpoint."""
+        payload: dict[str, object] = {"texts": texts}
+        if self._send_input_type and input_type is not None:
+            payload["input_type"] = input_type
         response = await self._client.post(
             self._http_url,
-            json={"texts": texts},
+            json=payload,
         )
         response.raise_for_status()
         data = self._parse_within_budget(response)
@@ -1028,3 +1111,43 @@ class EmbeddingClient:
         """Unpack a BLOB into a float list."""
         n = len(blob) // 4
         return list(struct.unpack(f"<{n}f", blob))
+
+
+def _accepts_input_type(fn) -> bool:
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    p = params.get("input_type")
+    if p is not None and p.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    ):
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+async def call_embed(client, texts: list[str], *, input_type: str | None = None):
+    """Invoke ``client.embed`` with ``input_type`` when supported, else 1-arg fallback."""
+    fn = client.embed
+    if input_type is not None and _accepts_input_type(fn):
+        return await fn(texts, input_type=input_type)
+    return await fn(texts)
+
+
+async def call_embed_with_outcome(client, texts: list[str], *, input_type: str | None = None):
+    """Invoke ``client.embed_with_outcome`` with ``input_type`` when supported, else 1-arg fallback."""
+    fn = client.embed_with_outcome
+    if input_type is not None and _accepts_input_type(fn):
+        return await fn(texts, input_type=input_type)
+    return await fn(texts)
+
+
+async def call_count_tokens(client, texts: list[str], *, input_type: str | None = None):
+    """Invoke ``client.count_tokens`` with ``input_type`` when supported, else 1-arg fallback."""
+    fn = client.count_tokens
+    if input_type is not None and _accepts_input_type(fn):
+        return await fn(texts, input_type=input_type)
+    return await fn(texts)

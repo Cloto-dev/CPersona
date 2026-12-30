@@ -511,7 +511,7 @@ async def do_store(
     if vector._embedding_client and local_blobs_stored(VECTOR_SEARCH_MODE, STORE_BLOB):
         try:
             label = await generation.record_label()
-            embeddings = await vector._embedding_client.embed([content])
+            embeddings = await vector.call_embed(vector._embedding_client, [content], input_type="document")
             if embeddings:
                 embedding_blob = vector.pack_for_storage(embeddings[0])
                 embedding_label = label
@@ -1787,7 +1787,7 @@ async def _backfill_cosines(
     if not needy:
         return
 
-    embeddings = await client.embed([query])
+    embeddings = await vector.call_embed(client, [query], input_type="query")
     if not embeddings or not embeddings[0]:
         # Same failure semantics _search_vector applies: an empty embed of the
         # query text is a genuine embed failure, and the vector channel handles
@@ -5143,7 +5143,7 @@ async def _prepare_episode_row(
     if vector._embedding_client and summary:
         try:
             label = await generation.record_label()
-            embeddings = await vector._embedding_client.embed([summary])
+            embeddings = await vector.call_embed(vector._embedding_client, [summary], input_type="document")
             if embeddings:
                 embedding_blob = vector.pack_for_storage(embeddings[0])
                 embedding_label = label

@@ -694,7 +694,7 @@ async def prepare_blocks(
     vectors_i8: list[bytes] = []
     for start in range(0, len(spans), _EMBED_BATCH):
         batch = spans[start : start + _EMBED_BATCH]
-        vectors = await client.embed([text[s.start : s.end] for s in batch])
+        vectors = await vector.call_embed(client, [text[s.start : s.end] for s in batch], input_type="document")
         if not vectors or len(vectors) != len(batch):
             raise RuntimeError("embedding request returned no vectors for the block spans")
         for v in vectors:

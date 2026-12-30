@@ -896,6 +896,11 @@ EMBEDDING_CONFIGURED = EMBEDDING_MODE_CONFIGURED or bool(
 )
 EMBEDDING_MODEL = os.environ.get("CPERSONA_EMBEDDING_MODEL") or os.environ.get("EMBEDDING_MODEL", "text-embedding-3-small")
 
+# Optional asymmetric embedding prefixes and input_type wire hint (default empty/off = byte-identical).
+EMBEDDING_QUERY_PREFIX = os.environ.get("CPERSONA_EMBEDDING_QUERY_PREFIX", "")
+EMBEDDING_DOCUMENT_PREFIX = os.environ.get("CPERSONA_EMBEDDING_DOCUMENT_PREFIX", "")
+EMBEDDING_SEND_INPUT_TYPE = _parse_bool("CPERSONA_EMBEDDING_SEND_INPUT_TYPE", False)
+
 #: Whether the model name above was configured or defaulted. Derived from the same
 #: two variables — not a setting of its own — because the default is only meaningful
 #: on one of the transports, and the resolved value alone cannot say which case it is.
