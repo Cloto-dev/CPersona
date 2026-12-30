@@ -14166,6 +14166,173 @@
       },
       "messages": [
         {
+          "content": "harbor lighthouse keeper logbook entry 11",
+          "match_reason": {
+            "admission": "reservation",
+            "cue_rank": 1,
+            "signal": "cue"
+          },
+          "ref": "mem:12",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-09-12T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 10",
+          "match_reason": {
+            "admission": "reservation",
+            "cue_rank": 0,
+            "signal": "cue"
+          },
+          "ref": "mem:11",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-09-22T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 9",
+          "match_reason": {
+            "rrf": 0.0142857143,
+            "score": 0.0142857143,
+            "signal": "rrf"
+          },
+          "ref": "mem:10",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-10-02T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 8",
+          "match_reason": {
+            "rrf": 0.0144927536,
+            "score": 0.0144927536,
+            "signal": "rrf"
+          },
+          "ref": "mem:9",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-10-12T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 7",
+          "match_reason": {
+            "rrf": 0.0147058824,
+            "score": 0.0147058824,
+            "signal": "rrf"
+          },
+          "ref": "mem:8",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-10-22T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 6",
+          "match_reason": {
+            "rrf": 0.0149253731,
+            "score": 0.0149253731,
+            "signal": "rrf"
+          },
+          "ref": "mem:7",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-11-01T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 5",
+          "match_reason": {
+            "rrf": 0.0151515152,
+            "score": 0.0151515152,
+            "signal": "rrf"
+          },
+          "ref": "mem:6",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-11-11T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 4",
+          "match_reason": {
+            "rrf": 0.0153846154,
+            "score": 0.0153846154,
+            "signal": "rrf"
+          },
+          "ref": "mem:5",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-11-21T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 3",
+          "match_reason": {
+            "rrf": 0.015625,
+            "score": 0.015625,
+            "signal": "rrf"
+          },
+          "ref": "mem:4",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-12-01T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 2",
+          "match_reason": {
+            "rrf": 0.0158730159,
+            "score": 0.0158730159,
+            "signal": "rrf"
+          },
+          "ref": "mem:3",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-12-11T00:00:00Z"
+        },
+        {
+          "content": "harbor lighthouse keeper logbook entry 1",
+          "match_reason": {
+            "rrf": 0.0161290323,
+            "score": 0.0161290323,
+            "signal": "rrf"
+          },
+          "ref": "mem:2",
+          "source": {
+            "id": "test",
+            "type": "System"
+          },
+          "timestamp": "2026-12-21T00:00:00Z"
+        },
+        {
+          "content": "[Episode] harbor lighthouse keeper review far outside the period",
+          "match_reason": {
+            "rrf": 0.0161290323,
+            "score": 0.0161290323,
+            "signal": "rrf"
+          },
+          "ref": "ep:2",
+          "source": {
+            "System": "episode"
+          },
+          "timestamp": "2026-06-15T00:00:00Z"
+        },
+        {
           "content": "harbor lighthouse keeper logbook entry 0",
           "match_reason": {
             "rrf": 0.0163934426,
@@ -14202,7 +14369,7 @@
         ],
         "policy": "cued-v0.3",
         "revised": false,
-        "seated": 0
+        "seated": 2
       },
       "trace": {
         "arms": {
@@ -14221,74 +14388,74 @@
           "episode_fts": [
             {
               "rank": 0,
-              "raw": -3.7964e-06,
+              "raw": -3.796e-06,
               "ref": "ep:1"
             },
             {
               "rank": 1,
-              "raw": -3.7047e-06,
+              "raw": -3.705e-06,
               "ref": "ep:2"
             }
           ],
           "memory_keyword": [
             {
               "rank": 0,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:1"
             },
             {
               "rank": 1,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:2"
             },
             {
               "rank": 2,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:3"
             },
             {
               "rank": 3,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:4"
             },
             {
               "rank": 4,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:5"
             },
             {
               "rank": 5,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:6"
             },
             {
               "rank": 6,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:7"
             },
             {
               "rank": 7,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:8"
             },
             {
               "rank": 8,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:9"
             },
             {
               "rank": 9,
-              "raw": -4.0072e-06,
+              "raw": -4.007e-06,
               "ref": "mem:10"
             },
             {
               "rank": 10,
-              "raw": -3.9646e-06,
+              "raw": -3.965e-06,
               "ref": "mem:11"
             },
             {
               "rank": 11,
-              "raw": -3.9646e-06,
+              "raw": -3.965e-06,
               "ref": "mem:12"
             }
           ],
@@ -14298,7 +14465,7 @@
         "autocut": {
           "dropped": [],
           "fired": false,
-          "kept": 2
+          "kept": 14
         },
         "config": {
           "autocut_enabled": true,
@@ -14313,105 +14480,108 @@
           "bound": 3,
           "confidence": "sure",
           "lifted": [],
-          "seated": []
+          "seated": [
+            "mem:11",
+            "mem:12"
+          ]
         },
         "fusion": [
           {
             "ref": "ep:1",
-            "score": 0.0163934426,
+            "score": 0.01639,
             "votes": {
-              "episode_fts": 0.0163934426
+              "episode_fts": 0.01639
             }
           },
           {
             "ref": "mem:1",
-            "score": 0.0163934426,
+            "score": 0.01639,
             "votes": {
-              "memory_keyword": 0.0163934426
+              "memory_keyword": 0.01639
             }
           },
           {
             "ref": "ep:2",
-            "score": 0.0161290323,
+            "score": 0.01613,
             "votes": {
-              "episode_fts": 0.0161290323
+              "episode_fts": 0.01613
             }
           },
           {
             "ref": "mem:2",
-            "score": 0.0161290323,
+            "score": 0.01613,
             "votes": {
-              "memory_keyword": 0.0161290323
+              "memory_keyword": 0.01613
             }
           },
           {
             "ref": "mem:3",
-            "score": 0.0158730159,
+            "score": 0.01587,
             "votes": {
-              "memory_keyword": 0.0158730159
+              "memory_keyword": 0.01587
             }
           },
           {
             "ref": "mem:4",
-            "score": 0.015625,
+            "score": 0.01562,
             "votes": {
-              "memory_keyword": 0.015625
+              "memory_keyword": 0.01562
             }
           },
           {
             "ref": "mem:5",
-            "score": 0.0153846154,
+            "score": 0.01538,
             "votes": {
-              "memory_keyword": 0.0153846154
+              "memory_keyword": 0.01538
             }
           },
           {
             "ref": "mem:6",
-            "score": 0.0151515152,
+            "score": 0.01515,
             "votes": {
-              "memory_keyword": 0.0151515152
+              "memory_keyword": 0.01515
             }
           },
           {
             "ref": "mem:7",
-            "score": 0.0149253731,
+            "score": 0.01493,
             "votes": {
-              "memory_keyword": 0.0149253731
+              "memory_keyword": 0.01493
             }
           },
           {
             "ref": "mem:8",
-            "score": 0.0147058824,
+            "score": 0.01471,
             "votes": {
-              "memory_keyword": 0.0147058824
+              "memory_keyword": 0.01471
             }
           },
           {
             "ref": "mem:9",
-            "score": 0.0144927536,
+            "score": 0.01449,
             "votes": {
-              "memory_keyword": 0.0144927536
+              "memory_keyword": 0.01449
             }
           },
           {
             "ref": "mem:10",
-            "score": 0.0142857143,
+            "score": 0.01429,
             "votes": {
-              "memory_keyword": 0.0142857143
+              "memory_keyword": 0.01429
             }
           },
           {
             "ref": "mem:11",
-            "score": 0.014084507,
+            "score": 0.01408,
             "votes": {
-              "memory_keyword": 0.014084507
+              "memory_keyword": 0.01408
             }
           },
           {
             "ref": "mem:12",
-            "score": 0.0138888889,
+            "score": 0.01389,
             "votes": {
-              "memory_keyword": 0.0138888889
+              "memory_keyword": 0.01389
             }
           }
         ],
@@ -14421,119 +14591,96 @@
             {
               "passed": true,
               "ref": "ep:1",
-              "score": 0.0163934426,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01639,
+              "signal": "rrf"
             },
             {
               "passed": true,
               "ref": "mem:1",
-              "score": 0.0163934426,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01639,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "ep:2",
-              "score": 0.0161290323,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01613,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:2",
-              "score": 0.0161290323,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01613,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:3",
-              "score": 0.0158730159,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01587,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:4",
-              "score": 0.015625,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01562,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:5",
-              "score": 0.0153846154,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01538,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:6",
-              "score": 0.0151515152,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01515,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:7",
-              "score": 0.0149253731,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01493,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:8",
-              "score": 0.0147058824,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01471,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:9",
-              "score": 0.0144927536,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01449,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:10",
-              "score": 0.0142857143,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01429,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:11",
-              "score": 0.014084507,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01408,
+              "signal": "rrf"
             },
             {
-              "passed": false,
-              "reason": "below_gate",
+              "passed": true,
               "ref": "mem:12",
-              "score": 0.0138888889,
-              "signal": "rrf",
-              "threshold": 0.0163934426
+              "score": 0.01389,
+              "signal": "rrf"
             }
           ],
           "gate_fallback": false,
           "heuristic_min": 0.3693,
           "origin": "heuristic",
           "pool": 14,
-          "signal": null
+          "signal": null,
+          "thresholds": {
+            "rrf": 0.009836
+          }
         },
         "order": {
           "before_cut": [
@@ -14542,9 +14689,48 @@
             },
             {
               "ref": "mem:1"
+            },
+            {
+              "ref": "ep:2"
+            },
+            {
+              "ref": "mem:2"
+            },
+            {
+              "ref": "mem:3"
+            },
+            {
+              "ref": "mem:4"
+            },
+            {
+              "ref": "mem:5"
+            },
+            {
+              "ref": "mem:6"
+            },
+            {
+              "ref": "mem:7"
+            },
+            {
+              "ref": "mem:8"
+            },
+            {
+              "ref": "mem:9"
+            },
+            {
+              "ref": "mem:10"
+            },
+            {
+              "ref": "mem:11"
+            },
+            {
+              "ref": "mem:12"
             }
           ],
-          "cut_by_count": [],
+          "cut_by_count": [
+            "mem:11",
+            "mem:12"
+          ],
           "limit": 12
         },
         "policy": {
@@ -14571,7 +14757,16 @@
             "confidence": "sure"
           }
         },
-        "reservation": [],
+        "reservation": [
+          {
+            "kind": "cue",
+            "ref": "mem:11"
+          },
+          {
+            "kind": "cue",
+            "ref": "mem:12"
+          }
+        ],
         "scope": {
           "agent_id": "m1",
           "channel": "",
@@ -14594,7 +14789,7 @@
           }
         ],
         "suspected": [],
-        "trace_version": 1
+        "trace_version": 2
       }
     },
     "seam": "modular-recall-m1",

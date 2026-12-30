@@ -848,6 +848,7 @@ def test_a_redirect_is_not_followed_and_nothing_is_sent_where_it_points(sent, ca
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_a_request_waits_30_seconds_to_be_taken_and_300_for_its_answer(sent, tmp_path, remote):
+    (tmp_path / "a.db").touch()
     with (tool_cli._remote_sender(REMOTE) if remote else tool_cli._local_sender({"CPERSONA_DB_PATH": str(tmp_path / "a.db")})) as sender:
         sender({"jsonrpc": "2.0", "id": 1, "method": "tools/call"})
     (request,) = sent.requests
@@ -923,6 +924,7 @@ def test_a_store_whose_service_cannot_be_reached_ends_the_command_with_2(monkeyp
     from cpersona._vendored_mcp_common import service_proof
     from cpersona.dashboard import client
 
+    (tmp_path / "a.db").touch()
     reached, taken = [], []
 
     def connect(*args, **kwargs):

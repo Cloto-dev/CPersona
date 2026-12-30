@@ -34,7 +34,7 @@ def test_the_logged_calls_are_listed_newest_first(sample):
     assert out["exists"] is True and out["total"] == 2
     assert [r["tool"] for r in out["rows"]] == ["reconstruct", "recall"]
     recall = out["rows"][1]
-    assert recall["query"] == "garden plan tomatoes" and recall["agent_id"] == "claude-code" and recall["returned"] == 2
+    assert recall["query"] == "garden plan tomatoes" and recall["agent_id"] == "claude-code" and recall["returned"] == 3
     assert "trace" not in recall  # the list carries no trace
 
 
@@ -54,7 +54,7 @@ def test_one_call_carries_its_trace_and_the_records_it_names(sample):
         entry = store.recall(conn, sample, None, 1)
     finally:
         conn.close()
-    assert entry["tool"] == "recall" and entry["returned"] == ["mem:2", "ep:2"]
+    assert entry["tool"] == "recall" and entry["returned"] == ["ep:1", "mem:2", "ep:2"]
     assert "arms" in entry["trace"]
     garden = entry["records"]["mem:2"]
     assert garden["missing"] is False and garden["text"].startswith("The garden plan")
