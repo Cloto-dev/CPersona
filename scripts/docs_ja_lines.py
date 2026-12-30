@@ -33,7 +33,7 @@ JA = "\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff\uff00-\uffef"
 ENDS_JA = re.compile(rf"[{JA}][*`]*$")
 STARTS_JA = re.compile(rf"^[*`\[]*[{JA}]")
 QUOTE = re.compile(r"^((?:[ \t]*>)*)[ \t]*")
-FENCE = re.compile(r"^[ \t]*(```|~~~)")
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 
 
 def join_lines(markdown: str) -> str:
@@ -43,7 +43,9 @@ def join_lines(markdown: str) -> str:
         m = FENCE.match(line)
         if fence:
             out.append(line)
-            if m and m.group(1) == fence:
+            # Closed by a fence of its own kind, at least as long and with nothing after it: a
+            # longer one can hold the shorter ones of the text it shows.
+            if m and m.group(1).startswith(fence) and not m.group(2).strip():
                 fence = None
             continue
         if m:
