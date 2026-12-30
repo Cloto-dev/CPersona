@@ -972,6 +972,26 @@ DEGRADED_ADVISORY_ENABLED = _parse_bool("CPERSONA_DEGRADED_ADVISORY", True)
 
 TASK_QUEUE_ENABLED = _parse_bool("CPERSONA_TASK_QUEUE_ENABLED", True)
 
+
+def _parse_bounded_float(env_key: str, default: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    import math as _math
+
+    val = _parse_float(env_key, default)
+    if not _math.isfinite(val):
+        logger.warning("invalid non-finite float for %s=%r; using default %r", env_key, val, default)
+        return default
+    return min(hi, max(lo, val))
+
+
+# Optional Latin/CJK lexical IDF-coverage abstention signal on `reconstruct` (default off).
+ABSTENTION_ENABLED = _parse_bool("CPERSONA_ABSTENTION_ENABLED", False)
+ABSTENTION_STRONG_IDF_MAX = _parse_bounded_float("CPERSONA_ABSTENTION_STRONG_IDF_MAX", 0.45)
+ABSTENTION_CAUTION_IDF_MAX = _parse_bounded_float("CPERSONA_ABSTENTION_CAUTION_IDF_MAX", 0.60)
+# Optional model-calibrated cosine thresholds (disabled by default: 0.0 / 0.0 / 1.0).
+ABSTENTION_STRONG_COS_MIN = _parse_bounded_float("CPERSONA_ABSTENTION_STRONG_COS_MIN", 0.0)
+ABSTENTION_CAUTION_COS_MIN = _parse_bounded_float("CPERSONA_ABSTENTION_CAUTION_COS_MIN", 0.0)
+ABSTENTION_COMBO_COS_MAX = _parse_bounded_float("CPERSONA_ABSTENTION_COMBO_COS_MAX", 1.0)
+
 # An install that another program manages: a desktop app that keeps CPersona in an
 # environment of its own, built from a lock file, says so with this file at the root
 # of that environment (sys.prefix). The first line is the program's name for people.

@@ -1946,6 +1946,25 @@ async def do_reconstruct(
                 else SHORTFALL_NO_RELEVANT_EVIDENCE
             )
         )
+        if config.ABSTENTION_ENABLED:
+            try:
+                from . import abstention as _abstention
+
+                _adv_empty = response.get("advisory")
+                _degraded_empty = bool(
+                    isinstance(_adv_empty, dict)
+                    and _adv_empty.get("degraded")
+                    and _adv_empty.get("severity") == "fault"
+                )
+                response["abstention"] = _abstention.evaluate_evidence_coverage(
+                    query=query,
+                    evidence_texts=[],
+                    term_doc_freqs={},
+                    corpus_size=0,
+                    degraded=_degraded_empty,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("reconstruct: abstention signal skipped: %s", type(exc).__name__)
         if trace:
             if mode:
                 shaped = _shaped(response)
@@ -2163,6 +2182,37 @@ async def do_reconstruct(
         budget_policy = {"source": "server_default", "clamped": False, "reason": "bounded_by_the_cap"}
         response["effective_budget"], response["budget_policy"] = effective_budget, budget_policy
 
+    _prepared_abstention = None
+    _adv_main = response.get("advisory")
+    _degraded_flag = bool(
+        isinstance(_adv_main, dict)
+        and _adv_main.get("degraded")
+        and _adv_main.get("severity") == "fault"
+    )
+    if config.ABSTENTION_ENABLED:
+        try:
+            from . import abstention as _abstention
+
+            _cand_head_refs = [
+                item.get("head_ref")
+                for item, _, _ in entries_claims
+                if isinstance(item, dict) and item.get("head_ref")
+            ]
+            async with connection() as _adb:
+                _prepared_abstention = await _abstention.prepare_reconstruct_abstention(
+                    _adb,
+                    agent_id=agent_id,
+                    channel=channel,
+                    project_id=project_id,
+                    source_id=source_id,
+                    query=query,
+                    candidate_refs=_cand_head_refs,
+                    query_vec=(recalled_vec[0] if recalled_vec else None),
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("reconstruct: abstention preparation skipped: %s", type(exc).__name__)
+            _prepared_abstention = None
+
     def assemble(budget_chars: int, evidence: dict[int, int] | None = None) -> tuple[dict, list[int]]:
         """The response at a character budget, the longest prefix of the sequence that fits,
         and which entries it quoted.
@@ -2272,6 +2322,18 @@ async def do_reconstruct(
                 if below_gate
                 else SHORTFALL_EXHAUSTED_CANDIDATES
             )
+        if _prepared_abstention is not None:
+            try:
+                from . import abstention as _abstention
+
+                _primary_items = items[: max(1, effective_count)]
+                out["abstention"] = _abstention.evaluate_prepared_abstention(
+                    _prepared_abstention,
+                    items=_primary_items,
+                    degraded=_degraded_flag,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("reconstruct: abstention evaluation skipped: %s", type(exc).__name__)
         return out, positions
 
     final, quoted = assemble(effective_budget)
