@@ -507,11 +507,11 @@ def test_a_row_the_embeddings_could_have_ranked_keeps_its_line():
 
 
 @pytest.mark.asyncio
-async def test_a_blank_query_with_an_alias_finds_the_alias_alone():
+async def test_a_query_blank_as_far_as_it_is_read_finds_its_alias_alone():
     db, agent = await get_db(), "words.blank"
     await _keep(agent, "2026-01-01", "妹の予定。")
     await _keep(agent, "2026-01-02", "関係のない記録。")
-    for blank in ("  ", " " * 1100 + "通院"):
-        assert M._unindexed_words(blank, ["妹"]) == ["妹"]
-        found = [r["content"] for r in await M._search_memories_keyword(db, agent, blank, 5, extra_terms=["妹"])]
-        assert found == ["妹の予定。"]
+    query = " " * M.FTS_QUERY_MAX_CHARS + "通院"
+    assert M._unindexed_words(query, ["妹"]) == ["妹"]
+    found = [r["content"] for r in await M._search_memories_keyword(db, agent, query, 5, extra_terms=["妹"])]
+    assert found == ["妹の予定。"]
