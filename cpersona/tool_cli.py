@@ -296,18 +296,20 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
     store = _store(environ)
 
     def connect() -> tuple[str, str]:
-        if _is_gone(store):
-            # Also where its settings are noted: the service started with them would make
-            # an empty store in place of one that was moved or deleted.
-            raise CommandError(_unnoted(store), NOT_RUN)
+        gone = _is_gone(store)
         try:
-            reader = client.reader_for(store, environ)
+            # None is started for a store that was moved or deleted, also where its settings
+            # are noted: it would make an empty store in its place.
+            reader = None if gone else client.reader_for(store, environ)
             if reader is not None:
                 # Found, or started, with the settings the store's clients ran its
                 # service with, which this terminal does not have.
                 found = reader.connect()
+            elif gone and not _was_served(store):
+                found = None
             else:
-                # Not known here: the service that runs is used, and none is started.
+                # Not known here, or gone: the service that runs is used, and none is
+                # started. What a deleted store held last is only in that service.
                 found = service.ensure({**environ, "CPERSONA_DB_PATH": store}, any_settings=True, start=False)
         except (known_stores.UnusableNote, service.ServiceError) as e:
             raise CommandError(str(e), NOT_RUN) from None
@@ -334,6 +336,15 @@ def _is_gone(store: str) -> bool:
         return not os.path.exists(service.store_path({"CPERSONA_DB_PATH": store}))
     except OSError:
         return False
+
+
+def _was_served(store: str) -> bool:
+    """Whether a service has run for ``store`` on this machine. None is looked for
+    otherwise: that leaves lock files in the service directory, for a mistyped path too."""
+    from cpersona import service
+
+    key = _key(store)
+    return bool(key) and os.path.exists(service.alive_path(key))
 
 
 def _unnoted(store: str) -> str:

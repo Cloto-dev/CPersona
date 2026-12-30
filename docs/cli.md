@@ -124,39 +124,59 @@ cpersona reconstruct "release" --agent_id my-agent
 else at `~/.cpersona/memory.db`. Without `--yes` nothing is created: it prints the
 path and the stores already on this computer, and exits 2. An agent asks its user
 before it adds `--yes`. A store that is already there is left as it is, and the
-exit code is 0.
+exit code is 0. Where something of a store that was moved or deleted is left (a `-wal`
+or `-journal` file, or a service that still runs for it), nothing is created, as that
+would lose the memories in it.
 
 The store is created by starting its [local service](local-service.md) with the
 settings of the terminal, which later commands and AI apps have to share. While it
 is the only store known on this computer, the commands find it with nothing to set.
 With a second one, each command needs `CPERSONA_DB_PATH`.
 
+No command but `init` makes a store. Where the file of a store known here is gone, a
+command is refused instead of starting an empty one in its place. While a service still
+runs for it, the commands reach what it holds, with `CPERSONA_DB_PATH` set to the store's
+path: `cpersona export_memories FILE --agent_id "" --yes` writes it to a file. It is lost
+when that service stops.
+
 ### Backing up
 
 `cpersona backup` copies the store of `CPERSONA_DB_PATH`, else the only one known, to
-`backup/NAME-YYYYMMDD-HHMMSS.db` beside it, or to `FILE`. The store may be in use. The
-copy is one owner-only file and holds every agent's memories, but not the [files kept
+`FILE`, or to the folder `backup` beside it, as `memory.db-20260105-090000.db` for a store
+named `memory.db`. The store may be in use. The copy is one owner-only file and holds every agent's memories, but not the [files kept
 beside the store](operations.md#backup-and-restore). An existing file is never
 overwritten. It prints
 `{"ok": true, "backup": "...", "memories": 12, "removed": []}`.
 
 `--keep N` then deletes the oldest copies in that `backup` folder beyond the newest
 `N`. Only files named exactly as this command names a copy of this store are deleted,
-and nothing is when the copy failed. It does not go together with `FILE`.
+and none that is newer than the copy just made. It does not go together with `FILE`,
+and is refused where the store or its `backup` folder is a link, as another store's
+copies could be there.
+
+Each copy is checked. That of a damaged store is kept as it is, for what can still be
+read from it: the command then deletes no older copy, says so on standard error, and
+exits 1.
 
 To put a copy back, stop the store's service and keep it stopped, replace the file, and
 remove what SQLite kept beside the old one, which would otherwise be read into the copy:
 
 ```sh
-cpersona service hold /path/to/memory.db
-cp /path/to/backup/memory-20260105-090000.db /path/to/memory.db
-rm -f /path/to/memory.db-wal /path/to/memory.db-shm
-cpersona service start /path/to/memory.db
+cpersona service hold /path/to/memory.db &&
+  cp /path/to/backup/memory.db-20260105-090000.db /path/to/memory.db &&
+  rm -f /path/to/memory.db-wal /path/to/memory.db-shm &&
+  cpersona service start /path/to/memory.db
 ```
 
-On another computer, where no settings are noted for the store, the last command
-needs `CPERSONA_DB_PATH` set to the same path, and starts the service with the
-settings of the terminal.
+Where the store's file is gone, first look for the moved file, and export what a service
+that still runs holds (above): these steps lose both. Then close the AI apps that use the
+store, so that none makes an empty one meanwhile. The steps are the same while a service
+still runs for the store. When none does, `hold` answers that there is no store: leave
+that line out.
+
+The last line, `service start`, uses the settings noted for the store. Where there are
+none, as on another computer, it uses the terminal's, and only with `CPERSONA_DB_PATH`
+set to the same path.
 
 **Exit codes.** For `init` and `backup`: 2 when nothing was done (a wrong
 argument, a missing `--yes`, a file that exists, a store that is not there), and 1

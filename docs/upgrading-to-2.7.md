@@ -373,6 +373,12 @@ up to 2.7.0b2 the commands refused until an MCP client had opened a store.
 `cpersona backup` copies a store that is in use
 ([Command line](cli.md#a-store-from-the-command-line-alone)).
 
+**A command no longer makes an empty store where the file of a known store is gone (after
+2.7.0b2).** `cpersona TOOL` started the store's service, which made one, and the memories
+looked lost. The command is now refused, unless a service still runs for the store: it then
+reaches what that service holds. A server whose store's file was moved or deleted no longer
+makes an empty file in its place either, which also destroyed the `-wal` file left there.
+
 ## New commands
 
 | Command | What it does | From |

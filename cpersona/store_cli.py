@@ -60,6 +60,11 @@ def _is_store(conn: sqlite3.Connection) -> bool:
     return {"memories", "schema_version"} <= names
 
 
+def _code(e: BaseException) -> int:
+    """The primary result code of SQLite's error ``e``; 0 for another error."""
+    return (getattr(e, "sqlite_errorcode", None) or 0) & 0xFF
+
+
 def _count(conn: sqlite3.Connection) -> int:
     everyone = isolation_where(agent_id=None)
     return conn.execute(f"SELECT count(*) FROM memories{everyone.where}", everyone.params).fetchone()[0]
@@ -68,6 +73,7 @@ def _count(conn: sqlite3.Connection) -> int:
 @contextlib.contextmanager
 def _untouched(path: str) -> Iterator[sqlite3.Connection]:
     """``path`` opened to be read without a file being made. Raises sqlite3.Error or OSError."""
+    path = os.path.realpath(path)  # SQLite keeps its files beside the file a link leads to
     wal, shm = (os.path.exists(path + suffix) for suffix in ("-wal", "-shm"))
     if wal and not shm:
         raise OSError(f"{path} cannot be read without making {path}-shm")
@@ -93,7 +99,7 @@ def _is_another_file(path: str) -> bool:
         with _untouched(path) as conn:
             return not _is_store(conn)
     except sqlite3.DatabaseError as e:
-        return getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_NOTADB
+        return _code(e) == sqlite3.SQLITE_NOTADB
     except OSError:
         return False
 
@@ -173,6 +179,40 @@ def _preview(store: str) -> str:
     return "\n".join(lines)
 
 
+def _still_held(store: str) -> str:
+    return (
+        f"the CPersona service for {store} is running, but the file is not there: it was moved or deleted while the "
+        "service had it open. That service still holds the memories, until it stops. Look for the moved file and put it "
+        f"back, or, with CPERSONA_DB_PATH set to {store}, write every agent's memories to a file with "
+        "`cpersona export_memories FILE --agent_id \"\" --yes`, before you stop it."
+    )
+
+
+def _refuse_what_is_left(store: str, environ: dict[str, str]) -> None:
+    """Raises CommandError where something of a store that was at ``store`` is still there to be lost."""
+    from cpersona import service
+
+    if tool_cli._was_served(store):
+        try:
+            running = service.ensure({**environ, "CPERSONA_DB_PATH": store}, any_settings=True, start=False)
+        except service.ServiceHeld:
+            running = None  # kept stopped, so none runs
+        except service.ServiceError as e:
+            raise CommandError(str(e), NOT_RUN) from None
+        if running is not None:
+            raise CommandError(_still_held(store), NOT_RUN)
+    beside = os.path.realpath(store)
+    for left in (beside + "-wal", beside + "-journal"):
+        if os.path.lexists(left):
+            # SQLite throws it away when a new database takes the name.
+            raise CommandError(
+                f"there is no store at {store}, but {left} is there. It is left from a store that was moved or deleted, "
+                "and may hold memories not yet written into that store's file. A new store there would destroy it, so "
+                "nothing was created. Put the store's file back beside it, or name another place.",
+                NOT_RUN,
+            )
+
+
 def _create(store: str, environ: dict[str, str]) -> None:
     """Make ``store`` by starting its local service. Raises CommandError when there is none afterwards."""
     from cpersona import service
@@ -184,10 +224,7 @@ def _create(store: str, environ: dict[str, str]) -> None:
     # As a tool's command does where it is a container's first process (tool_cli._local_sender).
     with service._stop_on_exit(found, found.key):
         if not _has_content(store):
-            raise CommandError(
-                f"the CPersona service for {store} is running, but the file is not there: it was moved or deleted "
-                "while the service had it open. Run `cpersona service stop`, then this again."
-            )
+            raise CommandError(_still_held(store))
 
 
 def _noted(store: str) -> bool:
@@ -229,6 +266,7 @@ def init(argv: list[str], environ: dict[str, str] | None = None) -> int:
                 )
             tool_cli._write(said, sys.stdout)
             return 0
+        _refuse_what_is_left(store, env)
         if not args.yes:
             raise CommandError(_preview(store), NOT_RUN)
         _create(store, env)
@@ -266,6 +304,8 @@ def _source(environ: dict[str, str]) -> str:
 def _named_copy(file: str, store: str) -> str:
     """The absolute path of the copy ``file`` names. Raises CommandError when it may not be made there."""
     copy = os.path.abspath(os.path.expanduser(file))
+    if file.endswith(("/", os.sep)):
+        raise CommandError(f"{copy} is a folder. Name the file to make in it.", NOT_RUN)
     if os.path.lexists(copy):
         raise CommandError(f"{copy} exists, and a backup never overwrites a file. Name another.", NOT_RUN)
     if not os.path.isdir(os.path.dirname(copy)):
@@ -288,38 +328,83 @@ def _refuse_to_wait(status: int, _remaining: int, _total: int) -> None:
         raise TimeoutError
 
 
+def _state(store: str) -> tuple:
+    """What changes when ``store`` is written to or opened to be."""
+    now = os.stat(store)
+    return now.st_mtime_ns, now.st_size, os.path.exists(os.path.realpath(store) + "-wal")
+
+
 @contextlib.contextmanager
 def _open_source(store: str) -> Iterator[sqlite3.Connection]:
+    """``store`` opened to be copied. What was copied counts only once this has ended without an error."""
     # Opened for writing, though it only reads: a read-only connection to a store no
     # service has open leaves a -wal and a -shm beside it.
     uri = f"{Path(store).as_uri()}?mode=rw"
     with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=LOCK_WAIT_SECS)) as conn:
         conn.execute("PRAGMA query_only = ON")
+        try:
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            readable = True
+        except sqlite3.DatabaseError as e:
+            if _code(e) not in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CORRUPT):
+                raise
+            readable = _code(e) == sqlite3.SQLITE_CORRUPT  # copied as it is
+        if readable:
+            yield conn
+            return
+    # In a folder this user cannot write to, SQLite cannot make those files. The file is
+    # then read as it is, with nothing to keep another user's service from writing to it.
+    before = _state(store)
+    with _untouched(store) as conn:
         yield conn
+    if _state(store) != before:
+        raise CommandError(f"{store} was written to while it was copied, so the copy was thrown away. Try again.")
 
 
-def _copy(source: sqlite3.Connection, tmp: str) -> int:
-    """Copy ``source`` into the empty file ``tmp`` as one self-contained file; how many memories it holds."""
+def _room_for(name: str, store: str) -> str:
+    """A new, empty file in the folder of ``name``, for the copy to be made in."""
+    folder = os.path.dirname(name)
+    try:
+        fileperms.makedirs_private(folder)
+        return fileperms.temp_beside(name)
+    except OSError:
+        if os.path.dirname(folder) == os.path.dirname(store) and not os.access(os.path.dirname(store), os.W_OK):
+            raise CommandError(
+                f"the store's folder, {os.path.dirname(store)}, is read-only for you, so no copy can be made in "
+                f"{folder}. Name a FILE in another folder.",
+                NOT_RUN,
+            ) from None
+        raise
+
+
+def _copy(source: sqlite3.Connection, tmp: str) -> None:
+    """Copy ``source`` into the empty file ``tmp`` as one self-contained file."""
     with contextlib.closing(sqlite3.connect(tmp)) as target:
         # In one step, which reads one state of the store: in more, a write between
         # two of them starts the copy again.
         source.backup(target, progress=_refuse_to_wait)
         # The copy says WAL, as the store does: opened from a place that cannot be
         # written to, it would be refused.
-        [(mode,)] = target.execute("PRAGMA journal_mode = DELETE")
+        try:
+            [(mode,)] = target.execute("PRAGMA journal_mode = DELETE")
+        except sqlite3.DatabaseError as e:
+            if _code(e) != sqlite3.SQLITE_CORRUPT:
+                raise
+            return  # as damaged as the store is, which _looked_over tells
         if mode != "delete":
             raise sqlite3.OperationalError(f"the copy stayed in {mode} mode")
-        return _count(target)
 
 
-def _damage(path: str) -> str | None:
-    """What SQLite finds wrong in the copy at ``path``; None when it is sound."""
+def _looked_over(copy: str) -> tuple[int, str | None]:
+    """How many memories ``copy`` holds, and what SQLite finds wrong in it, None when it is sound."""
     try:
-        with contextlib.closing(sqlite3.connect(path)) as conn:
-            [(found,)] = conn.execute("PRAGMA quick_check(1)")
+        with contextlib.closing(sqlite3.connect(copy)) as conn:
+            (found,) = conn.execute("PRAGMA quick_check(1)").fetchone()
+            return (_count(conn), None) if found == "ok" else (0, found)
     except sqlite3.DatabaseError as e:
-        return str(e)
-    return None if found == "ok" else found
+        if _code(e) not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise
+        return 0, str(e)
 
 
 def _publish(tmp: str, copy: str) -> None:
@@ -336,15 +421,9 @@ def _publish(tmp: str, copy: str) -> None:
     os.rename(tmp, copy)
 
 
-def _backup_name(store: str) -> str:
-    """What the names of ``store``'s copies begin with. Only ``.db`` is left out, so
-    that ``a.db`` and ``a.sqlite`` in one folder do not take each other's copies."""
-    return os.path.basename(store).removesuffix(".db")
-
-
 def _is_backup_of(store: str, entry: os.DirEntry) -> bool:
     """Whether ``entry`` is a regular file named exactly as ``backup`` names a copy of ``store``."""
-    form = re.fullmatch(re.escape(_backup_name(store)) + r"-([0-9]{8}-[0-9]{6})\.db", entry.name)
+    form = re.fullmatch(re.escape(os.path.basename(store)) + r"-([0-9]{8}-[0-9]{6})\.db", entry.name)
     if form is None:
         return False
     try:
@@ -354,52 +433,79 @@ def _is_backup_of(store: str, entry: os.DirEntry) -> bool:
         return False
 
 
+def _refuse_shared_folder(store: str, folder: str) -> None:
+    """Raises CommandError where ``folder`` can hold the copies of another store under this
+    one's name: two stores' folders can lead to one, and a link can lead to another store."""
+    file = os.path.realpath(store)
+    own = os.path.join(os.path.dirname(file), "backup")
+    if (os.path.normcase(os.path.realpath(folder)), os.path.normcase(os.path.basename(store))) != (
+        os.path.normcase(own),
+        os.path.normcase(os.path.basename(file)),
+    ):
+        raise CommandError(
+            f"--keep deletes only in {own}, the folder beside the store's own file, and here the store or its folder "
+            f"{folder} is a link. Another store's copies could be there. Leave --keep out, or name the store by its own path.",
+            NOT_RUN,
+        )
+
+
 def _drop_oldest(store: str, made: str, keep: int) -> list[str]:
-    """Delete the oldest copies of ``store`` beside ``made`` until ``keep`` are left, ``made`` one of them."""
+    """Delete the oldest copies of ``store`` beside ``made`` until ``keep`` are left, but
+    none that is not older than ``made``: of two commands at once, each would delete the
+    other's copy."""
     with os.scandir(os.path.dirname(made)) as entries:
-        others = [e.path for e in entries if e.name != os.path.basename(made) and _is_backup_of(store, e)]
-    others.sort()  # their names differ only in the time, which sorts as text
+        copies = sorted(e.name for e in entries if _is_backup_of(store, e))  # by the time in their names
     removed = []
-    for path in others[: max(0, len(others) - (keep - 1))]:
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            tool_cli._fail("cpersona backup", f"the copy was made, but an older one could not be deleted: {e}", 0)
-            continue
-        removed.append(path)
+    for name in copies[:-keep]:
+        if name < os.path.basename(made):
+            path = os.path.join(os.path.dirname(made), name)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                tool_cli._fail("cpersona backup", f"the copy was made, but an older one could not be deleted: {e}", 0)
+                continue
+            removed.append(path)
     return removed
 
 
 def _back_up(store: str, file: str | None, keep: int | None) -> dict:
     """Copy ``store``; the answer ``backup`` prints. Raises CommandError, OSError or sqlite3.Error."""
     copy = None if file is None else _named_copy(file, store)
-    with _open_source(store) as source:
-        if not _is_store(source):
-            raise CommandError(f"{store} is not a CPersona store.", NOT_RUN)
-        folder = os.path.join(os.path.dirname(store), "backup") if copy is None else os.path.dirname(copy)
-        fileperms.makedirs_private(folder)
-        tmp = fileperms.temp_beside(copy or os.path.join(folder, _backup_name(store)))
-        try:
-            held = _copy(source, tmp)
-            # Copies made night after night of a store that is damaged would push out the last good one.
-            damage = None if keep is None else _damage(tmp)
-            while True:
-                made = copy or os.path.join(folder, f"{_backup_name(store)}-{time.strftime(STAMP)}.db")
-                try:
-                    _publish(tmp, made)
-                    break
-                except FileExistsError:
-                    if copy is not None:
-                        raise CommandError(f"{copy} exists, and a backup never overwrites a file. Name another.", NOT_RUN) from None
-                    # Another copy was made in this second: the next one is free.
-                    time.sleep(0.1)
-        finally:
-            for path in (tmp, *(tmp + suffix for suffix in SIDECARS)):
-                with contextlib.suppress(OSError):
-                    os.unlink(path)
+    beside = os.path.join(os.path.dirname(store), "backup", os.path.basename(store))
+    if keep is not None:
+        _refuse_shared_folder(store, os.path.dirname(beside))
+    tmp = None
+    try:
+        with _open_source(store) as source:
+            try:
+                known = _is_store(source)
+            except sqlite3.DatabaseError as e:
+                known = _code(e) == sqlite3.SQLITE_CORRUPT
+                if not known:
+                    raise
+            if not known:
+                raise CommandError(f"{store} is not a CPersona store.", NOT_RUN)
+            tmp = _room_for(copy or beside, store)
+            _copy(source, tmp)
+        held, damage = _looked_over(tmp)
+        while True:
+            made = copy or f"{beside}-{time.strftime(STAMP)}.db"
+            try:
+                _publish(tmp, made)
+                break
+            except FileExistsError:
+                if copy is not None:
+                    raise CommandError(f"{copy} exists, and a backup never overwrites a file. Name another.", NOT_RUN) from None
+                # Another copy was made in this second: the next one is free.
+                time.sleep(0.1)
+    finally:
+        for path in (tmp, *(tmp + suffix for suffix in SIDECARS)) if tmp else ():
+            with contextlib.suppress(OSError):
+                os.unlink(path)
     if damage is not None:
+        # Copies made night after night of a damaged store would push out the last good one.
         raise CommandError(f"{store} is damaged ({damage}). It was copied to {made} as it is, and no older copy was deleted.")
     removed = [] if keep is None else _drop_oldest(store, made, keep)
     return {"ok": True, "backup": made, "memories": held, "removed": removed}
@@ -422,7 +528,7 @@ def backup(argv: list[str], environ: dict[str, str] | None = None) -> int:
     )
     parser.add_argument(
         "file", nargs="?", metavar="FILE", help="the copy to make; a file that exists is never overwritten "
-        "(default: backup/NAME-YYYYMMDD-HHMMSS.db beside the store)"
+        "(default: backup/NAME-YYYYMMDD-HHMMSS.db beside the store, NAME its whole file name)"
     )
     parser.add_argument(
         "--keep", type=_at_least_one, metavar="N",
@@ -439,7 +545,7 @@ def backup(argv: list[str], environ: dict[str, str] | None = None) -> int:
         try:
             answer = _back_up(store, args.file, args.keep)
         except (OSError, sqlite3.Error) as e:
-            code = getattr(e, "sqlite_errorcode", None)
+            code = _code(e)
             if code == sqlite3.SQLITE_NOTADB:
                 raise CommandError(f"{store} is not a CPersona store.", NOT_RUN) from None
             if isinstance(e, TimeoutError) or code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):

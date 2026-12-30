@@ -267,6 +267,11 @@ def test_the_answer_says_how_the_next_command_names_the_store(home, tmp_path, ca
     assert found_by_itself(first, {"CPERSONA_DB_PATH": first}) is True
     # The setting names another store, which the next command would open.
     assert found_by_itself(first, {"CPERSONA_DB_PATH": second}) is False
+    # The only one known is another store: this one was not noted.
+    starts["does"], note = (lambda env: _make(Path(env["CPERSONA_DB_PATH"]))), starts["does"]
+    third = str(tmp_path / "third.db")
+    assert found_by_itself(third, {}) is False
+    starts["does"] = note
     # Two are known: without the setting, the next command cannot tell them apart.
     assert found_by_itself(second, {"CPERSONA_DB_PATH": second}) is False
     assert found_by_itself(first, {}) is False
@@ -310,19 +315,61 @@ def test_a_command_with_no_store_says_how_to_make_one_and_to_check_the_setting(h
     assert "cpersona init" not in tool_cli._unnoted(str(_make(tmp_path / "c.db")))
 
 
-# --- cpersona backup -----------------------------------------------------------------
-
-
-def test_a_store_that_was_moved_away_is_not_made_anew_from_its_note(home, tmp_path, monkeypatch, capsys, no_service):
+def test_a_store_that_was_moved_away_is_not_made_anew_from_its_note(home, tmp_path, capsys, no_service):
     store = _make(tmp_path / "a.db", ["one"])
-    known_stores.remember(str(store), {"CPERSONA_EMBEDDING_MODE": "none"})
+    _note(store)
     store.rename(tmp_path / "moved.db")
     before = _everything(tmp_path)
-    for environ in ({"CPERSONA_DB_PATH": str(store)}, {"CPERSONA_DB_PATH": str(store), "CPERSONA_AGENT_ID": "a"}):
-        assert tool_cli.call_tool(["store", "two", "--agent_id", "a"], environ) == 2
-        said = capsys.readouterr()
-        assert said.out == "" and f"there is no store at {store}" in said.err and "cpersona init" in said.err
+    assert tool_cli.call_tool(["store", "two", "--agent_id", "a"], {"CPERSONA_DB_PATH": str(store)}) == 2
+    said = capsys.readouterr()
+    assert said.out == "" and f"there is no store at {store}" in said.err and "cpersona init" in said.err
     assert _everything(tmp_path) == before and not store.exists()
+
+
+@pytest.mark.parametrize("yes", [[], ["--yes"]])
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+@pytest.mark.parametrize("emptied", [False, True])
+def test_no_store_is_made_beside_what_is_left_of_another(home, tmp_path, capsys, no_service, yes, suffix, emptied):
+    # SQLite would throw it away, with the memories that are in it alone.
+    store = tmp_path / "s" / "a.db"
+    _make(store, ["one"])
+    with contextlib.closing(sqlite3.connect(store)) as conn:
+        conn.execute("INSERT INTO memories (content) VALUES ('only here')")
+        conn.commit()
+        left = Path(f"{store}-wal").read_bytes()
+    assert b"only here" in left
+    store.rename(tmp_path / "moved.db")
+    Path(f"{store}{suffix}").write_bytes(left)
+    if emptied:
+        store.touch()
+    before = _everything(tmp_path)
+    assert store_cli.init([str(store), *yes], {}) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and f"{store.resolve()}{suffix} is there" in captured.err
+    assert "may hold memories" in captured.err and "Put the store's file back beside it, or name another place" in captured.err
+    assert _everything(tmp_path) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+def test_a_store_in_use_is_known_through_a_link(home, tmp_path, capsys, no_service):
+    store, link = tmp_path / "real" / "a.db", tmp_path / "link.db"
+    store.parent.mkdir()
+    link.symlink_to(store)
+    with contextlib.closing(sqlite3.connect(store)) as conn:
+        # Its tables are in the -wal only, as those of a store just made are.
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("CREATE TABLE schema_version (version INTEGER)")
+        conn.execute("CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT)")
+        conn.execute("INSERT INTO memories (content) VALUES ('one')")
+        conn.commit()
+        assert store_cli.init([str(link)], {}) == 0
+        assert "There is already a store" in capsys.readouterr().out
+        _note(link)
+        assert store_cli.init([str(tmp_path / "new.db")], {}) == 2
+        assert f"  {link} (1 memory)\n" in capsys.readouterr().err
+
+
+# --- cpersona backup -----------------------------------------------------------------
 
 
 def _backed_up(capsys, *argv, store) -> dict:
@@ -332,10 +379,15 @@ def _backed_up(capsys, *argv, store) -> dict:
     return json.loads(captured.out)
 
 
+def _backed_up_from(capsys, store) -> str:
+    capsys.readouterr()
+    return _backed_up(capsys, store=store)["backup"]
+
+
 def _refused(capsys, *argv, store, code=2) -> str:
-    assert store_cli.backup(list(argv), {"CPERSONA_DB_PATH": str(store)}) == code
+    ended = store_cli.backup(list(argv), {"CPERSONA_DB_PATH": str(store)})
     captured = capsys.readouterr()
-    assert captured.out == ""
+    assert (ended, captured.out) == (code, ""), captured.err
     return captured.err
 
 
@@ -349,8 +401,8 @@ def test_the_copy_is_one_private_file_that_holds_what_the_store_holds(home, tmp_
         os.umask(umask)
     made = Path(answer["backup"])
     assert answer == {"ok": True, "backup": str(made), "memories": 2, "removed": []}
-    assert made.parent == tmp_path / "s" / "backup" and re.fullmatch(r"a-\d{8}-\d{6}\.db", made.name)
-    assert abs(time.mktime(time.strptime(made.name, "a-%Y%m%d-%H%M%S.db")) - time.time()) < 60
+    assert made.parent == tmp_path / "s" / "backup" and re.fullmatch(r"a\.db-\d{8}-\d{6}\.db", made.name)
+    assert abs(time.mktime(time.strptime(made.name, "a.db-%Y%m%d-%H%M%S.db")) - time.time()) < 60
     assert _texts(made) == ["one", "two"]
     assert made.read_bytes()[18:20] == b"\x01\x01", "the header still says WAL"
     # Nothing else, beside the copy or beside the store, which is as it was.
@@ -371,6 +423,29 @@ def test_a_store_in_use_is_copied_as_its_last_commit_left_it(home, tmp_path, cap
     assert answer == {"ok": True, "backup": str(tmp_path / "copy.db"), "memories": 2, "removed": []}
     assert _texts(tmp_path / "copy.db") == ["one", "in the -wal only"]
     assert _names(tmp_path) == ["a.db", "copy.db", "home"]
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="the folder can be written to")
+def test_a_store_in_a_folder_that_is_read_only_is_copied_elsewhere(home, tmp_path, monkeypatch, capsys):
+    store = _make(tmp_path / "s" / "a.db", ["one"])
+    os.chmod(store.parent, 0o500)
+    try:
+        err = _refused(capsys, store=store)
+        assert f"the store's folder, {store.parent}, is read-only for you" in err and "Name a FILE in another folder" in err
+        assert _backed_up(capsys, str(tmp_path / "copy.db"), store=store)["memories"] == 1
+        # Nothing holds off a service of the folder's owner meanwhile.
+        copy = store_cli._copy
+
+        def written_meanwhile(source, tmp):
+            copy(source, tmp)
+            os.utime(store)
+
+        monkeypatch.setattr(store_cli, "_copy", written_meanwhile)
+        assert "was written to while it was copied" in _refused(capsys, str(tmp_path / "torn.db"), store=store, code=1)
+    finally:
+        os.chmod(store.parent, 0o700)
+    assert _texts(tmp_path / "copy.db") == ["one"] and _names(store.parent) == ["a.db"]
+    assert _names(tmp_path) == ["copy.db", "home", "s"]
 
 
 def test_the_store_is_the_one_the_tools_work_on(home, tmp_path, capsys):
@@ -413,7 +488,7 @@ def test_two_copies_in_one_second_are_two_files(home, tmp_path, monkeypatch, cap
         conn.execute("INSERT INTO memories (content) VALUES ('two')")
         conn.commit()
     second = Path(_backed_up(capsys, store=store)["backup"])
-    assert [first.name, second.name] == ["a-20260101-000000.db", "a-20260101-000001.db"] == _names(first.parent)
+    assert [first.name, second.name] == ["a.db-20260101-000000.db", "a.db-20260101-000001.db"] == _names(first.parent)
     assert first.read_bytes() == kept and _texts(second) == ["one", "two"]
     assert len(waited) == 2
 
@@ -432,6 +507,7 @@ def test_a_file_that_exists_is_never_overwritten(home, tmp_path, monkeypatch, ca
     folder = tmp_path / "folder"
     folder.mkdir()
     before = _everything(tmp_path)
+    assert "is a folder" in _refused(capsys, f"{tmp_path / 'new'}/", store=store)
     for file in (there, store, folder, ""):
         assert "never overwrites a file" in _refused(capsys, str(file), store=store)
     assert _everything(tmp_path) == before
@@ -467,6 +543,12 @@ def test_a_copy_does_not_take_a_name_sqlite_reads_with_another_file(home, tmp_pa
     before = _everything(tmp_path)
     for suffix in ("-wal", "-shm", "-journal"):
         assert "SQLite uses for the store itself" in _refused(capsys, f"{store}{suffix}", store=store)
+    if os.name != "nt":
+        # The store under another spelling of its folder.
+        way = tmp_path / "home" / "way"
+        way.symlink_to(tmp_path)
+        assert "SQLite uses for the store itself" in _refused(capsys, str(way / "a.db-wal"), store=store)
+        way.unlink()
     assert "copy.db-wal is there" in _refused(capsys, str(tmp_path / "copy.db"), store=store)
     assert "there is no folder" in _refused(capsys, str(tmp_path / "unmounted" / "copy.db"), store=store)
     assert _everything(tmp_path) == before
@@ -475,7 +557,7 @@ def test_a_copy_does_not_take_a_name_sqlite_reads_with_another_file(home, tmp_pa
 @pytest.mark.parametrize("fails", ["while copying", "at the end"])
 def test_a_copy_that_fails_leaves_nothing_and_deletes_nothing(home, tmp_path, monkeypatch, capsys, fails):
     store = _make(tmp_path / "a.db", ["one"])
-    old = [_make(tmp_path / "backup" / f"a-2020010{n}-000000.db").name for n in (1, 2, 3)]
+    old = [_make(tmp_path / "backup" / f"a.db-2020010{n}-000000.db").name for n in (1, 2, 3)]
 
     def fail(*args):
         if fails == "while copying":
@@ -514,26 +596,27 @@ def test_a_locked_store_is_waited_for_and_then_given_up(home, tmp_path, monkeypa
 def test_keep_deletes_the_oldest_copies_and_only_what_has_exactly_their_form(home, tmp_path, capsys):
     store = _make(tmp_path / "a.db", ["one"])
     folder = tmp_path / "backup"
-    old = [_make(folder / f"a-{stamp}.db") for stamp in ("20191231-235959", "20200101-000000", "20200101-000001", "20210101-000000")]
+    old = [_make(folder / f"a.db-{stamp}.db") for stamp in ("20191231-235959", "20200101-000000", "20200101-000001", "20210101-000000")]
     # Touched last though named first: the name says how old a copy is, not its file's time.
     os.utime(old[0])
     others = [
         "b-20200101-000000.db",  # another store's
-        "aa-20200101-000000.db",
-        "a.sqlite-20200101-000000.db",
-        "a-20200101-000000-2.db",
-        "a-20200101-000000.db.bak",
-        "a-20200101-000000.sqlite",
-        "a-20200101-0000000.db",
-        "a-20201301-000000.db",  # no such month
-        "a-20200101.db",
-        "aX20200101-000000.db",
+        "a-20200101-000000.db",  # and that of one named without an ending
+        "aa.db-20200101-000000.db",
+        "a.db.db-20200101-000000.db",
+        "a.db-20200101-000000-2.db",
+        "a.db-20200101-000000.db.bak",
+        "a.db-20200101-000000.sqlite",
+        "a.db-20200101-0000000.db",
+        "a.db-20201301-000000.db",  # no such month
+        "a.db-20200101.db",
+        "a.dbX20200101-000000.db",
         "a.db",
     ]
     for name in others:
         (folder / name).write_text("mine")
-    (folder / "a-20200102-000000.db").mkdir()
-    links = [] if os.name == "nt" else ["a-20200103-000000.db"]
+    (folder / "a.db-20200102-000000.db").mkdir()
+    links = [] if os.name == "nt" else ["a.db-20200103-000000.db"]
     for name in links:
         (folder / name).symlink_to(store)
 
@@ -542,53 +625,100 @@ def test_keep_deletes_the_oldest_copies_and_only_what_has_exactly_their_form(hom
     assert first["removed"] == [] and all(path.exists() for path in old)
     answer = _backed_up(capsys, "--keep", "3", store=store)
     assert answer["removed"] == [str(path) for path in old[:3]]
-    kept = {"a-20210101-000000.db", Path(first["backup"]).name, Path(answer["backup"]).name}
-    assert set(_names(folder)) == {*others, "a-20200102-000000.db", *links, *kept} and len(kept) == 3
+    kept = {"a.db-20210101-000000.db", Path(first["backup"]).name, Path(answer["backup"]).name}
+    assert set(_names(folder)) == {*others, "a.db-20200102-000000.db", *links, *kept} and len(kept) == 3
     # More than there are: nothing to delete.
     assert _backed_up(capsys, "--keep", "9", store=store)["removed"] == []
 
 
-def test_a_damaged_store_is_copied_and_its_older_copies_stay(home, tmp_path, capsys):
-    store = _make(tmp_path / "a.db", [f"note {i} " + "x" * 900 for i in range(60)], wal=False)
-    with contextlib.closing(sqlite3.connect(store)) as conn:
+def _damaged(path: Path, where: str) -> Path:
+    """A store SQLite opens and finds damaged: a page of an index, of the memories, or the list of its tables."""
+    _make(path, [f"note {i} " + "x" * 900 for i in range(60)], wal=False)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE INDEX by_text ON memories (content)")
-    good = [_backed_up(capsys, store=store)["backup"] for _ in range(2)]
-    raw = bytearray(store.read_bytes())
-    size = int.from_bytes(raw[16:18], "big")
-    last = len(raw) - size
-    raw[last : last + size] = b"\xff" * size
-    store.write_bytes(raw)
-    said = _refused(capsys, "--keep", "1", store=store, code=1)
-    assert "damaged" in said and "no older copy was deleted" in said
-    assert all(Path(path).is_file() for path in good)
-    # The copy is there, and without --keep the same store is copied without a word about it.
-    assert len(list((tmp_path / "backup").iterdir())) == 3
-    assert _backed_up(capsys, store=store)["ok"] is True
+        conn.commit()
+        roots = dict(conn.execute("SELECT name, rootpage FROM sqlite_master"))
+        [(size,)] = conn.execute("PRAGMA page_size")
+    page = {"index": roots.get("by_text"), "memories": roots["memories"], "tables": 1}[where]
+    raw = bytearray(path.read_bytes())
+    start = (page - 1) * size + (100 if page == 1 else 0)
+    raw[start : page * size] = b"\xff" * (page * size - start)
+    path.write_bytes(raw)
+    return path
 
 
-def test_keep_never_deletes_the_copy_just_made(home, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("argv", [[], ["--keep", "1"], ["copy.db"]])
+@pytest.mark.parametrize("where", ["index", "memories", "tables"])
+def test_a_damaged_store_is_copied_as_it_is_and_that_is_no_success(home, tmp_path, monkeypatch, capsys, where, argv):
+    monkeypatch.chdir(tmp_path)
+    store = _damaged(tmp_path / "a.db", where)
+    good = [_make(tmp_path / "backup" / f"a.db-2020010{n}-000000.db", ["one"]).name for n in (1, 2)]
+    said = _refused(capsys, *argv, store=store, code=1)
+    made = re.search(r"copied to (.+) as it is", said)[1]
+    assert f"{store} is damaged (" in said and "no older copy was deleted" in said
+    # Page for page, but for the header's count of changes.
+    assert Path(made).read_bytes()[100:] == store.read_bytes()[100:]
+    if argv == ["copy.db"]:
+        assert made == os.path.join(os.getcwd(), "copy.db") and _names(tmp_path / "backup") == good
+        assert _names(tmp_path) == ["a.db", "backup", "copy.db", "home"]
+    else:
+        assert _names(tmp_path / "backup") == [*good, os.path.basename(made)]
+
+
+def test_keep_deletes_no_copy_that_is_not_older_than_the_one_just_made(home, tmp_path, monkeypatch, capsys):
     store = _make(tmp_path / "a.db", ["one"])
-    old = [_make(tmp_path / "backup" / f"a-2020010{n}-000000.db") for n in (1, 2)]
-    # A clock set back: the new copy has the oldest name.
-    clock = types.SimpleNamespace(strftime=lambda _form: "20010101-000000", strptime=time.strptime, sleep=time.sleep)
+    old = [_make(tmp_path / "backup" / f"a.db-{year}0101-000000.db").name for year in (2020, 2021, 2023, 2024)]
+    # Another command made its copy after this one did, or the clock was set back. Each
+    # deleting the other's copy, two commands at once would leave none.
+    clock = types.SimpleNamespace(strftime=lambda _form: "20220101-000000", strptime=time.strptime, sleep=time.sleep)
     monkeypatch.setattr(store_cli, "time", clock)
-    answer = _backed_up(capsys, "--keep", "2", store=store)
-    assert answer["removed"] == [str(old[0])]
-    assert _names(tmp_path / "backup") == ["a-20010101-000000.db", old[1].name]
+    answer = _backed_up(capsys, "--keep", "1", store=store)
+    assert [Path(path).name for path in answer["removed"]] == old[:2]
+    assert _names(tmp_path / "backup") == ["a.db-20220101-000000.db", *old[2:]]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+@pytest.mark.parametrize("linked", ["the folder", "the store", "the store in its own folder"])
+def test_keep_is_refused_where_the_folder_can_hold_another_store_s_copies(home, tmp_path, capsys, linked):
+    real = _make(tmp_path / "real" / "a.db", ["one"])
+    _make(tmp_path / "real" / "backup" / "a.db-20200101-000000.db")
+    if linked == "the folder":
+        store = _make(tmp_path / "mine" / "a.db", ["one", "two"])
+        (tmp_path / "mine" / "backup").symlink_to(tmp_path / "real" / "backup")
+    else:
+        store = (tmp_path / "mine" if linked == "the store" else tmp_path / "real") / "link.db"
+        store.parent.mkdir(exist_ok=True)
+        store.symlink_to(real)
+    before = _everything(tmp_path)
+    assert "is a link" in _refused(capsys, "--keep", "1", store=store)
+    assert _everything(tmp_path) == before
+    # Without --keep nothing is deleted, so a link does no harm.
+    answer = _backed_up(capsys, store=store)
+    assert answer["removed"] == [] and Path(answer["backup"]).parent == store.parent / "backup"
+    assert (tmp_path / "real" / "backup" / "a.db-20200101-000000.db").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+def test_keep_works_for_a_store_in_a_folder_reached_through_a_link(home, tmp_path, capsys):
+    _make(tmp_path / "real" / "a.db", ["one"])
+    old = _make(tmp_path / "real" / "backup" / "a.db-20200101-000000.db")
+    (tmp_path / "way").symlink_to(tmp_path / "real")
+    answer = _backed_up(capsys, "--keep", "1", store=tmp_path / "way" / "a.db")
+    assert answer["removed"] == [str(tmp_path / "way" / "backup" / old.name)] and not old.exists()
 
 
 def test_stores_that_differ_in_their_ending_do_not_delete_each_other_s_copies(home, tmp_path, capsys):
-    database, sqlite = _make(tmp_path / "a.db", ["one"]), _make(tmp_path / "a.sqlite", ["one", "two"])
-    first = _backed_up(capsys, store=database)["backup"]
-    second = _backed_up(capsys, "--keep", "1", store=sqlite)
-    third = _backed_up(capsys, "--keep", "1", store=database)
-    assert second["removed"] == [] and third["removed"] == [first]
-    assert Path(second["backup"]).exists() and Path(second["backup"]).name.startswith("a.sqlite-")
+    stores = [_make(tmp_path / name, ["one"]) for name in ("a", "a.db", "a.sqlite")]
+    first = [_backed_up(capsys, store=store)["backup"] for store in stores]
+    second = [_backed_up(capsys, "--keep", "1", store=store) for store in stores]
+    assert [answer["removed"] for answer in second] == [[path] for path in first]
+    assert sorted(Path(answer["backup"]).name[:-19] for answer in second) == ["a", "a.db", "a.sqlite"]
+    assert _names(tmp_path / "backup") == sorted(Path(answer["backup"]).name for answer in second)
 
 
 def test_an_older_copy_that_cannot_be_deleted_does_not_fail_the_backup(home, tmp_path, monkeypatch, capsys):
     store = _make(tmp_path / "a.db", ["one"])
-    old = [_make(tmp_path / "backup" / f"a-2020010{n}-000000.db") for n in (1, 2)]
+    old = [_make(tmp_path / "backup" / f"a.db-2020010{n}-000000.db") for n in (1, 2)]
     unlink = os.unlink
 
     def refuse_first(path):
@@ -607,7 +737,7 @@ def test_an_older_copy_that_cannot_be_deleted_does_not_fail_the_backup(home, tmp
 def test_a_keep_that_means_nothing_is_refused_before_anything_is_made(home, tmp_path, monkeypatch, capsys, argv):
     monkeypatch.chdir(tmp_path)
     store = _make(tmp_path / "a.db", ["one"])
-    _make(tmp_path / "backup" / "a-20200101-000000.db")
+    _make(tmp_path / "backup" / "a.db-20200101-000000.db")
     before = _everything(tmp_path)
     _refused(capsys, *argv, store=store)
     assert _everything(tmp_path) == before
@@ -675,6 +805,75 @@ def test_a_store_made_from_a_terminal_is_used_from_it_backed_up_and_put_back(hom
     listed = json.loads(_run(terminal, "list_memories", "--agent_id", "a", cwd=elsewhere).stdout)
     memories = json.loads(listed["content"][0]["text"])["memories"]
     assert [memory["content"] for memory in memories] == ["the blue mug is the one asked for"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not let go of a file that is open")
+@pytest.mark.parametrize("sidecars", ["left", "gone too"])
+def test_what_a_deleted_store_held_is_read_and_exported_from_the_service_that_runs(home, tmp_path, terminal, capsys, sidecars):
+    store = tmp_path / "s" / "a.db"
+    assert store_cli.init([str(store), "--yes"], terminal) == 0
+    env = terminal | {"CPERSONA_DB_PATH": str(store)}
+    assert tool_cli.call_tool(["store", "held by the service alone", "--agent_id", "a"], env) == 0
+    ((pid, _),) = [(row["pid"], row["key"]) for row in service.known_services()]
+    away = tmp_path / "away"
+    away.mkdir()
+    for path in [store, *(Path(f"{store}{suffix}") for suffix in ("-wal", "-shm"))][: 1 if sidecars == "left" else 3]:
+        path.rename(away / path.name)
+    capsys.readouterr()
+
+    # No store is made, with or without --yes, and stopping the service is not the advice.
+    for yes in ([], ["--yes"]):
+        assert store_cli.init([str(store), *yes], env | {"CPERSONA_MAX_MEMORIES": "7"}) == 2
+        err = capsys.readouterr().err
+        assert "still holds the memories" in err and "before you stop it" in err
+        assert '`cpersona export_memories FILE --agent_id "" --yes`' in err
+        assert "service stop" not in err
+    # Read on connections the service opened before and after the file went. None may
+    # make an empty file there: SQLite would throw away the -wal that is left.
+    left = {path.name for path in store.parent.iterdir()}
+    exported = tmp_path / "out.jsonl"
+    assert tool_cli.call_tool(["export_memories", str(exported), "--agent_id", "", "--yes"], env) == 0
+    assert "held by the service alone" in exported.read_text(encoding="utf-8")
+    for command in (["reconstruct", "held service"], ["list_memories"]):
+        capsys.readouterr()
+        assert tool_cli.call_tool([*command, "--agent_id", "a"], env) == 0
+        assert "held by the service alone" in capsys.readouterr().out
+    assert {path.name for path in store.parent.iterdir()} == left and (f"{store.name}-wal" in left) is (sidecars == "left")
+    assert not store.exists() and [row["pid"] for row in service.known_services()] == [pid]
+
+    # Once it has stopped, none is started for a store that is not there.
+    service.stop()
+    deadline = time.monotonic() + 30
+    while service.known_services() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert tool_cli.call_tool(["list_memories", "--agent_id", "a"], env) == 2
+    assert f"there is no store at {store}" in capsys.readouterr().err
+    assert not store.exists() and service.known_services() == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not let go of a file that is open")
+@pytest.mark.parametrize("runs", [True, False])
+def test_a_copy_is_put_back_where_the_store_s_file_is_gone_as_the_docs_say(home, tmp_path, terminal, capsys, monkeypatch, runs):
+    store = tmp_path / "a.db"
+    assert store_cli.init([str(store), "--yes"], terminal) == 0
+    env = terminal | {"CPERSONA_DB_PATH": str(store)}
+    assert tool_cli.call_tool(["store", "in the copy", "--agent_id", "a"], env) == 0
+    copy = Path(_backed_up_from(capsys, store))
+    if not runs:
+        assert service.hold(str(store)) and service.release(service.service_key(str(store)))
+    store.rename(tmp_path / "moved.db")
+    # With no service, the first line is refused and left out.
+    assert entry._service_command(["hold", str(store)]) == (0 if runs else 1)
+    store.write_bytes(copy.read_bytes())
+    for suffix in ("-wal", "-shm"):
+        Path(f"{store}{suffix}").unlink(missing_ok=True)
+    for name in [name for name in os.environ if name.startswith(service.SETTING_PREFIXES) and name not in terminal]:
+        if name not in ("CPERSONA_SERVICE_DIR", "CPERSONA_DASHBOARD_STORES_PATH"):
+            monkeypatch.delenv(name)
+    assert entry._service_command(["start", str(store)]) == 0
+    capsys.readouterr()
+    assert tool_cli.call_tool(["list_memories", "--agent_id", "a"], env) == 0
+    assert "in the copy" in capsys.readouterr().out
 
 
 def test_an_empty_file_is_not_a_store_yet(home, tmp_path, terminal, capsys):

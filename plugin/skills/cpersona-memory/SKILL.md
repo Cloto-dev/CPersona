@@ -287,7 +287,8 @@ of the whole site is at <https://cloto-dev.github.io/CPersona/llms.txt>.
   reach the full history regardless. To reach older rows by meaning, set
   `CPERSONA_VECTOR_REACH` above it or set `CPERSONA_FAR_SEATS_ENABLED=true`;
   widening the window costs recall on recent memories.
-- **Backup is not `cp`**: the DB runs WAL — use
+- **Backup is not `cp`**: the DB runs WAL — use `cpersona backup` (after 2.7.0b2),
+  or, with an earlier version,
   `(umask 077; rm -f "$HOME/cpersona-backup.db" && sqlite3 /absolute/path/cpersona.db ".backup '$HOME/cpersona-backup.db'")`
   (or `VACUUM INTO` in the same form) — substitute the path you set as
   `CPERSONA_DB_PATH` in the client config, which is not exported into your
