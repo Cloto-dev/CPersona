@@ -176,6 +176,46 @@ def test_a_server_that_does_not_start_says_why(here, monkeypatch, why, said):
     assert not inside.running and done == ["closed"]
 
 
+def test_a_server_closed_before_it_began_never_begins(here):
+    # Interrupted while the server's code is loaded, which is most of a start.
+    inside, done = here
+    loaded = threading.Event()
+    inside._thread = threading.Thread(target=lambda: loaded.wait() and inside._run(), daemon=True)
+    inside._thread.start()
+    threading.Timer(0.2, loaded.set).start()
+    inside.close()
+    assert done == [] and not inside.running
+
+
+def test_a_server_closed_while_it_opens_the_store_closes_it_and_says_nothing(here, monkeypatch, caplog):
+    inside, done = here
+    opening = threading.Event()
+
+    async def main(serve):
+        opening.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(server, "main", main)
+    inside._thread = threading.Thread(target=inside._run, daemon=True)
+    inside._thread.start()
+    assert opening.wait(10)
+    inside.close()
+    assert done == ["closed"] and not inside.running and not caplog.records
+
+
+def test_a_store_that_is_not_closed_cleanly_is_told(here, monkeypatch, caplog):
+    inside, _ = here
+
+    async def main(serve):
+        await serve(None)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(server, "main", main)
+    inside.start(ENVIRON)
+    inside.close()
+    assert [record.getMessage() for record in caplog.records] == ["the store was not closed cleanly: disk full"]
+
+
 def test_a_server_that_ends_by_itself_leaves_the_message_unanswered(here, monkeypatch):
     inside, _ = here
 
@@ -552,6 +592,14 @@ def test_a_service_of_this_version_that_stops_is_waited_for_and_not_taken_for_an
 def test_a_command_is_not_asked_to_serve_where_an_earlier_version_s_service_runs(earlier):
     taken = service.ensure(earlier, any_settings=True, run_here=lambda environ: pytest.fail("the command was asked"))
     assert taken.started and service.instance(int(taken.url.split(":")[2].split("/")[0]), taken.token)["version"] == service.__version__
+
+
+def test_a_service_of_any_other_version_counts_as_one(noted, monkeypatch):
+    key = service.service_key(noted["CPERSONA_DB_PATH"])
+    monkeypatch.setattr(service, "_liveness_held", lambda each: True)
+    for version, another in (("2.7.0a1", True), ("99.0", True), (service.__version__, False)):
+        service._write_info(key, {"port": 9, "token": "t", "pid": 1, "version": version, "key": key})
+        assert service._served_by_another_version(key, noted["CPERSONA_DB_PATH"]) is another
 
 
 def test_no_service_is_refused_beside_a_service_it_cannot_use(noted):

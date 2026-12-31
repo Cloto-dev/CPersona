@@ -929,6 +929,48 @@ def test_a_command_whose_service_stopped_goes_to_the_next_one_and_does_not_serve
     assert offered == [True, False]
 
 
+@pytest.mark.parametrize(
+    "argv,asked", [(["--no-service"], True), (["--", "--no-service"], False), (["--no-service", "--", "x"], True), ([], False)]
+)
+def test_the_option_is_one_before_the_end_of_options_only(argv, asked):
+    assert tool_cli._no_service_asked(argv) is asked
+
+
+@pytest.mark.parametrize("why", [None, "it did not start"])
+def test_no_service_ends_none_and_waits_for_the_model_before_the_store_is_held(monkeypatch, tmp_path, capsys, why):
+    from cpersona import in_process
+    from cpersona.dashboard import client
+
+    (tmp_path / "a.db").touch()
+    did = []
+
+    class Here:
+        running, token = True, "t"
+
+        def model_answers(self):
+            did.append("answers")
+
+        def close(self):
+            pass
+
+    def connect(run_here=None, start=True):
+        did.append(("held" if run_here else "looked", start))
+
+    monkeypatch.setattr(in_process, "InProcess", Here)
+    monkeypatch.setattr(in_process, "wait_for_model", lambda environ: did.append("waited") or why)
+    monkeypatch.setattr(client, "reader_for", lambda *a, **k: types.SimpleNamespace(connect=connect, environ={}))
+    environ = {"CPERSONA_DB_PATH": str(tmp_path / "a.db")}
+    with tool_cli._local_sender(environ, "store", without_service=True):
+        pass
+    # Where there is no model to wait for, the held store does not wait for one again.
+    assert did == [("looked", False), "waited", ("held", False), *([] if why else ["answers"])]
+    assert ("only the words of memories are used now: it did not start" in capsys.readouterr().err) is bool(why)
+    did.clear()
+    with tool_cli._local_sender(environ, "store"):
+        pass
+    assert did == [("held", True)]
+
+
 def test_a_command_stopped_while_it_waits_for_the_model_closes_its_store(monkeypatch, tmp_path):
     from cpersona import in_process
     from cpersona.dashboard import client

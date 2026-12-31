@@ -27,6 +27,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import httpx
 import pytest
 
 from cpersona import server, service
@@ -757,6 +758,10 @@ async def _drive_main(monkeypatch, transport, own=False, command=False, client=N
 
         async def one_command(app):
             did["served"] = "command"
+            headers = {"Host": f"127.0.0.1:{server.in_process.PORT}", "Authorization": "Bearer s"}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as asking:
+                did["answers"] = (await asking.get("/api/v1/instance")).status_code
+                did["page"] = (await asking.post("/api/v1/dashboard/link")).status_code
             queue.append(tasks._task_queue is not None and tasks._task_queue._task is None)
 
         async def found():
@@ -771,7 +776,7 @@ async def _drive_main(monkeypatch, transport, own=False, command=False, client=N
         monkeypatch.setattr(server.vector_index, "on_startup", found)
 
         async def read_back(auto, changed, measure):
-            background.append(("calibration", measure))
+            background.append(("calibration", auto, changed, measure))
 
         monkeypatch.setattr(server, "ensure_calibrated_on_startup", read_back)
         await server.main(serve=one_command)
@@ -813,7 +818,9 @@ async def test_main_serves_a_command_and_begins_nothing_that_would_outlast_it(mo
     did = await _drive_main(monkeypatch, "local-service", command=True, client=client)
     assert did["served"] == "command" and did["noted"] == [(server.config.DB_PATH, service.store_settings())]
     # Tasks are taken and not run; what was calibrated is read back.
-    assert did["queue"] == [True] and did["background"] == [("calibration", False)]
+    assert did["queue"] == [True] and did["background"] == [("calibration", False, False, False)]
+    # It answers as a service does, but for a page that would go with the command.
+    assert (did["answers"], did["page"]) == (200, 503)
     # A store with a model: should that go, its user is told again.
     assert did["told"] == [told]
 
