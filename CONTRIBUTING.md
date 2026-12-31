@@ -138,6 +138,14 @@ an entry whose fix lives in `tests/` is not checked.
 - Tests belong with the change. A bug fix without a test that fails before it
   is a fix that can come back.
 
+## License of what you send
+
+CPersona is under the [MIT license](LICENSE), and what you send is contributed
+under the same license, as [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license)
+already say. Please make sure that you have the right to send it: that it is
+your own work, or that its license allows it and you say where it comes from.
+There is no contributor agreement to sign.
+
 ## Release lines
 
 Which line your change lands on, what a pre-release means, and how a line is
