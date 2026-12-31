@@ -158,9 +158,10 @@ async def _run(args) -> int:
     # this gate passed what check_health calls unhealthy. The previous singleton is
     # put back afterwards for an in-process caller.
     previous_client = vector._embedding_client
-    client = vector.build_embedding_client()
-    vector._embedding_client = client
+    client = None
     try:
+        client = vector.build_embedding_client()
+        vector._embedding_client = client
         if client is not None:
             await client.initialize()
         if isinstance(client, embedding_service.LocalClient):
