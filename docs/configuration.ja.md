@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:5275af350dd028fb24485bd16238d161fabf9fe5 -->
+<!-- i18n-source: docs/configuration.md@blob:0ca5b44c2bfa66305aee983352e01c504008ccb6 -->
 
 # 設定リファレンス { #configuration }
 
@@ -80,7 +80,7 @@
 | `CPERSONA_AUTOCUT_MIN_GAP_RATIO` | `0.15` | autocut が区切りとみなす最小のスコア差を、最高スコアに対する比率で指定します。これに到達する差がない場合、リスト全体が維持されます |
 | `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | この件数未満の結果セットは autocut の対象になりません。autocut は類似度スケールのシグナル (confidence 順 `CPERSONA_CONFIDENCE_ORDERING=legacy`、または `cascade` が生成する均質な生コサインのリスト) に対して発火し、`rsf` / `rrf` では意図的に動作しないため ([挙動契約: 6. autocut は類似度スケールのシグナルでしか発火しない](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals))、この設定が機能するかどうかは融合モードによって決まります |
 | `CPERSONA_FUSED_GATE_ENABLED` | `true` | 融合後の品質ゲートを有効にします。これを無効化するのは最終手段です。無効にするとフィルタリングはプールサイズによるヒューリスティックにフォールバックし、粒度は粗くなりますが弱い一致は引き続き除外されます。失われるのは、このコーパスに対して計測された動作点です |
-| `CPERSONA_DEGRADED_ADVISORY` | `true` | 埋め込みが利用できない間、recall の応答に `advisory` を添付します ([運用 Runbook: 埋め込みサーバー停止の検知](operations.md#detecting-a-dead-embedding-server)) |
+| `CPERSONA_DEGRADED_ADVISORY` | `true` | 選択した埋め込みバックエンドが利用できない間の recall の応答と、バックエンドのないストアの最初の recall の応答に `advisory` を添付します ([運用 Runbook: 埋め込みサーバー停止の検知](operations.md#detecting-a-dead-embedding-server)) |
 | `CPERSONA_UPDATE_CHECK` | `true` | プロセス起動ごとに 1 回 pypi.org を確認し、このサーバーの新しいリリースまたは取り下げられたリリースがあれば `recall` / `check_health` / `check_update` を通じて報告します ([送信内容: トランスポート](architecture.md#transports))。`false` はこの機能を完全に無効化します (リクエストなし、キャッシュファイルなし、通知なし)。`apply` は機能を有効にし、[`check_update(apply=true)`](tools.md#server-version) がインストールを実行できる唯一の値です。`true` の場合、その呼び出しは何も起動せず、人が実行すべきコマンドを提示します。これら 3 つ以外の値を指定した場合、他のオン / オフ設定のように既定値を使うのではなく、警告を出力して機能を無効化します。未設定の場合、別のプログラムが管理するインストールではオフになります (後述の `cpersona-managed-by` ファイル)。どの値を設定しても、更新が自動で行われることはありません |
 | `CPERSONA_UPDATE_CHECK_INTERVAL_SECONDS` | `86400` | データベースの隣の `update-check.json` にキャッシュされた判定結果が使用可能な秒数です。この期間内の再起動ではリクエストを行いません |
 | `CPERSONA_EPISODE_PENALTY_ENABLED` | `false` | エピソード境界ペナルティを有効にします ([挙動契約: 3. エピソード境界ペナルティ](behavior-contracts.md#3-episode-boundary-penalty)) |

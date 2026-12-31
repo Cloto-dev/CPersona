@@ -423,3 +423,24 @@ The `fault` exemption above is deliberately not applied to a declared key. The e
 compensates for missing identity; where identity is present, repeating a full runbook to
 a session that already received it would reinstate the cost the exemption exists to
 avoid. A caller that declares nothing keeps the keyless behaviour unchanged.
+
+---
+
+## 9. Choosing no model is not a degradation (after 2.7.0b2)
+
+`mode=none` was reported like an outage: `degraded: true`, "not recommended", a full
+runbook for every new session and a reminder on every recall after it. It is a supported
+way to run, and the usual one on a machine too small for a model, so the report told people
+who had nothing to repair that something was wrong, and a command, which is a new process
+each time, repeated it with every search.
+
+Where the user chose none (`embedding_service.none_chosen`: the configuration says `none`,
+or it names nothing and no model was agreed to), the state is still `hint`, and one
+advisory serves the store. It has `degraded: false`, says that memories are found by their
+words and how to add search by meaning, and is noted with the store in the list of stores
+(`known_stores.was_told`), so that no later process says it again. Without that list it is
+said once by each process.
+
+A model or a server that was chosen and cannot be used keeps the behaviour of §8: a model
+that is not whole, the package that runs it missing, a server's URL without a mode, or
+remote search without a server.

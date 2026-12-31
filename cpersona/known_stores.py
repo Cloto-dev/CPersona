@@ -14,6 +14,9 @@ from a terminal, which has none of them, starts the service for that store as it
 clients configured it rather than with no settings at all. A service started with
 other settings would refuse the clients that come after it.
 
+A store's row also says whether its user has been told that no embedding model is in
+use (cpersona/health.py): that is said once for a store, whichever process says it.
+
 The list is ``~/.cpersona/stores.json`` (``CPERSONA_DASHBOARD_STORES_PATH`` moves
 it), owner-only, and holds paths, times and those settings, API keys among them:
 nothing read from a store. Settings choose the environment a service starts in,
@@ -32,17 +35,25 @@ import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from cpersona._vendored_mcp_common import fileperms
+from cpersona._vendored_mcp_common import fileperms, resident
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PATH = "~/.cpersona/stores.json"
 #: How many stores the list keeps, the most recently used first.
 MAX_STORES = 20
+#: How long a note waits for another one to be written before it is given up.
+LOCK_WAIT_SECS = 2.0
 
 
 def path() -> str:
     return os.path.expanduser(os.environ.get("CPERSONA_DASHBOARD_STORES_PATH") or DEFAULT_PATH)
+
+
+def _rows(data) -> list[dict]:
+    """The stores a list holds, whatever else its file came to hold."""
+    rows = data.get("stores") if isinstance(data, dict) else None
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("path"), str)] if isinstance(rows, list) else []
 
 
 def _read(file: str) -> list[dict]:
@@ -51,8 +62,7 @@ def _read(file: str) -> list[dict]:
             data = json.load(fh)
     except (OSError, ValueError):
         return []
-    rows = data.get("stores") if isinstance(data, dict) else None
-    return [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("path"), str)]
+    return _rows(data)
 
 
 class UnusableNote(Exception):
@@ -72,8 +82,7 @@ def _private_rows(file: str) -> list[dict] | None:
         data = json.loads(text)
     except ValueError:
         return []
-    rows = data.get("stores") if isinstance(data, dict) else None
-    return [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("path"), str)]
+    return _rows(data)
 
 
 def _store_setting(name, value) -> bool:
@@ -95,10 +104,19 @@ def _same_file(a: str, b: str) -> bool:
         return False
 
 
-def remember(db_path: str, settings: dict[str, str] | None = None) -> None:
+def _names(row: dict) -> set[str]:
+    """The paths a row, or a note to be made, calls its store by. Nothing is looked at on
+    the disk: a store may be on a drive that is slow or not there."""
+    settings = row.get("settings")
+    canonical = settings.get("CPERSONA_DB_PATH") if isinstance(settings, dict) else None
+    return {row["path"]} | ({canonical} if isinstance(canonical, str) else set())
+
+
+def remember(db_path: str, settings: dict[str, str] | None = None, told: bool | None = None) -> None:
     """Note that a server opens ``db_path`` now, with ``settings`` when it is a local
-    service (None keeps the settings noted before). Never raises: a server starts
-    whether or not the note can be written."""
+    service (None keeps the settings noted before), and whether its user is ``told`` that
+    no embedding model is in use (:func:`was_told`; None keeps what was noted). Never
+    raises: a server starts whether or not the note can be written."""
     from cpersona import config  # noqa: PLC0415 - read when called, so a test can turn it off
 
     if not config.DASHBOARD_STORES or not db_path or db_path == ":memory:" or db_path.startswith("file:"):
@@ -106,35 +124,50 @@ def remember(db_path: str, settings: dict[str, str] | None = None) -> None:
     try:
         full = os.path.abspath(db_path)
         file = path()
-        rows = _private_rows(file)
-        if rows is None:
-            # Not this user's private file: its paths are kept, its settings are not
-            # carried into the private file written below, which would vouch for them.
-            rows = [{k: v for k, v in r.items() if k != "settings"} for r in _read(file)]
-        before = next((r for r in rows if r["path"] == full), {})
-        rows = [r for r in rows if r["path"] != full]
-        row = {"path": full, "last_used": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-        # A dashboard or a server that is not a local service notes the path again
-        # without settings of its own; it must not drop the service's.
-        kept = settings if settings is not None else before.get("settings")
-        if isinstance(kept, dict):
-            row["settings"] = kept
-        rows.insert(0, row)
-        fileperms.makedirs_private(os.path.dirname(file))
-        # Written whole and swapped in, so a reader never sees half a list. The
-        # list holds API keys: the temp file is one no other writer holds, and it
-        # is not left behind when the write fails.
-        tmp = fileperms.temp_beside(file)
-        try:
-            with fileperms.open_private(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"stores": rows[:MAX_STORES]}, fh, indent=1)
-            os.replace(tmp, file)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        # Read, changed and written back under a lock: two processes that note different
+        # stores at the same moment would otherwise each drop the other's.
+        with resident.start_lock(f"{file}.lock", LOCK_WAIT_SECS):
+            rows = _private_rows(file)
+            if rows is None:
+                # Not this user's private file: its paths are kept, its settings are not
+                # carried into the private file written below, which would vouch for them.
+                rows = [{k: v for k, v in r.items() if k != "settings"} for r in _read(file)]
+            # One store has one row, under the name it was first noted by: a server started
+            # with the settings noted here is given the store's path in another spelling
+            # (service.canonical_store), which is a row's second name.
+            names = _names({"path": full, "settings": settings})
+            same = [r for r in rows if names & _names(r)]
+            before = same[0] if same else {}
+            rows = [r for r in rows if r not in same]
+            row = {"path": before.get("path", full), "last_used": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            # A dashboard or a server that is not a local service notes the path again
+            # without settings of its own; it must not drop the service's.
+            kept = settings if settings is not None else before.get("settings")
+            if isinstance(kept, dict):
+                row["settings"] = kept
+            if before.get("told") is True if told is None else told:
+                row["told"] = True
+            rows.insert(0, row)
+            # Written whole and swapped in, so a reader never sees half a list. The
+            # list holds API keys: the temp file is one no other writer holds, and it
+            # is not left behind when the write fails.
+            tmp = fileperms.temp_beside(file)
+            try:
+                with fileperms.open_private(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"stores": rows[:MAX_STORES]}, fh, indent=1)
+                os.replace(tmp, file)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
     except Exception as e:  # noqa: BLE001 - a note for the dashboard, never a reason to stop
         logger.debug("could not note the store for the dashboard: %s", e)
+
+
+def was_told(db_path: str) -> bool:
+    """Whether the user of ``db_path`` was told that no embedding model is in use."""
+    full = os.path.abspath(db_path)
+    return any(r.get("told") is True and (r["path"] == full or _same_file(r["path"], full)) for r in _read(path()))
 
 
 def known(is_there: Callable[[str], bool] | None = None) -> list[dict]:

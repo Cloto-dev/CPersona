@@ -287,19 +287,20 @@ its input closed, the server exits at once with status 0.
 install and run the reference server, which model to choose, and how to move a
 store from jina-v5-nano.
 
-CPersona can also run without one, as a fallback you choose on purpose:
+CPersona can also run without one:
 [Running without an embedding server](#running-without-an-embedding-server),
 at the end of this step.
 
 **Running without an embedding server**
 { #running-without-an-embedding-server }
 
-CPersona runs without an embedding server, on FTS5 + keyword search. Recall
-then matches on shared words, so a memory phrased differently from the question
-can be missed, and CPersona
-[says so on every recall](operations.md#detecting-a-dead-embedding-server). It
-is a fallback for a machine that cannot run the embedding server, not the way
-to start.
+CPersona runs without an embedding server, on FTS5 + keyword search, for example
+on a machine too small for a model. Recall then finds memories by their words: a
+search that names several words for the same thing, separated by spaces, finds
+more than one question does, and a memory phrased differently from all of them is
+missed. CPersona [says so once](operations.md#detecting-a-dead-embedding-server).
+This guide sets up a server first because recall then also finds memories by what
+they mean.
 
 To choose it, set `EMBEDDING_MODE=none` in the entry you write in step 3: in
 the one-command entries for Claude Code and Codex change `http` to `none`, and
@@ -471,10 +472,9 @@ Two checks to run once the store holds real data:
 - `check_health` — the registry-driven health check. `status` is the verdict;
   issues are severity-tagged (`critical` / `warn` / `info`), and
   `check_health(fix=true)` repairs the mechanical ones.
-- Watch `reconstruct` and `recall` responses for an `advisory` field. It means
-  vector search is not contributing. The severity says why: a `hint` means embeddings are
-  unconfigured (`mode=none`), and a fault means a configured endpoint stopped
-  answering. See
+- Watch `reconstruct` and `recall` responses for an `advisory` field. With
+  `degraded: true` it means that vector search should contribute and does not, and says
+  why. With `degraded: false` it says once that no embedding model is in use. See
   [detecting a dead embedding server](operations.md#detecting-a-dead-embedding-server).
 
 ## 5. Make the memory triggers fire in every session
@@ -535,7 +535,7 @@ turns>, summary=…, keywords=…, resolved=…)`, computing `summary` and `keyw
 `resume_persistence()` (or TTL expiry) restores. Reads still answer, minus the writes inside them.
 
 **Degraded mode** — if a `reconstruct` or `recall` response carries an `advisory` field, surface it
-to the user and follow its runbook. Never quietly serve keyword-only recall.
+to the user and follow its runbook. Never quietly serve a recall that is `degraded: true`.
 
 **Quality** — recall feels off → `set_recall_precision` (strict/balanced/lenient), the one policy
 knob; after large corpus changes `calibrate_threshold(agent_id)`; monthly `check_health(agent_id, fix=true)`.

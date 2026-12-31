@@ -3190,7 +3190,7 @@ def _record_gate_unavailable(embedded_rows: int) -> bool:
         )
 
 
-async def ensure_calibrated_on_startup(auto_calibrate: bool, on_model_change: bool) -> dict:
+async def ensure_calibrated_on_startup(auto_calibrate: bool, on_model_change: bool, measure: bool = True) -> dict:
     """Startup guard for the vector-similarity threshold (Tier 4, v2.4.24).
 
     Restores persisted thresholds when the embedding dimension is unchanged, and
@@ -3206,6 +3206,10 @@ async def ensure_calibrated_on_startup(auto_calibrate: bool, on_model_change: bo
     ``scoring_version`` counts as stale: that is exactly the pre-2.5.2b2 sidecar the
     cosine backfill invalidated. Both triggers are reported in the status dict; the
     action names whichever fired (dimension first — it also implies new vectors).
+
+    ``measure=False`` only reads back what an earlier start measured, for a process that
+    ends with one command (cpersona/in_process.py): what is stale is left out, as it is
+    here until the measurement that replaces it.
     """
     live_dim = await _corpus_embedding_dim()
     # Read after the await, not before it: this guard runs beside serving (bug-258), and
@@ -3222,6 +3226,8 @@ async def ensure_calibrated_on_startup(auto_calibrate: bool, on_model_change: bo
     if state and not dim_changed and not scoring_stale and not auto_calibrate:
         _restore_calibration_state(state)
         restored = True
+        if not measure:
+            return {"action": "restored", "embedding_dim": state.get("embedding_dim")}
         # A pre-v2.4.27 sidecar (or one never gate-calibrated) restores the vector
         # threshold but carries no recall gate. With FUSED_GATE_ENABLED, fall through to
         # calibrate the gate so it actually bites in production; otherwise the
@@ -3274,6 +3280,8 @@ async def ensure_calibrated_on_startup(auto_calibrate: bool, on_model_change: bo
         for stored_agent_id in state.get("agent_betas") or {}:
             vector._claim_agent_calibration(stored_agent_id, "agent_betas")
 
+    if not measure:
+        return {"action": "noop"}
     if not restored and not (
         auto_calibrate
         or (on_model_change and (state is None or dim_changed or scoring_stale))

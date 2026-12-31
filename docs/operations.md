@@ -130,9 +130,13 @@ the calling agent should be instructed to watch the first.
     alone, `process` on the HTTP transport, where the state is the whole
     server's. On a shared server a fault repeats its full runbook, because the server cannot tell whether your session saw it (bug-251).
 
-    `CPERSONA_DEGRADED_ADVISORY=false` silences the advisory. Set it to record
-    that the operator accepts running without an embedding backend, which is a
-    supported fallback and not a recommended configuration. Design:
+    A store whose user chose no embedding model is not degraded, as search by
+    words is a supported way to run. After 2.7.0b2 its first recall says so once,
+    in an `advisory` with `degraded: false`, and later ones say nothing. That it
+    was said is noted with the store in `~/.cpersona/stores.json`; with
+    `CPERSONA_DASHBOARD_STORES=false` it is said once by each process.
+
+    `CPERSONA_DEGRADED_ADVISORY=false` silences the advisory. Design:
     [DEGRADED_ADVISORY_DESIGN](DEGRADED_ADVISORY_DESIGN.md).
 2. **`embedded` on store responses.** Every write reports whether its
    embedding was persisted. Writes made while the server is down come back
@@ -166,8 +170,8 @@ the calling agent should be instructed to watch the first.
     a recall already latched is still reported there.
 
     With no backend configured this check is quiet by design. That is a
-    supported configuration, and the `advisory` surface is where it is
-    raised.
+    supported configuration, which the `advisory` of the first recall mentions
+    once.
 
 ## Tuning recall
 

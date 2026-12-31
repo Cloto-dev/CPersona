@@ -19,6 +19,7 @@ flags, so it rarely ran at all).
 """
 import atexit
 import base64
+import contextlib
 import hashlib
 import hmac
 import logging
@@ -103,6 +104,8 @@ if os.environ.get(_PINNED_IN) != str(os.getpid()):
     # A non-empty NO_PROXY also stops urllib from consulting the system proxy.
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "localhost,127.0.0.1,::1"
     os.environ[_PINNED_IN] = str(os.getpid())
+#: The suite's own list of stores, by the name pinned above.
+_STORES_LIST = os.environ["CPERSONA_DASHBOARD_STORES_PATH"]
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
@@ -998,6 +1001,10 @@ def _reset_server_caches() -> None:
     from cpersona import health, session, tool_surface, update_check, vector, vector_backfill
 
     health._reset()
+    # The suite's own list, by its name: it says whose user was told that no embedding
+    # model is in use, which decides whether the next recall says it.
+    with contextlib.suppress(OSError):
+        os.unlink(_STORES_LIST)
     session.reset_pauses_for_tests()
     vector.reset_calibration_for_tests()
     update_check._reset()

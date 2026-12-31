@@ -213,13 +213,25 @@ def _refuse_what_is_left(store: str, environ: dict[str, str]) -> None:
 
 
 def _create(store: str, environ: dict[str, str]) -> None:
-    """Make ``store`` by starting its local service. Raises CommandError when there is none afterwards."""
-    from cpersona import service
+    """Make ``store`` by opening it, through its local service where it uses an embedding model
+    and in this process where it does not (cpersona/in_process.py), as the commands that come
+    after it do. Raises CommandError when there is none afterwards."""
+    from cpersona import in_process, service
 
-    try:
-        found = service.ensure({**environ, "CPERSONA_DB_PATH": store})
-    except service.ServiceError as e:
-        raise CommandError(str(e)) from None
+    with contextlib.closing(in_process.InProcess()) as here:
+
+        def run_here(service_environ: dict[str, str]) -> bool:
+            if in_process.uses_model(service_environ):
+                return False
+            here.start(service_environ)
+            return True
+
+        try:
+            found = service.ensure({**environ, "CPERSONA_DB_PATH": store}, run_here=run_here)
+        except service.ServiceError as e:
+            raise CommandError(str(e)) from None
+    if found is None:
+        return
     # As a tool's command does where it is a container's first process (tool_cli._local_sender).
     with service._stop_on_exit(found, found.key):
         if not _has_content(store):

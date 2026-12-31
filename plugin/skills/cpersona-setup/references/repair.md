@@ -80,14 +80,19 @@ less: a degraded `recall` response carries
 **Surface it to the user** instead of serving keyword-only recall in silence,
 and follow its `runbook`.
 
-Two conditions produce it, and they are different conversations:
+Three conditions produce it, and they are different conversations:
 
-- **`severity: "hint"`** — no embedding backend is configured (`mode=none`).
-  A **supported** configuration, whether chosen deliberately or never set up,
-  and **not recommended for normal operation**: recall then matches on shared
-  words, so a memory phrased differently from the question can be missed, and
-  so can older ones. Say what it costs and offer to connect a backend. Do not
-  present it as a fault — nothing is broken.
+- **`degraded: false`** — the user chose no embedding model (`mode=none`, or
+  nothing set up yet). A **supported** way to run: recall matches on shared words,
+  and finds more when a search names several words for the same thing. It is said
+  once for the store (after 2.7.0b2; up to it, in every session and as degraded).
+  Pass it on, and offer to add a model. Nothing is broken, so repair nothing.
+- **`severity: "hint"` with `degraded: true`** — a model or a server was chosen and
+  something keeps it from being used: the model is not whole, the `cembedding`
+  package is not installed, or a server's URL has no `CPERSONA_EMBEDDING_MODE`
+  beside it. The `runbook` names what is missing. The user keeping the local
+  embedding service stopped, or that service still starting, is told here too, and
+  needs no repair.
 - **`severity: "fault"`** — a backend *is* configured and stopped answering
   (the process died, the port moved, the model was never downloaded on this
   host, the database was copied to a machine without the server). Raised after
@@ -103,8 +108,7 @@ identity, token counts) but reads none of it as liveness — and says so
 `fix=false` run is not evidence that the backend is up. A `fix=true` run reports
 the same finding when its probe was answered from the client's five-minute embed
 cache, because that call never reached the endpoint either; `reason` tells the two
-apart. An *unconfigured* backend is deliberately not a health finding; the
-advisory owns that state.
+apart. An *unconfigured* backend is deliberately not a health finding.
 `CPERSONA_DEGRADED_ADVISORY=false` silences the report, not the degradation.
 
 **Full walkthrough — diagnose, explain, propose, repair, verify:**

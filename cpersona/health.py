@@ -23,8 +23,10 @@ States
 ------
 - ``unknown`` : no observation yet (initial; silent — no advisory).
 - ``healthy`` : embedding produced a usable vector (silent — no advisory).
-- ``hint``    : embeddings are unconfigured (``mode=none``) — recall is intentionally
-                keyword/FTS-only. Detected statically at ``do_recall`` entry
+- ``hint``    : no embedding backend is in use (``mode=none``) — recall is
+                keyword/FTS-only. Where the user chose none (``embedding_service.none_chosen``)
+                that is a supported way to run and nothing is degraded: they are told
+                once for the store (``WORDS_ONLY_RUNBOOK``) and never again. Detected statically at ``do_recall`` entry
                 (``observe_config``); the vector embed path is never entered when
                 ``mode=none``, so ``hint`` never reaches the probe. Also while the user
                 keeps the local embedding service stopped (``HELD_REASON``), seen where a
@@ -38,6 +40,10 @@ States
 
 Firing
 ------
+A store whose user chose no embedding model is not a degraded episode: the first recall
+says so once, and the note that it did is kept with the store's row (``known_stores``), so
+that neither the next process nor the next command says it again.
+
 On the first ``maybe_advisory()`` of a degraded episode the full runbook fires once;
 subsequent calls in the same episode return a short reminder; ``healthy``/``unknown`` are
 completely silent. Recovery (``observe_ok``) re-arms the full template.
@@ -78,7 +84,7 @@ Versioning: introduced in cloto-mcp-cpersona 2.4.33.
 
 from __future__ import annotations
 
-from cpersona import config, embedding_service
+from cpersona import config, embedding_service, known_stores
 
 UNKNOWN = "unknown"
 HEALTHY = "healthy"
@@ -110,6 +116,10 @@ _advisory_emitted: bool = False
 # insertion order: the oldest told session is the one evicted.
 ADVISORY_SESSION_CAP = 256
 _told_sessions: dict[str, None] = {}
+
+# Whether this process has looked whether the store's user was told that no embedding
+# model is in use (known_stores.was_told), and told them if not.
+_words_only_said: bool = False
 
 
 # --- Runbook templates (static skeletons; the dynamic problem rides the evidence slot) ---
@@ -170,31 +180,31 @@ CONFIG_RUNBOOK_SHORT = (
     "remains keyword/FTS-only."
 )
 
-HINT_RUNBOOK_FULL = (
-    "**Notify the user:** CPersona is running WITHOUT an embedding backend (mode=none), so "
-    "recall is keyword/FTS-only — semantic similarity search is off. This configuration is "
-    "supported as a fallback, but it is NOT recommended for normal operation: memories "
-    "phrased differently from the query are silently missed, and so are older ones.\n\n"
-    "To enable semantic recall: start an embedding server that implements the CPersona "
-    "embedding contract, then set EMBEDDING_MODE=http and EMBEDDING_HTTP_URL to its /embed "
-    "endpoint and restart CPersona. Any conforming server works and is equally supported; "
-    "CEmbedding is the reference implementation. Setup steps live in the bundled skill and "
-    "in the Getting Started guide.\n\n"
-    "Plain version for the user: \"My memory search is in keyword-only mode — connecting an "
-    "embedding service would let me recall by meaning, not just exact words.\"\n\n"
-    "To silence this advisory set CPERSONA_DEGRADED_ADVISORY=false. That records an "
-    "operator who accepts the supported-but-not-recommended standalone configuration; it "
-    "does not make running without an embedding backend the recommended one."
+# Where no embedding model was chosen (embedding_service.none_chosen). Not a fault and not
+# a lesser mode to be brought back up: what it cannot do, and how to have that as well.
+WORDS_ONLY_REASON = "no embedding model is in use; memories are found by their words"
+WORDS_ONLY_RUNBOOK = (
+    "**Tell the user, this once:** CPersona finds memories by the words in them. That needs "
+    "nothing else to run. A search finds more when it names several words for the same thing, "
+    "separated by spaces (`birthday present gift`) than when it asks one question.\n\n"
+    "With an embedding model it also finds memories by what they mean, when they are worded "
+    "differently from the search. {how}\n\n"
+    "Plain version for the user: \"I find your memories by their words. If you want, I can also "
+    "search by meaning; that needs a model on this computer.\"\n\n"
+    "This is said once for this memory store, and is not a fault to repair."
+)
+WORDS_ONLY_HOW_INSTALL = (
+    "`cpersona embedding install` fetches one (about 0.6 GB; ask the user before running it), and "
+    "CPersona runs it itself where the `cembedding` package is installed beside it."
+)
+WORDS_ONLY_HOW_CONFIGURED = (
+    "The configuration turns that off (CPERSONA_EMBEDDING_MODE is `none`): without that setting "
+    "CPersona can run a model itself, and with `http` it uses the embedding server that "
+    "CPERSONA_EMBEDDING_URL names."
 )
 
-HINT_RUNBOOK_SHORT = (
-    "Reminder: no embedding backend is configured (mode=none); recall stays keyword/FTS-only. "
-    "Supported as a fallback, not recommended for normal operation."
-)
-
-# The same hint where the configuration names no mode and no server: there the local
-# embedding service (cpersona/embedding_service.py) needs an agreement and a package,
-# not a server to run and settings to write.
+# A model or a server was chosen and something keeps it from being used: the model is not
+# whole, the package that runs it is not there, or a server's URL has no mode beside it.
 SETUP_RUNBOOK_FULL = (
     "**Notify the user:** CPersona is running WITHOUT an embedding backend, so recall is "
     "keyword/FTS-only — semantic similarity search is off. Memories phrased differently from "
@@ -405,6 +415,8 @@ def maybe_advisory(session_key: str = "", declared: bool = False) -> dict | None
         return _payload("hint", STARTING_REASON, _evidence, STARTING_RUNBOOK, shared, declared)
     if _state in (UNKNOWN, HEALTHY):
         return None
+    if _reason != HELD_REASON and _state == HINT and embedding_service.none_chosen():
+        return _words_only(shared, declared)
     # A keyless caller of the local service still has a bucket of its own (its
     # connection's, session.CONNECTION), so it is told once per connection, as each
     # stdio process was.
@@ -415,6 +427,20 @@ def maybe_advisory(session_key: str = "", declared: bool = False) -> dict | None
         full = not _advisory_emitted or (shared and _state == FAULT)
         _advisory_emitted = True
     return _build_payload(full, shared, declared)
+
+
+def _words_only(shared: bool, declared: bool) -> dict | None:
+    """What a user who chose no embedding model is told, once for the store; None after."""
+    global _words_only_said
+    if _words_only_said:
+        return None
+    _words_only_said = True
+    if known_stores.was_told(config.DB_PATH):
+        return None
+    known_stores.remember(config.DB_PATH, told=True)
+    how = WORDS_ONLY_HOW_CONFIGURED if config.EMBEDDING_CONFIGURED else WORDS_ONLY_HOW_INSTALL
+    runbook = WORDS_ONLY_RUNBOOK.format(how=how)
+    return _payload("hint", WORDS_ONLY_REASON, None, runbook, shared, declared, degraded=False)
 
 
 def _remember_told(session_key: str) -> None:
@@ -437,10 +463,11 @@ def _build_payload(full: bool, shared: bool, declared: bool = False) -> dict:
     evidence = _evidence or "no detail captured"
     if _reason == HELD_REASON:
         runbook = HELD_RUNBOOK_FULL if full else HELD_RUNBOOK_SHORT
-    elif _severity == "hint" and config.EMBEDDING_CONFIGURED:
-        runbook = HINT_RUNBOOK_FULL if full else HINT_RUNBOOK_SHORT
     elif _severity == "hint":
-        missing = embedding_service.missing() or "nothing; it is used in a few seconds"
+        if config.EMBEDDING_CONFIGURED:
+            missing = embedding_service.URL_WITHOUT_MODE
+        else:
+            missing = embedding_service.missing() or "nothing; it is used in a few seconds"
         runbook = (SETUP_RUNBOOK_FULL if full else SETUP_RUNBOOK_SHORT).format(missing=missing)
     elif embedding_service.mode() == embedding_service.LOCAL:
         runbook = (LOCAL_RUNBOOK_FULL if full else LOCAL_RUNBOOK_SHORT).format(evidence=evidence)
@@ -454,10 +481,16 @@ def _build_payload(full: bool, shared: bool, declared: bool = False) -> dict:
 
 
 def _payload(
-    severity: str | None, reason: str | None, evidence: str | None, runbook: str, shared: bool, declared: bool
+    severity: str | None,
+    reason: str | None,
+    evidence: str | None,
+    runbook: str,
+    shared: bool,
+    declared: bool,
+    degraded: bool = True,
 ) -> dict:
     return {
-        "degraded": True,
+        "degraded": degraded,
         "severity": severity,
         "reason": reason,
         "evidence": evidence,
@@ -469,8 +502,9 @@ def _payload(
 def _reset() -> None:
     """Test-only: restore all module state to its initial values."""
     global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_emitted
-    global _fault_kind
+    global _fault_kind, _words_only_said
     _told_sessions.clear()
+    _words_only_said = False
     _state = UNKNOWN
     _severity = None
     _reason = None

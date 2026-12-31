@@ -747,7 +747,7 @@ async def _drive_main(monkeypatch, transport, own=False):
     monkeypatch.setattr(server, "close_db", nothing)
     monkeypatch.setattr(server, "install_mgp_validation_filter", lambda: None)
     monkeypatch.setattr(server, "_hold_service_liveness", held)
-    monkeypatch.setattr(known_stores, "remember", lambda path, settings: did["noted"].append((path, settings)))
+    monkeypatch.setattr(known_stores, "remember", lambda path, settings, told: did["noted"].append((path, settings)))
     monkeypatch.setattr(server, "_run_http_server", serve("http"))
     monkeypatch.setattr(server, "_run_local_service", serve("local"))
     monkeypatch.setattr(tasks, "_task_queue", tasks._task_queue)

@@ -45,7 +45,8 @@ def test_no_tool_is_named_as_a_word_the_command_takes_for_itself():
 
 def test_no_tool_argument_is_named_as_one_of_the_command_s_own_options():
     own = {f"--{name}" for name in tool_cli.OWN_OPTIONS}
-    assert own == {"--yes", "--remote", "--help"}
+    own |= {flag.replace("_", "-") for flag in own}
+    assert own == {"--yes", "--remote", "--help", "--no-service", "--no_service"}
     clashing = [
         (name, flag)
         for name, tool in TOOLS.items()
@@ -451,7 +452,7 @@ def stand_in(monkeypatch):
     holder = {"server": _Server(), "remote": []}
 
     @contextlib.contextmanager
-    def connected(remote, environ=None):
+    def connected(remote, environ=None, name="", without_service=False):
         holder["remote"].append(remote)
         session = tool_cli.Session(holder["server"])
         session.initialize()
@@ -617,7 +618,7 @@ def test_a_mistyped_command_is_named_whether_or_not_the_tools_could_be_read(stan
     assert "Did you mean tools?" in capsys.readouterr().err
 
     @contextlib.contextmanager
-    def no_store(remote, environ=None):
+    def no_store(*args, **kwargs):
         raise tool_cli.CommandError("which store? ...", 2)
         yield
 
@@ -679,7 +680,7 @@ def test_the_tool_list_takes_no_abbreviated_option_and_reports_a_failure(monkeyp
     assert "unrecognized arguments: --rem" in capsys.readouterr().err
 
     @contextlib.contextmanager
-    def unreachable(remote, environ=None):
+    def unreachable(*args, **kwargs):
         raise tool_cli.CommandError("no service", 1)
         yield
 
@@ -828,7 +829,7 @@ def sent(monkeypatch):
         return answers["with"](request)
 
     found = service.Service("key", "http://127.0.0.1:4321/mcp/", "t", 1, True)
-    monkeypatch.setattr(client, "reader_for", lambda *a, **k: types.SimpleNamespace(connect=lambda: found))
+    monkeypatch.setattr(client, "reader_for", lambda *a, **k: types.SimpleNamespace(connect=lambda **how: found))
     monkeypatch.setattr(service_proof, "ProvingTransport", lambda token: httpx.MockTransport(take))
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda self, request: take(request))
     return types.SimpleNamespace(requests=requests, answers=answers)
@@ -861,7 +862,7 @@ def test_the_local_service_is_asked_for_the_full_tool_list_on_a_connection_of_ea
     made = []
 
     class Recorded:
-        def __init__(self, connect, headers, *, local):
+        def __init__(self, connect, headers, *, local, here=None):
             made.append((headers, local))
 
         def close(self):
@@ -884,7 +885,7 @@ def test_a_command_that_is_a_container_s_first_process_stops_the_service_before_
     class Sender:
         url, token = "http://127.0.0.1:4321/mcp/", "t"
 
-        def __init__(self, connect, headers, *, local):
+        def __init__(self, connect, headers, *, local, here=None):
             pass
 
         def close(self):
@@ -904,6 +905,55 @@ def test_a_command_that_is_a_container_s_first_process_stops_the_service_before_
     assert tool_cli._key(store) == service.service_key(store)
 
 
+def test_a_command_whose_service_stopped_goes_to_the_next_one_and_does_not_serve_itself(monkeypatch, tmp_path):
+    # Its client talks to a service from the first message on.
+    from cpersona._vendored_mcp_common import service_proof
+    from cpersona.dashboard import client
+
+    (tmp_path / "a.db").touch()
+    offered = []
+
+    def connect(run_here=None, start=True):
+        offered.append(run_here is not None)
+        return service.Service("key", f"http://127.0.0.1:{4320 + len(offered)}/mcp/", "t", 1, True)
+
+    def handler(request):
+        if request.url.port == 4321:
+            raise httpx.ConnectError("refused", request=request)
+        return _answer(request)
+
+    monkeypatch.setattr(client, "reader_for", lambda *a, **k: types.SimpleNamespace(connect=connect))
+    monkeypatch.setattr(service_proof, "ProvingTransport", lambda token: httpx.MockTransport(handler))
+    with tool_cli._local_sender({"CPERSONA_DB_PATH": str(tmp_path / "a.db")}, "store") as sender:
+        assert sender({"jsonrpc": "2.0", "id": 1, "method": "tools/call"})
+    assert offered == [True, False]
+
+
+def test_a_command_stopped_while_it_waits_for_the_model_closes_its_store(monkeypatch, tmp_path):
+    from cpersona import in_process
+    from cpersona.dashboard import client
+
+    (tmp_path / "a.db").touch()
+    closed = []
+
+    class Here:
+        running, token = True, "t"
+
+        def model_answers(self):
+            raise KeyboardInterrupt
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(in_process, "InProcess", Here)
+    monkeypatch.setattr(in_process, "wait_for_model", lambda environ: None)
+    monkeypatch.setattr(client, "reader_for", lambda *a, **k: types.SimpleNamespace(connect=lambda **how: None, environ={}))
+    with pytest.raises(KeyboardInterrupt):
+        with tool_cli._local_sender({"CPERSONA_DB_PATH": str(tmp_path / "a.db")}, "store", without_service=True):
+            pytest.fail("reached")
+    assert closed
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows does not let a process remove its working directory")
 def test_a_store_found_before_the_working_directory_went_is_still_reached(sent, monkeypatch, tmp_path):
     # The service's key is read from the path only to stop it at the end; without
@@ -916,9 +966,8 @@ def test_a_store_found_before_the_working_directory_went_is_still_reached(sent, 
         assert sender({"jsonrpc": "2.0", "id": 1, "method": "tools/call"})[0]["result"] == {"to": "http://127.0.0.1:4321/mcp/"}
 
 
-@pytest.mark.parametrize("own", [False, True])
 @pytest.mark.parametrize("lost", ["at once", "before the call"])
-def test_a_store_whose_service_cannot_be_reached_ends_the_command_with_2(monkeypatch, tmp_path, capsys, own, lost):
+def test_a_store_whose_service_cannot_be_reached_ends_the_command_with_2(monkeypatch, tmp_path, capsys, lost):
     # Whether it was never reached, or stopped after the tools were read and could
     # not be found again: nothing took the call, so the tool did not run.
     from cpersona._vendored_mcp_common import service_proof
@@ -933,13 +982,6 @@ def test_a_store_whose_service_cannot_be_reached_ends_the_command_with_2(monkeyp
         reached.append(True)
         return service.Service("key", "http://127.0.0.1:4321/mcp/", "t", 1, True)
 
-    class Started:
-        def __init__(self, *args, **kwargs):
-            self.service = connect()
-
-        def end(self):
-            pass
-
     def handler(request):
         message = json.loads(request.content)
         if message["method"] == "tools/call":
@@ -950,17 +992,14 @@ def test_a_store_whose_service_cannot_be_reached_ends_the_command_with_2(monkeyp
         result = {"tools": list(TOOLS.values())} if message["method"] == "tools/list" else {}
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
 
-    monkeypatch.setattr(service, "start_own", Started)
     monkeypatch.setattr(client, "reader_for", lambda *a, **k: types.SimpleNamespace(connect=connect))
     monkeypatch.setattr(service_proof, "ProvingTransport", lambda token: httpx.MockTransport(handler))
-    environ = {"CPERSONA_DB_PATH": ":memory:" if own else str(tmp_path / "a.db")}
+    environ = {"CPERSONA_DB_PATH": str(tmp_path / "a.db")}
 
     assert tool_cli.call_tool(["store", "y", "--agent_id", "a"], environ) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    # A command's own service is not started twice: its store went with it.
-    stopped = "this command's CPersona service stopped before the command ended"
-    assert captured.err == f"cpersona store: {stopped if own and reached else 'no service to use'}\n"
+    assert captured.err == "cpersona store: no service to use\n"
     assert taken == ([] if lost == "at once" else ["initialize", "notifications/initialized", "tools/list"])
     if lost == "at once":
         assert tool_cli.list_tools([], environ) == 2
@@ -970,7 +1009,7 @@ def test_a_remote_server_is_asked_for_the_full_tool_list_with_its_token(monkeypa
     made = []
 
     class Recorded:
-        def __init__(self, connect, headers, *, local):
+        def __init__(self, connect, headers, *, local, here=None):
             made.append((connect(), headers, local))
 
         def close(self):
@@ -1325,7 +1364,7 @@ def test_the_command_does_not_load_the_server(real):
     assert done.stderr.strip().endswith("server not loaded")
 
 
-def test_a_store_named_by_no_path_gets_a_service_of_the_command_s_own_that_ends_with_it(real):
+def test_a_store_named_by_no_path_is_the_command_s_own_and_ends_with_it(real):
     memory = real | {"CPERSONA_DB_PATH": ":memory:"}
     assert _text(_run(memory, "store", "only here", "--agent_id", "a"))["result"] == "stored"
     # Its own: a second command does not see the first one's store.

@@ -374,7 +374,11 @@ async def _reset(db) -> None:
                             a runbook to the recall response -- the FULL 1098-char
                             one on the first firing of an episode and a 151-char
                             reminder after. Which one a scenario records was
-                            therefore a fact about scenario ORDER.
+                            therefore a fact about scenario ORDER. Since
+                            2.7.0b3 a store whose user chose no model is told
+                            once, which its row in the list of stores keeps;
+                            the harness turns that list off, so that each
+                            scenario is a first time and no list is written.
 
     The rule these two share: reach for the module's own reset hook rather than
     its private container, and add one here for any module state a scenario can
@@ -467,6 +471,7 @@ async def observe(scenario: Scenario) -> dict:
         # the module-level `_install_frozen_clock` docstring for why this is a
         # subclass swap rather than a per-field `volatile` mark.
         _install_frozen_clock(ctx)
+        ctx.patch(health.config, "DASHBOARD_STORES", False)  # see health._state in _reset
 
         try:
             if scenario.seed:
@@ -651,7 +656,14 @@ _KEYS_ADDED_SINCE_GOLDEN = {
 # whole-store call only. The golden recorded the masked sentinel there; every
 # other stats field is still compared, and the absence is pinned in
 # tests/test_270a2_disclosure.py.
+# ("recall-empty-query-pure-recency", ("result", "advisory")) and the same key in the
+# two m1-recall-cue scenarios -- a recall without an embedding model that nobody chose is
+# no longer reported as degraded: it says once per store that memories are found by their
+# words. Pinned in tests/test_words_only_notice.py.
 _VALUES_CHANGED_SINCE_GOLDEN = {
+    ("recall-empty-query-pure-recency", ("result", "advisory")),
+    ("m1-recall-cue-empty-query", ("result", "advisory")),
+    ("m1-recall-cue-no-embedding", ("result", "advisory")),
     ("health-fix-repairs-warn", ("result", "issues")),
     ("corpus-nonfinite-recall-index", ("result", "built", "bytes")),
     ("corpus-nonfinite-recall-index-shipping-default", ("result", "built", "bytes")),

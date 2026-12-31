@@ -106,6 +106,7 @@ import threading
 import time
 import unicodedata
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
@@ -775,7 +776,8 @@ def _held_but_unreachable(key: str, store: str, why: str) -> ServiceError:
         f"a CPersona service for {store} is running (it holds {alive_path(key)}) but {why}, so another "
         "was not started: two would both write the store. It stops by itself once the clients still "
         "connected to it close and its idle period (CPERSONA_SERVICE_IDLE_MINUTES) passes; this client "
-        f"tries again with its next request. To stop it now, {_how_to_end(key)}."
+        "tries again with its next request. A `cpersona` command that serves the store itself holds it the "
+        f"same way until it ends. To stop it now, {_how_to_end(key)}."
     )
 
 
@@ -1140,6 +1142,7 @@ def ensure(
     any_settings: bool = False,
     start: bool = True,
     release: bool = False,
+    run_here: Callable[[dict[str, str]], bool] | None = None,
 ) -> Service | None:
     """Find the service for this client's store, starting one if none is running.
 
@@ -1164,6 +1167,14 @@ def ensure(
     ``release=True`` lifts the hold first, under the same lock: for the start the
     user asks for (``cpersona service start``), the one way a held store starts.
     It is lifted before the service is started, which looks for it.
+
+    ``run_here`` is asked where no service runs, with the environment one would be
+    started in and under the same locks. When it returns True it serves the store in
+    this process (cpersona/in_process.py), and None is returned. It is not asked where
+    an earlier version's service runs: ended for one command, that service would leave
+    its clients without the state it kept for them, and start again with their next
+    request. This version's takes its place, as for any client; with ``start=False``,
+    which ends none, that is refused.
     """
     env = dict(os.environ if environ is None else environ)
     store = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
@@ -1180,11 +1191,25 @@ def ensure(
                 _remove_hold(key)
             elif is_held(key):
                 raise ServiceHeld(held_message(store, key))
+            served = run_here is not None and _served_by_another_version(key, store)
             if start:
                 _stop_legacy(key, store, patient)
             running = _running(key, store, None if any_settings else settings, connection, patient, replace=start)
-            if running is not None or not start:
+            if running is not None or not (start or run_here):
                 return running
+            if not start and _served_by_another_version(key, store):
+                raise ServiceError(
+                    f"an earlier version's CPersona service is running for {store}, and two programs must not "
+                    "write one store. Leave out --no-service, and this version's service takes its place."
+                )
+            if run_here is not None and not served:
+                # What a service that has ended left would send the store's clients to
+                # its port while this process holds the store and records nothing.
+                for each in (key, *legacy_keys(store)):
+                    with contextlib.suppress(OSError):
+                        os.unlink(_info_path(each))
+                if run_here(_service_environ(key, store, settings, env)[0]) or not start:
+                    return None
             return _start(key, store, settings, env, connection)
     except OSError as e:
         if isinstance(e, TimeoutError) and e.errno is None:
@@ -1203,6 +1228,17 @@ def ensure(
         raise ServiceError(
             f"the CPersona service for {store} could not use its directory {service_dir()}: {e}{_shut_out(e)}"
         ) from None
+
+
+def _served_by_another_version(key: str, store: str) -> bool:
+    """Whether a service of another version runs for the store: one that holds a liveness
+    lock and has recorded itself, which a command that serves the store itself does not.
+    One of this version is used, or waited for while it stops. What holds ``key``'s lock
+    holds the legacy ones as well (:func:`_stop_legacy`), so only one of them is asked."""
+    if _liveness_held(key):
+        info = _read_info(key)
+        return info is not None and info.get("version") != __version__
+    return any(_liveness_held(each) and os.path.exists(_info_path(each)) for each in legacy_keys(store))
 
 
 def _shut_out(e: OSError) -> str:
@@ -1319,16 +1355,14 @@ def _running(
     return Service(key, f"http://127.0.0.1:{port}/mcp/", token, pid, False, _idle_minutes(seen))
 
 
-def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], connection: str | None) -> Service:
-    """Start the service for ``key`` and wait for it to record itself and answer.
-
-    The service binds its own port and writes its own record once it listens there
-    (:func:`advertise`); this waits for a record carrying the token it was given,
-    and talks to the port only then, proving the connection first.
-    """
+def _service_environ(
+    key: str, store: str, settings: dict[str, str], env: dict[str, str]
+) -> tuple[dict[str, str], str, dict[str, str]]:
+    """The environment the service for ``key`` runs in, for a client with ``env``, and
+    the token and the digest of the settings it holds."""
     token, salt = secrets.token_urlsafe(32), secrets.token_hex(16)
     digest = settings_digest(settings, salt)
-    child = dict(env)
+    child = absolute_environ(env)
     # The store's service is never one of a relay's own, whatever the relay inherited:
     # one that took itself for that would record nothing and stop at once.
     child.pop(OWN_SETTING, None)
@@ -1348,6 +1382,17 @@ def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], 
     # The client's choice of tool list goes with its requests; left in the
     # service's environment it would be the answer for every other client.
     child.pop(TOOL_SURFACE_SETTING, None)
+    return child, token, digest
+
+
+def _start(key: str, store: str, settings: dict[str, str], env: dict[str, str], connection: str | None) -> Service:
+    """Start the service for ``key`` and wait for it to record itself and answer.
+
+    The service binds its own port and writes its own record once it listens there
+    (:func:`advertise`); this waits for a record carrying the token it was given,
+    and talks to the port only then, proving the connection first.
+    """
+    child, token, digest = _service_environ(key, store, settings, env)
     try:
         started = _spawn(child, log_path(key))
     except OSError as e:
@@ -1405,6 +1450,34 @@ class Own:
             _Child(self.proc.pid, self.proc).end()
 
 
+def absolute_environ(environ: dict[str, str]) -> dict[str, str]:
+    """``environ`` with every path a setting names made absolute, the store's included."""
+    named = {name: _absolute(name, value) if name.startswith(SETTING_PREFIXES) else value for name, value in environ.items()}
+    return named | {"CPERSONA_DB_PATH": store_path(environ)}
+
+
+def own_environ(environ: dict[str, str]) -> dict[str, str]:
+    """The environment of a service that serves one client alone (:func:`own_service`)."""
+    child = absolute_environ(environ)
+    child.update(
+        {
+            "CPERSONA_TRANSPORT": "local-service",
+            "CPERSONA_SERVICE_TOKEN": secrets.token_urlsafe(32),
+            "CPERSONA_SERVICE_KEY": secrets.token_hex(8),
+            OWN_SETTING: "1",
+            # It ends with its relay and never before: a store held in memory
+            # would be lost under a client that is still open.
+            "CPERSONA_SERVICE_IDLE_MINUTES": "0",
+            # bug-951: -P keeps the working directory off the import path; this
+            # keeps it off for any Python the service starts in turn.
+            "PYTHONSAFEPATH": "1",
+        }
+    )
+    for name in ("CPERSONA_AUTH_TOKEN", "CPERSONA_HTTP_HOST", "CPERSONA_HTTP_PORT", TOOL_SURFACE_SETTING):
+        child.pop(name, None)
+    return child
+
+
 def start_own(environ: dict[str, str] | None = None, *, connection: str | None = None) -> Own:
     """Start a service for this relay alone and wait for it to answer.
 
@@ -1421,31 +1494,14 @@ def start_own(environ: dict[str, str] | None = None, *, connection: str | None =
     """
     env = dict(os.environ if environ is None else environ)
     store = env.get("CPERSONA_DB_PATH") or "data/cpersona.db"
-    token, key = secrets.token_urlsafe(32), secrets.token_hex(8)
     try:
         store = store_path(env)
         cwd = os.getcwd()
-        child = {name: _absolute(name, value) if name.startswith(SETTING_PREFIXES) else value for name, value in env.items()}
+        child = own_environ(env)
     except OSError as e:
         # A working directory that has been removed.
         raise ServiceError(f"a CPersona service for {store} could not be started: {e}") from None
-    child.update(
-        {
-            "CPERSONA_TRANSPORT": "local-service",
-            "CPERSONA_SERVICE_TOKEN": token,
-            "CPERSONA_SERVICE_KEY": key,
-            OWN_SETTING: "1",
-            # It ends with its relay and never before: a store held in memory
-            # would be lost under a client that is still open.
-            "CPERSONA_SERVICE_IDLE_MINUTES": "0",
-            "CPERSONA_DB_PATH": store,
-            # bug-951: -P keeps the working directory off the import path; this
-            # keeps it off for any Python the service starts in turn.
-            "PYTHONSAFEPATH": "1",
-        }
-    )
-    for name in ("CPERSONA_AUTH_TOKEN", "CPERSONA_HTTP_HOST", "CPERSONA_HTTP_PORT", TOOL_SURFACE_SETTING):
-        child.pop(name, None)
+    token, key = child["CPERSONA_SERVICE_TOKEN"], child["CPERSONA_SERVICE_KEY"]
     try:
         proc = subprocess.Popen(
             _service_argv(),

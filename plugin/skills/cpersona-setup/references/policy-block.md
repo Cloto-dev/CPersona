@@ -67,7 +67,7 @@ turns>, summary=…, keywords=…, resolved=…)`, computing `summary` and `keyw
 `resume_persistence()` (or TTL expiry) restores. Reads still answer, minus the writes inside them.
 
 **Degraded mode** — if a `reconstruct` or `recall` response carries an `advisory` field, surface it
-to the user and follow its runbook. Never quietly serve keyword-only recall.
+to the user and follow its runbook. Never quietly serve a recall that is `degraded: true`.
 
 **Quality** — recall feels off → `set_recall_precision` (strict/balanced/lenient), the one policy
 knob; after large corpus changes `calibrate_threshold(agent_id)`; monthly `check_health(agent_id, fix=true)`.

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from cpersona import entry, known_stores, server, service, store_cli, tool_cli
+from cpersona import entry, in_process, known_stores, server, service, store_cli, tool_cli
 from cpersona._vendored_mcp_common import fileperms
 
 COMMANDS = {"init": store_cli.init, "backup": store_cli.backup}
@@ -37,6 +37,13 @@ def home(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     yield home
     service.stop()
+
+
+@pytest.fixture(autouse=True)
+def _made_by_a_service(monkeypatch):
+    """This process read its settings long before the store's, so what makes a store here is
+    its service. tests/test_in_process.py runs the command as a user does."""
+    monkeypatch.setattr(in_process, "uses_model", lambda environ: True)
 
 
 @pytest.fixture
@@ -313,6 +320,7 @@ def starts(monkeypatch):
     holder = {"asked": [], "does": started}
 
     def ensure(environ, **options):
+        assert callable(options.pop("run_here"))
         holder["asked"].append((environ, options))
         holder["does"](environ)
         return types.SimpleNamespace(key="k", url="", token="")
@@ -735,7 +743,7 @@ def test_the_answer_names_a_folder_as_it_is_written(home, tmp_path, capsys):
     store = _make(tmp_path / "記憶" / "é.db", ["one"])
     assert store_cli.backup([], {"CPERSONA_DB_PATH": str(store)}) == 0
     out = capsys.readouterr().out
-    assert str(store.parent) in out and json.loads(out)["memories"] == 1
+    assert "記憶" in out and Path(json.loads(out)["backup"]).parent.parent == store.parent and json.loads(out)["memories"] == 1
 
 
 def test_the_store_is_the_one_the_tools_work_on(home, tmp_path, capsys):
@@ -1023,7 +1031,7 @@ def test_an_older_copy_that_cannot_be_deleted_does_not_fail_the_backup(home, tmp
     assert store_cli.backup(["--keep", "1"], {"CPERSONA_DB_PATH": str(store)}) == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out)["removed"] == [str(old[1])] and old[0].exists()
-    assert "could not be deleted" in captured.err and str(old[0]) in captured.err
+    assert "could not be deleted" in captured.err and str(old[0]) in captured.err.replace("\\\\", "\\")
 
 
 def test_an_older_copy_another_command_deleted_first_is_passed_over(home, tmp_path, monkeypatch, capsys):

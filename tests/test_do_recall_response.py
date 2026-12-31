@@ -200,11 +200,12 @@ def test_health_opt_out(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_do_recall_hint_advisory_when_mode_none(monkeypatch):
-    """mode=none (the file's default env) -> observe_config sets hint -> advisory attached."""
+    """mode=none (the file's default env) -> observe_config sets hint -> the user is told once."""
     _patch(monkeypatch)
     out = await M.do_recall("agent.t", "x", limit=5)
     assert out["advisory"]["severity"] == "hint"
-    assert out["advisory"]["degraded"] is True
+    assert out["advisory"]["degraded"] is False
+    assert "advisory" not in await M.do_recall("agent.t", "x", limit=5)
 
 
 @pytest.mark.asyncio

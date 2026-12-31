@@ -12,7 +12,7 @@ most of the assertions below exist to hold one of them:
 
 import pytest
 
-from cpersona import config, findings, health, session
+from cpersona import config, embedding_service, findings, health, session
 
 
 @pytest.fixture(autouse=True)
@@ -199,8 +199,9 @@ def test_a_declared_key_does_not_disturb_the_keyless_bucket(shared_transport, mo
     assert not _is_full(health.maybe_advisory()), "a declared caller re-armed the keyless bucket"
 
 
-def test_hint_severity_keeps_its_downgrade_for_declared_callers(shared_transport):
-    """mode=none is permanent; repeating its runbook forever is what the downgrade avoids."""
+def test_hint_severity_keeps_its_downgrade_for_declared_callers(shared_transport, monkeypatch):
+    """A model that cannot be used stays so; repeating its runbook forever is what the downgrade avoids."""
+    monkeypatch.setattr(embedding_service, "none_chosen", lambda: False)
     config_mode = config.EMBEDDING_MODE
     try:
         config.EMBEDDING_MODE = "none"
