@@ -79,6 +79,9 @@ def test_where_no_list_is_kept_it_is_said_once_by_each_process(none_chosen, monk
 def test_a_written_none_is_told_how_to_undo_it(none_chosen, monkeypatch):
     monkeypatch.setattr(config, "EMBEDDING_MODE_CONFIGURED", True)
     monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", True)
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
+    assert not embedding_service.none_chosen()
+    monkeypatch.setattr(config, "EMBEDDING_MODE", "none")
     said = _recall()
     assert said["degraded"] is False and "CPERSONA_EMBEDDING_MODE is `none`" in said["runbook"]
     assert "embedding install" not in said["runbook"]
@@ -121,12 +124,14 @@ def test_a_store_noted_under_its_other_spelling_keeps_its_one_row(none_chosen):
     spelled, canonical = str(none_chosen / "Memory.db"), str(none_chosen / "elsewhere" / "memory.db")
     settings = {"CPERSONA_DB_PATH": canonical}
     known_stores.remember(spelled, settings)
-    known_stores.remember(str(none_chosen / "other.db"), None)
+    for other in ("other.db", "third.db"):
+        known_stores.remember(str(none_chosen / other), None)
     known_stores.remember(canonical, settings, told=True)  # started with the settings noted
     known_stores.remember(canonical, None)
     rows = known_stores._read(known_stores.path())
     assert [(row["path"], row.get("settings"), row.get("told")) for row in rows] == [
-        (spelled, settings, True),
+        (spelled, settings, True),  # the one used last comes first
+        (str(none_chosen / "third.db"), None, None),
         (str(none_chosen / "other.db"), None, None),
     ]
 

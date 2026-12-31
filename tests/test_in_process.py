@@ -92,7 +92,8 @@ def test_a_store_for_which_nothing_is_configured_leaves_nothing_running_either(r
 
 @pytest.mark.parametrize(
     "configured,mode,missing,used",
-    [(True, "http", None, True), (True, "none", None, False), (False, "none", "the model", False), (False, "none", None, True)],
+    # The mode as it is read from the environment, not the literal the code compares it with.
+    [(True, "http", None, True), (True, "".join(["no", "ne"]), None, False), (False, "none", "the model", False), (False, "none", None, True)],
 )
 def test_a_model_is_in_use_where_one_is_configured_or_installed(monkeypatch, configured, mode, missing, used):
     monkeypatch.setattr(in_process, "_read", lambda environ: True)
@@ -654,7 +655,11 @@ def test_a_command_interrupted_while_it_opens_its_store_closes_it_and_ends(noted
         done.kill()
         pytest.fail("the command did not end")
     assert done.returncode == -signal.SIGINT and "AttributeError" not in err, err[-2000:]
-    assert not os.path.exists(noted["CPERSONA_DB_PATH"] + "-wal"), "the store was not closed"
+    # A second one may cut the closing itself short: the command ends all the same, and
+    # SQLite brings the store in order when it is opened next.
+    assert times > 1 or not os.path.exists(noted["CPERSONA_DB_PATH"] + "-wal"), "the store was not closed"
+    assert _rows(noted, "PRAGMA integrity_check") == [("ok",)]
+    assert _text(_run(noted, "store", "x", "--agent_id", "a"))["result"] == "stored"
 
 
 @pytest.mark.asyncio
