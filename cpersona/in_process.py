@@ -159,7 +159,8 @@ class InProcess(httpx.BaseTransport):
 
     async def _serve(self, app) -> None:
         self._done = asyncio.Event()
-        self._app = httpx.ASGITransport(app=app)
+        # What goes wrong in a handler is answered as a service answers it, with a 500.
+        self._app = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         self._ready.set()
         await self._done.wait()
 

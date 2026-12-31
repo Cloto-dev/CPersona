@@ -716,7 +716,7 @@ class _Served(Exception):
     pass
 
 
-async def _drive_main(monkeypatch, transport, own=False):
+async def _drive_main(monkeypatch, transport, own=False, command=False, client=None):
     """Run main() up to serving under ``transport``; what it held, noted and served."""
     from cpersona import known_stores, tasks
 
@@ -729,6 +729,7 @@ async def _drive_main(monkeypatch, transport, own=False):
     else:
         monkeypatch.delenv(service.OWN_SETTING, raising=False)
     did = {"held": 0, "noted": [], "served": None}
+    told_, queue, background = [], [], []
 
     async def nothing():
         pass
@@ -747,10 +748,34 @@ async def _drive_main(monkeypatch, transport, own=False):
     monkeypatch.setattr(server, "close_db", nothing)
     monkeypatch.setattr(server, "install_mgp_validation_filter", lambda: None)
     monkeypatch.setattr(server, "_hold_service_liveness", held)
-    monkeypatch.setattr(known_stores, "remember", lambda path, settings, told: did["noted"].append((path, settings)))
+    monkeypatch.setattr(known_stores, "remember", lambda path, settings, told: did["noted"].append((path, settings)) or told_.append(told))
     monkeypatch.setattr(server, "_run_http_server", serve("http"))
     monkeypatch.setattr(server, "_run_local_service", serve("local"))
     monkeypatch.setattr(tasks, "_task_queue", tasks._task_queue)
+    if command:
+        did |= {"told": told_, "queue": queue, "background": background}
+
+        async def one_command(app):
+            did["served"] = "command"
+            queue.append(tasks._task_queue is not None and tasks._task_queue._task is None)
+
+        async def found():
+            background.append("index")
+
+        monkeypatch.setattr(server.vector, "build_embedding_client", lambda: client)
+        monkeypatch.setattr(server, "_schedule_startup_calibration", lambda: background.append("calibration"))
+        monkeypatch.setattr(server, "_schedule_startup_update_check", lambda: background.append("release"))
+        monkeypatch.setattr(server.vector_backfill, "queue_vector_backfill", lambda why: background.append("vectors"))
+        monkeypatch.setattr(server.blocks, "queue_backfill", lambda: background.append("blocks"))
+        monkeypatch.setattr(server.block_index, "on_startup", found)
+        monkeypatch.setattr(server.vector_index, "on_startup", found)
+
+        async def read_back(auto, changed, measure):
+            background.append(("calibration", measure))
+
+        monkeypatch.setattr(server, "ensure_calibrated_on_startup", read_back)
+        await server.main(serve=one_command)
+        return did
     with pytest.raises(_Served):
         await server.main()
     return did
@@ -772,6 +797,45 @@ async def test_main_serves_the_store_s_service_held_and_noted_with_its_settings(
 async def test_main_serves_a_relay_s_own_service_without_holding_its_store(monkeypatch):
     did = await _drive_main(monkeypatch, "local-service", own=True)
     assert did == {"held": 0, "noted": [(server.config.DB_PATH, service.store_settings())], "served": "local"}
+
+
+class _Client:
+    async def initialize(self):
+        pass
+
+    async def close(self):
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client,told", [(None, None), (_Client(), False)], ids=["no model", "a model"])
+async def test_main_serves_a_command_and_begins_nothing_that_would_outlast_it(monkeypatch, client, told):
+    did = await _drive_main(monkeypatch, "local-service", command=True, client=client)
+    assert did["served"] == "command" and did["noted"] == [(server.config.DB_PATH, service.store_settings())]
+    # Tasks are taken and not run; what was calibrated is read back.
+    assert did["queue"] == [True] and did["background"] == [("calibration", False)]
+    # A store with a model: should that go, its user is told again.
+    assert did["told"] == [told]
+
+
+@pytest.mark.asyncio
+async def test_a_store_whose_user_agrees_to_a_model_meanwhile_is_told_again_should_it_go(monkeypatch):
+    from cpersona import known_stores
+
+    built, noted = [None, _Client()], []
+
+    async def nothing(*args):
+        pass
+
+    monkeypatch.setattr(server.config, "EMBEDDING_CONFIGURED", False)
+    monkeypatch.setattr(server.vector, "_embedding_client", None)
+    monkeypatch.setattr(server.vector, "build_embedding_client", lambda: built.pop(0))
+    monkeypatch.setattr(server.embedding_service, "AGREEMENT_CHECK_SECS", 0)
+    monkeypatch.setattr(server.vector_backfill, "queue_vector_backfill", nothing)
+    monkeypatch.setattr(server.blocks, "queue_backfill", nothing)
+    monkeypatch.setattr(known_stores, "remember", lambda path, told: noted.append((path, told)))
+    await server._embedding_in_use()
+    assert built == [] and noted == [(server.config.DB_PATH, False)]
 
 
 @pytest.mark.parametrize("db", [":memory:", "file:a.db", "file:a.db?mode=memory&cache=shared"])

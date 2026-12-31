@@ -218,7 +218,7 @@ class _Sender:
         self._local = local
         self.url, self.token = connect()
         if here is not None and here.running:
-            self._client = httpx.Client(transport=here, timeout=None, trust_env=False)
+            self._client = httpx.Client(transport=here, timeout=None)
         elif local:
             from cpersona._vendored_mcp_common import service_proof
 

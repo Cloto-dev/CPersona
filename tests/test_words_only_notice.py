@@ -63,8 +63,9 @@ def test_the_note_that_it_was_said_stays_with_the_store_and_its_settings(none_ch
     link = none_chosen / "link.db"
     os.symlink(config.DB_PATH, link) if os.name != "nt" else os.link(config.DB_PATH, link)
     assert known_stores.was_told(str(link)), "the same file under another name"
-    known_stores.remember(str(none_chosen / "b.db"), None)
-    assert not known_stores.was_told(str(none_chosen / "b.db"))
+    for other in ("0.db", "b.db"):
+        known_stores.remember(str(none_chosen / other), None)
+        assert not known_stores.was_told(str(none_chosen / other))
 
 
 def test_where_no_list_is_kept_it_is_said_once_by_each_process(none_chosen, monkeypatch):
@@ -98,7 +99,7 @@ def test_what_was_chosen_and_cannot_be_used_is_still_degraded(none_chosen, monke
     if chosen == "a server's URL":
         monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", True)
     if chosen == "remote search":
-        monkeypatch.setattr(config, "VECTOR_SEARCH_MODE", "remote")
+        monkeypatch.setattr(config, "VECTOR_SEARCH_MODE", "".join(["re", "mote"]))  # as read, not the literal
     if chosen == "a package missing":
         monkeypatch.setattr(embedding_model, "package_missing", lambda: "the package is not installed")
     assert not embedding_service.none_chosen()
@@ -130,6 +131,16 @@ def test_a_store_noted_under_its_other_spelling_keeps_its_one_row(none_chosen):
     ]
 
 
+def test_two_rows_an_earlier_version_made_for_one_store_become_one(none_chosen):
+    spelled, canonical = str(none_chosen / "Memory.db"), str(none_chosen / "memory.db")
+    settings = {"CPERSONA_DB_PATH": canonical}
+    rows = [{"path": p, "last_used": "2026-01-01", "settings": settings} for p in (spelled, canonical)]
+    (none_chosen / "stores.json").write_text(json.dumps({"stores": rows}))
+    os.chmod(none_chosen / "stores.json", 0o600)
+    known_stores.remember(canonical, None)
+    assert [(r["path"], r["settings"]) for r in known_stores._read(known_stores.path())] == [(spelled, settings)]
+
+
 def test_a_store_that_had_a_model_meanwhile_is_told_again(none_chosen):
     assert _recall() is not None
     known_stores.remember(config.DB_PATH, None)
@@ -150,7 +161,7 @@ def test_a_fault_is_still_reported_after_it_was_said(none_chosen, monkeypatch):
 
 def test_a_list_that_is_no_list_is_read_as_nobody_told(none_chosen):
     path = none_chosen / "stores.json"
-    for text in ("", "[]", '{"stores": 1}', json.dumps({"stores": [{"path": config.DB_PATH, "told": "yes"}]})):
+    for text in ('{"stores": ["x", 1, {"path": 1, "told": true}, {"told": true}]}', "", "[]", '{"stores": 1}', json.dumps({"stores": [{"path": config.DB_PATH, "told": "yes"}]})):
         path.write_text(text)
         assert not known_stores.was_told(config.DB_PATH)
 

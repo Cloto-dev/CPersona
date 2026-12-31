@@ -17,9 +17,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 
-from cpersona import admin_handlers, embedding_service, in_process, service, tool_cli, vector
+from cpersona import admin_handlers, config, database, embedding_service, in_process, server, service, tool_cli, vector
 from tests.test_tool_cli import TOOLS, _open, _run, _text, real  # noqa: F401 - real is a fixture
 
 
@@ -79,6 +80,117 @@ def test_a_running_service_is_used_and_the_server_is_not_loaded_beside_it(real):
     done = subprocess.run([sys.executable, "-c", program], env=real, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0 and done.stderr.strip() == "False", done.stderr[-2000:]
     assert _running() == before and len(before) == 1
+
+
+def test_a_store_for_which_nothing_is_configured_leaves_nothing_running_either(real):  # noqa: F811
+    env = {k: v for k, v in real.items() if k != "EMBEDDING_MODE"} | {"USERPROFILE": real["HOME"]}
+    _open(env)
+    _stopped(env)
+    assert _text(_run(env, "store", "x", "--agent_id", "a"))["result"] == "stored"
+    assert _running() == []
+
+
+@pytest.mark.parametrize(
+    "configured,mode,missing,used",
+    [(True, "http", None, True), (True, "none", None, False), (False, "none", "the model", False), (False, "none", None, True)],
+)
+def test_a_model_is_in_use_where_one_is_configured_or_installed(monkeypatch, configured, mode, missing, used):
+    monkeypatch.setattr(in_process, "_read", lambda environ: True)
+    monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", configured)
+    monkeypatch.setattr(config, "EMBEDDING_MODE", mode)
+    monkeypatch.setattr(embedding_service, "missing", lambda: missing)
+    assert in_process.uses_model({}) is used
+    monkeypatch.setattr(in_process, "_read", lambda environ: False)
+    assert in_process.uses_model({}) is True, "what cannot be told is left to a service"
+
+
+# --- the server in this process -----------------------------------------------------
+
+
+@pytest.fixture
+def here(monkeypatch):
+    """The server's place taken by an app that echoes, and what was done to the store."""
+    done = []
+
+    async def app(scope, receive, send):
+        body = (await receive())["body"]
+        if body == b"break":
+            raise RuntimeError("a handler broke")
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"x-host", dict(scope["headers"])[b"host"])]})
+        await send({"type": "http.response.body", "body": body[:3], "more_body": True})
+        await send({"type": "http.response.body", "body": body[3:]})
+
+    async def main(serve):
+        done.append("opened")
+        await serve(app)
+
+    async def close_db():
+        done.append("closed")
+
+    monkeypatch.setattr(in_process, "_read", lambda environ: True)
+    monkeypatch.setattr(in_process, "_apply", lambda environ: None)
+    monkeypatch.setattr(server, "main", main)
+    monkeypatch.setattr(database, "close_db", close_db)
+    return in_process.InProcess(), done
+
+
+ENVIRON = {"CPERSONA_SERVICE_TOKEN": "secret", "CPERSONA_DB_PATH": "/a.db"}
+
+
+def test_messages_reach_the_server_in_this_process_until_it_is_closed(here, monkeypatch):
+    inside, done = here
+    # What the terminal names as a proxy is for the network, which nothing here uses.
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+
+    def connect():
+        inside.start(ENVIRON)
+        return in_process.URL, inside.token
+
+    sender = tool_cli._Sender(connect, {}, local=True, here=inside)
+    assert inside.running and sender.token == "secret" and done == ["opened"]
+    answer = sender._post({"a": 1})
+    assert answer.status_code == 200 and json.loads(answer.content) == {"a": 1}
+    assert answer.headers["x-host"] == f"127.0.0.1:{in_process.PORT}"
+    # As a service would answer it, and the server goes on.
+    assert sender._client.post(in_process.URL, content=b"break").status_code == 500
+    assert sender._client.post(in_process.URL, content=b"again").content == b"again"
+    sender.close()
+    assert done == ["opened", "closed"] and not inside.running
+    inside.close()
+    assert done == ["opened", "closed"]
+
+
+@pytest.mark.parametrize("why,said", [(RuntimeError("no room"), ": no room"), (SystemExit(1), "; the lines above say why")])
+def test_a_server_that_does_not_start_says_why(here, monkeypatch, why, said):
+    inside, done = here
+
+    async def main(serve):
+        raise why
+
+    monkeypatch.setattr(server, "main", main)
+    with pytest.raises(service.ServiceError) as failed:
+        inside.start(ENVIRON)
+    assert str(failed.value) == f"CPersona could not open /a.db{said}"
+    assert not inside.running and done == ["closed"]
+
+
+def test_a_server_that_ends_by_itself_leaves_the_message_unanswered(here, monkeypatch):
+    inside, _ = here
+
+    async def main(serve):
+        async def never(scope, receive, send):
+            asyncio.get_running_loop().call_soon(inside._done.set)
+            await asyncio.sleep(60)
+
+        await serve(never)
+
+    monkeypatch.setattr(server, "main", main)
+    inside.start(ENVIRON)
+    with pytest.raises(httpx.ReadError):
+        inside.handle_request(httpx.Request("POST", in_process.URL, content=b"x"))
+    inside.close()
 
 
 # --- one answer, whichever way it is asked ------------------------------------------
