@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/configuration.md@blob:0ca5b44c2bfa66305aee983352e01c504008ccb6 -->
+<!-- i18n-source: docs/configuration.md@blob:a5291d29224756ce278249bc881edac753512808 -->
 
 # 設定リファレンス { #configuration }
 
@@ -23,6 +23,7 @@
 | `CPERSONA_EMBEDDING_URL` | *(未設定)* | 埋め込みサーバーの URL です (例: `http://127.0.0.1:8401/embed`)。モードと併せて指定した場合にのみ使用されます。モードなしで URL のみを指定した場合、埋め込みはオフのままになります |
 | `CPERSONA_EMBEDDING_API_URL` | `https://api.openai.com/v1/embeddings` | `api` モードが POST するエンドポイントです。任意の OpenAI 互換の埋め込みエンドポイントを指定できます |
 | `CPERSONA_EMBEDDING_API_KEY` | *(未設定)* | モードが指定するサーバーへ bearer トークンとして送信するキーです。`api` モードではエンドポイントに、`http` モードでは[キーを要求する埋め込みサーバー](embedding-server.md#another-machine)に送信します。`http` モードで有効なのはこの名前だけで、汎用名の `EMBEDDING_API_KEY` は使用されません |
+| `CPERSONA_EMBEDDING_API_KEY_FILE` | *(未設定)* | 設定と環境変数にキーそのものを書かずに済むよう、`CPERSONA_EMBEDDING_API_KEY` に設定するキーを入れたファイルのパスを指定します。対象は `http` モードと `api` モードの両方で、`CPERSONA_EMBEDDING_API_KEY` とこの設定の両方を指定した場合はこのファイルを優先します。指定できるのはシンボリックリンクではない通常のファイルで、所有者だけが読み取り可能 (macOS と Linux では `0600`) である必要があります。ファイルはサーバーを起動するときに 1 回だけ読み込まれるため、キーを変更したあとはサーバーの再起動が必要であり、ファイルを読み取れない場合や使用できるキーがファイルにない場合はサーバーは起動しません。 |
 | `CPERSONA_EMBEDDING_MODEL` | `text-embedding-3-small` | `api` モードが要求するモデルです。`http` モードではモデル名を送信せず (バックエンドが選択します)、この値は保存されたデータに対するラベルとしてのみ扱われ、バックエンドがフィンガープリントを返さない場合に使用されます (`CPERSONA_EMBEDDING_MODEL_MODE` を参照してください) |
 | `CPERSONA_EMBEDDING_TIMEOUT_SECS` | `30` | 1 回の埋め込みリクエストに許容される秒数です |
 | `CPERSONA_EMBEDDING_CACHE_SIZE` | `256` | メモリ上に保持するクエリ埋め込みの件数です。同じクエリテキストが繰り返された際に再度埋め込みを行わないようにします。単一テキストのリクエストのみがキャッシュされます。負の値は `0` (キャッシュなし) として扱われます |
@@ -81,6 +82,7 @@
 | `CPERSONA_AUTOCUT_MIN_RESULTS` | `3` | この件数未満の結果セットは autocut の対象になりません。autocut は類似度スケールのシグナル (confidence 順 `CPERSONA_CONFIDENCE_ORDERING=legacy`、または `cascade` が生成する均質な生コサインのリスト) に対して発火し、`rsf` / `rrf` では意図的に動作しないため ([挙動契約: 6. autocut は類似度スケールのシグナルでしか発火しない](behavior-contracts.md#6-autocut-fires-only-on-similarity-scale-signals))、この設定が機能するかどうかは融合モードによって決まります |
 | `CPERSONA_FUSED_GATE_ENABLED` | `true` | 融合後の品質ゲートを有効にします。これを無効化するのは最終手段です。無効にするとフィルタリングはプールサイズによるヒューリスティックにフォールバックし、粒度は粗くなりますが弱い一致は引き続き除外されます。失われるのは、このコーパスに対して計測された動作点です |
 | `CPERSONA_DEGRADED_ADVISORY` | `true` | 選択した埋め込みバックエンドが利用できない間の recall の応答と、バックエンドのないストアの最初の recall の応答に `advisory` を添付します ([運用 Runbook: 埋め込みサーバー停止の検知](operations.md#detecting-a-dead-embedding-server)) |
+| `CPERSONA_DEGRADED_ADVISORY_THRESHOLD` | `2` | 埋め込みのリクエストが何回連続で失敗したら、recall の応答の `advisory` で知らせるかを指定します。最小値は `1` で、`1` の場合は自身のリクエストが失敗した recall にその場で通知し、値を大きくすると通知までの失敗の回数が増えます。この設定は、欠けているベクトルの補完とヘルスチェックには関係せず、どちらも 2 回の失敗で停止します。 |
 | `CPERSONA_UPDATE_CHECK` | `true` | プロセス起動ごとに 1 回 pypi.org を確認し、このサーバーの新しいリリースまたは取り下げられたリリースがあれば `recall` / `check_health` / `check_update` を通じて報告します ([送信内容: トランスポート](architecture.md#transports))。`false` はこの機能を完全に無効化します (リクエストなし、キャッシュファイルなし、通知なし)。`apply` は機能を有効にし、[`check_update(apply=true)`](tools.md#server-version) がインストールを実行できる唯一の値です。`true` の場合、その呼び出しは何も起動せず、人が実行すべきコマンドを提示します。これら 3 つ以外の値を指定した場合、他のオン / オフ設定のように既定値を使うのではなく、警告を出力して機能を無効化します。未設定の場合、別のプログラムが管理するインストールではオフになります (後述の `cpersona-managed-by` ファイル)。どの値を設定しても、更新が自動で行われることはありません |
 | `CPERSONA_UPDATE_CHECK_INTERVAL_SECONDS` | `86400` | データベースの隣の `update-check.json` にキャッシュされた判定結果が使用可能な秒数です。この期間内の再起動ではリクエストを行いません |
 | `CPERSONA_EPISODE_PENALTY_ENABLED` | `false` | エピソード境界ペナルティを有効にします ([挙動契約: 3. エピソード境界ペナルティ](behavior-contracts.md#3-episode-boundary-penalty)) |

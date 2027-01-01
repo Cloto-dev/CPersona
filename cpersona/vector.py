@@ -13,6 +13,7 @@ import struct
 import time
 
 import aiosqlite
+from cpersona._vendored_mcp_common import fileperms
 from cpersona._vendored_mcp_common.embedding_client import (
     EmbeddingClient,
     _safe_endpoint,
@@ -44,6 +45,30 @@ logger = logging.getLogger(__name__)
 _embedding_client: EmbeddingClient | None = None
 
 
+def resolve_embedding_api_key() -> str:
+    """The key for the embedding server: of ``CPERSONA_EMBEDDING_API_KEY_FILE`` where that is
+    set, and of the environment otherwise.
+
+    A file that cannot be used raises, and names the setting: falling back to the other key
+    would send it where the user chose this one. No message holds what the file holds.
+    """
+    path = config.EMBEDDING_API_KEY_FILE
+    if not path:
+        return config.EMBEDDING_API_KEY
+    try:
+        raw = fileperms.read_private(path, encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("CPERSONA_EMBEDDING_API_KEY_FILE is not valid UTF-8") from exc
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"CPERSONA_EMBEDDING_API_KEY_FILE could not be read: {exc}") from exc
+    key = raw.strip()
+    if not key:
+        raise ValueError("CPERSONA_EMBEDDING_API_KEY_FILE is empty")
+    if not (key.isascii() and key.isprintable() and not any(ch.isspace() for ch in key)):
+        raise ValueError("CPERSONA_EMBEDDING_API_KEY_FILE has characters an HTTP header cannot carry")
+    return key
+
+
 def build_embedding_client() -> EmbeddingClient | None:
     """The embedding client this configuration calls for, not yet initialised.
 
@@ -70,7 +95,7 @@ def build_embedding_client() -> EmbeddingClient | None:
     return EmbeddingClient(
         mode=config.EMBEDDING_MODE,
         http_url=config.EMBEDDING_URL,
-        api_key=config.EMBEDDING_API_KEY,
+        api_key=resolve_embedding_api_key(),
         api_url=config.EMBEDDING_API_URL,
         model=config.EMBEDDING_MODEL,
         **settings,

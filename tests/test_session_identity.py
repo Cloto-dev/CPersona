@@ -139,6 +139,13 @@ def test_the_suppression_map_is_bounded_and_evicts_the_oldest(shared_transport):
     assert _is_full(health.maybe_advisory("oldest", True)), "eviction should re-arm, not silence"
 
 
+def test_as_many_sessions_as_the_map_holds_are_each_told_once(shared_transport):
+    _fault()
+    for n in range(health.ADVISORY_SESSION_CAP):
+        assert _is_full(health.maybe_advisory(f"s-{n}", True))
+    assert not _is_full(health.maybe_advisory("s-0", True)), "a session was forgotten before the map was full"
+
+
 # ---------------------------------------------------------------------------
 # §3 / §8 — the keyless path is preserved exactly
 # ---------------------------------------------------------------------------

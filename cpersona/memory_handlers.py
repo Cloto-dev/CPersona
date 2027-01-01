@@ -2811,14 +2811,17 @@ async def do_recall(
 
 
 async def _recall_reading_keywords_once(agent_id: str, query: str, limit: int, **kwargs) -> dict:
-    """_do_recall, with the keyword arms read once when it holds depth places (``_keyword_reads``)."""
-    if not _depth_places_apply(kwargs.get("depth_seats", 0), query):
-        return await _do_recall(agent_id, query, limit, **kwargs)
-    token = _keyword_reads.set({"depth": propagation.DEPTH})
+    """_do_recall, with the keyword arms read once when it holds depth places (``_keyword_reads``),
+    and with what it sees of the embedding backend kept apart from what recalls beside it see."""
+    saw = health.begin_call_scope()
+    places = _depth_places_apply(kwargs.get("depth_seats", 0), query)
+    token = _keyword_reads.set({"depth": propagation.DEPTH}) if places else None
     try:
         return await _do_recall(agent_id, query, limit, **kwargs)
     finally:
-        _keyword_reads.reset(token)
+        if token:
+            _keyword_reads.reset(token)
+        health.end_call_scope(saw)
 
 
 async def _do_recall(

@@ -39,6 +39,12 @@ A few reserved items (`reserved_count`) may follow the window: records that the
 [block arm](#long-records), a [time cue](architecture.md#reaching-past-the-scan-window)
 or the far seats held a place for.
 
+Records of one source stored within `CPERSONA_RECONSTRUCT_ADJACENCY_SECONDS` of each
+other (60 by default) come back as one item, since they are usually one conversation.
+`adjacency_seconds` sets that window for a single call, from `0` to `86400`. With `0`
+time joins nothing, which suits records that were imported together and were stored
+seconds apart without belonging together.
+
 ## Modes
 
 `mode` names an answer size. `lite` and `pro` keep the returned JSON under a cap

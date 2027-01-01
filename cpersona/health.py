@@ -84,7 +84,26 @@ Versioning: introduced in cloto-mcp-cpersona 2.4.33.
 
 from __future__ import annotations
 
+import contextvars
+
 from cpersona import config, embedding_service, known_stores
+
+# What the recall that is running saw of the embedding backend itself: empty, or its last
+# failure. Several recalls run at once, and with CPERSONA_DEGRADED_ADVISORY_THRESHOLD=1 the
+# one that failed is told so, whatever another saw meanwhile, and only that one. Outside of a
+# recall everything shares the one dict.
+_recall_saw: contextvars.ContextVar[dict] = contextvars.ContextVar("cpersona_health_recall_saw", default={})
+
+
+def begin_call_scope() -> contextvars.Token:
+    """From here on, what is observed is this recall's."""
+    return _recall_saw.set({})
+
+
+def end_call_scope(token: contextvars.Token) -> None:
+    """The end of what :func:`begin_call_scope` began."""
+    _recall_saw.reset(token)
+
 
 UNKNOWN = "unknown"
 HEALTHY = "healthy"
@@ -106,20 +125,27 @@ _consecutive_failures: int = 0
 # state of its own: recall is degraded identically either way, and the states are
 # what decides whether an advisory fires at all.
 _fault_kind: str = "unreachable"
-_advisory_emitted: bool = False
 
 # Suppression memory for callers that declare a session_key: the keys already
 # told about the current degraded episode. Bounded, because the key space is
 # client-supplied and a client that rotates keys must not grow this without
 # limit. Eviction forgets only that a session was already told, so the worst
 # case is a repeated full runbook — the safe direction. dict, not set, for
-# insertion order: the oldest told session is the one evicted.
+# insertion order: the oldest told session is the one evicted. Callers without a key
+# are told together, under "". An outage begins with a new dict, so that a recall which
+# failed in the one before still finds who was told of that one.
 ADVISORY_SESSION_CAP = 256
 _told_sessions: dict[str, None] = {}
 
 # Whether this process has looked whether the store's user was told that no embedding
 # model is in use (known_stores.was_told), and told them if not.
 _words_only_said: bool = False
+
+# What a fault is said to be, by its kind.
+FAULT_REASONS = {
+    "unreachable": "embedding endpoint unreachable; recall fell back to keyword/FTS-only",
+    "misconfigured": "embedding backend never contacted (configuration); recall fell back to keyword/FTS-only",
+}
 
 
 # --- Runbook templates (static skeletons; the dynamic problem rides the evidence slot) ---
@@ -307,16 +333,16 @@ def observe_new_backend() -> None:
 
 def observe_ok() -> None:
     """Record a successful embed: clear any degraded state and re-arm the full template."""
-    global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_emitted
+    global _state, _severity, _reason, _evidence, _consecutive_failures, _told_sessions
     global _fault_kind
+    _recall_saw.get().clear()
     _state = HEALTHY
     _severity = None
     _reason = None
     _evidence = None
     _consecutive_failures = 0
-    _advisory_emitted = False
     _fault_kind = "unreachable"
-    _told_sessions.clear()
+    _told_sessions = {}
 
 
 def observe_failure(evidence: str | None, *, attempted: bool = True) -> None:
@@ -325,23 +351,30 @@ def observe_failure(evidence: str | None, *, attempted: bool = True) -> None:
     A single failure is debounced (state unchanged) so a transient blip does not raise a
     fault advisory. The Nth consecutive failure latches ``fault`` and the advisory fires on
     the next recall. Keeps the last good evidence string if a later call passes ``None``.
+
+    The threshold here is ``FAULT_PROMOTE_THRESHOLD`` and no setting: ``is_faulted()`` stops
+    bulk work by it. How many failures a recall waits for before it says so is
+    ``CPERSONA_DEGRADED_ADVISORY_THRESHOLD``, which :func:`maybe_advisory` reads.
     """
-    global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_emitted
+    global _state, _severity, _reason, _evidence, _consecutive_failures, _told_sessions
     global _fault_kind
     if embedding_service.held():
         # Not a failure: there is no vector because the user stopped the service.
         if _reason != HELD_REASON:
             observe_new_backend()
             _state, _severity, _reason = HINT, "hint", HELD_REASON
-            _advisory_emitted = False
-            _told_sessions.clear()
+            _told_sessions = {}
         return
     _consecutive_failures += 1
+    if _consecutive_failures == 1:
+        # A new outage is news to sessions told about the last.
+        _told_sessions = {}
     # bug-275: the success side has asked whether the call reached the backend since
     # bug-248; the failure side believed one without asking. A failure with
     # attempted=False is evidence about this process's configuration and none at all
     # about the endpoint, so it must not be reported as an endpoint that went quiet.
     _fault_kind = "unreachable" if attempted else "misconfigured"
+    _recall_saw.get().update(evidence=evidence, kind=_fault_kind, told=_told_sessions)
     # Keep the reason even below the threshold. The debounce exists to decide when to
     # RAISE a fault, not to decide whether the reason is worth remembering: a reader that
     # asks why a single probe came back empty was being told "no detail captured" while
@@ -349,18 +382,9 @@ def observe_failure(evidence: str | None, *, attempted: bool = True) -> None:
     # non-empty reason, which is what it did before.
     _evidence = evidence or _evidence
     if _consecutive_failures >= FAULT_PROMOTE_THRESHOLD:
-        if _state != FAULT:
-            # fresh promotion from unknown/healthy — arm the full template for
-            # every bucket: a new episode is news to sessions told about the last.
-            _advisory_emitted = False
-            _told_sessions.clear()
         _state = FAULT
         _severity = "fault"
-        _reason = (
-            "embedding endpoint unreachable; recall fell back to keyword/FTS-only"
-            if _fault_kind == "unreachable"
-            else "embedding backend never contacted (configuration); recall fell back to keyword/FTS-only"
-        )
+        _reason = FAULT_REASONS[_fault_kind]
 
 
 def observed_state() -> dict:
@@ -405,7 +429,6 @@ def maybe_advisory(session_key: str = "", declared: bool = False) -> dict | None
     exemption exists to compensate for missing identity, and repeating a 650-character
     runbook to a session that already received it would be the cost it was paying to avoid.
     """
-    global _advisory_emitted
     if not config.DEGRADED_ADVISORY_ENABLED:
         return None
     shared = config.shared_transport()
@@ -413,19 +436,17 @@ def maybe_advisory(session_key: str = "", declared: bool = False) -> dict | None
         # Said from the first recall it holds back, as mode=none is, and each time; not
         # counted as told, since a start that then fails is news.
         return _payload("hint", STARTING_REASON, _evidence, STARTING_RUNBOOK, shared, declared)
+    threshold = config.DEGRADED_ADVISORY_THRESHOLD
+    if threshold == 1 and (failed := _recall_saw.get()):
+        full = _tell(failed["told"], session_key, declared, shared)
+        return _build_payload(full, shared, declared, failed)
+    if _state == FAULT and threshold > FAULT_PROMOTE_THRESHOLD and _consecutive_failures < threshold:
+        return None
     if _state in (UNKNOWN, HEALTHY):
         return None
     if _reason != HELD_REASON and _state == HINT and embedding_service.none_chosen():
         return _words_only(shared, declared)
-    # A keyless caller of the local service still has a bucket of its own (its
-    # connection's, session.CONNECTION), so it is told once per connection, as each
-    # stdio process was.
-    if declared or session_key.startswith("connection:"):
-        full = session_key not in _told_sessions
-        _remember_told(session_key)
-    else:
-        full = not _advisory_emitted or (shared and _state == FAULT)
-        _advisory_emitted = True
+    full = _tell(_told_sessions, session_key, declared, shared and _state == FAULT)
     return _build_payload(full, shared, declared)
 
 
@@ -443,14 +464,27 @@ def _words_only(shared: bool, declared: bool) -> dict | None:
     return _payload("hint", WORDS_ONLY_REASON, None, runbook, shared, declared, degraded=False)
 
 
-def _remember_told(session_key: str) -> None:
-    """Record that this session has had the full runbook, evicting the oldest if full."""
-    _told_sessions[session_key] = None
-    while len(_told_sessions) > ADVISORY_SESSION_CAP:
-        _told_sessions.pop(next(iter(_told_sessions)))
+def _tell(told: dict[str, None], session_key: str, declared: bool, always: bool) -> bool:
+    """Count this caller among those told of an outage. True if it gets the full runbook:
+    it was not told yet, or it has no key and ``always`` says that it may be someone else."""
+    # A keyless caller of the local service still has a bucket of its own (its
+    # connection's, session.CONNECTION), so it is told once per connection, as each
+    # stdio process was.
+    keyed = declared or session_key.startswith("connection:")
+    bucket = session_key if keyed else ""
+    full = bucket not in told or (always and not keyed)
+    _remember_told(told, bucket)
+    return full
 
 
-def _build_payload(full: bool, shared: bool, declared: bool = False) -> dict:
+def _remember_told(told: dict[str, None], bucket: str) -> None:
+    """Record that this bucket has had the full runbook, evicting the oldest if full."""
+    told[bucket] = None
+    while len(told) > ADVISORY_SESSION_CAP:
+        told.pop(next(iter(told)))
+
+
+def _build_payload(full: bool, shared: bool, declared: bool, failed: dict | None = None) -> dict:
     """Build the ``{degraded, severity, reason, evidence, runbook, advisory_scope}`` struct.
 
     ``advisory_scope`` names what the once-per-episode suppression is keyed on, so a
@@ -459,11 +493,18 @@ def _build_payload(full: bool, shared: bool, declared: bool = False) -> dict:
     then genuinely keyed on that session — and also on stdio without one, where the
     process is a session by construction. It reads ``process`` only where it is true: a
     keyless caller on a transport whose process serves several sessions.
+
+    ``failed`` is the failure to tell of (``_recall_saw``) where it is the recall's own, and
+    not the state every recall shares.
     """
-    evidence = _evidence or "no detail captured"
-    if _reason == HELD_REASON:
+    severity, reason, seen, kind = _severity, _reason, _evidence, _fault_kind
+    if failed:
+        severity, seen, kind = "fault", failed["evidence"], failed["kind"]
+        reason = FAULT_REASONS[kind]
+    evidence = seen or "no detail captured"
+    if reason == HELD_REASON:
         runbook = HELD_RUNBOOK_FULL if full else HELD_RUNBOOK_SHORT
-    elif _severity == "hint":
+    elif severity == "hint":
         if config.EMBEDDING_CONFIGURED:
             missing = embedding_service.URL_WITHOUT_MODE
         else:
@@ -472,12 +513,12 @@ def _build_payload(full: bool, shared: bool, declared: bool = False) -> dict:
     elif embedding_service.mode() == embedding_service.LOCAL:
         runbook = (LOCAL_RUNBOOK_FULL if full else LOCAL_RUNBOOK_SHORT).format(evidence=evidence)
     else:
-        if _fault_kind == "misconfigured":
+        if kind == "misconfigured":
             template = CONFIG_RUNBOOK_FULL if full else CONFIG_RUNBOOK_SHORT
         else:
             template = FAULT_RUNBOOK_FULL if full else FAULT_RUNBOOK_SHORT
         runbook = template.format(evidence=evidence)
-    return _payload(_severity, _reason, _evidence, runbook, shared, declared)
+    return _payload(severity, reason, seen, runbook, shared, declared)
 
 
 def _payload(
@@ -501,14 +542,14 @@ def _payload(
 
 def _reset() -> None:
     """Test-only: restore all module state to its initial values."""
-    global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_emitted
+    global _state, _severity, _reason, _evidence, _consecutive_failures, _told_sessions
     global _fault_kind, _words_only_said
-    _told_sessions.clear()
+    _told_sessions = {}
+    _recall_saw.get().clear()
     _words_only_said = False
     _state = UNKNOWN
     _severity = None
     _reason = None
     _evidence = None
     _consecutive_failures = 0
-    _advisory_emitted = False
     _fault_kind = "unreachable"

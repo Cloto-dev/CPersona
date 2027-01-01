@@ -417,7 +417,7 @@ def unencrypted() -> str | None:
     in_clear = [name for name, url in asked.items() if elsewhere(url) and httpx.URL(url).scheme == "http"]
     if not in_clear:
         return None
-    key = config.EMBEDDING_API_KEY and keyed in in_clear
+    key = (config.EMBEDDING_API_KEY or config.EMBEDDING_API_KEY_FILE) and keyed in in_clear
     what = "the text of memories and searches" + (" and the embedding key go" if key else " goes")
     which = " and ".join(in_clear) + (" is an http URL" if len(in_clear) == 1 else " are http URLs")
     return f"{what} to an embedding server on another machine without encryption: {which}"

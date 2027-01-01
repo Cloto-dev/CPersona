@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/reconstruct.md@blob:44573b740d86523f691b6d1139cd7e3fe1e50256 -->
+<!-- i18n-source: docs/reconstruct.md@blob:e17116bd9453ec887b53836c22584e5abb1885e6 -->
 
 # 記憶からの回答: reconstruct { #answering-from-memory-reconstruct }
 
@@ -26,6 +26,8 @@
 | `budget` | 応答に含められる引用テキスト (`content` と `excerpts` の合計) の文字数。どの項目よりも先に抜粋が除外されるため、予算が小さくても項目は短くなるだけで、項目が削除されることはありません。 | サーバーが設定 |
 
 ウィンドウの後に少数の予約項目 (`reserved_count`) が続く場合があります。これらは、[Block のアーム](#long-records)、[time cue](architecture.md#reaching-past-the-scan-window)、または far seats によって枠が確保されたレコードです。
+
+同じソースで保存時刻の間隔が `CPERSONA_RECONSTRUCT_ADJACENCY_SECONDS` (既定は 60 秒) 以内のレコードは、通常は 1 つの会話であるため、1 つの項目にまとめて返されます。`adjacency_seconds` では、1 回の呼び出しに限ってこの時間を `0` から `86400` の範囲で指定できます。`0` を指定した場合は、時間の近さによる結合を行いません。まとめてインポートした、互いに関連のないレコード (保存時刻の差は数秒) には `0` が適しています。
 
 ## モード { #modes }
 
