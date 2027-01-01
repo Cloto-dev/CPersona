@@ -155,7 +155,7 @@ async def divide(text: str, measure: Measure) -> list[Span]:
 
 def _client_measure(client) -> Measure:
     async def measure(text: str):
-        infos = await client.count_tokens([text])
+        infos = await vector.call_count_tokens(client, [text], input_type="document")
         return infos[0] if infos else None
 
     return measure
@@ -210,7 +210,7 @@ async def runs_past_window(text: str) -> bool:
     if embedding_service.held():
         return True
     try:
-        infos = await vector._embedding_client.count_tokens([text])
+        infos = await vector.call_count_tokens(vector._embedding_client, [text], input_type="document")
     except Exception as e:  # the report is advisory to the write path
         logger.warning("token report failed at write time, no nodes queued: %s", e)
         return False
@@ -306,7 +306,7 @@ async def prepare_nodes(kind: str, parent_id: int, text: str) -> PreparedNodes |
     blobs: list[bytes] = []
     for start in range(0, len(spans), _EMBED_BATCH):
         batch = spans[start : start + _EMBED_BATCH]
-        vectors = await client.embed([text[s.start : s.end] for s in batch])
+        vectors = await vector.call_embed(client, [text[s.start : s.end] for s in batch], input_type="document")
         if not vectors or len(vectors) != len(batch):
             raise RuntimeError("embedding request returned no vectors for the node spans")
         for v in vectors:
@@ -429,7 +429,7 @@ async def overflowing(records: list[tuple[str, int, str]]) -> list[tuple[str, in
         return None
     out = []
     for chunk in batches(records, lambda record: record[2], _COUNT_BATCH, _COUNT_CHARS):
-        infos = await client.count_tokens([text for _, _, text in chunk])
+        infos = await vector.call_count_tokens(client, [text for _, _, text in chunk], input_type="document")
         if not infos:
             return None
         out.extend(record for record, info in zip(chunk, infos) if info.truncated)

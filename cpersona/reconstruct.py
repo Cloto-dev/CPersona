@@ -1146,7 +1146,7 @@ async def _query_vector(query: str):
     if client is None or not query:
         return None
     try:
-        vectors = await client.embed([query])
+        vectors = await vector.call_embed(client, [query], input_type="query")
     except Exception:  # an excerpt choice is not worth failing the read over
         return None
     if not vectors:

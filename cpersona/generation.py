@@ -155,6 +155,33 @@ def trace_model() -> str:
     return reported_model() or config.reported_embedding_model()
 
 
+import re as _re
+
+_ASYMMETRIC_TAG_RE = _re.compile(r"\+asym:[0-9a-f]{8}$")
+
+
+def has_asymmetric_tag(label: str | None) -> bool:
+    """True when ``label`` ends with a generated ``+asym:<8-hex>`` generation tag."""
+    return isinstance(label, str) and bool(_ASYMMETRIC_TAG_RE.search(label))
+
+
+def _asymmetric_suffix() -> str:
+    """Deterministic suffix for non-default asymmetric embedding configuration.
+
+    Returns ``""`` when all asymmetric options are at their defaults, keeping stored
+    generation keys byte-identical for existing deployments.
+    """
+    doc_p = getattr(config, "EMBEDDING_DOCUMENT_PREFIX", "") or ""
+    qry_p = getattr(config, "EMBEDDING_QUERY_PREFIX", "") or ""
+    send_it = bool(getattr(config, "EMBEDDING_SEND_INPUT_TYPE", False))
+    if not doc_p and not qry_p and not send_it:
+        return ""
+    import hashlib
+
+    digest = hashlib.sha256(f"{doc_p}\x00{qry_p}\x00{int(send_it)}".encode("utf-8")).hexdigest()[:8]
+    return f"+asym:{digest}"
+
+
 def keys(legacy: str) -> tuple[str, str]:
     """``(key to write, key a row written before this server could ask carries)``.
 
@@ -167,8 +194,18 @@ def keys(legacy: str) -> tuple[str, str]:
     ask behaves exactly as it did before. They are also both real values: the
     legacy key stays tied to the configuration, so an operator who changes
     ``CPERSONA_EMBEDDING_MODEL`` still invalidates the rows that named the old one.
+
+    When non-default asymmetric embedding options (prefix or ``input_type``) are
+    configured, the resulting vectors live in a different representation space from
+    unprefixed legacy rows, so both slots carry the ``+asym:<digest>`` key and old
+    unprefixed rows are properly treated as stale rather than silently accepted.
     """
-    return (fingerprint() or legacy, legacy)
+    base = fingerprint() or legacy
+    suffix = _asymmetric_suffix()
+    if suffix:
+        tagged = f"{base}{suffix}"
+        return (tagged, tagged)
+    return (base, legacy)
 
 
 def node_keys() -> tuple[str, str]:
@@ -214,13 +251,18 @@ def current_identity() -> str | None:
     Over HTTP only a fingerprint answers it: a configured name never reaches the
     backend, so it cannot say what answered. The ``api`` transport sends its model
     with every request, so there the model is the identity. Anything else is None —
-    unknown, and never a reason to call a stored label different.
+    unknown, and never a reason to call a stored label different — except when
+    non-default asymmetric embedding options are configured, in which case the
+    asymmetric tag itself identifies a distinct vector space.
     """
+    suffix = _asymmetric_suffix()
     learned = fingerprint()
     if learned:
-        return learned
+        return f"{learned}{suffix}" if suffix else learned
     if config.EMBEDDING_MODE == "api":
-        return config.EMBEDDING_MODEL
+        return f"{config.EMBEDDING_MODEL}{suffix}" if suffix else config.EMBEDDING_MODEL
+    if suffix and config.EMBEDDING_MODE == "http":
+        return f"{config.reported_embedding_model()}{suffix}"
     return None
 
 
@@ -229,10 +271,13 @@ def accepted_labels() -> tuple[str, ...] | None:
 
     None when there is no current identity to compare against — then no label is
     judged, in either direction. Otherwise empty (stored before labels existed,
-    or by a backend nobody could name), the current key, and the key this
-    deployment wrote before it could ask. A label outside the set was written
-    under a different model.
+    or by a backend nobody could name — omitted when non-default asymmetric options
+    are active so unprefixed legacy vectors are invalidated), the current key, and
+    the key this deployment wrote before it could ask. A label outside the set was
+    written under a different model or prefix configuration.
     """
     if current_identity() is None:
         return None
+    if _asymmetric_suffix():
+        return tuple(dict.fromkeys(record_keys()))
     return tuple(dict.fromkeys(("", *record_keys())))

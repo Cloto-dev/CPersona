@@ -315,13 +315,13 @@ class LocalClient(EmbeddingClient):
         self._loop = asyncio.get_running_loop()
         await super().initialize()
 
-    async def embed_with_outcome(self, texts):
+    async def embed_with_outcome(self, texts, *, input_type: str | None = None):
         # A request that went without a vector because the user keeps the service stopped
         # says nothing about the service, which may go on running (it had not stopped when
         # they started it again): kept, it would be reported as a failure from then on.
         # Asked before as well, as the hold may be lifted while the request is out.
         refused = self.finder.refused()
-        result, outcome = await super().embed_with_outcome(texts)
+        result, outcome = await super().embed_with_outcome(texts, input_type=input_type)
         if self.last_outcome is outcome and not outcome.ok and (refused or self.finder.refused()):
             self.last_outcome = None
         return result, outcome

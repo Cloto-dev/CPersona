@@ -670,7 +670,7 @@ async def _embed(texts: list[str]) -> tuple[list[list[float]], str | None, bool]
     client answers one text it embedded before from its cache, with the backend away too."""
     global _unanswered
     try:
-        embeddings, outcome = await vector._embedding_client.embed_with_outcome(texts)
+        embeddings, outcome = await vector.call_embed_with_outcome(vector._embedding_client, texts, input_type="document")
         error, answered = outcome.error, outcome.attempted
     except Exception as e:
         embeddings, error, answered = None, f"the embedding request raised {type(e).__name__}", False

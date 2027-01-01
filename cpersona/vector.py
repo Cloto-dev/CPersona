@@ -15,6 +15,9 @@ import time
 import aiosqlite
 from cpersona._vendored_mcp_common.embedding_client import (
     EmbeddingClient,
+    call_count_tokens,
+    call_embed,
+    call_embed_with_outcome,
     _safe_endpoint,
     _sibling_route,
     redact_urls,
@@ -73,6 +76,9 @@ def build_embedding_client() -> EmbeddingClient | None:
         api_key=config.EMBEDDING_API_KEY,
         api_url=config.EMBEDDING_API_URL,
         model=config.EMBEDDING_MODEL,
+        query_prefix=config.EMBEDDING_QUERY_PREFIX,
+        document_prefix=config.EMBEDDING_DOCUMENT_PREFIX,
+        send_input_type=config.EMBEDDING_SEND_INPUT_TYPE,
         **settings,
     )
 
@@ -570,10 +576,25 @@ async def rejected_rids(db: aiosqlite.Connection, rids) -> set[tuple[str, int]]:
         return set()
     await generation.refresh()
     accepted = generation.accepted_labels()
-    if accepted is None:
-        return set()
-    label_in = ",".join("?" * len(accepted))
     rejected: set[tuple[str, int]] = set()
+    if accepted is None:
+        # Even when backend identity is unknown (HTTP without /capabilities fingerprint)
+        # and current config is symmetric, rows explicitly stamped with a generated
+        # asymmetric tag (`+asym:<8-hex>`) were embedded under a different prefix/input_type regime.
+        for kind, table in (("mem", "memories"), ("ep", "episodes")):
+            found = await _fetch_rows_by_id(
+                db,
+                f"SELECT id, embedding_model FROM {table} WHERE id IN ({{ph}}) AND embedding_model LIKE '%+asym:%'",
+                wanted[kind],
+                (),
+            )
+            rejected.update(
+                (kind, row_id)
+                for row_id, row in found.items()
+                if generation.has_asymmetric_tag(row[1])
+            )
+        return rejected
+    label_in = ",".join("?" * len(accepted))
     for kind, table in (("mem", "memories"), ("ep", "episodes")):
         found = await _fetch_rows_by_id(
             db,
@@ -2461,7 +2482,7 @@ async def _search_vector(
     import numpy as np
 
     with recall_priority_scope():
-        embeddings, outcome = await _embedding_client.embed_with_outcome([query])
+        embeddings, outcome = await call_embed_with_outcome(_embedding_client, [query], input_type="query")
     if not embeddings or not embeddings[0]:
         # The client exists here (mode != "none"), so a falsy embed of the query text
         # itself is a genuine embed failure, not an empty-corpus no-match. The call that
