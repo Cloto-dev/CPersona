@@ -1849,8 +1849,9 @@ async def test_a_hold_that_ends_before_a_process_looks_for_it_ends_the_wait_too(
     looks_ended()
     await memory_handlers.do_store("a", {"content": "stored during the failure"})
     await soon(lambda: vector_backfill._parked_for == vector_backfill._BACKEND, "the sweep to wait")
-    cur = await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', ?, '2026-10-01')", (PARAGRAPHS,))
-    await db.commit()
+    # Under the write lock: the queue may be writing on the same connection.
+    async with database.transaction() as writing:
+        cur = await writing.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', ?, '2026-10-01')", (PARAGRAPHS,))
     home.behave()  # the user mended it
     # On the event loop's thread, so that nothing else here runs until the start is over.
     embedding_service.hold()

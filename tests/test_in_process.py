@@ -333,6 +333,16 @@ _REFUSED = {"delete_memory", "set_recall_precision", "calibrate_threshold", "get
 _NOT_COMPARED = {"open_dashboard"}
 
 
+def _settled(tool: str, answer: dict) -> dict:
+    """``answer`` without the order the clock gave it: records stored within one second are
+    listed one way, and those stored on both sides of its end the other."""
+    if tool == "list_memories":
+        listed = json.loads(answer["content"][0]["text"])
+        listed["memories"].sort(key=lambda row: row["id"])
+        answer["content"][0]["text"] = json.dumps(listed, ensure_ascii=False)
+    return answer
+
+
 def _plain(value, directory: str) -> str:
     """``value`` without what differs between any two runs: moments, durations and the folder."""
     text = json.dumps(value, ensure_ascii=False, sort_keys=True)
@@ -361,7 +371,7 @@ def test_every_tool_answers_the_same_as_through_a_service(real, tmp_path):  # no
         kept = {name: _rows(env, f'SELECT * FROM "{name}"') for (name,) in _rows(env, tables)}
         seen[way] = (
             listed,
-            [_plain(answer, directory) for answer in answers],
+            [_plain(_settled(tool, answer), directory) for (tool, _), answer in zip(calls, answers, strict=True)],
             {name: _plain([[str(c) for c in row] for row in rows], directory) for name, rows in kept.items()},
         )
     names = [tool for tool, _ in calls]
