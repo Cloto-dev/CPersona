@@ -8314,7 +8314,7 @@
       "discovered": "2026-10-13T10:00:00Z",
       "version": "2.6.10",
       "file": "cpersona/checkup.py",
-      "pattern": "^    client = vector\\.build_embedding_client\\(\\)$",
+      "pattern": "^        client = vector\\.build_embedding_client\\(\\)$",
       "expected": "present",
       "status": "fixed",
       "category": "gate-reach",

@@ -878,6 +878,7 @@ EMBEDDING_URL = os.environ.get("CPERSONA_EMBEDDING_URL") or os.environ.get("EMBE
 EMBEDDING_API_KEY = os.environ.get("CPERSONA_EMBEDDING_API_KEY") or (
     "" if EMBEDDING_MODE == "http" else os.environ.get("EMBEDDING_API_KEY", "")
 )
+EMBEDDING_API_KEY_FILE = os.environ.get("CPERSONA_EMBEDDING_API_KEY_FILE", "")
 EMBEDDING_API_URL = os.environ.get("CPERSONA_EMBEDDING_API_URL") or os.environ.get("EMBEDDING_API_URL", "https://api.openai.com/v1/embeddings")
 
 #: Whether an embedding mode is written. A server's URL without one is not used: the mode
