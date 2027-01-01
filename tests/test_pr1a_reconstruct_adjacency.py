@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cpersona import builtin_providers, config, database, memory_handlers, reconstruct, server, vector
@@ -123,3 +123,32 @@ def test_only_a_window_of_the_range_is_taken():
         answer = asyncio.run(run(bad))
         assert "between 0 and 86400" in answer["error"], bad
         assert answer["items"] == []
+
+
+def test_the_window_decides_which_records_stay_together(monkeypatch):
+    """Two windows can make as many items of other records, so a count would not tell them
+    apart. Records stored at 0, 60 and 90 seconds, in every order the search may give them."""
+    from itertools import permutations
+
+    monkeypatch.setattr(config, "RECONSTRUCT_ADJACENCY_SECONDS", 60)
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def together(order, window) -> set[str]:
+        rows = []
+        for rank, (name, second) in enumerate(order):
+            row = {
+                "ref": f"mem:{second + 1}", "content": f"note {name}", "source": {"type": "chat", "id": "u1"},
+                "timestamp": (start + timedelta(seconds=second)).isoformat(),
+            }
+            rows.append(reconstruct._Candidate(row, rank=rank))
+            rows[-1].context = ("", "active")
+        joined = builtin_providers.Reconstructor().bundle(rows, {}, [], adjacency_seconds=window)
+        items: dict[int, str] = {}
+        for i, (name, _second) in enumerate(order):
+            items[joined.find(i)] = items.get(joined.find(i), "") + name
+        return {"".join(sorted(names)) for names in items.values()}
+
+    for order in permutations((("A", 0), ("B", 60), ("C", 90))):
+        assert together(order, None) == {"AB", "C"}
+        assert together(order, 59) == {"A", "BC"}
+        assert together(order, 0) == {"A", "B", "C"}
