@@ -385,6 +385,17 @@ up to 2.7.0b2 the commands refused until an MCP client had opened a store.
 `cpersona backup` copies a store that is in use
 ([Command line](cli.md#a-store-from-the-command-line-alone)).
 
+**A command leaves nothing running where the store has no embedding model (after
+2.7.0b2).** Up to 2.7.0b2 every command started the store's local service, which stayed for
+its idle period. The command now opens the store itself. With a model a service is started
+as before, unless you add `--no-service` ([Command line](cli.md#calling-a-tool)).
+
+**Search without an embedding model is no longer reported as degraded (after 2.7.0b2).**
+Every new session was told so, at length, though it is a supported way to run. A store
+whose user chose no model now says once that it searches by words, and how to add search
+by meaning. A model or a server that was chosen and does not work is reported as before
+([Operations](operations.md#detecting-a-dead-embedding-server)).
+
 **A command no longer makes an empty store where the file of a known store is gone (after
 2.7.0b2).** `cpersona TOOL` started the store's service, which made one, and the memories
 looked lost. The command is now refused, unless a service still runs for the store: it then

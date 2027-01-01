@@ -4,7 +4,7 @@
 
     cpersona tools                              # the tools, from the server's tools/list
     cpersona <tool> --help                      # one tool's arguments, from its input schema
-    cpersona <tool> [MAIN] [--name value ...] [--yes] [--remote]
+    cpersona <tool> [MAIN] [--name value ...] [--yes] [--no-service] [--remote]
 
 A tool is named as MCP names it. Its arguments are the ones its input schema
 declares, each typed from that schema; one of them, the main one, may also be
@@ -23,17 +23,20 @@ tool by tool rather than ``cpersona`` as a whole. Such a tool also takes no
 default agent id: its command line says whose records it is about
 (:func:`needed_arguments`).
 
-How the call reaches the store is how a stdio client's does (cpersona/service.py):
-the store's local service is found, or started when none runs, and the call goes
-to it over loopback on a proven connection. A terminal has none of the settings an
-MCP client gives its server, so the service is found or started with the settings
-the store's clients last ran it with, as ``cpersona import --write`` does
+The call goes to the store's local service while one runs, over loopback on a proven
+connection, as a stdio client's does (cpersona/service.py). Where none runs and the
+store uses no embedding model, the command serves the store itself, and leaves
+nothing running (cpersona/in_process.py, :func:`_serves_itself`). With a model a
+service is started, since it keeps warm what each command would otherwise load again;
+``--no-service`` has the command serve the store itself there too. A terminal has
+none of the settings an MCP client gives its server, so the store is served with the
+settings its clients last ran a service with, as ``cpersona import --write`` does
 (cpersona/importer/write.py). Where no settings are noted for the store (no
 client has opened it through a local service yet, or its clients turn the notes
 off with ``CPERSONA_DASHBOARD_STORES=false``), a service that is running is used
-as it is, and none is started: one started here would run on this terminal's
-settings, write with them, and refuse the store's own clients afterwards. The
-command is then refused. With ``--remote`` the call goes instead to the server
+as it is, and none is started, in this process or beside it: one started here would
+run on this terminal's settings, write with them, and refuse the store's own
+clients afterwards. The command is then refused. With ``--remote`` the call goes instead to the server
 ``CPERSONA_REMOTE_URL`` names, with ``CPERSONA_AUTH_TOKEN``, over https only, as
 the stdio proxy sends (cpersona/proxy_stdio.py).
 
@@ -43,7 +46,8 @@ full``): a command line carries no tool definitions into a model's context, so
 there is no reason to show it fewer tools, and every tool is called by its own
 name.
 
-Nothing here imports the server: the command starts without loading it.
+Nothing here imports the server: a command that a service answers starts without
+loading it.
 """
 
 from __future__ import annotations
@@ -65,7 +69,27 @@ PROTOCOL_VERSION = "2025-06-18"
 
 #: This command's own options. No tool may take an argument by one of these names:
 #: the command would take it for itself (tests/test_tool_cli.py checks the server's tools).
-OWN_OPTIONS = ("yes", "remote", "help")
+OWN_OPTIONS = ("yes", "remote", "no_service", "help")
+
+#: The tools whose effect has to outlast the command, so that a service runs them: a
+#: pause is kept in the memory of the process it was asked of, the dashboard's page is
+#: served by it, and an update replaces the installed package from it.
+KEPT_BY_A_SERVICE = frozenset({"pause_persistence", "open_dashboard", "check_update"})
+
+#: The tools that may read or write the whole store, which can take longer than an AI
+#: app that opens the store meanwhile waits for it (``service.END_WAIT_SECS``). A
+#: service answers that app while it runs them, so it is the one asked.
+LONG = frozenset(
+    {
+        "calibrate_threshold",
+        "check_health",
+        "deep_check",
+        "export_memories",
+        "get_session_findings",
+        "import_memories",
+        "merge_memories",
+    }
+)
 
 #: Arguments that name whose records a call is about, or which session's: never
 #: the main argument of a tool that requires none (:func:`main_argument`).
@@ -184,14 +208,18 @@ class _Sender:
     answers refused the message unread (401, 503). Nothing ran then, so the
     message can go to the service found again. A remote server's message is sent
     once: one that got no answer may have run.
+
+    Where ``connect`` started ``here``, the server in this process, everything goes to that.
     """
 
-    def __init__(self, connect: Callable[[], tuple[str, str]], headers: dict, local: bool):
+    def __init__(self, connect: Callable[[], tuple[str, str]], headers: dict, local: bool, here=None):
         self._connect = connect
         self._headers = headers
         self._local = local
         self.url, self.token = connect()
-        if local:
+        if here is not None and here.running:
+            self._client = httpx.Client(transport=here, timeout=None)
+        elif local:
             from cpersona._vendored_mcp_common import service_proof
 
             # Proven on each new connection and never through a proxy: a program
@@ -265,42 +293,63 @@ def _store(environ: dict[str, str]) -> str:
     )
 
 
+#: The tools that turn a text into a vector, for which a command that serves its store
+#: waits for the local embedding service.
+EMBEDS = frozenset({"archive_episode", "recall", "recall_with_context", "reconstruct", "store", "update_memory"})
+
+
+def _serves_itself(name: str, without_service: bool, environ: dict[str, str]) -> bool:
+    """Whether the command of the tool ``name`` serves its store itself where no service
+    runs, rather than start one with ``environ``."""
+    from cpersona import in_process
+
+    return without_service or not (name in KEPT_BY_A_SERVICE or name in LONG or in_process.uses_model(environ))
+
+
 @contextlib.contextmanager
-def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
-    from cpersona import known_stores, service
+def _local_sender(environ: dict[str, str], name: str = "", without_service: bool = False) -> Iterator[_Sender]:
+    from cpersona import in_process
+
+    # Closed however this ends: a server left running would keep the process alive.
+    with contextlib.closing(in_process.InProcess()) as here, _reached(environ, name, without_service, here) as sender:
+        yield sender
+
+
+@contextlib.contextmanager
+def _reached(environ: dict[str, str], name: str, without_service: bool, here) -> Iterator[_Sender]:
+    """The sender to the store's service, or to ``here`` where that serves the store."""
+    from cpersona import in_process, known_stores, service
     from cpersona.dashboard import client
+
+    if without_service and name in KEPT_BY_A_SERVICE:
+        raise CommandError("this needs a CPersona service, which goes on running after the command: leave out --no-service", NOT_RUN)
+
+    def run_here(service_environ: dict[str, str]) -> bool:
+        if not _serves_itself(name, without_service, service_environ):
+            return False
+        here.start(service_environ)
+        return True
 
     connection = service.connection_id()
     headers = {service.CONNECTION_HEADER: connection, service.TOOL_SURFACE_HEADER: "full"}
     if service.own_service(environ):
         # Its store is not named by a path (":memory:", a "file:" name), so no
-        # service is shared for it: one is started for this command alone, as a
-        # relay starts one for its client, and stopped when the command ends.
-        holder: dict = {}
-
+        # service is shared for it: it is this command's alone, and ends with it.
         def connect_own() -> tuple[str, str]:
-            if "own" in holder:
-                raise CommandError("this command's CPersona service stopped before the command ended", NOT_RUN)
-            holder["own"] = service.start_own(environ, connection=connection)
-            return holder["own"].service.url, holder["own"].service.token
-
-        try:
-            sender = _Sender(connect_own, headers, local=True)
             try:
-                yield sender
-            finally:
-                sender.close()
-        except service.ServiceError as e:
-            raise CommandError(str(e), NOT_RUN) from None
-        finally:
-            if "own" in holder:
-                holder["own"].end()
+                here.start(service.own_environ(environ))
+            except (service.ServiceError, OSError) as e:
+                raise CommandError(str(e), NOT_RUN) from None
+            return in_process.URL, here.token
+
+        with _closing(_Sender(connect_own, headers, local=True, here=here)) as sender:
+            yield sender
         return
     store = _store(environ)
-    told = False
+    told = reached = False
 
     def connect() -> tuple[str, str]:
-        nonlocal told
+        nonlocal told, reached
         gone = _is_gone(store)
         try:
             # None is started for a store that was moved or deleted, also where its settings
@@ -309,7 +358,18 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
             if reader is not None:
                 # Found, or started, with the settings the store's clients ran its
                 # service with, which this terminal does not have.
-                found = reader.connect()
+                waits = without_service and name in EMBEDS
+                found = reader.connect(start=False) if waits else None
+                if found is None:
+                    if waits and (why := in_process.wait_for_model(reader.environ)):
+                        _write(f"cpersona: only the words of memories are used now: {why}", sys.stderr)
+                        waits = False
+                    # Not here once a service was reached: the messages go to one from then on.
+                    found = reader.connect(run_here=None if reached else run_here, start=not without_service)
+                if found is None:
+                    if waits:
+                        here.model_answers()
+                    return in_process.URL, here.token
             elif gone and not _was_served(store):
                 found = None
             else:
@@ -320,18 +380,31 @@ def _local_sender(environ: dict[str, str]) -> Iterator[_Sender]:
             raise CommandError(str(e), NOT_RUN) from None
         if found is None:
             raise CommandError(_unnoted(store), NOT_RUN)
+        if without_service:
+            raise CommandError(
+                f"a CPersona service is running for {store}, and two programs must not write one store. Leave out "
+                f"--no-service to use it, or stop it with `cpersona service stop {found.key}` and run this again.",
+                NOT_RUN,
+            )
         if gone and not told:
             told = True
             _write(f"cpersona: {_still_held(store)}", sys.stderr)
+        reached = True
         return found.url, found.token
 
-    sender = _Sender(connect, headers, local=True)
-    try:
+    with _closing(_Sender(connect, headers, local=True, here=here)) as sender:
         # A command that is the first process of a container stops the service
         # before it exits, as a relay does: the system kills every other process
-        # of the container when it exits, the service wherever it is in a write.
-        with service._stop_on_exit(sender, _key(store)):
+        # of the container when it exits, the service wherever it is in a write. One
+        # that serves the store itself closes it before it exits.
+        with service._exit_on_sigterm() if here.running else service._stop_on_exit(sender, _key(store)):
             yield sender
+
+
+@contextlib.contextmanager
+def _closing(sender: _Sender) -> Iterator[_Sender]:
+    try:
+        yield sender
     finally:
         sender.close()
 
@@ -426,10 +499,15 @@ def _remote_sender(environ: dict[str, str]) -> Iterator[_Sender]:
 
 
 @contextlib.contextmanager
-def connected(remote: bool, environ: dict[str, str] | None = None) -> Iterator[Session]:
-    """An initialized MCP session with the store's service, or the remote server."""
+def connected(
+    remote: bool, environ: dict[str, str] | None = None, name: str = "", without_service: bool = False
+) -> Iterator[Session]:
+    """An initialized MCP session with the store's service, this process in its place
+    (:func:`_serves_itself`, for the tool ``name``), or the remote server."""
     env = dict(os.environ if environ is None else environ)
-    with (_remote_sender if remote else _local_sender)(env) as sender:
+    if remote and without_service:
+        raise CommandError("--remote calls another server and --no-service this computer's store; give one of them", NOT_RUN)
+    with _remote_sender(env) if remote else _local_sender(env, name, without_service) as sender:
         session = Session(sender)
         session.initialize()
         yield session
@@ -555,6 +633,11 @@ def _list_value(schema: dict, texts: list[str]) -> list:
 
 # --- the command line of one tool --------------------------------------------------
 
+NO_SERVICE_HELP = (
+    "do the work in this command instead of starting the store's local service, and leave nothing running; "
+    "refused while that service runs. A store without an embedding model needs no option for it"
+)
+
 #: Where the parser keeps the main argument given without its name.
 _MAIN = " main"
 
@@ -620,6 +703,7 @@ def tool_parser(tool: dict) -> argparse.ArgumentParser:
         help="call the server at $CPERSONA_REMOTE_URL (its https MCP address) with $CPERSONA_AUTH_TOKEN, "
         "instead of the store's local service",
     )
+    parser.add_argument("--no-service", dest=" no_service", action="store_true", help=NO_SERVICE_HELP)
     return parser
 
 
@@ -747,6 +831,10 @@ def _remote_asked(argv: list[str]) -> bool:
     return "--remote" in _before_and_after_options(argv)[0]
 
 
+def _no_service_asked(argv: list[str]) -> bool:
+    return "--no-service" in _before_and_after_options(argv)[0]
+
+
 def _write(text: str, stream) -> None:
     """``text`` and a line end, as UTF-8 whatever the console's code page."""
     out = getattr(stream, "buffer", None)
@@ -772,12 +860,13 @@ def list_tools(argv: list[str], environ: dict[str, str] | None = None) -> int:
         allow_abbrev=False,
     )
     parser.add_argument("--remote", action="store_true", help="list the tools of the server at $CPERSONA_REMOTE_URL")
+    parser.add_argument("--no-service", action="store_true", help=NO_SERVICE_HELP)
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
     try:
-        with connected(args.remote, environ) as session:
+        with connected(args.remote, environ, without_service=args.no_service) as session:
             tools = session.tools()
     except CommandError as e:
         return _fail("cpersona tools", str(e), e.code)
@@ -797,7 +886,7 @@ def call_tool(argv: list[str], environ: dict[str, str] | None = None) -> int:
         return _fail("cpersona", f"{name!r} is not a command or a tool. `cpersona --help` lists the commands.", NOT_RUN)
     tools: dict[str, dict] | None = None
     try:
-        with connected(_remote_asked(rest), environ) as session:
+        with connected(_remote_asked(rest), environ, name, _no_service_asked(rest)) as session:
             tools = {tool["name"]: tool for tool in session.tools()}
             tool = tools.get(name)
             if tool is None:

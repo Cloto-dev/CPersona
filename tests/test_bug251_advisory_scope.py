@@ -29,7 +29,7 @@ from transport_harness import (  # noqa: E402
     write_acl_config,
 )
 
-from cpersona import config, health  # noqa: E402
+from cpersona import config, embedding_service, health  # noqa: E402
 from cpersona.database import init_db  # noqa: E402
 
 NOTIFY = "**Notify the user:**"
@@ -114,11 +114,12 @@ def test_stdio_keeps_the_once_per_session_downgrade(monkeypatch):
 
 
 def test_hint_still_downgrades_under_a_shared_transport(monkeypatch):
-    """mode=none is permanent, so repeating a 700-char runbook forever is the
-    worse failure. The exemption is scoped to ``fault`` on purpose; the payload
-    still discloses that the suppression is not this session's."""
+    """A model that cannot be used stays so until the user does something, so repeating
+    a 700-char runbook forever is the worse failure. The exemption is scoped to ``fault``
+    on purpose; the payload still discloses that the suppression is not this session's."""
     monkeypatch.setenv("CPERSONA_TRANSPORT", "streamable-http")
     monkeypatch.setattr(config, "EMBEDDING_MODE", "none")
+    monkeypatch.setattr(embedding_service, "none_chosen", lambda: False)
     health.observe_config()
     first = health.maybe_advisory()
     second = health.maybe_advisory()

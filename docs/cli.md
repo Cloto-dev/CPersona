@@ -12,7 +12,7 @@ the page that describes the command in full.
 | `cpersona stdio` | Starts the server over stdio, whatever `CPERSONA_TRANSPORT` says. For a client that needs an argument after the command: Cursor cuts a command without arguments at each space, so it starts a `cpersona` whose path has a space only this way. |
 | `cpersona proxy --remote ID` | Relays a client that speaks MCP over stdio to the remote server registered as `ID` in the desktop app CPersona+, which gives it the address and the token: see [A server registered in CPersona+](http.md#a-server-registered-in-cpersona). |
 | `cpersona tools` | Lists the MCP tools, each with the first sentence of its description. A tool marked `[--yes]` is marked destructive. |
-| `cpersona TOOL [MAIN] [--NAME VALUE ...]` | Calls one MCP tool and prints its MCP result as JSON: see [Calling a tool](#calling-a-tool). |
+| `cpersona TOOL [MAIN] [--NAME VALUE ...] [--no-service]` | Calls one MCP tool and prints its MCP result as JSON: see [Calling a tool](#calling-a-tool). |
 | `cpersona init [PATH] [--yes]` | Creates a new store. Without `--yes` it creates nothing and says what it would create: see [A store from the command line alone](#a-store-from-the-command-line-alone). |
 | `cpersona backup [FILE] [--keep N]` | Copies the store to one file, also while its service runs: see [Backing up](#backing-up). |
 | `cpersona --help` | Lists the commands. A word that is neither a command nor a tool is refused. |
@@ -76,16 +76,37 @@ error names by its type alone.
 
 ## Calling a tool
 
-`cpersona TOOL` calls the tool through the store's local service. The store is
+`cpersona TOOL` calls the tool on your store. The store is
 the one `CPERSONA_DB_PATH` names, else the only one a CPersona server has opened
 on this machine. The main argument (a query, a content, refs) may be given
 without its name; the others are typed from the tool's input schema, and
 `cpersona TOOL --help` lists them. `--agent_id` defaults to `CPERSONA_AGENT_ID`
 when it is set.
 
-**Which service.** The one that is running for the store. When none is, it is
-started with the settings the store's clients last ran it with. Where those are
-not noted, none is started and the command is refused: the store was never
+**Where it runs.** Through the store's [local service](local-service.md) while one
+runs. When none does, it depends on the store (after 2.7.0b2; up to it a service was
+always started):
+
+- Without an embedding model, the command opens the store itself, answers and closes
+  it. Nothing is left running.
+- With one, the store's service is started, and stays until it has been idle, as it
+  keeps in memory what each command would otherwise load again. `--no-service` makes
+  the command open the store itself here too. Where the tool needs a vector (`store`,
+  `reconstruct` and the like), it first waits for the
+  [local embedding service](embedding-server.md), whose start may take a minute. The
+  work a service does in the background is left to the next one that runs.
+- Some tools are asked of a service either way. What `pause_persistence`,
+  `open_dashboard` and `check_update` start has to outlast the command, so
+  `--no-service` is refused with them. `calibrate_threshold`, `check_health`,
+  `deep_check`, `export_memories`, `get_session_findings`, `import_memories` and
+  `merge_memories` can take long, and an AI app that opens the store meanwhile waits
+  about 10 seconds for a command; `--no-service` runs them in the command.
+
+One program writes a store at a time. A second command waits for the first, for about
+10 seconds too, and `--no-service` is refused while a service runs for the store.
+
+**With which settings.** The ones the store's clients last ran it with. Where those are
+not noted, nothing is started and the command is refused: the store was never
 opened through a local service (it is new, or has only been served over HTTP),
 or its clients set
 [`CPERSONA_DASHBOARD_STORES`](configuration.md) to `false`, and then the command
@@ -94,7 +115,7 @@ works while one of those clients is open. A store
 `cpersona service start`. `--remote` calls the server whose https
 address `CPERSONA_REMOTE_URL` holds instead. Use it for a store an
 [HTTP server](http.md) is serving: without it the command does not notice that
-server, and a local service it starts writes the same file beside it.
+server, and writes the same file beside it.
 
 **Destructive tools.** A tool marked destructive runs only with `--yes`. Without
 it nothing is called, and the command prints what it would have called. One that
@@ -128,8 +149,10 @@ exit code is 0. Where something of a store that was moved or deleted is left (a 
 or `-journal` file, or a service that still runs for it), nothing is created, as that
 would lose the memories in it.
 
-The store is created by starting its [local service](local-service.md) with the
-settings of the terminal, which later commands and AI apps have to share. While it
+The store is created with the settings of the terminal, which later commands and AI
+apps have to share. Where those name an embedding model, or the local one is installed,
+that starts its [local service](local-service.md); otherwise nothing is left running
+(after 2.7.0b2). While it
 is the only store known on this computer, the commands find it with nothing to set.
 With a second one, each command needs `CPERSONA_DB_PATH`.
 

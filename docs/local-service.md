@@ -23,6 +23,9 @@ and the rules it keeps, are in the [design record](LOCAL_SERVICE_DESIGN.md).
    one editor does not stop the memory of another. On macOS this needs launchd to
    start it (from 2.7.0b2): macOS ends what an app started when you quit the app.
 
+A command such as `cpersona store` uses the service while it runs, and does without one
+where the store has no embedding model ([Command line](cli.md#calling-a-tool)).
+
 On a Mac, CPersona starts the service without launchd in these cases:
 
 - nobody is logged in on the screen;

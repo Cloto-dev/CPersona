@@ -13301,13 +13301,15 @@
       "discovered": "2026-11-24T00:00:00Z",
       "version": "2.6.18a1",
       "file": "cpersona/known_stores.py",
-      "pattern": "rows = \\[r for r in rows if r\\[\"path\"\\] != full\\]",
+      "pattern": "^        with resident\\.start_lock\\(f\"\\{file\\}\\.lock\", LOCK_WAIT_SECS\\):$",
       "expected": "present",
-      "status": "open",
+      "status": "fixed",
       "category": "concurrency",
       "fix_sketch": "Hold the shared advisory lock file (fileperms.lock_file, as the alias ledger and calibration sidecar do) across the read, merge and os.replace in remember(). Skip the note if the lock cannot be taken.",
       "note": "Found by the 2026-11-24 audit of 2.6.18a1; confirmed by reading the code, not reproduced. The fix for bug-796 does not cover this path.",
-      "routing": "2.7"
+      "routing": "2.7",
+      "fixed_in": "2.7.0b3",
+      "fix_note": "The list is read, changed and written back under a lock file beside it. tests/test_words_only_notice.py notes four stores at the same moment and finds all four."
     },
     {
       "id": "bug-872",
@@ -16635,6 +16637,38 @@
       "fix_sketch": "Before anything is made, refuse to open a store whose file is missing or empty while a -wal with content lies beside it.",
       "note": "A -journal alone does not stop the start: a process that is making the store has one while the file is still empty. cpersona init refuses both.",
       "fix_note": "tests/test_store_file_gone.py leaves a -wal with a commit in it, with the file moved, emptied and reached through a link: the server refuses, nothing is changed, and the reason reaches the client. A store whose process was killed still opens with what its -wal holds.",
+      "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1098",
+      "summary": "The list of stores (~/.cpersona/stores.json) was read as if its `stores` were always a list: with a number there, after a hand edit say, every reader of it ended with a TypeError, `cpersona <tool>` and the dashboard among them.",
+      "severity": "LOW",
+      "discovered": "2027-01-01T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/known_stores.py",
+      "pattern": "^def _rows\\(data\\) -> list\\[dict\\]:$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "robustness",
+      "fix_sketch": "Read what is not a list as no stores, in one place for both readers.",
+      "note": "The list is a convenience: without it a command asks which store is meant.",
+      "fix_note": "tests/test_words_only_notice.py reads lists of four wrong shapes.",
+      "fixed_in": "2.7.0b3"
+    },
+    {
+      "id": "bug-1099",
+      "summary": "A store could have two rows in the list of stores. A server started with the settings noted there is given the store's canonical path, which on Windows is in lower case (and elsewhere leaves out links), and noted it beside the row under the path its client had written. With two rows and no CPERSONA_DB_PATH, `cpersona <tool>` asked which store was meant.",
+      "severity": "MEDIUM",
+      "discovered": "2027-01-01T00:00:00Z",
+      "version": "2.7.0b2",
+      "file": "cpersona/known_stores.py",
+      "pattern": "^def _names\\(row: dict\\) -> set\\[str\\]:$",
+      "expected": "present",
+      "status": "fixed",
+      "category": "correctness",
+      "fix_sketch": "Know a row by the canonical path in its settings as well as by the path it was noted under.",
+      "note": "The canonical path is read from the row: looking at each listed file could wait for a drive that is not there.",
+      "fix_note": "tests/test_words_only_notice.py notes one store under both spellings. Found on Windows by the test that makes a store from a terminal and uses it.",
       "fixed_in": "2.7.0b3"
     }
   ]

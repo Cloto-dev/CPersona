@@ -1,4 +1,4 @@
-<!-- i18n-source: docs/getting-started.md@blob:e4879c59c6106644ea5de52e25912b0124687465 -->
+<!-- i18n-source: docs/getting-started.md@blob:37733f6e5b8e9e889f35dd7befdff85000e2f375 -->
 
 # はじめに { #getting-started }
 
@@ -174,12 +174,12 @@ EMBEDDING_PROVIDER=onnx_bge_m3 uvx --from "cembedding[onnx]" cembedding
 
 [埋め込みサーバー](embedding-server.md) では、契約、リファレンスサーバーの他のインストール方法および実行方法、モデルの選定基準、ならびに jina-v5-nano からストアを移行する方法を説明しています。
 
-CPersona は、意図的に選択するフォールバックとして埋め込みサーバーなしで実行することもできます。この手順の末尾にある [埋め込みサーバーなしで実行する](#running-without-an-embedding-server) を参照してください。
+CPersona は埋め込みサーバーなしで実行することもできます。この手順の末尾にある [埋め込みサーバーなしで実行する](#running-without-an-embedding-server) を参照してください。
 
 **埋め込みサーバーなしで実行する**
 { #running-without-an-embedding-server }
 
-CPersona は埋め込みサーバーなしでも FTS5 + キーワード検索で動作します。その場合、recall は共通する語句で一致を判定するため、質問とは異なる表現の記憶は見落とされる可能性があり、CPersona は [recall のたびにその旨を示します](operations.md#detecting-a-dead-embedding-server)。これは埋め込みサーバーを実行できないマシン向けのフォールバックであり、最初に選ぶ方法ではありません。
+埋め込みサーバーなしでは、FTS5 とキーワードを使って記憶の中の言葉を検索します (モデルの実行に足りないコンピューターなどで使われます)。1 つの質問よりも同じことを表す言葉を空白で区切っていくつか並べた検索の方が見つかりやすく、どの言葉とも違う表現の記憶は見つかりません。この状態の通知は [1 回だけ](operations.md#detecting-a-dead-embedding-server) で、このガイドが先にサーバーを設定するのは意味による検索を加えるためです。
 
 これを選択するには、手順 3 で記述するエントリに `EMBEDDING_MODE=none` を設定します。Claude Code と Codex の 1 コマンドのエントリでは `http` を `none` に変更し、JSON のエントリでも `none` と記述します。後から埋め込みを追加するには、サーバーをセットアップして 2 つの設定を元に戻すか、2 つの設定を両方削除して CPersona がサーバーを実行するようにします。その後、クライアントを再起動します。その間に保存された記憶はバックグラウンドで埋め込まれます。
 
@@ -304,7 +304,7 @@ Codex では、サーバーごとにツールを拒否リストで制限する�
 ストアに実データが入ったら、次の 2 つを確認します。
 
 - `check_health` — レジストリ駆動のヘルスチェックです。`status` が判定結果であり、問題には重要度タグ (`critical` / `warn` / `info`) が付与されます。機械的な問題は `check_health(fix=true)` が修復します。
-- `reconstruct` および `recall` の応答に `advisory` フィールドが含まれていないか確認します。含まれている場合、ベクトル検索が寄与していないことを意味します。理由は重要度に示されます。`hint` は埋め込みが未設定 (`mode=none`) であることを意味し、障害は設定済みのエンドポイントが応答を停止したことを意味します。[埋め込みサーバー停止の検知](operations.md#detecting-a-dead-embedding-server) を参照してください。
+- `reconstruct` と `recall` の応答にある `advisory` フィールドを確認してください。`degraded: true` は本来働くベクトル検索が停止していることを意味し、その理由が記載されています。`degraded: false` は、埋め込みモデルを使用していないことについての 1 回だけの通知です。[埋め込みサーバー停止の検知](operations.md#detecting-a-dead-embedding-server) を参照してください。
 
 ## 5. すべてのセッションで記憶トリガーを発火させる { #5-make-the-memory-triggers-fire-in-every-session }
 
@@ -353,7 +353,7 @@ turns>, summary=…, keywords=…, resolved=…)`, computing `summary` and `keyw
 `resume_persistence()` (or TTL expiry) restores. Reads still answer, minus the writes inside them.
 
 **Degraded mode** — if a `reconstruct` or `recall` response carries an `advisory` field, surface it
-to the user and follow its runbook. Never quietly serve keyword-only recall.
+to the user and follow its runbook. Never quietly serve a recall that is `degraded: true`.
 
 **Quality** — recall feels off → `set_recall_precision` (strict/balanced/lenient), the one policy
 knob; after large corpus changes `calibrate_threshold(agent_id)`; monthly `check_health(agent_id, fix=true)`.

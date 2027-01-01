@@ -96,13 +96,12 @@ package out of uv's cache; for a server that has to come back after a reboot,
 > CEmbedding is the reference and recommended backend; any other server
 > satisfying the contract above is equally supported and equally recommended.
 >
-> Without an embedding server, set `EMBEDDING_MODE=none`. That configuration is
-> supported as a fallback but is not recommended for normal operation: vector
-> search (the strongest retrieval layer) is disabled and recall falls back to
-> FTS5 + keyword. CPersona v2.4.33+ will *tell* you when it is running degraded
-> ([repair.md](repair.md#when-recall-is-degraded)) instead of silently serving
-> reduced recall. To turn it on later, the mode has to go again, in every entry
-> of the store.
+> Without an embedding server, set `EMBEDDING_MODE=none`, or nothing at all. That is a
+> supported way to run: recall finds memories by their words, and finds more when a
+> search names several words for the same thing. What it lacks is vector search, which
+> finds a memory worded differently from the question. The first recall says so once
+> ([repair.md](repair.md#when-recall-is-degraded)). To turn it on later, a written mode
+> has to go again, in every entry of the store.
 
 ## 3. Register CPersona with the AI app
 

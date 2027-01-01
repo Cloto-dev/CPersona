@@ -391,7 +391,7 @@ commands:
                          create
   backup [FILE]          copy the store to one file while it is in use
 
-  TOOL [MAIN] [--NAME VALUE ...] [--yes] [--remote]
+  TOOL [MAIN] [--NAME VALUE ...] [--yes] [--no-service] [--remote]
                          call one MCP tool and print its result as JSON;
                          `cpersona TOOL --help` lists its arguments"""
 

@@ -120,12 +120,11 @@ something that used to work and stopped.
 
 - CPersona is working. Memories are being stored and recalled right now.
 - No embedding backend is configured, so recall runs on FTS5 + keyword only.
-- That configuration is **supported** — it is not a broken install.
-- It is **not recommended for normal operation**: recall matches on shared
-  words, so a memory phrased differently from the question can be missed, and
-  so can older ones.
-- Connecting a compatible embedding server is strongly recommended, and it is a
-  one-time setup.
+- That configuration is **supported** — it is not a broken install, and there is
+  nothing to repair.
+- Recall matches on shared words, so it finds more when a search names several words
+  for the same thing, and a memory phrased differently from all of them is missed.
+- A compatible embedding server adds search by meaning, and it is a one-time setup.
 - CEmbedding is the reference implementation and the first recommendation; any
   server satisfying the embedding contract is equally supported.
 

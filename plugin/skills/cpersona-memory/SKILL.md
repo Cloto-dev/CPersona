@@ -56,9 +56,12 @@ Load the `cpersona-setup` skill instead when:
   response comes back `embedded: false`, or the user reports that memory search
   stopped working. When it only got worse and neither of the two signs is there,
   stay here: see "Recall quality knobs" below, `calibrate_threshold` first after the
-  memory grew. The `advisory` says that search by meaning is not contributing.
-  **Surface it to the user** first, and never serve keyword-only recall in silence;
-  the memories are intact, and storing keeps working;
+  memory grew. An `advisory` with `degraded: true` says that search by meaning
+  should contribute and does not.
+  **Surface it to the user** first, and never serve such a recall in silence;
+  the memories are intact, and storing keeps working. One with `degraded: false`
+  reports no fault (after 2.7.0b2): it says once that no embedding model is in use.
+  Tell the user, and stay here;
 - two agents do not find each other's memories;
 - the triggers below do not fire in a new session because no policy block is in the
   always-loaded file, or the block there is older than the skill's;
@@ -366,8 +369,10 @@ when it is set, except for a destructive tool, which is refused until it is
 written out (`--agent_id ""` for every agent, where the tool allows that). The
 command reaches the local service of the store `CPERSONA_DB_PATH` names, else of
 the only store a CPersona server has opened on this machine. When none is
-running it starts one with the settings the store's clients last ran it with,
-and is refused where those are not noted. `--remote` calls the server at
+running, the command opens the store itself where it has no embedding model, and
+leaves nothing running (after 2.7.0b2); with one it starts the service, unless
+`--no-service` is given. Either way with the settings the store's clients last ran
+it with; the command is refused where those are not noted. `--remote` calls the server at
 `CPERSONA_REMOTE_URL` instead. Locally, each command is a connection of its own,
 so a `pause_persistence` carries to the next command only through the same
 `session_key`. With `--remote`, always pass `--session_key`: a keyless pause

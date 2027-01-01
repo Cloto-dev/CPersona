@@ -56,6 +56,37 @@ The relay does not import the server: the command decides what to run from its
 arguments and environment before anything heavy is loaded, so relaying costs a
 small fraction of the server's own start.
 
+## A command without a service
+
+After 2.7.0b2, `cpersona TOOL` and `cpersona init` serve their store in their own process
+where no service runs and the store uses no embedding model, or where `--no-service` asks
+for it (`cpersona/in_process.py`). A service exists to keep one writer and one warm copy
+of everything for clients that stay connected. A command stays for one call, and without
+a model there is little to keep warm, so a service started for it only left a process
+behind, and on a machine that keeps none between commands each one started it again.
+
+This is not the second path 2.7 removed:
+
+- **The same start.** The command looks for a service under the start lock, as a relay
+  does, and where a service would be started it runs `server.main` itself, with the
+  environment that service would have. It takes the liveness lock, so there is still one
+  writer, and refuses a store kept stopped. Where an earlier version's service runs, it
+  starts a service of this version in its place, as a relay does: ending one for a single
+  call would leave its clients to start it again. It records itself nowhere: a relay that opens
+  the store meanwhile finds the lock held with no record, and waits for it as it waits for
+  a service that is about to end.
+- **The same app.** Its messages go to the app the service puts behind its port, with the
+  token, the connection name and the access table, but over no port.
+- **One answer.** `tests/test_in_process.py` calls every tool both ways on two new stores
+  and compares the answers and the tables.
+
+What the start leaves out is what would end with the command: the background queue takes
+tasks and leaves them in the database for the next service, no missing vector is filled
+in, thresholds are read back and not measured, and no release is looked up. A tool whose
+effect has to outlast the command, or that can hold the store for longer than a relay
+waits, is asked of a service instead (`KEPT_BY_A_SERVICE` and `LONG` in
+`cpersona/tool_cli.py`).
+
 ## A service of a client's own
 
 From 2.7.0b1, a client whose store is not named by a path gets a service started
@@ -861,8 +892,8 @@ the header.
 - **No service at first**: a relay whose first attempt found no service keeps
   running. Each request asks again, and one that still finds none is answered with
   why.
-  The relay never falls back to serving the client in-process, which would bring
-  the second path back.
+  The relay never falls back to serving the client in-process: a client stays, and two
+  of them would be two writers.
 - **Startup failure**: a service that exits before it records itself, or has not
   recorded itself and answered within 60 seconds, is reported with the last lines
   of its log and ended. A service that cannot write its record does not serve: no
@@ -994,8 +1025,9 @@ narrows it to `0700`, since only this package writes there.
    port until what listens there has proven it holds the service's token; a relay
    starting a service sends nothing to any port until the service has recorded
    itself (`tests/test_service_proof.py`, `tests/test_local_service.py`).
-9. No client is served in its own process. A service of a client's own serves that
-   client alone, is recorded nowhere, and stops when its relay ends
+9. No client that stays connected is served in its own process; a command is, for its one
+   call, under the same locks (`tests/test_in_process.py`). A service of a client's own
+   serves that client alone, is recorded nowhere, and stops when its relay ends
    (`tests/test_270b1_own_service.py`).
 10. A relay that is the first process of its namespace stops its store's service,
     and waits for it, before it exits: when its client closes, and on SIGTERM

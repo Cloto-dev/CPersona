@@ -116,6 +116,17 @@ def missing() -> str | None:
     return embedding_model.package_missing()
 
 
+def none_chosen() -> bool:
+    """Whether searching without a model is what the user chose, or they have not chosen
+    one yet: the configuration says ``none``, or it names nothing and no model was agreed
+    to. Not where a model or a server was chosen and something keeps it from being used."""
+    if config.EMBEDDING_CONFIGURED:
+        return config.EMBEDDING_MODE_CONFIGURED and config.EMBEDDING_MODE == "none"
+    # An agreement that cannot be read is one all the same.
+    agreed = embedding_model.status()["state"] != "absent" or os.path.exists(embedding_model.record_path())
+    return config.VECTOR_SEARCH_MODE != "remote" and not agreed
+
+
 def _path(suffix: str) -> str:
     return os.path.join(os.path.expanduser(embedding_model.DEFAULT_DIR), f"service{suffix}")
 
@@ -278,6 +289,12 @@ def start() -> str | None:
     """Lift the hold, if there is one, and find the service or start it; None once it
     answers, else why it does not. The hold is lifted in either case."""
     service.remove_hold(_path(service.HOLD_SUFFIX))
+    return find()
+
+
+def find() -> str | None:
+    """Find the service or start it, on this thread; None once it answers, else why it
+    does not."""
     finder = _finder(backoff=(0.0,))
     if finder.find() and finder.refused() is None:
         return None

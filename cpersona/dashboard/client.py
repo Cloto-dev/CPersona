@@ -115,8 +115,11 @@ class ServiceReader:
         self._lock = threading.Lock()
         self._service: service.Service | None = None
 
-    def connect(self) -> service.Service:
-        """Find the store's service, or start it. Raises :class:`service.ServiceError`."""
+    def connect(self, run_here=None, start: bool = True) -> service.Service | None:
+        """Find the store's service, or start it. Raises :class:`service.ServiceError`.
+
+        ``run_here`` and ``start`` are :func:`service.ensure`'s: None is returned only where
+        the first took the place of a start, or the second ruled one out."""
         with self._lock:
             if self._renote is not None:
                 # Read again each time: a page stays open for days, and a service it
@@ -128,5 +131,5 @@ class ServiceReader:
                     raise service.ServiceError(str(e)) from None
                 if fresh is not None:
                     self.environ = fresh
-            self._service = service.ensure(self.environ, any_settings=True)
+            self._service = service.ensure(self.environ, any_settings=True, run_here=run_here, start=start)
             return self._service

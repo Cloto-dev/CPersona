@@ -152,7 +152,8 @@ def test_the_list_is_written_through_a_temp_file_no_other_writer_holds(stores_fi
     # A write that fails leaves no temp file holding the list's keys behind.
     monkeypatch.setattr(known_stores.os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("disk full")))
     known_stores.remember(db, {"CPERSONA_DB_PATH": db, "EMBEDDING_API_URL": "http://127.0.0.1:18000"})
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("stores.json")) == ["stores.json", planted.name]
+    left = sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("stores.json"))
+    assert left == ["stores.json", "stores.json.lock", planted.name]
 
 
 def test_the_command_line_stops_when_the_noted_settings_cannot_be_trusted(monkeypatch, tmp_path, capsys):

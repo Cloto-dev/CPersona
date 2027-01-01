@@ -24,8 +24,9 @@ no keyword search.
 The query could not be embedded, so the recall ran without its vector search.
 `advisory.reason` says why, and `advisory.runbook` says what to try. The usual
 causes are an embedding server that is not running or not reachable at
-`CPERSONA_EMBEDDING_URL`, and no embedding backend at all: nothing configured, and the
-model or the `cembedding` package that CPersona would run itself not installed.
+`CPERSONA_EMBEDDING_URL`, and a model that was installed while the `cembedding` package
+that runs it was not. An `advisory` with `degraded: false` reports no fault: it says once
+that no embedding model is in use and memories are found by their words (after 2.7.0b2).
 → [Operations: detecting a dead embedding server](operations.md#detecting-a-dead-embedding-server)
 
 ## The agent says a tool such as `recall` does not exist

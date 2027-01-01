@@ -17,7 +17,7 @@ import random
 import pytest
 import pytest_asyncio
 
-from cpersona import blocks, session, tokens, utils
+from cpersona import blocks, config, session, tokens, utils
 from cpersona import memory_handlers as M
 from cpersona import reconstruct as R
 from cpersona.database import get_db
@@ -288,7 +288,9 @@ _STORES = {
 async def test_bug_988_pro_answer_is_unchanged_by_the_ceiling(clean_db, monkeypatch, store):
     """The same Pro call with the ceiling and without it returns the same response on
     generated stores, whether or not its sequence runs past the ceiling. Each call has
-    a session of its own, so both carry the notices a first call is told."""
+    a session of its own, so both carry the notices a first call is told; the one a
+    store's user is told once, whichever call comes first, is left out of both."""
+    monkeypatch.setattr(config, "DEGRADED_ADVISORY_ENABLED", False)
     await _store(_STORES[store](random.Random(f"bug-988/{store}")))
     bounded = await R.do_reconstruct(AGENT, "zebra kiwi orchard", mode="pro", session_key="bounded")
     tokenized: list[int] = []

@@ -26,8 +26,8 @@ import pytest
 import pytest_asyncio
 
 from cpersona import acl, blocks, checks, config, database, embedding_model, embedding_service, generation, health
-from cpersona import admin_handlers, maintenance_handlers, memory_handlers, nodes, server, service, tasks, vector, vector_backfill
-from cpersona._vendored_mcp_common import resident, resident_client
+from cpersona import admin_handlers, in_process, maintenance_handlers, memory_handlers, nodes, server, service, tasks, vector, vector_backfill
+from cpersona._vendored_mcp_common import fileperms, resident, resident_client
 from cpersona._vendored_mcp_common.embedding_client import EmbeddingClient, EmbedOutcome
 from cpersona._vendored_mcp_common.resident_client import Unavailable
 from cpersona.isolation import isolation_where
@@ -892,17 +892,23 @@ def test_a_recall_that_was_answered_says_nothing_about_a_start(home, monkeypatch
     assert health.maybe_advisory() is None
 
 
-def test_a_user_who_configured_nothing_is_told_what_is_missing(home, monkeypatch):
-    _without_agreement(home)
+def test_a_user_whose_model_cannot_be_used_is_told_what_is_missing(home, monkeypatch):
+    # The model was agreed to, and the package that runs it is not there.
+    monkeypatch.setattr(embedding_model, "package_missing", lambda: "the package is not installed")
     health.observe_config()
     full, short = health.maybe_advisory(), health.maybe_advisory()
-    assert full["severity"] == "hint" and "**Notify the user:**" in full["runbook"]
-    assert "`cpersona embedding install` asks before it fetches it" in full["runbook"]
+    assert full["degraded"] is True and full["severity"] == "hint" and "**Notify the user:**" in full["runbook"]
+    assert "What is missing: the package is not installed." in full["runbook"]
     assert "no server to run" in full["runbook"]
-    assert short["runbook"].startswith("Reminder: recall stays keyword/FTS-only: the embedding model is not installed")
-    # A written `none` keeps its own words: the user chose it.
+    assert short["runbook"] == "Reminder: recall stays keyword/FTS-only: the package is not installed."
+
+
+def test_a_server_s_url_without_a_mode_is_reported_as_what_is_missing(home, monkeypatch):
     monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", True)
-    assert health.maybe_advisory()["runbook"] == health.HINT_RUNBOOK_SHORT
+    monkeypatch.setattr(config, "EMBEDDING_MODE_CONFIGURED", False)
+    health.observe_config()
+    told = health.maybe_advisory()
+    assert told["degraded"] is True and embedding_service.URL_WITHOUT_MODE in told["runbook"]
 
 
 def test_the_hint_ends_when_the_service_is_taken_into_use(home, monkeypatch):
@@ -1843,8 +1849,9 @@ async def test_a_hold_that_ends_before_a_process_looks_for_it_ends_the_wait_too(
     looks_ended()
     await memory_handlers.do_store("a", {"content": "stored during the failure"})
     await soon(lambda: vector_backfill._parked_for == vector_backfill._BACKEND, "the sweep to wait")
-    cur = await db.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', ?, '2026-10-01')", (PARAGRAPHS,))
-    await db.commit()
+    # Under the write lock: the queue may be writing on the same connection.
+    async with database.transaction() as writing:
+        cur = await writing.execute("INSERT INTO memories (agent_id, content, timestamp) VALUES ('a', ?, '2026-10-01')", (PARAGRAPHS,))
     home.behave()  # the user mended it
     # On the event loop's thread, so that nothing else here runs until the start is over.
     embedding_service.hold()
@@ -2019,3 +2026,77 @@ async def test_a_request_that_was_held_is_no_failure_of_a_service_that_goes_on(h
     home.behave(stopping=True)
     assert await client.embed(["after it"]) is None
     assert client.last_outcome is not None and not client.last_outcome.ok
+
+
+# --- a command that serves its store itself (cpersona/in_process.py) -----------------
+
+
+def test_a_command_finds_or_starts_the_service_and_says_why_there_is_none(home, monkeypatch):
+    monkeypatch.setattr(in_process, "_read", lambda environ: True)
+    assert in_process.wait_for_model({}) is None and len(home.log("start")) == 1
+    assert in_process.wait_for_model({}) is None and len(home.log("start")) == 1  # found, not started again
+    embedding_service.hold()
+    assert in_process.wait_for_model({}) == embedding_service.HELD
+    service.remove_hold(embedding_service._path(service.HOLD_SUFFIX))
+    monkeypatch.setattr(embedding_service, "_argv", lambda: [sys.executable, "-c", "raise SystemExit('no such model')"])
+    assert "no such model" in in_process.wait_for_model({})
+    # Only the local service is one to wait for.
+    monkeypatch.setattr(embedding_service, "find", lambda: pytest.fail("looked for"))
+    monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", True)
+    assert in_process.wait_for_model({}) is None
+    monkeypatch.setattr(config, "EMBEDDING_CONFIGURED", False)
+    monkeypatch.setattr(embedding_model, "package_missing", lambda: "the package")
+    assert in_process.wait_for_model({}) is None
+
+
+#: ``cpersona <tool>``, with the small model of these tests and the stand-in that runs it.
+_COMMAND = f"""
+import hashlib, sys
+from cpersona import embedding_model, in_process, tool_cli
+FILES = {FILES!r}
+embedding_model.FILES = tuple(embedding_model.ModelFile(n, n, len(d), hashlib.sha256(d).hexdigest()) for n, d in FILES.items())
+embedding_model.package_missing = lambda: None
+read = in_process._read
+def reading(environ):
+    answer = read(environ)
+    from cpersona import embedding_service
+    embedding_service._argv = lambda: ARGV
+    return answer
+in_process._read = reading
+sys.exit(tool_cli.call_tool(sys.argv[1:]))
+"""
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_no_service_with_the_local_model_embeds_or_says_why_not(home, tmp_path, monkeypatch, works):
+    monkeypatch.setenv("CPERSONA_SERVICE_DIR", str(tmp_path / "svc"))
+    store = str(tmp_path / "a.db")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(service.SETTING_PREFIXES)} | {
+        "CPERSONA_SERVICE_DIR": str(tmp_path / "svc"),
+        "CPERSONA_DB_PATH": store,
+        "CPERSONA_DASHBOARD_STORES_PATH": str(tmp_path / "stores.json"),
+        "CPERSONA_UPDATE_CHECK": "false",
+    }
+    open(store, "wb").close()
+    noted = {"stores": [{"path": store, "last_used": "2026-01-01", "settings": {"CPERSONA_DB_PATH": store, "CPERSONA_UPDATE_CHECK": "false"}}]}
+    with fileperms.open_private(str(tmp_path / "stores.json"), "w", encoding="utf-8") as fh:
+        json.dump(noted, fh)
+    argv = [sys.executable, "-P", FAKE] if works else [sys.executable, "-c", "raise SystemExit('no such model')"]
+    program = _COMMAND.replace("ARGV", repr(argv))
+    began = time.monotonic()
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", program, "store", "the kettle", "--agent_id", "a", "--no-service"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        embedding_service.hold()  # stops the stand-in the command started
+    assert done.returncode == 0, done.stderr[-2000:]
+    answer = json.loads(json.loads(done.stdout)["content"][0]["text"])
+    assert answer["result"] == "stored" and answer["embedded"] is works
+    assert ("only the words of memories are used now: " in done.stderr) is not works
+    assert works or ("no such model" in done.stderr and "Traceback" not in done.stderr)
+    assert not [row for row in service.known_services() if row["running"]] and time.monotonic() - began < 60

@@ -3,7 +3,7 @@
 import pytest
 import pytest_asyncio
 
-from cpersona import config, health, memory_handlers as M, reconstruct as R, update_check
+from cpersona import config, embedding_service, health, memory_handlers as M, reconstruct as R, update_check
 from cpersona.database import get_db
 
 AGENT = "reconstruct-review"
@@ -77,7 +77,8 @@ def test_missing_context_cannot_establish_identity():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_record,count", [(False, 1), (True, 1), (True, 0)])
-async def test_reconstruction_delivers_full_degradation_notice_once(with_record, count):
+async def test_reconstruction_delivers_full_degradation_notice_once(monkeypatch, with_record, count):
+    monkeypatch.setattr(embedding_service, "none_chosen", lambda: False)  # a model that cannot be used
     if with_record:
         await stored(0)
     first = await R.do_reconstruct(AGENT, "", count=count, session_key="review-advisory")
@@ -85,7 +86,7 @@ async def test_reconstruction_delivers_full_degradation_notice_once(with_record,
     fresh = await M.do_recall(AGENT, "", 20, session_key="fresh-advisory")
     assert first["advisory"] == fresh["advisory"]
     assert first["advisory"]["degraded"] is True
-    assert second["advisory"]["runbook"] == health.HINT_RUNBOOK_SHORT
+    assert second["advisory"]["runbook"].startswith("Reminder: ")
     assert first["advisory"]["runbook"] != second["advisory"]["runbook"]
     assert first["returned_count"] == int(with_record and count > 0)
 

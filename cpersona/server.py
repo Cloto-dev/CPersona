@@ -50,6 +50,8 @@ from cpersona import blocks
 from cpersona import embedding_service
 from cpersona import excerpts
 from cpersona import folders as folders_module
+from cpersona import in_process
+from cpersona import known_stores
 from cpersona.dashboard import api as dashboard_api
 from cpersona.dashboard import embedded as dashboard_embedded
 from cpersona.dashboard import loopback as dashboard_loopback
@@ -5442,6 +5444,20 @@ def _hold_service_liveness() -> None:
     _legacy_liveness_fds[:] = held
 
 
+def _refuse_without_access_table() -> None:
+    """Raise when the operator asked for ACL mode and nothing activated a configuration.
+
+    The invariant the HTTP transport keeps (and the in-process stdio server kept,
+    review finding on PR #112): serving then would run every call of every stdio
+    client unrestricted.
+    """
+    if os.environ.get("CPERSONA_ACL_FILE", "") and not acl.is_active():
+        raise RuntimeError(
+            "CPERSONA_ACL_FILE is set but no ACL configuration is active; "
+            "refusing to serve the local service unrestricted"
+        )
+
+
 async def _run_local_service():
     """Run the local service that stdio clients relay to (cpersona/service.py).
 
@@ -5460,15 +5476,7 @@ async def _run_local_service():
 
     from starlette.applications import Starlette
 
-    if os.environ.get("CPERSONA_ACL_FILE", "") and not acl.is_active():
-        # The invariant the HTTP transport keeps (and the in-process stdio server
-        # kept, review finding on PR #112): the operator asked for ACL mode but
-        # nothing activated a configuration, and serving now would run every call
-        # of every stdio client unrestricted.
-        raise RuntimeError(
-            "CPERSONA_ACL_FILE is set but no ACL configuration is active; "
-            "refusing to serve the local service unrestricted"
-        )
+    _refuse_without_access_table()
     token = os.environ.get("CPERSONA_SERVICE_TOKEN", "")
     key = os.environ.get("CPERSONA_SERVICE_KEY", "")
     own = service.is_own()
@@ -5656,6 +5664,7 @@ async def _embedding_in_use() -> None:
         while (client := vector.build_embedding_client()) is None:
             await asyncio.sleep(embedding_service.AGREEMENT_CHECK_SECS)
         await _use_embedding_client(client)
+        known_stores.remember(config.DB_PATH, told=False)
         await vector_backfill.queue_vector_backfill("startup")
         await blocks.queue_backfill()
     if isinstance(vector._embedding_client, embedding_service.LocalClient):
@@ -5830,7 +5839,41 @@ def _log_vector_fallback_trade() -> None:
         )
 
 
-async def main():
+async def _serve_in_process(serve) -> None:
+    """Serve one command from inside its own process (cpersona/in_process.py): the app
+    the local service puts behind its port, given to ``serve`` until it returns."""
+    _refuse_without_access_table()
+    session_manager = _http_session_manager()
+    token = os.environ["CPERSONA_SERVICE_TOKEN"]
+
+    async def mcp_endpoint(scope, receive, send):
+        await session_manager.handle_request(scope, receive, send)
+
+    app = _build_local_service_app(
+        token,
+        in_process.PORT,
+        mcp_endpoint,
+        None,
+        _Activity(),
+        lambda: None,
+        lambda: False,
+        # Its page would go with the command.
+        serves_page=False,
+    )
+    async with session_manager.run():
+        await serve(app)
+
+
+async def main(serve=None):
+    """Run the server on the transport the environment names, until it is stopped.
+
+    ``serve`` takes the transport's place for a command that serves its store itself
+    (cpersona/in_process.py): it is awaited with the local service's app, and the
+    server ends when it returns. Work that outlasts a command is not begun then: the
+    background queue takes tasks and leaves them for the store's next service, no
+    vector is filled in, nothing is calibrated (the values a service measured are
+    read back) and no release is looked up.
+    """
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
@@ -5982,16 +6025,22 @@ async def main():
         #
         # Where nothing is configured the same task waits for the user's agreement to the
         # embedding model (_embedding_in_use), so that agreeing needs no restart.
-        if vector._embedding_client is not None or not config.EMBEDDING_CONFIGURED:
+        if serve is not None:
+            await ensure_calibrated_on_startup(False, False, measure=False)
+        elif vector._embedding_client is not None or not config.EMBEDDING_CONFIGURED:
             calibration_task = _schedule_startup_calibration()
 
         # One outbound GET per process start, on a task nothing awaits (see
         # _schedule_startup_update_check). CPERSONA_UPDATE_CHECK=false, or an install
         # another program manages, makes run_startup_check a no-op rather than skipping
         # the schedule here, so there is one place that decides what "disabled" means.
-        update_task = _schedule_startup_update_check()
+        if serve is None:
+            update_task = _schedule_startup_update_check()
 
-        if TASK_QUEUE_ENABLED:
+        if serve is not None:
+            # Not started: a task is written down, and the next service does it.
+            tasks._task_queue = tasks.MemoryTaskQueue() if TASK_QUEUE_ENABLED else None
+        elif TASK_QUEUE_ENABLED:
             tasks._task_queue = tasks.MemoryTaskQueue()
             await tasks._task_queue.start()
             # Records stored without a vector (the backend was not up yet, or the
@@ -6008,26 +6057,29 @@ async def main():
             await blocks.queue_backfill()
         else:
             logger.info("Task queue disabled")
-        # Stops the block change log when the block index file is off, and queues
-        # the file's build when it is on and due (docs/BLOCK_CANDIDATES_CONTRACT.md §3).
-        await block_index.on_startup()
-        # Stops the vector change log when no vector index file is left to read it
-        # (docs/CONTIGUOUS_INDEX_DESIGN.md §5): an operator who deleted the files
-        # should not keep paying a row per update and delete.
-        await vector_index.on_startup()
+        if serve is None:
+            # Stops the block change log when the block index file is off, and queues
+            # the file's build when it is on and due (docs/BLOCK_CANDIDATES_CONTRACT.md §3).
+            await block_index.on_startup()
+            # Stops the vector change log when no vector index file is left to read it
+            # (docs/CONTIGUOUS_INDEX_DESIGN.md §5): an operator who deleted the files
+            # should not keep paying a row per update and delete.
+            await vector_index.on_startup()
 
         # Note the database for `cpersona dashboard`, which a terminal or a desktop
         # shortcut runs without the MCP client's configuration (known_stores.py).
         # A local service notes the settings it runs with too: the dashboard starts
         # the service with them when none is running. A service a relay started for
         # itself alone serves a store that is not a path, which is never noted.
-        from cpersona import known_stores
-
         transport = config.transport()
         noted = transport == "local-service"
-        known_stores.remember(config.DB_PATH, service.store_settings() if noted else None)
+        # A store that has a model now is told again, should it lose the model later.
+        told = None if vector._embedding_client is None else False
+        known_stores.remember(config.DB_PATH, service.store_settings() if noted else None, told=told)
 
-        if transport == "streamable-http":
+        if serve is not None:
+            await _serve_in_process(serve)
+        elif transport == "streamable-http":
             await _run_http_server()
         elif transport == "local-service":
             await _run_local_service()
