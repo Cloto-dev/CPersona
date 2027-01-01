@@ -384,3 +384,104 @@ def test_threshold_1_delayed_same_episode_failure_after_recovery_does_not_repeat
             assert adv_ep2 is not None and "**Notify the user:**" in adv_ep2["runbook"]
 
         asyncio.run(run())
+
+
+def _plain(monkeypatch, threshold: int, shared: bool = False) -> None:
+    health._reset()
+    monkeypatch.setattr(config, "DEGRADED_ADVISORY_ENABLED", True)
+    monkeypatch.setattr(config, "DEGRADED_ADVISORY_THRESHOLD", threshold)
+    monkeypatch.setattr(config, "shared_transport", lambda: shared)
+    monkeypatch.setattr(embedding_service, "held", lambda: False)
+    monkeypatch.setattr(embedding_service, "starting", lambda: False)
+
+
+def test_a_recall_whose_request_went_through_in_the_end_is_told_nothing(monkeypatch):
+    _plain(monkeypatch, 1)
+    scope = health.begin_call_scope()
+    try:
+        health.observe_failure("the first of its requests", attempted=True)
+        health.observe_ok()
+        assert health.maybe_advisory("s1", declared=True) is None
+    finally:
+        health.end_call_scope(scope)
+
+
+def test_a_failure_of_the_configuration_is_told_as_one(monkeypatch):
+    """A recall's own failure keeps its kind, whatever kind another recall saw since."""
+    _plain(monkeypatch, 1)
+    scope = health.begin_call_scope()
+    try:
+        health.observe_failure("mode=htpp is not one", attempted=False)
+        own = health._recall_saw.get()
+        outer = health._recall_saw.set({})
+        health.observe_failure("connection refused", attempted=True)
+        health._recall_saw.reset(outer)
+        assert health._recall_saw.get() is own
+        told = health.maybe_advisory("s1", declared=True)
+    finally:
+        health.end_call_scope(scope)
+    assert told["reason"] == health.FAULT_REASONS["misconfigured"]
+    assert told["evidence"] == "mode=htpp is not one"
+    assert told["runbook"] == health.CONFIG_RUNBOOK_FULL.format(evidence="mode=htpp is not one")
+
+
+def test_callers_without_a_key_on_a_shared_transport_are_each_told_in_full(monkeypatch):
+    """As for a fault of two failures: nobody knows whether this is who was told before."""
+    for shared, second_is_full in ((True, True), (False, False)):
+        _plain(monkeypatch, 1, shared)
+        health.observe_failure("connection refused", attempted=True)
+        first, second = health.maybe_advisory(), health.maybe_advisory()
+        assert "**Notify the user:**" in first["runbook"]
+        assert ("**Notify the user:**" in second["runbook"]) is second_is_full
+
+
+def test_an_outage_after_a_hint_is_told_in_full(monkeypatch):
+    """Who was told that nothing searches by meaning was not told of an outage."""
+    _plain(monkeypatch, 2)
+    monkeypatch.setattr(health, "_state", health.HINT)
+    monkeypatch.setattr(health, "_severity", "hint")
+    monkeypatch.setattr(embedding_service, "none_chosen", lambda: False)
+    assert health.maybe_advisory("s1", declared=True) is not None
+    health.observe_new_backend()
+    health.observe_failure("connection refused")
+    health.observe_failure("connection refused")
+    assert "**Notify the user:**" in health.maybe_advisory("s1", declared=True)["runbook"]
+
+
+def test_two_recalls_at_once_do_not_see_each_others_failure(tmp_path: Path, monkeypatch):
+    """Through do_recall itself: the recall that failed is told, and the one beside it is not."""
+    db_path = tmp_path / "two.db"
+    monkeypatch.setattr(config, "DB_PATH", str(db_path))
+    monkeypatch.setattr(database, "DB_PATH", str(db_path))
+    _plain(monkeypatch, 1)
+
+    async def run():
+        both = asyncio.Event()
+
+        async def search(agent_id, query, limit, **kwargs):
+            if query == "fails":
+                health.observe_failure("connection refused", attempted=True)
+                both.set()
+            await both.wait()
+            return {"messages": [], "advisory": health.maybe_advisory(query, declared=True)}
+
+        monkeypatch.setattr(memory_handlers, "_do_recall", search)
+        return await asyncio.gather(*(memory_handlers.do_recall("a1", query, 3) for query in ("beside", "fails")))
+
+    beside, failed = asyncio.run(run())
+    assert failed["advisory"]["severity"] == "fault"
+    assert beside["advisory"] is None
+
+
+def test_the_setting_is_at_least_one_and_two_by_default(monkeypatch):
+    import importlib
+
+    try:
+        for value, read in ((None, 2), ("1", 1), ("5", 5), ("0", 1), ("-3", 1), ("often", 2)):
+            with monkeypatch.context() as env:
+                env.delenv("CPERSONA_DEGRADED_ADVISORY_THRESHOLD", raising=False)
+                if value is not None:
+                    env.setenv("CPERSONA_DEGRADED_ADVISORY_THRESHOLD", value)
+                assert importlib.reload(config).DEGRADED_ADVISORY_THRESHOLD == read, value
+    finally:
+        importlib.reload(config)

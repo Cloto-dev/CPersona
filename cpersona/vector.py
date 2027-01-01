@@ -44,15 +44,15 @@ logger = logging.getLogger(__name__)
 
 _embedding_client: EmbeddingClient | None = None
 
-def resolve_embedding_api_key() -> str:
-    """Resolve the embedding bearer key from ``CPERSONA_EMBEDDING_API_KEY_FILE`` or env.
 
-    When ``CPERSONA_EMBEDDING_API_KEY_FILE`` is set, it takes precedence and is read via
-    ``fileperms.read_private`` (regular file, non-symlink, owner-only on POSIX) so secrets
-    do not need to live in process environments. Any unreadable, empty, or non-header-safe
-    file raises with the setting name rather than silently falling back.
+def resolve_embedding_api_key() -> str:
+    """The key for the embedding server: of ``CPERSONA_EMBEDDING_API_KEY_FILE`` where that is
+    set, and of the environment otherwise.
+
+    A file that cannot be used raises, and names the setting: falling back to the other key
+    would send it where the user chose this one. No message holds what the file holds.
     """
-    path = getattr(config, "EMBEDDING_API_KEY_FILE", "") or ""
+    path = config.EMBEDDING_API_KEY_FILE
     if not path:
         return config.EMBEDDING_API_KEY
     try:

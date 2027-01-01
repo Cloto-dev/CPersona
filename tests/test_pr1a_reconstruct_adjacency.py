@@ -34,7 +34,7 @@ def test_reconstruct_schema_and_validation_for_adjacency_seconds():
     prop = tool.inputSchema["properties"]["adjacency_seconds"]
     assert prop["type"] == "integer"
     assert prop["minimum"] == 0
-    assert prop["maximum"] == reconstruct.MAX_ADJACENCY_SECONDS
+    assert prop["maximum"] == reconstruct.MAX_ADJACENCY_SECONDS == 86400
 
     async def run():
         for bad in (-1, True, False, reconstruct.MAX_ADJACENCY_SECONDS + 1):
@@ -85,3 +85,41 @@ def test_reconstruct_e2e_adjacency_override_and_bounds(tmp_path: Path, monkeypat
             await database.close_db()
 
     asyncio.run(run())
+
+
+def test_the_tool_passes_the_window_on_and_the_log_keeps_it(monkeypatch):
+    asked: list = []
+
+    async def answer(agent_id, query, **kwargs):
+        asked.append(kwargs["adjacency_seconds"])
+        kwargs["trace_sink"]["trace"] = {}
+        return {"items": [], "returned_count": 0}
+
+    kept: list = []
+
+    async def keep(**row):
+        kept.append(row["args"])
+
+    monkeypatch.setattr(server, "do_reconstruct", answer)
+    monkeypatch.setattr(server.recall_log, "enabled", lambda: True)
+    monkeypatch.setattr(server.recall_log, "keep_recall", keep)
+
+    async def run():
+        for window in ({}, {"adjacency_seconds": 0}, {"adjacency_seconds": 90}):
+            await server.do_reconstruct_boundary("a1", "alpha", 3, None, None, None, False, "", None, "", **window)
+
+    asyncio.run(run())
+    assert asked == [None, 0, 90]
+    assert [args.get("adjacency_seconds", "not asked") for args in kept] == ["not asked", 0, 90]
+
+
+def test_only_a_window_of_the_range_is_taken():
+    """What is refused says what is taken, without a search."""
+
+    async def run(window):
+        return await reconstruct.do_reconstruct("a1", "alpha", adjacency_seconds=window)
+
+    for bad in (-1, 86401, True, 1.0, "60"):
+        answer = asyncio.run(run(bad))
+        assert "between 0 and 86400" in answer["error"], bad
+        assert answer["items"] == []

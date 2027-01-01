@@ -970,8 +970,8 @@ def embedding_timeout_secs() -> int:
 # an operator who accepts a supported-but-not-recommended standalone deployment, and it
 # stops the report rather than the degradation. See health.py + DEGRADED_ADVISORY_DESIGN.
 DEGRADED_ADVISORY_ENABLED = _parse_bool("CPERSONA_DEGRADED_ADVISORY", True)
-# Consecutive failures before attaching a fault `advisory` (default 2 preserves debounce;
-# 1 = fail-visible on 1st failure). Advisory-only: bulk stop (`health.is_faulted`) stays at 2.
+# Failures in a row before a recall says so. It decides that report alone: bulk work stops
+# by health.FAULT_PROMOTE_THRESHOLD, which is no setting.
 DEGRADED_ADVISORY_THRESHOLD = max(1, _parse_int("CPERSONA_DEGRADED_ADVISORY_THRESHOLD", 2))
 
 TASK_QUEUE_ENABLED = _parse_bool("CPERSONA_TASK_QUEUE_ENABLED", True)

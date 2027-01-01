@@ -217,3 +217,17 @@ def test_checkup_returns_exit_2_on_invalid_key_file(tmp_path: Path, monkeypatch,
     assert code == 2
     assert "CPERSONA_EMBEDDING_API_KEY_FILE" in captured.err
     assert vector._embedding_client is sentinel
+
+
+def test_the_file_is_read_from_the_environment_and_unset_by_default(monkeypatch):
+    import importlib
+
+    try:
+        for value, read in ((None, ""), ("/keys/embedding", "/keys/embedding")):
+            with monkeypatch.context() as env:
+                env.delenv("CPERSONA_EMBEDDING_API_KEY_FILE", raising=False)
+                if value is not None:
+                    env.setenv("CPERSONA_EMBEDDING_API_KEY_FILE", value)
+                assert importlib.reload(config).EMBEDDING_API_KEY_FILE == read
+    finally:
+        importlib.reload(config)

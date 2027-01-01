@@ -204,7 +204,9 @@ sent no key, and a server that asked for one answered `401`.
 - **The key goes in `CPERSONA_EMBEDDING_API_KEY`.** The generic `EMBEDDING_API_KEY`
   is not sent in the `http` mode: it often holds the key of an outside provider, which
   is not to reach another server. A server that answers `401` was sent no key or
-  another one.
+  another one. To keep the key out of the settings, put it in a file that only you can
+  read and name the file in `CPERSONA_EMBEDDING_API_KEY_FILE` instead
+  ([Configuration](configuration.md)).
 - **Use `https` outside a trusted network.** Each request carries the text of memories
   and searches, and the key. Put a reverse proxy with a certificate, or an encrypted
   tunnel, in front of the server and leave the server itself on its own `127.0.0.1`.

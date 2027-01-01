@@ -105,8 +105,7 @@ CLUSTER_KEYS: tuple[str, ...] = (
 # bundling joined carries it with no `hops`; a row the walk reached carries `hops`.
 WHY_RELATION = "relation:"
 
-# Upper bound for per-call ``adjacency_seconds`` override (24 hours).
-# Generous enough for any conversational burst while keeping the tool argument bounded.
+# The widest window a call may ask for with ``adjacency_seconds``: a day.
 MAX_ADJACENCY_SECONDS = 86400
 
 # What the response admits about its own limits. Two different facts used to share
@@ -644,11 +643,7 @@ def bundle(
 
     # cluster:adjacent — the same source, close in time, is one conversational
     # moment. Source alone is NOT a key; see the module docstring.
-    window = (
-        config.RECONSTRUCT_ADJACENCY_SECONDS
-        if adjacency_seconds is None
-        else max(0, min(MAX_ADJACENCY_SECONDS, int(adjacency_seconds)))
-    )
+    window = config.RECONSTRUCT_ADJACENCY_SECONDS if adjacency_seconds is None else adjacency_seconds
     if window > 0:
         by_source: dict[tuple, list[int]] = {}
         for i, c in enumerate(candidates):
@@ -1798,8 +1793,7 @@ async def do_reconstruct(
     if adjacency_seconds is not None and (
         isinstance(adjacency_seconds, bool)
         or not isinstance(adjacency_seconds, int)
-        or adjacency_seconds < 0
-        or adjacency_seconds > MAX_ADJACENCY_SECONDS
+        or not 0 <= adjacency_seconds <= MAX_ADJACENCY_SECONDS
     ):
         return error_response(
             f"adjacency_seconds must be an integer between 0 and {MAX_ADJACENCY_SECONDS}",

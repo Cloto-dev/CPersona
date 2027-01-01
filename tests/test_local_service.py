@@ -206,7 +206,6 @@ def test_a_keyless_pause_on_one_connection_leaves_another_writing():
 def test_the_full_advisory_reaches_each_connection_once(monkeypatch):
     monkeypatch.setattr(health, "_state", health.FAULT)
     monkeypatch.setattr(health, "_severity", "fault")
-    monkeypatch.setattr(health, "_advisory_emitted", False)
     monkeypatch.setattr(health, "_told_sessions", {})
     monkeypatch.setattr(config, "DEGRADED_ADVISORY_ENABLED", True)
     first = health.maybe_advisory("connection:aaaa1111", False)

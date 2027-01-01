@@ -2749,11 +2749,7 @@ async def do_recall(
         **({"count_as_recall": False} if not count_as_recall else {}),
     )
     if not trace:
-        scope_tok = health.begin_call_scope()
-        try:
-            return await _recall_reading_keywords_once(agent_id, query, limit, **kwargs)
-        finally:
-            health.end_call_scope(scope_tok)
+        return await _recall_reading_keywords_once(agent_id, query, limit, **kwargs)
     from cpersona import __version__
     from cpersona import acl
     from cpersona import utils as _utils
@@ -2794,13 +2790,11 @@ async def do_recall(
         "vector_reach": config.VECTOR_REACH, "vector_far_limit": config.VECTOR_FAR_LIMIT,
         "fused_gate_enabled": config.FUSED_GATE_ENABLED, "autocut_enabled": AUTOCUT_ENABLED,
     })
-    scope_tok = health.begin_call_scope()
     token = rec.activate()
     try:
         result = await _recall_reading_keywords_once(agent_id, query, limit, **kwargs)
     finally:
         rec.deactivate(token)
-        health.end_call_scope(scope_tok)
     # The coverage ledger (docs/RECALL_PROCESS_DESIGN.md §1.5): which parts of the
     # question the returned records hold. Computed after the answer is final, over
     # each returned record's full stored text. The trace is an instrument, so a
@@ -2817,14 +2811,17 @@ async def do_recall(
 
 
 async def _recall_reading_keywords_once(agent_id: str, query: str, limit: int, **kwargs) -> dict:
-    """_do_recall, with the keyword arms read once when it holds depth places (``_keyword_reads``)."""
-    if not _depth_places_apply(kwargs.get("depth_seats", 0), query):
-        return await _do_recall(agent_id, query, limit, **kwargs)
-    token = _keyword_reads.set({"depth": propagation.DEPTH})
+    """_do_recall, with the keyword arms read once when it holds depth places (``_keyword_reads``),
+    and with what it sees of the embedding backend kept apart from what recalls beside it see."""
+    saw = health.begin_call_scope()
+    places = _depth_places_apply(kwargs.get("depth_seats", 0), query)
+    token = _keyword_reads.set({"depth": propagation.DEPTH}) if places else None
     try:
         return await _do_recall(agent_id, query, limit, **kwargs)
     finally:
-        _keyword_reads.reset(token)
+        if token:
+            _keyword_reads.reset(token)
+        health.end_call_scope(saw)
 
 
 async def _do_recall(

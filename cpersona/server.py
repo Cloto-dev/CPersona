@@ -2075,9 +2075,9 @@ registry.auto_tool(
                 "minimum": 0,
                 "maximum": MAX_ADJACENCY_SECONDS,
                 "description": (
-                    "Conversational burst adjacency window in seconds (same source within this "
-                    f"window bundles into one item), at most {MAX_ADJACENCY_SECONDS}. "
-                    "Pass 0 to disable time-adjacency bundling for this call; omit for the server default."
+                    "Records of one source stored within this many seconds of each other come back as "
+                    "one item. 0 joins none by time, e.g. for records imported together. Omit for the "
+                    "server default."
                 ),
             },
         },
