@@ -929,6 +929,18 @@ def test_a_command_whose_service_stopped_goes_to_the_next_one_and_does_not_serve
     assert offered == [True, False]
 
 
+@pytest.mark.parametrize("why", [service.ServiceError("no such table"), OSError("no working directory")])
+def test_a_store_of_the_command_s_own_that_does_not_open_ends_it_with_2(monkeypatch, capsys, why):
+    from cpersona import in_process
+
+    def start(self, environ):
+        raise why
+
+    monkeypatch.setattr(in_process.InProcess, "start", start)
+    assert tool_cli.call_tool(["store", "x", "--agent_id", "a"], {"CPERSONA_DB_PATH": ":memory:"}) == 2
+    assert capsys.readouterr().err == f"cpersona store: {why}\n"
+
+
 @pytest.mark.parametrize(
     "argv,asked", [(["--no-service"], True), (["--", "--no-service"], False), (["--no-service", "--", "x"], True), ([], False)]
 )

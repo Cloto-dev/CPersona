@@ -155,6 +155,15 @@ def test_a_store_that_had_a_model_meanwhile_is_told_again(none_chosen):
     assert _recall() is not None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps no permission bits for others")
+def test_a_list_that_is_not_private_keeps_what_was_said_and_not_the_settings(none_chosen):
+    known_stores.remember(config.DB_PATH, {"CPERSONA_DB_PATH": config.DB_PATH}, told=True)
+    os.chmod(known_stores.path(), 0o644)
+    known_stores.remember(config.DB_PATH, None)
+    (row,) = known_stores._read(known_stores.path())
+    assert (row["path"], row["told"]) == (config.DB_PATH, True) and "settings" not in row
+
+
 def test_a_fault_is_still_reported_after_it_was_said(none_chosen, monkeypatch):
     assert _recall() is not None
     monkeypatch.setattr(config, "EMBEDDING_MODE", "http")
