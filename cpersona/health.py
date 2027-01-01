@@ -84,7 +84,28 @@ Versioning: introduced in cloto-mcp-cpersona 2.4.33.
 
 from __future__ import annotations
 
+import contextvars
+
 from cpersona import config, embedding_service, known_stores
+
+# Per-recall async task scope so that under CPERSONA_DEGRADED_ADVISORY_THRESHOLD=1,
+# a failed recall cannot lose its own fault advisory to a concurrent healthy call,
+# nor can a healthy call be stamped with a concurrent caller's transient failure.
+_call_scope: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "cpersona_health_call_scope", default=None
+)
+
+
+def begin_call_scope() -> contextvars.Token:
+    """Enter a per-recall observation scope (safe under concurrent async calls)."""
+    return _call_scope.set(
+        {"ok": False, "failed": False, "evidence": None, "fault_kind": "unreachable", "episode_id": 0}
+    )
+
+
+def end_call_scope(token: contextvars.Token) -> None:
+    """Exit a per-recall observation scope."""
+    _call_scope.reset(token)
 
 UNKNOWN = "unknown"
 HEALTHY = "healthy"
@@ -107,6 +128,8 @@ _consecutive_failures: int = 0
 # what decides whether an advisory fires at all.
 _fault_kind: str = "unreachable"
 _advisory_emitted: bool = False
+_episode_id: int = 0
+_advisory_episode_id: int = 0
 
 # Suppression memory for callers that declare a session_key: the keys already
 # told about the current degraded episode. Bounded, because the key space is
@@ -116,6 +139,11 @@ _advisory_emitted: bool = False
 # insertion order: the oldest told session is the one evicted.
 ADVISORY_SESSION_CAP = 256
 _told_sessions: dict[str, None] = {}
+# Per-episode suppression memory so a delayed failure from an already-recovered episode
+# still avoids sending a duplicate full runbook to a bucket already told in that episode,
+# without mutating the current episode's `_told_sessions` / `_advisory_emitted`.
+_EPISODE_TOLD_CAP = 16
+_episode_told: dict[int, dict[str, None]] = {}
 
 # Whether this process has looked whether the store's user was told that no embedding
 # model is in use (known_stores.was_told), and told them if not.
@@ -278,13 +306,14 @@ def observe_config() -> None:
     runs, from ``none`` to the local embedding service when the user agrees to its model
     (cpersona/embedding_service.py), and that ends the hint.
     """
-    global _state, _severity, _reason, _evidence
+    global _state, _severity, _reason, _evidence, _advisory_episode_id
     if embedding_service.mode() == "none":
         if _state != HINT:
             _state = HINT
             _severity = "hint"
             _reason = "embeddings disabled (mode=none); recall is keyword/FTS-only"
             _evidence = "mode=none / no embedding backend configured"
+            _advisory_episode_id = 0
     elif _state == HINT and not embedding_service.held():
         # The user started the local embedding service again, or agreed to the embedding
         # model while this process ran, and it now has an embedding client.
@@ -300,48 +329,65 @@ def observe_new_backend() -> None:
     failed for want of it, and the state they left would outlast the start until the
     next recall.
     """
-    global _state, _severity, _reason, _evidence, _consecutive_failures
+    global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_episode_id
     _state, _severity, _reason, _evidence = UNKNOWN, None, None, None
     _consecutive_failures = 0
+    _advisory_episode_id = 0
 
 
 def observe_ok() -> None:
     """Record a successful embed: clear any degraded state and re-arm the full template."""
     global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_emitted
-    global _fault_kind
+    global _advisory_episode_id, _fault_kind
+    scope = _call_scope.get()
+    if scope is not None:
+        scope["ok"] = True
     _state = HEALTHY
     _severity = None
     _reason = None
     _evidence = None
     _consecutive_failures = 0
     _advisory_emitted = False
+    _advisory_episode_id = 0
     _fault_kind = "unreachable"
     _told_sessions.clear()
 
 
 def observe_failure(evidence: str | None, *, attempted: bool = True) -> None:
-    """Record a confirmed probe failure; promote to ``fault`` after the threshold.
+    """Record a confirmed probe failure; promote to ``fault`` after ``FAULT_PROMOTE_THRESHOLD``.
 
-    A single failure is debounced (state unchanged) so a transient blip does not raise a
-    fault advisory. The Nth consecutive failure latches ``fault`` and the advisory fires on
-    the next recall. Keeps the last good evidence string if a later call passes ``None``.
+    ``FAULT_PROMOTE_THRESHOLD`` (2) stays fixed for global fault latching (``is_faulted()``
+    used by bulk backfill and health-check short-circuiting). Recall advisory emission is
+    decided separately in :func:`maybe_advisory` using ``CPERSONA_DEGRADED_ADVISORY_THRESHOLD``.
+    Keeps the last good evidence string if a later call passes ``None``.
     """
     global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_emitted
-    global _fault_kind
+    global _episode_id, _advisory_episode_id, _fault_kind
     if embedding_service.held():
         # Not a failure: there is no vector because the user stopped the service.
         if _reason != HELD_REASON:
             observe_new_backend()
             _state, _severity, _reason = HINT, "hint", HELD_REASON
             _advisory_emitted = False
+            _advisory_episode_id = 0
             _told_sessions.clear()
         return
+    fault_kind = "unreachable" if attempted else "misconfigured"
     _consecutive_failures += 1
+    if _consecutive_failures == 1:
+        _episode_id += 1
+    scope = _call_scope.get()
+    if scope is not None:
+        scope["failed"] = True
+        scope["fault_kind"] = fault_kind
+        scope["episode_id"] = _episode_id
+        if evidence:
+            scope["evidence"] = evidence
     # bug-275: the success side has asked whether the call reached the backend since
     # bug-248; the failure side believed one without asking. A failure with
     # attempted=False is evidence about this process's configuration and none at all
     # about the endpoint, so it must not be reported as an endpoint that went quiet.
-    _fault_kind = "unreachable" if attempted else "misconfigured"
+    _fault_kind = fault_kind
     # Keep the reason even below the threshold. The debounce exists to decide when to
     # RAISE a fault, not to decide whether the reason is worth remembering: a reader that
     # asks why a single probe came back empty was being told "no detail captured" while
@@ -349,7 +395,7 @@ def observe_failure(evidence: str | None, *, attempted: bool = True) -> None:
     # non-empty reason, which is what it did before.
     _evidence = evidence or _evidence
     if _consecutive_failures >= FAULT_PROMOTE_THRESHOLD:
-        if _state != FAULT:
+        if _state != FAULT and _advisory_episode_id != _episode_id:
             # fresh promotion from unknown/healthy — arm the full template for
             # every bucket: a new episode is news to sessions told about the last.
             _advisory_emitted = False
@@ -405,7 +451,7 @@ def maybe_advisory(session_key: str = "", declared: bool = False) -> dict | None
     exemption exists to compensate for missing identity, and repeating a 650-character
     runbook to a session that already received it would be the cost it was paying to avoid.
     """
-    global _advisory_emitted
+    global _advisory_emitted, _advisory_episode_id
     if not config.DEGRADED_ADVISORY_ENABLED:
         return None
     shared = config.shared_transport()
@@ -413,6 +459,63 @@ def maybe_advisory(session_key: str = "", declared: bool = False) -> dict | None
         # Said from the first recall it holds back, as mode=none is, and each time; not
         # counted as told, since a start that then fails is news.
         return _payload("hint", STARTING_REASON, _evidence, STARTING_RUNBOOK, shared, declared)
+    if _state != HINT:
+        threshold = max(1, int(getattr(config, "DEGRADED_ADVISORY_THRESHOLD", FAULT_PROMOTE_THRESHOLD)))
+        if threshold == 1:
+            scope = _call_scope.get()
+            if scope is not None:
+                if scope.get("failed"):
+                    ep = int(scope.get("episode_id") or 0)
+                    if ep != _episode_id or _consecutive_failures == 0:
+                        # Stale delayed failure from an earlier, already-recovered episode:
+                        # still warn this caller with its own evidence and suppress duplicate
+                        # full runbooks within the same episode, without mutating any newer
+                        # episode's suppression memory.
+                        if declared or session_key.startswith("connection:"):
+                            full = _remember_episode_told(ep, session_key)
+                        else:
+                            full = _remember_episode_told(ep, "") or shared
+                    else:
+                        full = _consume_fault_advisory_full(session_key, declared, shared, episode_id=ep)
+                    return _build_fault_payload(
+                        full=full,
+                        shared=shared,
+                        declared=declared,
+                        evidence=scope.get("evidence"),
+                        fault_kind=scope.get("fault_kind") or "unreachable",
+                    )
+                if scope.get("ok"):
+                    return None
+                # Scoped recall that neither succeeded nor failed (e.g. LRU cache hit or
+                # blank query): only attach an advisory when the process is globally faulted,
+                # never from another concurrent caller's single un-faulted failure.
+                if _state != FAULT:
+                    return None
+                full = _consume_fault_advisory_full(session_key, declared, shared, episode_id=_episode_id)
+                return _build_fault_payload(
+                    full=full,
+                    shared=shared,
+                    declared=declared,
+                    evidence=_evidence,
+                    fault_kind=_fault_kind,
+                )
+            if _state == FAULT or _consecutive_failures >= 1:
+                full = _consume_fault_advisory_full(session_key, declared, shared, episode_id=_episode_id)
+                return _build_fault_payload(
+                    full=full,
+                    shared=shared,
+                    declared=declared,
+                    evidence=_evidence,
+                    fault_kind=_fault_kind,
+                )
+            return None
+        if threshold > FAULT_PROMOTE_THRESHOLD:
+            if _state in (UNKNOWN, HEALTHY) or _consecutive_failures < threshold:
+                return None
+            if _advisory_episode_id != _episode_id:
+                _advisory_emitted = False
+                _told_sessions.clear()
+                _advisory_episode_id = _episode_id
     if _state in (UNKNOWN, HEALTHY):
         return None
     if _reason != HELD_REASON and _state == HINT and embedding_service.none_chosen():
@@ -441,6 +544,65 @@ def _words_only(shared: bool, declared: bool) -> dict | None:
     how = WORDS_ONLY_HOW_CONFIGURED if config.EMBEDDING_CONFIGURED else WORDS_ONLY_HOW_INSTALL
     runbook = WORDS_ONLY_RUNBOOK.format(how=how)
     return _payload("hint", WORDS_ONLY_REASON, None, runbook, shared, declared, degraded=False)
+
+
+def _remember_episode_told(episode_id: int, bucket: str) -> bool:
+    """Record ``bucket`` as told for ``episode_id``; return True iff this is the first time."""
+    if episode_id <= 0:
+        return True
+    ep_map = _episode_told.get(episode_id)
+    if ep_map is None:
+        ep_map = {}
+        _episode_told[episode_id] = ep_map
+        if len(_episode_told) > _EPISODE_TOLD_CAP:
+            _episode_told.pop(next(iter(_episode_told)))
+    is_first = bucket not in ep_map
+    ep_map[bucket] = None
+    if len(ep_map) > ADVISORY_SESSION_CAP:
+        ep_map.pop(next(iter(ep_map)))
+    return is_first
+
+
+def _consume_fault_advisory_full(
+    session_key: str, declared: bool, shared: bool, *, episode_id: int
+) -> bool:
+    """Record a fault advisory delivery and return whether to send the full runbook."""
+    global _advisory_emitted, _advisory_episode_id
+    if _advisory_episode_id != episode_id:
+        _advisory_emitted = False
+        _told_sessions.clear()
+        _advisory_episode_id = episode_id
+    if declared or session_key.startswith("connection:"):
+        full = session_key not in _told_sessions
+        _remember_told(session_key)
+        _remember_episode_told(episode_id, session_key)
+        return full
+    full = not _advisory_emitted or shared
+    _advisory_emitted = True
+    _remember_episode_told(episode_id, "")
+    return full
+
+
+def _build_fault_payload(
+    *,
+    full: bool,
+    shared: bool,
+    declared: bool,
+    evidence: str | None,
+    fault_kind: str,
+) -> dict:
+    """Build a per-call fault advisory without relying on mutable process globals."""
+    ev_text = evidence or "no detail captured"
+    if fault_kind == "misconfigured":
+        template = CONFIG_RUNBOOK_FULL if full else CONFIG_RUNBOOK_SHORT
+        reason = "embedding backend never contacted (configuration); recall fell back to keyword/FTS-only"
+    elif embedding_service.mode() == embedding_service.LOCAL:
+        template = LOCAL_RUNBOOK_FULL if full else LOCAL_RUNBOOK_SHORT
+        reason = "embedding endpoint unreachable; recall fell back to keyword/FTS-only"
+    else:
+        template = FAULT_RUNBOOK_FULL if full else FAULT_RUNBOOK_SHORT
+        reason = "embedding endpoint unreachable; recall fell back to keyword/FTS-only"
+    return _payload("fault", reason, evidence, template.format(evidence=ev_text), shared, declared)
 
 
 def _remember_told(session_key: str) -> None:
@@ -502,8 +664,9 @@ def _payload(
 def _reset() -> None:
     """Test-only: restore all module state to its initial values."""
     global _state, _severity, _reason, _evidence, _consecutive_failures, _advisory_emitted
-    global _fault_kind, _words_only_said
+    global _episode_id, _advisory_episode_id, _fault_kind, _words_only_said
     _told_sessions.clear()
+    _episode_told.clear()
     _words_only_said = False
     _state = UNKNOWN
     _severity = None
@@ -511,4 +674,6 @@ def _reset() -> None:
     _evidence = None
     _consecutive_failures = 0
     _advisory_emitted = False
+    _episode_id = 0
+    _advisory_episode_id = 0
     _fault_kind = "unreachable"
