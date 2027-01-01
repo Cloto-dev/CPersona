@@ -25616,6 +25616,36 @@ MUTATIONS += [
         breaks='one call joins every record of a source',
         expect="test_only_a_window_of_the_range_is_taken",
     ),
+    Mutation(
+        id="M2906",
+        tests=("tests/test_pr2_degraded_advisory_threshold.py",),
+        target='a higher threshold holds back outages and nothing else',
+        file="cpersona/health.py",
+        find='    if _state == FAULT and threshold > FAULT_PROMOTE_THRESHOLD and ',
+        replace='    if threshold > FAULT_PROMOTE_THRESHOLD and ',
+        breaks='who set 3 is never told that a model they chose is not installed',
+        expect="test_a_higher_threshold_holds_back_outages_only",
+    ),
+    Mutation(
+        id="M2907",
+        tests=("tests/test_pr1a_reconstruct_adjacency.py",),
+        target='the tool offers a window of 0',
+        file="cpersona/server.py",
+        find='                "minimum": 0,\n                "maximum": MAX_ADJACENCY_SECONDS,\n',
+        replace='                "minimum": 1,\n                "maximum": MAX_ADJACENCY_SECONDS,\n',
+        breaks='a client that goes by the schema refuses the 0 the description names',
+        expect="test_reconstruct_schema_and_validation_for_adjacency_seconds",
+    ),
+    Mutation(
+        id="M2908",
+        tests=("tests/test_session_identity.py",),
+        target='the map of who was told holds as many as it says',
+        file="cpersona/health.py",
+        find='    while len(told) > ADVISORY_SESSION_CAP:\n',
+        replace='    while len(told) >= ADVISORY_SESSION_CAP:\n',
+        breaks='a session is sent the long text again while there is room for it',
+        expect="test_as_many_sessions_as_the_map_holds_are_each_told_once",
+    ),
 ]
 
 

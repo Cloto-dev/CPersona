@@ -484,7 +484,7 @@ def _remember_told(told: dict[str, None], bucket: str) -> None:
         told.pop(next(iter(told)))
 
 
-def _build_payload(full: bool, shared: bool, declared: bool = False, failed: dict | None = None) -> dict:
+def _build_payload(full: bool, shared: bool, declared: bool, failed: dict | None = None) -> dict:
     """Build the ``{degraded, severity, reason, evidence, runbook, advisory_scope}`` struct.
 
     ``advisory_scope`` names what the once-per-episode suppression is keyed on, so a

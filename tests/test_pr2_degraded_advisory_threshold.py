@@ -448,6 +448,15 @@ def test_an_outage_after_a_hint_is_told_in_full(monkeypatch):
     assert "**Notify the user:**" in health.maybe_advisory("s1", declared=True)["runbook"]
 
 
+def test_a_higher_threshold_holds_back_outages_only(monkeypatch):
+    """That nothing searches by meaning is no failure to be counted."""
+    _plain(monkeypatch, 3)
+    monkeypatch.setattr(health, "_state", health.HINT)
+    monkeypatch.setattr(health, "_severity", "hint")
+    monkeypatch.setattr(embedding_service, "none_chosen", lambda: False)
+    assert health.maybe_advisory("s1", declared=True)["severity"] == "hint"
+
+
 def test_two_recalls_at_once_do_not_see_each_others_failure(tmp_path: Path, monkeypatch):
     """Through do_recall itself: the recall that failed is told, and the one beside it is not."""
     db_path = tmp_path / "two.db"
