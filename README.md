@@ -140,7 +140,7 @@ Bug fixes, tests and documentation can be sent as a pull request straight away. 
 database schema, the tool contracts or the tool list, open an issue first.
 [CONTRIBUTING.md](https://github.com/Cloto-dev/cpersona/blob/master/CONTRIBUTING.md) has the setup —
 no embedding server is needed to run the
-**~6,300 test functions** — and the three checks CI runs.
+**~6,900 test functions** — and the three checks CI runs.
 
 Questions and ideas are welcome in [Discussions](https://github.com/Cloto-dev/cpersona/discussions).
 A sentence in the docs that confused you is worth reporting too: it is a defect of its own.
